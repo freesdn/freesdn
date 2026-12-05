@@ -61,6 +61,21 @@ _ALLOWED_ACTIONS: frozenset[str] = frozenset(
 )
 
 
+# The steps a distribution plan (or a retraction) runs on the brain, and on a
+# limb; ``verify_reachable`` runs on both and names no role.
+_BRAIN_ACTIONS = frozenset(
+    {
+        "create_vlan_interface",
+        "create_dhcp_scope",
+        "create_alias",
+        "delete_alias",
+        "delete_dhcp_scope",
+        "delete_vlan_interface",
+    }
+)
+_LIMB_ACTIONS = frozenset({"create_vlan", "suppress_dhcp", "delete_vlan"})
+
+
 class DistributionError(Exception):
     """Error during distribution execution."""
 
@@ -724,17 +739,35 @@ class DistributionService:
         role_map: SiteRoleMap,
         *,
         triggered_by: UUID | None = None,
+        planned: tuple[set[str], set[str]] | None = None,
     ) -> DistributionRecord:
         """Remove a VLAN from all devices (reverse of distribute).
 
         Deletion order is the reverse of creation:
         limbs first (remove L2 VLANs), then brain (DHCP → alias → L3).
+
+        ``planned`` (``planned_devices`` of the distribution being rolled back)
+        limits the retraction to the devices that distribution was planned
+        for, each in the role it had then: the site's role map may name a
+        gateway or switch swapped in since, which it never wrote to. When none
+        of them is left, nothing is removed.
         """
         brain = next(
             (a for a in role_map.assignments if a.role == NetworkRole.BRAIN),
             None,
         )
         limbs = [a for a in role_map.assignments if a.role == NetworkRole.LIMB]
+        if planned is not None:
+            brain_ids, limb_ids = planned
+            if brain is not None and str(brain.device_id) not in brain_ids:
+                brain = None
+            limbs = [a for a in limbs if str(a.device_id) in limb_ids]
+            if brain is None and not limbs:
+                raise DistributionError(
+                    "None of the devices this distribution was made on is in the same "
+                    "role in the site's role map any more; nothing was removed. Remove "
+                    "the VLAN on the devices themselves"
+                )
 
         self._reject_unsupported_limbs(limbs)
         plan = self._build_retract_plan(vlan, brain, limbs)
@@ -756,6 +789,21 @@ class DistributionService:
 
         await self._publish_lifecycle(record)
         return record
+
+    @staticmethod
+    def planned_devices(plan: Any) -> tuple[set[str], set[str]]:
+        """The (brain, limb) device ids a distribution's plan writes to."""
+        brain_ids: set[str] = set()
+        limb_ids: set[str] = set()
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict) or not step.get("device_id"):
+                continue
+            if step.get("action") in _BRAIN_ACTIONS:
+                brain_ids.add(str(step["device_id"]))
+            elif step.get("action") in _LIMB_ACTIONS:
+                limb_ids.add(str(step["device_id"]))
+        return brain_ids, limb_ids
 
     def _build_retract_plan(
         self,

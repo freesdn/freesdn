@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Host Validation Utilities
@@ -501,7 +501,19 @@ class GatewayInterfacesResponse(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class GatewayRulePushRequest(BaseModel):
+class GatewayWriteRequest(BaseModel):
+    """A gateway write body: unknown fields are refused, never dropped.
+
+    The gateway dialogs once sent ``source`` / ``destination`` for a rule whose
+    API fields are ``source_address`` / ``dest_address``; the API dropped them and
+    created the rule for any source and any destination. A misnamed field now
+    fails the request (422) instead of widening what reaches the firewall.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class GatewayRulePushRequest(GatewayWriteRequest):
     """Push a firewall rule to the gateway."""
 
     action: str = Field(..., pattern=r"^(allow|deny|reject|pass|block)$")
@@ -925,7 +937,7 @@ class GatewayDNSDomainOverridesResponse(BaseModel):
     count: int = 0
 
 
-class DNSOverrideRequest(BaseModel):
+class DNSOverrideRequest(GatewayWriteRequest):
     """Create/update a DNS host override."""
 
     hostname: str = Field(..., min_length=1, max_length=255)
@@ -935,7 +947,7 @@ class DNSOverrideRequest(BaseModel):
     enabled: bool = True
 
 
-class DNSDomainOverrideRequest(BaseModel):
+class DNSDomainOverrideRequest(GatewayWriteRequest):
     """Create/update a DNS domain override."""
 
     domain: str = Field(..., min_length=1, max_length=255)
@@ -958,13 +970,15 @@ class GatewayDHCPStaticMappingsResponse(BaseModel):
     count: int = 0
 
 
-class DHCPStaticMappingRequest(BaseModel):
+class DHCPStaticMappingRequest(GatewayWriteRequest):
     """Create/update a DHCP static mapping."""
 
     mac_address: str = Field(..., min_length=1, max_length=17)
     ip_address: str = Field(..., min_length=1)
     hostname: str | None = None
     description: str | None = None
+    # The DHCP server (interface) the mapping belongs to, e.g. ``lan``.
+    interface: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_.-]*$")
 
     @field_validator("ip_address")
     @classmethod
@@ -988,7 +1002,7 @@ class GatewayPortForwardsResponse(BaseModel):
     count: int = 0
 
 
-class PortForwardRequest(BaseModel):
+class PortForwardRequest(GatewayWriteRequest):
     """Create/update a port forward rule."""
 
     interface: str = "wan"
@@ -1013,7 +1027,7 @@ class PortForwardRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class SourceNATRuleRequest(BaseModel):
+class SourceNATRuleRequest(GatewayWriteRequest):
     """Create/update a source NAT rule."""
 
     interface: str = "wan"
@@ -1046,7 +1060,7 @@ class GatewayAliasesResponse(BaseModel):
     count: int = 0
 
 
-class AliasRequest(BaseModel):
+class AliasRequest(GatewayWriteRequest):
     """Create/update a firewall alias."""
 
     name: str = Field(..., min_length=1, max_length=255)
@@ -1073,7 +1087,7 @@ class GatewayWireGuardResponse(BaseModel):
     count: int = 0
 
 
-class WireGuardServerRequest(BaseModel):
+class WireGuardServerRequest(GatewayWriteRequest):
     """Create/update a WireGuard server."""
 
     name: str = Field(..., min_length=1, max_length=255)
@@ -1088,7 +1102,7 @@ class WireGuardServerRequest(BaseModel):
         return _validate_network_address(v)
 
 
-class WireGuardPeerRequest(BaseModel):
+class WireGuardPeerRequest(GatewayWriteRequest):
     """Create/update a WireGuard peer."""
 
     name: str = Field(..., min_length=1, max_length=255)
@@ -1120,7 +1134,7 @@ class GatewayOpenVPNResponse(BaseModel):
     sessions: list[dict[str, Any]] | dict[str, Any] = Field(default_factory=list)
 
 
-class OpenVPNInstanceRequest(BaseModel):
+class OpenVPNInstanceRequest(GatewayWriteRequest):
     """Create/update an OpenVPN instance."""
 
     description: str = ""
@@ -1170,7 +1184,7 @@ class GatewayRoutingTableResponse(BaseModel):
     count: int = 0
 
 
-class StaticRouteRequest(BaseModel):
+class StaticRouteRequest(GatewayWriteRequest):
     """Create/update a static route."""
 
     network: str = Field(..., min_length=1)
@@ -1239,7 +1253,7 @@ class GatewayIDSAlertsResponse(BaseModel):
     count: int = 0
 
 
-class IDSSettingsUpdateRequest(BaseModel):
+class IDSSettingsUpdateRequest(GatewayWriteRequest):
     """Update IDS settings on the gateway."""
 
     enabled: bool | None = None
@@ -1278,7 +1292,7 @@ class GatewayShaperPipesResponse(BaseModel):
     count: int = 0
 
 
-class ShaperPipeRequest(BaseModel):
+class ShaperPipeRequest(GatewayWriteRequest):
     """Create/update a traffic shaper pipe."""
 
     bandwidth: int = Field(..., ge=1)
@@ -1610,7 +1624,7 @@ class IDSControlRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class ShaperQueueRequest(BaseModel):
+class ShaperQueueRequest(GatewayWriteRequest):
     """Create or update a traffic shaper queue."""
 
     description: str = ""
@@ -1620,7 +1634,7 @@ class ShaperQueueRequest(BaseModel):
     enabled: bool = True
 
 
-class ShaperRuleRequest(BaseModel):
+class ShaperRuleRequest(GatewayWriteRequest):
     """Create or update a traffic shaper rule."""
 
     description: str = ""

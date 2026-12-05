@@ -68,7 +68,11 @@ RUN apk add --no-cache build-base \
        github.com/netbirdio/netbird/client/internal/relay
 RUN go build -mod=vendor -trimpath \
     -ldflags="-s -w -X github.com/netbirdio/netbird/version.version=0.82.1-freesdn" \
-    -o /out/netbird github.com/netbirdio/netbird/client
+    -o /out/netbird github.com/netbirdio/netbird/client \
+    && go version -m /out/netbird > /tmp/netbird-modules \
+    && grep -qE '^[[:space:]]+dep[[:space:]]+github\.com/pion/dtls/v3[[:space:]]' /tmp/netbird-modules \
+    && { grep -E '^[[:space:]]+dep[[:space:]]+github\.com/pion/((dtls|stun|turn)/v2|turn/v3)[[:space:]]' /tmp/netbird-modules; test $? -eq 1; } \
+    && rm /tmp/netbird-modules
 
 # Signed upstream stable media build; stable Alpine dependencies only.
 FROM alpine:3.24 AS ffmpeg-builder

@@ -110,60 +110,33 @@ class TestRuleDispatch:
         # filter ruleset commits).
         client.apply_firewall_changes.assert_awaited_once_with(force=True)
 
-    @pytest.mark.asyncio
-    async def test_update_dispatches_with_numeric_id(self) -> None:
+    # 26.12.0: a staged pfSense rule edit or delete names a list position,
+    # which moves when another rule is added or removed (two staged deletes:
+    # the first moved the second's target). Paused before the device.
+    @pytest.mark.parametrize(
+        ("operation", "target_id", "payload"),
+        [
+            ("update", "42", {"descr": "renamed"}),
+            ("delete", "7", {}),
+            ("update", None, {"descr": "x"}),
+            ("update", "not-a-number", {"descr": "x"}),
+        ],
+    )
+    async def test_positional_edits_and_deletes_are_paused(
+        self, operation: str, target_id: str | None, payload: dict
+    ) -> None:
         svc, client = _make_service()
         change = _make_change(
-            "pfsense.firewall.rule", "update",
-            target_id="42",
-            payload={"descr": "renamed"},
-        )
-        applier = svc.build_applier(change)
-        await applier(change)
-        client.update_firewall_rule.assert_awaited_once_with(
-            42, {"descr": "renamed"}, force=True,
-        )
-        client.apply_firewall_changes.assert_awaited_once_with(force=True)
-
-    @pytest.mark.asyncio
-    async def test_delete_dispatches_with_numeric_id(self) -> None:
-        svc, client = _make_service()
-        change = _make_change(
-            "pfsense.firewall.rule", "delete",
-            target_id="7",
-        )
-        applier = svc.build_applier(change)
-        await applier(change)
-        client.delete_firewall_rule.assert_awaited_once_with(7, force=True)
-        client.apply_firewall_changes.assert_awaited_once_with(force=True)
-
-    @pytest.mark.asyncio
-    async def test_update_without_target_id_raises_400(self) -> None:
-        svc, _ = _make_service()
-        change = _make_change(
-            "pfsense.firewall.rule", "update",
-            target_id=None,
-            payload={"descr": "x"},
+            "pfsense.firewall.rule", operation, target_id=target_id, payload=payload,
         )
         applier = svc.build_applier(change)
         with pytest.raises(HTTPException) as exc:
             await applier(change)
         assert exc.value.status_code == 400
-        assert "target_id" in exc.value.detail.lower()
-
-    @pytest.mark.asyncio
-    async def test_update_with_non_numeric_target_id_raises_400(self) -> None:
-        svc, _ = _make_service()
-        change = _make_change(
-            "pfsense.firewall.rule", "update",
-            target_id="not-a-number",
-            payload={"descr": "x"},
-        )
-        applier = svc.build_applier(change)
-        with pytest.raises(HTTPException) as exc:
-            await applier(change)
-        assert exc.value.status_code == 400
-        assert "numeric" in exc.value.detail.lower()
+        assert "paused" in exc.value.detail and "nothing was written" in exc.value.detail.lower()
+        client.update_firewall_rule.assert_not_awaited()
+        client.delete_firewall_rule.assert_not_awaited()
+        client.apply_firewall_changes.assert_not_awaited()
 
 
 # ─── Alias dispatch ─────────────────────────────────────────────────

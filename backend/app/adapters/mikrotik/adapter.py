@@ -28,6 +28,7 @@ from app.adapters.exceptions import (
     AdapterError,
 )
 from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
+from app.adapters.vlan_tag import vlan_tag
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,23 @@ def _vid_in_set(vid: int, spec: str) -> bool:
         if low <= vid_int <= high:
             return True
     return False
+
+
+def _vid_alone(vid: Any, spec: str) -> bool:
+    """True iff the RouterOS VLAN-ids ``spec`` names ``vid`` and no other VLAN."""
+    tokens = [token for token in str(spec).split(",") if token.strip()]
+    if len(tokens) != 1:
+        return False
+    match = _VID_TOKEN_RE.match(tokens[0])
+    if not match:
+        return False
+    try:
+        vid_int = int(vid)
+    except (TypeError, ValueError):
+        return False
+    low = int(match.group(1))
+    high = int(match.group(2)) if match.group(2) else low
+    return low == high == vid_int
 
 
 class MikroTikAdapter(BaseAdapter):
@@ -1137,7 +1155,18 @@ class MikroTikAdapter(BaseAdapter):
             if vlan_id is None:
                 return AdapterResult.fail("Either vlan_id or iface_id is required")
 
-            existing = await self._find_vlan_iface(vlan_id)
+            matches = [
+                v
+                for v in await self._api.get_vlan_interfaces()
+                if self._safe_int(v.get("vlan-id", 0)) == vlan_id
+            ]
+            if len(matches) > 1:
+                return AdapterResult.fail(
+                    f"{len(matches)} VLAN interfaces carry VLAN {vlan_id}; nothing was "
+                    "deleted: remove the one you mean on the router",
+                    error_code="AMBIGUOUS_VLAN",
+                )
+            existing = matches[0] if matches else None
             if not existing:
                 return AdapterResult.ok(message=f"VLAN {vlan_id} already absent")
 
@@ -1609,15 +1638,43 @@ class MikroTikAdapter(BaseAdapter):
             # legitimately contains the requested VID would be missed
             # and the caller would fall through to L3 deletion. Use
             # ``_vid_in_set`` which mirrors the create-side regex.
-            bridge_vlans = await self._api.get_bridge_vlans()
-            for bv in bridge_vlans:
+            # The VLAN page sends the tag as text ("20"); the L3 fallback
+            # compares integers, so "20" matched nothing and answered
+            # "already absent" while the interface stayed.
+            tag = vlan_tag(vlan_id)
+            if tag is None:
+                return AdapterResult.fail(
+                    "A MikroTik VLAN is deleted by its tag (1 to 4094), and "
+                    f"{str(vlan_id).strip()!r} is not one; nothing was deleted",
+                    error_code="INVALID_IDENTIFIER",
+                )
+            vlan_id = tag
+            # An entry is removed only when it carries this VLAN alone: the
+            # whole entry goes, so "10,20,30" took VLANs 10 and 30 with 20.
+            # A failed listing is a failure: read as "no bridge VLANs", the
+            # delete fell through to an L3 interface with the same tag.
+            bridge_vlans = await self._api.get_bridge_vlans(strict=True)
+            rows = [bv for bv in bridge_vlans if _vid_in_set(vlan_id, str(bv.get("vlan-ids", "")))]
+            if len(rows) > 1:
+                return AdapterResult.fail(
+                    f"VLAN {vlan_id} is on {len(rows)} bridge VLAN entries; nothing was "
+                    "deleted: remove it on the router",
+                    error_code="AMBIGUOUS_VLAN",
+                )
+            for bv in rows:
                 vids = bv.get("vlan-ids", "")
-                if _vid_in_set(vlan_id, str(vids)):
-                    await self._api.delete_bridge_vlan(bv[".id"], force=self._direct_write_force)
-                    return AdapterResult.ok(
-                        data={"vlan_id": vlan_id, "matched_spec": vids},
-                        message=f"Bridge VLAN {vlan_id} deleted",
+                if not _vid_alone(vlan_id, str(vids)):
+                    return AdapterResult.fail(
+                        f"The bridge VLAN entry for VLAN {vlan_id} also carries other VLANs "
+                        f"({vids}); nothing was deleted: remove VLAN {vlan_id} from that "
+                        "entry on the router",
+                        error_code="SHARED_BRIDGE_VLAN",
                     )
+                await self._api.delete_bridge_vlan(bv[".id"], force=self._direct_write_force)
+                return AdapterResult.ok(
+                    data={"vlan_id": vlan_id, "matched_spec": vids},
+                    message=f"Bridge VLAN {vlan_id} deleted",
+                )
             # Fallback to L3 VLAN interface
             return await self.delete_vlan_interface(vlan_id=vlan_id)
         except MikroTikAPIError as exc:

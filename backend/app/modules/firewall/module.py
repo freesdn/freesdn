@@ -76,6 +76,29 @@ async def _fabric_search_alerts_handler(ctx: Any) -> Any:
     return OperationResult.ok(output={"count": len(rows), "alerts": rows})
 
 
+def _block_ip_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The staged rule of ``firewall.block_ip``: a block or reject, on WAN by default.
+
+    The inputs were staged as given, so a call without ``action`` left the
+    rule's action to OPNsense, whose default for a new rule is pass: the
+    response to a threat could let the attacker in. The action now defaults
+    to block and may only be block or reject; the source must be named
+    (a block from any source would cut the interface off).
+    """
+    action = payload.get("action") or "block"
+    if action not in ("block", "reject"):
+        raise ValueError("firewall.block_ip: action must be block or reject")
+    source = str(payload.get("source_net") or "").strip()
+    if not source or source.lower() == "any":
+        raise ValueError("firewall.block_ip: source_net must name the address to block")
+    return {
+        **payload,
+        "action": action,
+        "source_net": source,
+        "interface": payload.get("interface") or "wan",
+    }
+
+
 class FirewallModule(BaseModule):
     """
     Firewall Module for FreeSDN.
@@ -659,6 +682,7 @@ class FirewallModule(BaseModule):
                         },
                         "action": {
                             "type": "string",
+                            "enum": ["block", "reject"],
                             "description": "block | reject (default block)",
                         },
                         "interface": {"type": "string", "description": "e.g. wan (default wan)"},
@@ -671,6 +695,7 @@ class FirewallModule(BaseModule):
                 write=True,
                 feature="opnsense.firewall.rule",
                 handler=None,
+                stage_payload=_block_ip_payload,
                 tier=OperationTier.NATIVE,
                 provider_id="firewall",
             ),

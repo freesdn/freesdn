@@ -1,7 +1,7 @@
 Stable FFmpeg media runtime
 ===========================
 
-Backend development/production and optional go2rtc use a verified FFmpeg 9.0.2
+Backend development/production and optional go2rtc use a verified FFmpeg 9.1
 source build against stable Alpine 3.24 libraries. The release tarball is pinned
 by SHA-256 and checked using its detached upstream signature and the pinned
 public verification key. Compiler tools and development headers stay in the
@@ -10,19 +10,21 @@ the signed stable repositories. No Alpine edge repository or opaque third-party
 runtime executable is used. Distribution FFmpeg packages must not coexist.
 
 The exact upstream source tarball, signature, public verification key, musl V4L2
-patch, upstream security backports, build recipe, dependency versions and runtime
+patch, any upstream security backports, build recipe, dependency versions and runtime
 hashes accompany the image under /usr/share/freesdn-sources/ffmpeg. License texts are under
-/usr/share/licenses/ffmpeg. GPL/version3 and x264/x265 are enabled. This is an
+/usr/share/licenses/ffmpeg. GPL/version3 and x264 are enabled; x265 is not built. This is an
 inspectable source bundle for this media build, not a declaration that every
 transitive dependency has undergone an independent license/security audit.
 
 Compatibility review is required before upgrading operator-defined exec sources.
-Compared with Alpine FFmpeg 8.1.2, the selected 9.0.2 build no longer lists the
-legacy v308/v408/v410 encoder names or sonic/v308/v408/v410 decoder names; those
-implementations are absent from upstream 9.0.2's codec registry. Do not assume
-custom commands using these names will continue to work. All previously listed
-filters, protocols and hardware-acceleration methods remain available in the
-inspected amd64 build; that is capability enumeration, not physical GPU testing.
+Compared with Alpine FFmpeg 8.1.2, the 9.x builds (9.0.2, now 9.1) no longer list
+the legacy v308/v408/v410 encoder names or sonic/v308/v408/v410 decoder names;
+those implementations are absent from upstream 9.x's codec registry. Do not assume
+custom commands using these names will continue to work. Since 26.11.2 the
+build enables only the decoders, encoders, parsers, demuxers, muxers, bitstream
+filters, protocols and filters that build.sh lists, and build.sh checks each
+list after configure; no hardware-acceleration method and no input or output
+device is built.
 H.264/HEVC quality presets, source copy and mono 8 kHz AAC have synthetic native
 encode/decode coverage. Hardware, RTSP-network and accelerator-driver acceptance
 remain separate. Preserve the previously qualified image digests for rollback.
@@ -33,12 +35,18 @@ by an amd64 test pass. Every produced image needs fresh SBOM/vulnerability scans
 media/runtime tests, immutable digest binding and release provenance. Upstream
 compiler warnings are retained; successful compilation is not a security audit.
 
-Security backports: cve-*.patch are unmodified FFmpeg upstream commits applied
-on top of 9.0.2 for advisories no release carries yet. source-lock.json
-"backports" records each file, hash, upstream commit and advisory, and every one
-has an entry in security/image-cve-review.toml because the scanner matches by
-version and cannot see a patch. When upgrading, drop each patch the new release
-already contains (it would no longer apply) together with its review entry.
+Security backports: a cve-*.patch is an unmodified FFmpeg upstream commit applied
+on top of the pinned release for an advisory no release carries yet.
+source-lock.json "backports" records each file, hash, upstream commit and
+advisory, and each one has an entry in security/image-cve-review.toml because the
+scanner matches by version and cannot see a patch. 9.1 contains all 18 that 9.0.2
+needed and the MPEG-TS thread-stack fix, so it carries none ("backports": []).
+
+When upgrading, test every patch with `patch -p1 --forward --dry-run` against the
+new source: one the release already contains must be dropped, together with its
+review entry. Never rely on --batch alone: patch(1) then takes an already-applied
+patch for a reversed one, silently UNDOES the upstream fix and still exits 0.
+build.sh passes --forward to every patch so such a patch fails the build instead.
 
 The two ffmpeg-build recipe directories are intentionally byte-identical because
 backend and optional services use separate Docker build contexts. Change both

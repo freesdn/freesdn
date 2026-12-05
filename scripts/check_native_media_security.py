@@ -36,25 +36,6 @@ RECIPE_FILES = (
     "source-lock.json",
     "verified-inputs.sha256",
     "posix-ioctl.patch",
-    "cve-2026-107675-libssh-hostkey.patch",
-    "cve-2026-107676-hdr10plus.patch",
-    "cve-2026-107677-dash.patch",
-    "cve-2026-107678-encryption-info.patch",
-    "cve-2026-107696-rtsp-redirects.patch",
-    "cve-2026-120243-g2m.patch",
-    "cve-2026-120244-pcx.patch",
-    "cve-2026-120245-sunrast-1.patch",
-    "cve-2026-120245-sunrast-2.patch",
-    "cve-2026-120246-cdxl.patch",
-    "cve-2026-120247-huffyuv.patch",
-    "cve-2026-125064-g726.patch",
-    "cve-2026-125180-exif-1.patch",
-    "cve-2026-125180-exif-2.patch",
-    "cve-2026-125180-exif-3.patch",
-    "cve-2026-125183-hevc-pps.patch",
-    "cve-2026-125185-film-grain.patch",
-    "cve-2026-125225-aac-adtstoasc.patch",
-    "mpegts-thread-stack.patch",
     "ffmpeg-devel.asc",
     "NOTICE",
 )
@@ -169,7 +150,8 @@ def runtime_files(data: bytes) -> dict[str, str]:
 def inspect_payload(container: str, recipe: Path) -> dict:
     expected = json.loads((recipe / "source-lock.json").read_text())
     version = expected.get("version", "")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or not DIGEST.fullmatch(
+    # FFmpeg names minor releases "9.1" and point releases "9.0.2".
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version) or not DIGEST.fullmatch(
         expected.get("source_sha256", "")
     ):
         raise QualificationError("Checked-out native source lock is invalid")

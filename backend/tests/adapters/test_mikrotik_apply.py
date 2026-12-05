@@ -278,21 +278,11 @@ class TestFirewallFilterReorderApply:
             payload={"order": ["*1", "*2", "*3"]},
         )
         applier = svc.build_applier(change)
-        result = await applier(change)
-        assert result["moved"] == 3
-        # The first two moves carry the next rule as destination; the
-        # last move drops destination so RouterOS lands it at the end.
-        calls = client.move_firewall_filter_rule.await_args_list
-        assert len(calls) == 3
-        # Move 1: *1 before *2
-        assert calls[0].args == ("*1", "*2")
-        assert calls[0].kwargs == {"force": True}
-        # Move 2: *2 before *3
-        assert calls[1].args == ("*2", "*3")
-        assert calls[1].kwargs == {"force": True}
-        # Move 3: *3 → end (destination=None)
-        assert calls[2].args == ("*3", None)
-        assert calls[2].kwargs == {"force": True}
+        # Paused in 26.12.0: nothing is moved.
+        with pytest.raises(HTTPException) as exc:
+            await applier(change)
+        assert exc.value.status_code == 400
+        client.move_firewall_filter_rule.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_rejects_empty_order_array(self) -> None:

@@ -463,3 +463,73 @@ async def test_a_retraction_is_staged_too(db_session, world, mode) -> None:
     rows = await _ledger(db_session)
     assert {r.operation for r in rows} == {"delete"}
     assert len({r.group_id for r in rows}) == 1
+
+
+# ── rollback acts on the devices the distribution was made on ────────────────
+
+
+async def test_a_rollback_reaches_only_the_devices_its_distribution_did(
+    db_session, world, mode
+) -> None:
+    """Rollback retracted by the site's current role map: after a gateway was
+    swapped in as the brain, it deleted that gateway's VLAN interface, DHCP
+    scope and alias, which the distribution never wrote there."""
+    from app.modules.gateway.services.distribution_service import DistributionService
+
+    svc = DistributionService(db_session)
+    made = _role_map(world, _assignment(NetworkRole.BRAIN, gw=world.gws[0]))
+    first = await svc.distribute_vlan(world.vlan, made, triggered_by=None)
+    assert first.status == DistributionStatus.COMPLETED
+    world.box.calls.clear()
+
+    now = _engine_map(world)  # brain gw0 (as before) and a new limb gw1
+    record = await svc.retract_vlan(
+        world.vlan, now, triggered_by=None, planned=svc.planned_devices(first.plan)
+    )
+
+    assert record.status == DistributionStatus.COMPLETED
+    assert world.box.calls == [
+        ("gw0", "delete_alias"),
+        ("gw0", "delete_dhcp_scope"),
+        ("gw0", "delete_vlan_interface"),
+    ]
+
+
+async def test_a_rollback_after_the_roles_moved_removes_nothing(db_session, world, mode) -> None:
+    from app.modules.gateway.services.distribution_service import (
+        DistributionError,
+        DistributionService,
+    )
+
+    svc = DistributionService(db_session)
+    first = await svc.distribute_vlan(world.vlan, _engine_map(world), triggered_by=None)
+    assert first.status == DistributionStatus.COMPLETED
+    world.box.calls.clear()
+
+    swapped = _role_map(
+        world,
+        _assignment(NetworkRole.BRAIN, gw=world.gws[1]),
+        _assignment(NetworkRole.LIMB, gw=world.gws[0]),
+    )
+    with pytest.raises(DistributionError, match="nothing was removed"):
+        await svc.retract_vlan(
+            world.vlan, swapped, triggered_by=None, planned=svc.planned_devices(first.plan)
+        )
+    assert world.box.calls == []
+
+
+def test_planned_devices_reads_the_roles_from_the_plan() -> None:
+    from app.modules.gateway.services.distribution_service import DistributionService
+
+    plan = {
+        "steps": [
+            {"tier": 0, "device_id": "b", "action": "verify_reachable"},
+            {"tier": 0, "device_id": "l", "action": "verify_reachable"},
+            {"tier": 1, "device_id": "b", "action": "create_vlan_interface"},
+            {"tier": 3, "device_id": "l", "action": "create_vlan"},
+            {"tier": 5, "action": "verify_all"},
+        ]
+    }
+    assert DistributionService.planned_devices(plan) == ({"b"}, {"l"})
+    assert DistributionService.planned_devices(None) == (set(), set())
+    assert DistributionService.planned_devices({"steps": "x"}) == (set(), set())

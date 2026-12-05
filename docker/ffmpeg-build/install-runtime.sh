@@ -19,7 +19,7 @@ sha256sum -c "$metadata/runtime-files.sha256"
 ffmpeg -version > /tmp/ffmpeg-version.txt
 ffprobe -version > /tmp/ffprobe-version.txt
 for binary in ffmpeg ffprobe; do
-  head -n 1 "/tmp/$binary-version.txt" | grep -q "^$binary version 9\.0\.2 "
+  head -n 1 "/tmp/$binary-version.txt" | grep -q "^$binary version 9\.1 "
 done
 if apk info | grep -Eq '^(ffmpeg($|-)|ffplay$)'; then
   printf '%s\n' 'Distribution FFmpeg packages must not coexist with this media build' >&2

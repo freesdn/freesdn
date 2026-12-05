@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 # flood + unbounded JSONB blobs. Cap each list and validate each metadata blob
 # the same way the sibling device_sync already guards plugin ingestion. Caps are
 # generous vs. real hardware (a stack tops out well under these).
+from app.services import vlan_records  # noqa: E402
 from app.services.device_sync import _validate_metadata  # noqa: E402
 
 _MAX_PORTS = 4096
@@ -654,7 +655,8 @@ async def _sync_networks(
                 v.get("dhcpRange", {}).get("end") if isinstance(v.get("dhcpRange"), dict) else None
             )
         net.domain = v.get("domain")
-        net.network_metadata = _safe_meta(v)
+        # FreeSDN's own keys (whether it created this VLAN there) outlive a sync.
+        net.network_metadata = {**_safe_meta(v), **vlan_records.kept(net.network_metadata)}
         synced += 1
 
     await session.flush()

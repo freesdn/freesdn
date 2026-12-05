@@ -243,3 +243,56 @@ describe('MikroTikFirewallTab', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('MikroTikFirewallTab edits', () => {
+  const mockUpdate = mikrotikApi.updateFilterRule as unknown as Mock;
+  const rule = {
+    '.id': '*1',
+    chain: 'forward',
+    action: 'drop',
+    protocol: 'tcp',
+    'src-address': '10.0.0.0/8',
+    'dst-port': '22',
+    comment: 'ssh',
+  };
+
+  async function openEdit() {
+    const user = userEvent.setup();
+    mockFilter.mockResolvedValue({
+      data: { controller_id: 'c1', items: [rule], fetched_at: '', limit: 200, offset: 0, total: 1 },
+    });
+    mockNat.mockResolvedValue(emptyList);
+    mockUpdate.mockReset();
+    mockUpdate.mockResolvedValue({ data: { staged: true } });
+    renderWithProviders(
+      <MikroTikFirewallTab controllerId="c1" isActive={true} gatewayName="edge-rtr-1" />,
+    );
+    await user.click(await screen.findByRole('button', { name: /Edit firewall rule ssh/i }));
+    return user;
+  }
+
+  it('sends only the fields the edit changed', async () => {
+    // Resending the action shown could undo a change made on the router since.
+    const user = await openEdit();
+    const comment = await screen.findByLabelText('Comment');
+    await user.clear(comment);
+    await user.type(comment, 'ssh admins');
+    await user.click(screen.getByRole('button', { name: /stage update/i }));
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith('c1', '*1', {
+        _edit_format: 'changed_fields',
+        comment: 'ssh admins',
+      }),
+    );
+  });
+
+  it('sends an emptied match as empty so the server can refuse the clear', async () => {
+    const user = await openEdit();
+    await user.clear(await screen.findByLabelText('Dst port'));
+    await user.click(screen.getByRole('button', { name: /stage update/i }));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('c1', '*1', {
+        _edit_format: 'changed_fields',
+        'dst-port': '',
+      }));
+  });
+});

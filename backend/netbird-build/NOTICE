@@ -1,7 +1,7 @@
 FreeSDN NetBird 0.82.1 security rebuild, 2026-11-13.
 This is a modified FreeSDN build, not an upstream NetBird binary.
 Source checksums and dependency versions are recorded in go.mod/go.sum.
-DTLS 3.1.9 / STUN 3.1.7, TURN 4.1.1; Go 1.27.4.
+DTLS 3.1.14 / STUN 3.1.7, TURN 4.1.1; Go 1.27.4 (DTLS updated 2026-12-04).
 The relay probe uses TURN v4, a NetBird network-to-STUN transport adapter,
 and buffered STUN callback results. prepare.go verifies the original source
 hash before applying the reviewed files in patches/ to a private vendor tree.
@@ -9,7 +9,9 @@ NetBird 0.82.1 imports its ICE and WireGuard forks directly; its remaining
 module replacements (circl, easyjson, wails) are retained unchanged.
 TURN 4.1.4 / 5.1.2 require a separate ICE transport migration and are not used.
 Legacy DTLS v2 and STUN v2 are absent from the compiled client inventory.
-No vulnerability suppression is used. Live VPN qualification remains required.
+The release image scan uses no vulnerability suppression; the repository
+filesystem scan excepts the uncompiled DTLS v2 (see .trivyignore).
+Live VPN qualification remains required.
 License texts below cover compiled modules and nested source license scopes.
 
 ========================================================================
@@ -12072,7 +12074,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-github.com/pion/dtls/v3 v3.1.9 / LICENSE
+github.com/pion/dtls/v3 v3.1.14 / LICENSE
 
 MIT License
 

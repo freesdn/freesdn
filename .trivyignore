@@ -2,10 +2,23 @@
 # Release images are scanned with --ignorefile /dev/null and include unfixed
 # findings; their accepted findings live in security/image-cve-review.toml,
 # with a written reason and an expiry. An entry here must mirror one of those
-# reviews, for a finding with no fixed version, and expire with it.
+# reviews, for a finding with no fixed version, and expire with it, or cover a
+# module that a build check proves is not compiled into what ships.
 
 # go-jose v3 in frontend/caddy-build/go.mod (via smallstep, caddypki). No v3
 # release carries the fix. govulncheck finds no call path to the affected code,
-# and the shipped Caddyfile runs with admin off and no acme_server or pki app.
-# Review: security/image-cve-review.toml, CVE-2026-116587 (review_by 2026-12-31).
-CVE-2026-116587 exp:2026-12-31
+# and the shipped Caddyfile runs with admin off.
+# Review: security/image-cve-review.toml, CVE-2026-116587 (review_by 2027-01-31).
+CVE-2026-116587 exp:2027-01-31
+
+# pion/dtls v2.2.10 in backend/netbird-build/go.mod. No v2 release carries the
+# fixes; v3.1.14 does and is what NetBird uses. v2 stays in the module graph only
+# through NetBird 0.82.1's legacy TURN v3 requirement, which prepare.go replaces
+# with TURN v4. It is not compiled: backend/Dockerfile fails the build unless the
+# NetBird binary links dtls v3 and no dtls/stun/turn v2 or turn v3 (checked on
+# 2026-12-04: dtls v3.1.14, stun v3.1.7, turn v4.1.1 only). The image scan reads
+# the binary, so these have no image review. Revisit at the next NetBird update.
+CVE-2026-135388 exp:2027-01-31
+CVE-2026-135389 exp:2027-01-31
+CVE-2026-135390 exp:2027-01-31
+CVE-2026-135392 exp:2027-01-31

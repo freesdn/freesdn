@@ -125,6 +125,10 @@ class Operation:
     """Staging ``feature`` key used when ``write`` is True (else ``None``)."""
 
     handler: Callable[..., Any] | None = None
+    #: For a staged write: shapes the payload before it is staged (fills
+    #: defaults the operation promises, refuses a value it does not allow by
+    #: raising ``ValueError``). None stages the inputs as given.
+    stage_payload: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     """Direct callable for reads / safe ops. ``None`` for declaration-only or
     staged writes (the executor resolves those via the feature/applier)."""
 

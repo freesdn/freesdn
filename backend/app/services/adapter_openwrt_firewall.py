@@ -39,6 +39,10 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.adapters.openwrt.adapter import (
+    OPENWRT_POSITIONAL_PAUSED,
+    is_positional_uci_name,
+)
 from app.services.adapter_base import GatewayServiceBase
 
 # (feature, operation) → bound adapter method name. Applier dispatches
@@ -131,6 +135,11 @@ async def _verify_target_owned(
                     500,
                     detail=(f"target {target_id!r} matched but is missing a uci_name field"),
                 )
+            # 26.12.0: an anonymous section's name is its position (see
+            # ``is_positional_uci_name``); an edit or delete aimed at it could
+            # reach another entry once an earlier one was removed.
+            if is_positional_uci_name(uci_name):
+                raise HTTPException(400, detail=OPENWRT_POSITIONAL_PAUSED)
             return uci_name
     # 404 not 403 — we don't want to leak "exists on another
     # controller" by varying the code.

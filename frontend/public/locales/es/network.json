@@ -508,7 +508,7 @@
     },
     "deleteDialog": {
       "title": "¿Eliminar VLAN?",
-      "description": "¿Seguro que deseas eliminar la VLAN {{vlanId}} ({{name}})? Esta acción no se puede deshacer y puede afectar a los dispositivos que usan esta VLAN.",
+      "description": "¿Eliminar el registro de FreeSDN de la VLAN {{vlanId}} ({{name}})? La VLAN se queda en su controlador: elimínala allí si ya no la necesitas.",
       "deleting": "Eliminando..."
     },
     "errors": {
@@ -532,7 +532,7 @@
       "bulkDelete": {
         "title_one": "¿Eliminar {{count}} VLAN?",
         "title_other": "¿Eliminar {{count}} VLAN?",
-        "body": "Cada VLAN se elimina de su controlador de inmediato, sin pasar por cambios pendientes, y los puertos y dispositivos que la usan la pierden. FreeSDN elimina su registro aunque un controlador lo rechace; en ese caso, la VLAN permanece en ese controlador.",
+        "body": "FreeSDN elimina sus registros de estas VLAN. Las VLAN se quedan en sus controladores: elimínalas allí si ya no las necesitas.",
         "action_one": "Eliminar VLAN",
         "action_other": "Eliminar VLAN"
       },

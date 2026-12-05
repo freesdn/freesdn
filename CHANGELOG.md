@@ -9,6 +9,202 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [26.12.0] - 2026-12-04 - Security maintenance
+
+A security maintenance release: firewall rules written from a gateway page
+keep the limits you set, and the page pauses the other writes that could
+lose one until they are verified; FFmpeg 9.1 for cameras, fixed libraries in
+the NetBird client, the Caddy web edge and rclone, and a fresh review of every
+image finding that has no fix yet. No new features and no database
+migrations. Every installation should upgrade.
+
+### Security
+
+- **Gateway page: rules and port forwards keep the limits you set.** The Push
+  rule dialog sent the source and destination addresses and the destination
+  port under names the API does not use, and the API dropped them: a rule
+  pushed from a gateway page reached the firewall for any source address, any
+  destination address and any destination port. The dialogs now send the
+  API's names, and every gateway write (rules, aliases, port forwards, source
+  NAT, DNS overrides, DHCP static mappings, WireGuard, OpenVPN, static routes,
+  IDS settings and traffic shaper) refuses a field it does not know instead of
+  dropping it. Rules pushed to MikroTik keep their source port and interface.
+  A rule pushed to OPNsense as disabled is created disabled (it went live).
+  Editing a rule changes only what the edit names: the rest stays as it is on
+  the firewall (a disabled rule went live, and the direction, the address
+  family and any field left out went back to a new rule's defaults).
+- **Gateway page: creating and editing other objects is paused.** Except for
+  firewall rules, the gateway page sends aliases, port forwards, source NAT,
+  DNS overrides, DHCP static mappings, WireGuard, OpenVPN, static routes, IDS
+  settings and traffic shaper objects in FreeSDN's own field names, which a
+  firewall does not always read: an object could be written without a limit
+  you set. Creating and editing them from the gateway page is paused until
+  each is translated for its firewall and verified on a real one; make those
+  changes on the firewall itself. Deleting them, firewall rules, and actions
+  such as backups and firmware still work. Creating, editing and deleting
+  anything on an OpenWrt gateway from the gateway page is paused for the
+  same reason (actions such as a reboot still work). On the OpenWrt tab,
+  creating still works: a port forward keeps its source network and ports,
+  a rule or forward staged as disabled stays disabled, and a field OpenWrt
+  would not read is refused instead of dropped. Editing or deleting an
+  unnamed entry there (rules, port forwards, source NAT, static leases, DNS
+  entries) is paused with nothing written: OpenWrt numbers unnamed entries
+  by position, so an entry added or removed since it was chosen could make
+  FreeSDN change another one. Make those changes in LuCI; entries with a
+  name still work.
+- **Staged firewall changes keep their order and state.** Reordering
+  MikroTik filter rules could apply a different order than the one shown
+  (a pass rule could move above the block meant to stop it), and a stale or
+  partial order put rules the operator never saw above the rest: reordering
+  from FreeSDN is paused until it is verified on a real router; reorder on
+  the router itself. A MikroTik rule toggled off with the text "false" was
+  switched on; the toggle now takes only true or false. An OPNsense rule or
+  WireGuard entry staged with a field OPNsense does not have (`disabled`,
+  or FreeSDN's own names such as `source_address`) is refused: OPNsense
+  ignored it, so the rule went live or lost its restriction. An OpenWrt port
+  forward edit writes its new inside zone instead of dropping it. A gateway
+  rule edit that clears an address or port with null clears it on
+  OPNsense. MikroTik matches (an address, a port, or the protocol set back
+  to any) cannot be cleared from FreeSDN yet: such an edit applied while
+  the router kept the old value (a block rule stayed narrower than asked),
+  and is now refused with nothing written while the rule still holds the
+  value; clear it on the router itself.
+- **pfSense rule changes are paused.** pfSense numbers rules by their
+  position in the list, and every rule added or removed moves the ones
+  after it: deleting several rules at once could remove rules you did not
+  select, and an edit, toggle or delete chosen on the page, or staged
+  earlier, could reach a different rule than the one shown. Changing,
+  switching and deleting pfSense rules from FreeSDN (gateway page, bulk
+  actions and staged changes) is paused, with nothing written, until
+  FreeSDN addresses rules by something that does not move; make those
+  changes on the firewall. Creating a pfSense rule still works.
+- **Older write paths that could undo a restriction.** Pending Changes
+  "Apply all" applied the newest change first, so an older edit of the same
+  rule could undo a newer one; it now applies them in the order they were
+  staged. The automated "Block a source IP" response staged a rule without
+  an action, which OPNsense creates as pass; it now always stages a block
+  or a reject, and needs the address, and an OPNsense rule staged without
+  an action (as older versions staged that response) is refused instead of
+  created as pass. Editing a MikroTik rule from its tab sent every field
+  shown, which could undo a change made on the router since; it now sends
+  only what changed, clearing a match there is refused until FreeSDN can
+  clear it, and an edit staged by an older version, or sent from a page
+  loaded before the upgrade, is refused with nothing written (reload the
+  page and make the edit again). API clients editing MikroTik rules send
+  only the fields to change, with `"_edit_format": "changed_fields"` in
+  the payload.
+- **VLAN distribution rollback is paused.** Rollback on the Distributions
+  tab removed the VLAN by its number and name, not what the distribution
+  created: it could remove a VLAN that was there before (or other VLANs on
+  the same MikroTik bridge entry), reach a device swapped in since, or run
+  for a distribution that had failed. Rolling back is paused with nothing
+  removed; remove the VLAN on the devices themselves. Retry is offered only
+  for a failed distribution: retrying a failed removal distributed the VLAN
+  again. Turning DHCP off on an OPNsense limb for a VLAN removes only the
+  scope FreeSDN made for that VLAN (for VLAN 10 it could remove VLAN 100's).
+  When "Distribute VLAN" stops at a controller that refuses, the VLANs
+  already applied on the other controllers are left in place and reported,
+  as the 26.11.1 notes said: they were deleted again, which could remove a
+  VLAN (or a MikroTik bridge entry) the controller already had. Deleting a
+  VLAN from a MikroTik removes a bridge VLAN entry only when it carries that
+  VLAN alone (an entry shared with other VLANs, or several entries: refused,
+  nothing deleted), and creating a VLAN on OpenWrt leaves an interface
+  `vlan<id>` the router already has as it is. Deleting a VLAN on the VLAN
+  page now removes only FreeSDN's record, and the page says so: the delete
+  reached the controller by the VLAN's number, which could remove a VLAN the
+  controller already had (a refused or "already exists" create still saved a
+  record) or one made there later; remove the VLAN on its controller. An
+  edit reaches the controller only when FreeSDN knows the VLAN there is the
+  record's own (the controller confirmed FreeSDN's create, or a controller
+  sync imported it). Creating a VLAN on OpenWrt failed on a real router (the
+  router answered "not found": the call changed only an interface that
+  already existed); it now adds the interface, checked on an OpenWrt router.
+  MikroTik, pfSense and OPNsense VLAN deletes refuse, with nothing deleted, a
+  number found on several entries or parent interfaces and a VLAN list the
+  device did not return.
+- **FFmpeg 9.1 for cameras.** 46 advisories published against FFmpeg 9.0.2
+  are fixed only in 9.1. The backend and go2rtc images now build FFmpeg 9.1
+  with the same reduced set of components as 26.11.2, plus one video filter
+  (alphamerge) that FFmpeg 9.1's command-line tool always includes; FreeSDN's
+  camera commands never ask for it. Every fix 26.11.2
+  backported onto 9.0.2 is part of 9.1, so FreeSDN no longer carries its own
+  copies of them.
+- **NetBird client: pion/dtls 3.1.14.** Five advisories were published on 2
+  and 3 December against pion/dtls, the DTLS library NetBird's connection
+  code uses, among them a critical client authentication bypass
+  (GHSA-hhpj-h56m-9f2p). The NetBird client FreeSDN builds now uses 3.1.14.
+  The older DTLS v2 code, which has no fixed release, is not in the NetBird
+  client FreeSDN ships, and the build now fails if it ever is.
+- **Caddy web edge and rclone: OpenTelemetry 1.47.** Fixes GO-2026-6975
+  (memory use when parsing W3C baggage headers) and GO-2026-6974 (attribute
+  length limits), which the Caddy build could reach through its tracing
+  support. rclone, which moves backups to remote storage, gets the same
+  update.
+- **Web interface build tools** (minimatch, cross-spawn, ws, glob) are
+  updated to releases without known advisories. They run only while the web
+  interface is built; the installed web edge serves static files.
+- **Prometheus web interface: react-router 7.18.5.** Two high-severity
+  react-router advisories (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj) are
+  fixed in the interface FreeSDN builds into its Prometheus image, and its
+  build tools get cross-spawn 7.1.2, glob 14.0.7 and minimatch 11.0.10, as
+  the main web interface does.
+- **Findings without a fix, reviewed again.** PostgreSQL and LogDB: two
+  OpenSSL advisories (CVE-2026-107494, CVE-2026-124709, denial of service in
+  OpenSSL's QUIC code) have no Debian 13 fix yet, and nothing FreeSDN runs
+  in those containers uses QUIC. FFmpeg 9.1: one low-severity advisory
+  (CVE-2026-137076) has no fix yet; each camera stream runs in its own FFmpeg
+  process, so leftover picture data can only come from earlier frames of the
+  same camera. Every other accepted finding was checked
+  again against the rebuilt images and comes back for review by the end of
+  January. 15 accepted findings were dropped because Debian fixed them
+  (Kerberos) or no longer lists Debian 13 as affected (libxml2).
+
+### Upgrading
+
+If you pushed firewall rules from a gateway page, or wrote rules or port
+forwards through FreeSDN's gateway API, review them on the firewall after
+upgrading: rules from the page were created for any source address,
+destination address and destination port, MikroTik rules for any source port
+and interface, OPNsense rules asked for as disabled went live, edited rules
+could lose their state, direction or address family, MikroTik filter rules
+reordered from FreeSDN could land in a different order, and OpenWrt port
+forwards matched any source (see Security). If you staged MikroTik toggles or
+OPNsense rules and WireGuard entries through the API, or cleared a MikroTik
+rule's address, port or protocol or a pfSense rule's port from a gateway
+page, check those too, and the rules left after deleting several pfSense
+rules at once. Rules created on the firewall itself are not affected.
+
+Apply or discard your Pending Changes before upgrading, and reload any
+FreeSDN page left open across the upgrade. After the upgrade, a MikroTik rule
+edit staged by an older version and an OPNsense rule staged without an action
+are refused when applied, with nothing written: discard them and stage them
+again. Scripts that edit MikroTik rules through the API must send only the
+fields to change, with `"_edit_format": "changed_fields"` in the payload.
+
+Creating or editing aliases, port forwards, NAT, DNS, DHCP, VPN, route, IDS
+and shaper objects from the gateway page now returns "paused", and so do
+editing, switching and deleting pfSense rules (gateway page, bulk actions and
+staged changes), every create, edit or delete on an OpenWrt gateway from that
+page, editing or deleting an unnamed entry on the OpenWrt tab, and reordering
+on the MikroTik tab; make those changes on the firewall itself (LuCI for
+OpenWrt).
+
+Deleting a VLAN on the VLAN page now removes only FreeSDN's record (the page
+says so); remove the VLAN on its controller too if it is no longer wanted.
+
+No migrations. Rebuild and recreate every image the way 26.11.3 describes:
+`install.sh` with your tier and topology flags (never `--domain`, `--email`
+or `--no-start`), or `docker compose build` and `up -d` with every `-f`
+file, env file and profile you use (keep `--scale edge=0` with nginx).
+FFmpeg changes in the backend and go2rtc images, so rebuilding only the web
+server is not enough.
+
+The Kerberos fixes come from Debian packages, and a normal rebuild can reuse
+the PostgreSQL and LogDB images' cached package layer. First rebuild those two
+without the cache, with the same `-f` files and env file you use:
+`docker compose build --pull --no-cache postgres logdb`. Then run
+`install.sh` or `docker compose build` and `up -d` as above.
+
 ## [26.11.3] - 2026-11-20 - Security release
 
 A security release. It fixes the four known issues 26.11.2 listed (first-run

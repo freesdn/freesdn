@@ -128,6 +128,27 @@ const BLANK_NAT: NatForm = {
   comment: '',
 };
 
+/**
+ * What an edit sends: only the fields the dialog changed. Resending every
+ * field could undo a change made on the router after the dialog opened (a
+ * comment edit put back the action shown). A field emptied in the dialog is
+ * sent as "" so the server can refuse a clear it cannot make yet, instead
+ * of the router silently keeping the old value.
+ */
+function changedFields(
+  next: Record<string, unknown>,
+  before: Record<string, unknown>,
+): Record<string, unknown> {
+  // Says the edit names only what changed; the server refuses an edit
+  // without it (a page loaded before the upgrade sends the whole form).
+  const out: Record<string, unknown> = { _edit_format: 'changed_fields' };
+  for (const key of new Set([...Object.keys(before), ...Object.keys(next)])) {
+    const value = next[key] ?? '';
+    if (value !== (before[key] ?? '')) out[key] = value;
+  }
+  return out;
+}
+
 function asStr(value: unknown): string {
   if (value === undefined || value === null) return '-';
   if (typeof value === 'string') return value || '-';
@@ -478,7 +499,12 @@ export function MikroTikFirewallTab({
 
   function openEditFilter(row: MikroTikFirewallFilterRule) {
     setEditingFilter(row);
-    setFilterForm({
+    setFilterForm(filterFormFromRow(row));
+    setFilterFormOpen(true);
+  }
+
+  function filterFormFromRow(row: MikroTikFirewallFilterRule): FilterForm {
+    return {
       chain: typeof row.chain === 'string' ? row.chain : 'forward',
       action: typeof row.action === 'string' ? row.action : 'accept',
       protocol: typeof row.protocol === 'string' ? row.protocol : '',
@@ -487,8 +513,7 @@ export function MikroTikFirewallTab({
       dstPort: typeof row['dst-port'] === 'string' ? row['dst-port'] : '',
       inInterface: typeof row['in-interface'] === 'string' ? row['in-interface'] : '',
       comment: typeof row.comment === 'string' ? row.comment : '',
-    });
-    setFilterFormOpen(true);
+    };
   }
 
   function buildFilterPayload(form: FilterForm): Record<string, unknown> {
@@ -517,7 +542,15 @@ export function MikroTikFirewallTab({
         });
         return;
       }
-      updateFilterMut.mutate({ id, payload });
+      const changed = changedFields(
+        payload,
+        buildFilterPayload(filterFormFromRow(editingFilter)),
+      );
+      if (Object.keys(changed).length === 1) {
+        setFilterFormOpen(false);
+        return;
+      }
+      updateFilterMut.mutate({ id, payload: changed });
     } else {
       createFilterMut.mutate(payload);
     }
@@ -531,7 +564,12 @@ export function MikroTikFirewallTab({
 
   function openEditNat(row: MikroTikFirewallNATRule) {
     setEditingNat(row);
-    setNatForm({
+    setNatForm(natFormFromRow(row));
+    setNatFormOpen(true);
+  }
+
+  function natFormFromRow(row: MikroTikFirewallNATRule): NatForm {
+    return {
       chain: typeof row.chain === 'string' ? row.chain : 'srcnat',
       action: typeof row.action === 'string' ? row.action : 'masquerade',
       protocol: typeof row.protocol === 'string' ? row.protocol : '',
@@ -541,8 +579,7 @@ export function MikroTikFirewallTab({
       toAddresses: typeof row['to-addresses'] === 'string' ? row['to-addresses'] : '',
       toPorts: typeof row['to-ports'] === 'string' ? row['to-ports'] : '',
       comment: typeof row.comment === 'string' ? row.comment : '',
-    });
-    setNatFormOpen(true);
+    };
   }
 
   function buildNatPayload(form: NatForm): Record<string, unknown> {
@@ -572,7 +609,12 @@ export function MikroTikFirewallTab({
         });
         return;
       }
-      updateNatMut.mutate({ id, payload });
+      const changed = changedFields(payload, buildNatPayload(natFormFromRow(editingNat)));
+      if (Object.keys(changed).length === 1) {
+        setNatFormOpen(false);
+        return;
+      }
+      updateNatMut.mutate({ id, payload: changed });
     } else {
       createNatMut.mutate(payload);
     }

@@ -63,7 +63,8 @@ async def runtime(maintenance_engine, monkeypatch, tmp_path, request):
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=fixture.application, raise_app_exceptions=False),
-                base_url="http://owned-test", follow_redirects=False,
+                base_url="http://owned-test",
+                follow_redirects=False,
             ) as client:
                 fixture.http = client
                 yield fixture
@@ -81,24 +82,33 @@ async def runtime(maintenance_engine, monkeypatch, tmp_path, request):
 
 async def initialize_identity(fixture):
     response = await fixture.lifecycle_client.post(
-        "/owned/signing-lifecycle", headers=await signing.headers(fixture),
+        "/owned/signing-lifecycle",
+        headers=await signing.headers(fixture),
     )
     assert response.status_code == 200 and response.json()["state"] == "activated"
 
 
 async def schema_snapshot(fixture):
     async with fixture.engine.connect() as db:
-        functions = (await db.execute(text("""
+        functions = (
+            await db.execute(
+                text("""
             SELECT p.proname,pg_get_functiondef(p.oid)
             FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='agents' ORDER BY p.proname,p.oid
-        """))).all()
-        triggers = (await db.execute(text("""
+        """)
+            )
+        ).all()
+        triggers = (
+            await db.execute(
+                text("""
             SELECT c.relname,t.tgname,t.tgenabled::text,pg_get_triggerdef(t.oid)
             FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
             JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='agents' AND NOT t.tgisinternal ORDER BY c.relname,t.tgname
-        """))).all()
+        """)
+            )
+        ).all()
         revision = await db.scalar(text("SELECT version_num FROM alembic_version"))
     return list(map(tuple, functions)), list(map(tuple, triggers)), revision
 
@@ -107,8 +117,11 @@ def files(root):
     root = Path(root)
     if not root.exists():
         return None
-    return {str(p.relative_to(root)): (p.stat().st_mode, hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in root.rglob("*") if p.is_file()}
+    return {
+        str(p.relative_to(root)): (p.stat().st_mode, hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in root.rglob("*")
+        if p.is_file()
+    }
 
 
 async def observe(fixture):
@@ -121,7 +134,11 @@ async def observe(fixture):
 @pytest.mark.parametrize("schema_ready", (True, False))
 @pytest.mark.parametrize("identity_ready", (True, False))
 async def test_actual_prerequisites_are_independent_and_never_repair_existing_state(
-    runtime, storage_ready, schema_ready, identity_ready, record_property,
+    runtime,
+    storage_ready,
+    schema_ready,
+    identity_ready,
+    record_property,
 ):
     f = runtime
     if identity_ready:
@@ -131,14 +148,17 @@ async def test_actual_prerequisites_are_independent_and_never_repair_existing_st
         (Path(f.policy.managed_root) / "unrelated").write_bytes(b"unmarked existing evidence")
     if not schema_ready:
         async with f.engine.begin() as db:
-            await db.execute(text("ALTER TABLE agents.agent_releases DISABLE TRIGGER release_reference_deferred"))
+            await db.execute(
+                text("ALTER TABLE agents.agent_releases DISABLE TRIGGER release_reference_deferred")
+            )
     before_schema = await schema_snapshot(f)
     before_signing = await signing.snapshot(f)
     before_storage = files(f.policy.managed_root)
     before_legacy = f.legacy.read_bytes()
     result = await observe(f)
     assert (result.storage, result.reference_schema, result.signing_identity) == tuple(
-        "observed" if valid else "unavailable" for valid in (storage_ready, schema_ready, identity_ready)
+        "observed" if valid else "unavailable"
+        for valid in (storage_ready, schema_ready, identity_ready)
     )
     assert await schema_snapshot(f) == before_schema
     assert await signing.snapshot(f) == before_signing
@@ -152,7 +172,9 @@ async def test_actual_prerequisites_are_independent_and_never_repair_existing_st
 
 
 @pytest.mark.parametrize("runtime", ["023_agent_signing_identity"], indirect=True)
-async def test_old_database_is_reported_without_implicit_upgrade_and_explicit_upgrade_recovers(runtime):
+async def test_old_database_is_reported_without_implicit_upgrade_and_explicit_upgrade_recovers(
+    runtime,
+):
     f = runtime
     await initialize_identity(f)
     previous = await schema_snapshot(f)
@@ -167,17 +189,22 @@ async def test_old_database_is_reported_without_implicit_upgrade_and_explicit_up
     assert await signing.snapshot(f) == previous_keys
 
 
-async def test_real_table_lock_conflict_is_refused_without_retaining_connections(runtime, record_property):
+async def test_real_table_lock_conflict_is_refused_without_retaining_connections(
+    runtime, record_property
+):
     f = runtime
     await initialize_identity(f)
     async with f.engine.connect() as holder, holder.begin():
         await holder.execute(text("LOCK TABLE agents.agent_releases IN ACCESS EXCLUSIVE MODE"))
         holder_pid = await holder.scalar(text("SELECT pg_backend_pid()"))
         async with f.engine.connect() as inspector:
-            held = await inspector.scalar(text("""
+            held = await inspector.scalar(
+                text("""
                 SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=:pid AND granted
                   AND relation='agents.agent_releases'::regclass AND mode='AccessExclusiveLock')
-            """), {"pid": holder_pid})
+            """),
+                {"pid": holder_pid},
+            )
         assert held
         record_property("genuine_conflicting_table_lock", True)
         started = time.monotonic()
@@ -186,15 +213,33 @@ async def test_real_table_lock_conflict_is_refused_without_retaining_connections
         assert result.reference_schema == "unavailable"
         assert result.storage == result.signing_identity == "observed"
         async with f.engine.connect() as inspector:
-            leftovers = (await inspector.execute(text("""
-                SELECT pid FROM pg_stat_activity WHERE datname=current_database()
-                  AND pid NOT IN (pg_backend_pid(),:holder)
-            """), {"holder": holder_pid})).all()
+            # A closed connection's server process can still be listed for a few
+            # milliseconds after the close: wait (bounded) for it to go. One that
+            # is retained stays and fails the test.
+            deadline = time.monotonic() + 3
+            while True:
+                leftovers = (
+                    await inspector.execute(
+                        text("""
+                    SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+                      AND pid NOT IN (pg_backend_pid(),:holder)
+                """),
+                        {"holder": holder_pid},
+                    )
+                ).all()
+                if not leftovers or time.monotonic() > deadline:
+                    break
+                # pg_stat_activity is read once per transaction: end it, or
+                # every poll sees the first snapshot again.
+                await inspector.rollback()
+                await asyncio.sleep(0.05)
         assert leftovers == []
     assert (await observe(f)).all_observed
 
 
-async def test_missing_private_signing_file_is_not_recreated_or_misrepresented_as_key_verification(runtime):
+async def test_missing_private_signing_file_is_not_recreated_or_misrepresented_as_key_verification(
+    runtime,
+):
     f = runtime
     await initialize_identity(f)
     (f.root / ".signing-key.pem").unlink()
@@ -203,12 +248,16 @@ async def test_missing_private_signing_file_is_not_recreated_or_misrepresented_a
     # This field attests retained public identity, not private signing-file
     # availability or signing authority. Actual operations revalidate storage.
     assert result.signing_identity == "observed"
-    assert result.public()["observation_only"] and result.public()["actions_revalidate_current_state"]
+    assert (
+        result.public()["observation_only"] and result.public()["actions_revalidate_current_state"]
+    )
     assert await signing.snapshot(f) == missing and not (f.root / ".signing-key.pem").exists()
 
 
 @pytest.mark.parametrize("kind", ("jwt", "key"))
-@pytest.mark.parametrize("state", ("authorized", "viewer", "inactive", "revoked", "expired", "pending"))
+@pytest.mark.parametrize(
+    "state", ("authorized", "viewer", "inactive", "revoked", "expired", "pending")
+)
 async def test_actual_application_diagnostics_require_current_authority(runtime, kind, state):
     f = runtime
     credential = await signing.headers(f, kind)
@@ -216,7 +265,9 @@ async def test_actual_application_diagnostics_require_current_authority(runtime,
         # The normal fixture helper verifies expiry while decoding its issued
         # token. Sign an expired token through the real issuer directly; no
         # authentication decoder or clock is replaced for this refusal probe.
-        expired = create_access_token(str(f.user), token_version=17, expires_delta=timedelta(seconds=-120))
+        expired = create_access_token(
+            str(f.user), token_version=17, expires_delta=timedelta(seconds=-120)
+        )
         credential = {"Authorization": "Bearer " + expired}
     if state != "pending":
         await observe(f)
@@ -229,14 +280,29 @@ async def test_actual_application_diagnostics_require_current_authority(runtime,
             token = credential["Authorization"].split(" ", 1)[1]
             claims = await verify_token(token)
             assert claims and claims["jti"]
-            await db.execute(update(UserSession).where(UserSession.access_jti == claims["jti"]).values(is_revoked=True))
+            await db.execute(
+                update(UserSession)
+                .where(UserSession.access_jti == claims["jti"])
+                .values(is_revoked=True)
+            )
         elif state == "revoked":
             await db.execute(update(APIKey).where(APIKey.id == f.key_id).values(is_active=False))
         elif state == "expired" and kind == "key":
-            await db.execute(update(APIKey).where(APIKey.id == f.key_id).values(expires_at=datetime.now(UTC) - timedelta(minutes=2)))
+            await db.execute(
+                update(APIKey)
+                .where(APIKey.id == f.key_id)
+                .values(expires_at=datetime.now(UTC) - timedelta(minutes=2))
+            )
     before = await signing.snapshot(f)
     response = await f.http.get(PATH, headers=credential)
-    expected = {"authorized": 200, "viewer": 403, "inactive": 401, "revoked": 401, "expired": 401, "pending": 503}[state]
+    expected = {
+        "authorized": 200,
+        "viewer": 403,
+        "inactive": 401,
+        "revoked": 401,
+        "expired": 401,
+        "pending": 503,
+    }[state]
     assert response.status_code == expected
     assert await signing.snapshot(f) == before
     assert str(f.root) not in response.text and f.password not in response.text
@@ -278,12 +344,20 @@ async def test_anonymous_request_cannot_read_cached_startup_observation(runtime)
     assert response.status_code == 401 and "checked_at" not in response.text
 
 
-@pytest.mark.parametrize("origin,expected", (("https://owned-browser.invalid", 200), ("https://other.invalid", 400)))
-async def test_real_cors_preflight_preserves_origin_gate_and_release_context_headers(runtime, origin, expected):
-    response = await runtime.http.options(PATH, headers={
-        "Origin": origin, "Access-Control-Request-Method": "GET",
-        "Access-Control-Request-Headers": "Authorization,X-FreeSDN-Release-Actor,X-FreeSDN-Release-Organization",
-    })
+@pytest.mark.parametrize(
+    "origin,expected", (("https://owned-browser.invalid", 200), ("https://other.invalid", 400))
+)
+async def test_real_cors_preflight_preserves_origin_gate_and_release_context_headers(
+    runtime, origin, expected
+):
+    response = await runtime.http.options(
+        PATH,
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization,X-FreeSDN-Release-Actor,X-FreeSDN-Release-Organization",
+        },
+    )
     assert response.status_code == expected
     if expected == 200:
         assert response.headers["access-control-allow-origin"] == origin
@@ -298,6 +372,7 @@ async def test_factory_state_is_per_application_and_route_precedes_agent_id_wild
     other = create_application()
     assert other.state.agent_release_startup is None
     assert f.application.state.agent_release_startup is not None
+
     def ordered_paths(routes, prefix=""):
         # The installed FastAPI retains included routers and prefix context.
         # Traverse actual definitions in order; real HTTP tests above also

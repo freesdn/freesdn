@@ -1,6 +1,6 @@
 FreeSDN FFmpeg stable source build
 
-FFmpeg 9.0.2 is obtained from https://ffmpeg.org/releases/ and checked with the
+FFmpeg 9.1 is obtained from https://ffmpeg.org/releases/ and checked with the
 upstream release signature and pinned SHA-256. Public verification fingerprint:
 FCF986EA15E6E293A5644F10B4322F04D67658D8.
 

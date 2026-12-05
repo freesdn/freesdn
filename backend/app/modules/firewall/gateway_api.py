@@ -1957,7 +1957,9 @@ async def update_firewall_rule(
             gateway_id,
             current_user.organization_id,
             vendor_rule_id,
-            body.model_dump(),
+            # Only what the edit names: the request's defaults (enabled, any
+            # address) would otherwise overwrite what the rule has.
+            body.model_dump(exclude_unset=True),
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")

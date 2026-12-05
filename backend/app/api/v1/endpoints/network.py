@@ -48,6 +48,7 @@ from app.modules.network.models import (
     TopologyLink,
     WifiNetwork,
 )
+from app.services import vlan_records
 from app.services.adapter_factory import get_adapter
 from app.services.device_writes import controller_scope, within, write_through_staging
 
@@ -724,8 +725,12 @@ async def distribute_vlan(
     # One change group for the whole distribution: a staged row per target
     # controller, every controller preflighted before any VLAN is created, and
     # a result per controller. A refused preflight on any controller creates
-    # the VLAN nowhere; a controller that then refuses stops the rest, and the
-    # VLANs already created are deleted again where the adapter can.
+    # the VLAN nowhere; a controller that then refuses stops the rest. The
+    # VLANs already applied stay and are reported: nothing is deleted again
+    # automatically, because FreeSDN cannot tell a VLAN it created from one the
+    # controller already had (OpenWrt updates an existing vlan<id> interface
+    # and answers "Created", Omada answers "already exists" as a success, and
+    # MikroTik's delete takes the first bridge entry with the tag on any bridge).
     from app.services.adapter_staging import GroupMember
     from app.services.device_writes import apply_group_through_staging
 
@@ -777,12 +782,6 @@ async def distribute_vlan(
                     return await adapter.create_vlan(body)
                 return await adapter.create_vlan(source.vlan_id, source.name)
 
-        async def _remove(result: Any, adapter: Any = adapter) -> Any:
-            data = getattr(result, "data", None)
-            external = data.get("id") if isinstance(data, dict) else None
-            async with adapter:
-                return await adapter.delete_vlan(str(external or source.vlan_id))
-
         member = GroupMember(
             key=key,
             organization_id=org_id,
@@ -799,10 +798,7 @@ async def distribute_vlan(
             },
             perform=_create,
             preflight=_preflight,
-            compensate=_remove,
         )
-        if adapter is None or not _overrides(adapter, "delete_vlan"):
-            member.compensate = None
         members.append(member)
 
     try:
@@ -833,6 +829,7 @@ async def distribute_vlan(
         )
 
     by_key = {m.key: m for m in outcome.members}
+    stopped = any(m.status != "applied" for m in outcome.members)
     results: list[VlanDistributeResult] = []
     for ctrl in targets:
         member_outcome = by_key.get(str(ctrl.id))
@@ -872,20 +869,30 @@ async def distribute_vlan(
             dhcp_start=source.dhcp_start if with_l3 else None,
             dhcp_end=source.dhcp_end if with_l3 else None,
         )
+        existed = _was_there_before(adapter_result)
+        vlan_records.mark(new_net, vlan_records.NOT_CREATED if existed else vlan_records.CREATED)
         session.add(new_net)
         await session.flush()
 
+        message = (
+            (getattr(adapter_result, "message", None) or "VLAN created")
+            if with_l3
+            else "VLAN created as layer 2 only; subnet, gateway and DHCP were not "
+            "configured on this controller"
+        )
+        if existed:
+            message = f"VLAN {source.vlan_id} was already on this controller; nothing changed"
+        elif stopped:
+            message += (
+                ". The distribution stopped at another controller; this VLAN stays "
+                "here: remove it on this controller if it is not wanted"
+            )
         results.append(
             VlanDistributeResult(
                 controller_id=str(ctrl.id),
                 controller_name=ctrl.name,
                 success=True,
-                message=(
-                    (getattr(adapter_result, "message", None) or "VLAN created")
-                    if with_l3
-                    else "VLAN created as layer 2 only; subnet, gateway and DHCP were not "
-                    "configured on this controller"
-                ),
+                message=message,
                 network_id=str(new_net.id),
             )
         )
@@ -969,6 +976,15 @@ async def create_vlan(
     # The helper returns a sync-status dict; a failed controller write is
     # surfaced in the response instead of being silently swallowed.
     sync = await _push_vlan_to_controller(session, net, action="create", actor_id=_user.id)
+    if not sync["controller_synced"]:
+        # The controller did not take this VLAN from FreeSDN (it refused, was
+        # read-only or did not answer): a later edit or delete of this record
+        # must not reach a VLAN of the same tag the controller already has.
+        vlan_records.mark(net, vlan_records.NOT_CREATED)
+    if net.network_metadata:
+        # Whether the controller took it (vlan_records) decides where this
+        # record's later edits and delete go.
+        await session.commit()
 
     return VlanOut(
         id=str(net.id),
@@ -1053,16 +1069,16 @@ async def delete_vlan(
         raise HTTPException(404, detail="VLAN not found")
     _verify_site_grant(_user, net.site_id, detail="VLAN not found")
 
-    # Delete on the controller first; a refusal keeps the record and says why.
-    deleted, body = await _delete_on_controller(
-        lambda: _push_vlan_to_controller(
-            session, net, action="delete", actor_id=_user.id, raise_refusal=True
-        ),
-        "VLAN",
-        local_only,
-    )
-    if not deleted:
-        return body
+    # 26.12.0: a VLAN page delete removes only FreeSDN's record. It reached
+    # the controller by the VLAN's tag (or by an id an older version saved from
+    # an "already exists" answer), which can be another VLAN than the one
+    # FreeSDN created; deletes bound to the device's own id come in 27.01. The
+    # page shows the warning (controller_synced false).
+    body = {
+        "success": True,
+        "controller_synced": False,
+        "controller_warning": DELETE_PAUSED,
+    }
 
     from datetime import datetime
 
@@ -1074,12 +1090,17 @@ async def delete_vlan(
 class ControllerRefusedError(Exception):
     """A controller write that did not happen, with the HTTP status that says why."""
 
-    def __init__(self, status_code: int, reason: str, *, raised: bool = False) -> None:
+    def __init__(
+        self, status_code: int, reason: str, *, raised: bool = False, record_only: bool = False
+    ) -> None:
         super().__init__(reason)
         self.status_code = status_code
         self.reason = reason
         #: The write raised (rather than the controller answering "no").
         self.raised = raised
+        #: Nothing was sent to the controller, and a delete removes only
+        #: FreeSDN's record (a VLAN with no proof FreeSDN created it there).
+        self.record_only = record_only
 
 
 async def _site_controller(session: AsyncSession, site_id: Any, what: str) -> Controller | None:
@@ -1135,6 +1156,30 @@ def _result_refusal(result: Any, action: str, what: str) -> ControllerRefusedErr
     return ControllerRefusedError(status, str(reason))
 
 
+#: A VLAN record with no proof that the controller's VLAN of its tag is its
+#: own (vlan_records) is changed only in FreeSDN.
+NOT_CREATED_EDIT = (
+    "FreeSDN has no record of creating this VLAN on the controller, so the change was "
+    "not sent there"
+)
+DELETE_PAUSED = (
+    "Removed from FreeSDN only: this release does not delete VLANs on their controller "
+    "from the VLAN page; remove it on the controller if it is no longer wanted"
+)
+NOT_CREATED_DELETE = (
+    "FreeSDN has no record of creating this VLAN on the controller, so only FreeSDN's "
+    "record was removed; the controller was not changed"
+)
+
+
+def _was_there_before(result: Any) -> bool:
+    """The controller answered that it already had the VLAN: nothing was created."""
+    data = getattr(result, "data", None)
+    if isinstance(data, dict) and data.get("existing") is True:
+        return True
+    return "already exists" in str(getattr(result, "message", "") or "")
+
+
 def _sync_envelope(refused: ControllerRefusedError | None) -> dict[str, Any]:
     """``{controller_synced, controller_warning}`` for a create/update/toggle.
 
@@ -1171,6 +1216,12 @@ async def _delete_on_controller(
     try:
         await push()
     except ControllerRefusedError as refused:
+        if refused.record_only:
+            return True, {
+                "success": True,
+                "controller_synced": False,
+                "controller_warning": refused.reason,
+            }
         if refused.status_code == 404:
             return True, {
                 "success": True,
@@ -1239,6 +1290,13 @@ async def _push_vlan_to_controller(
         ctrl = ctrl_result.scalar_one_or_none()
         if not ctrl:
             return {"controller_synced": True, "controller_warning": None}
+        if action != "create" and not vlan_records.reaches_controller(net):
+            # No proof that the controller's VLAN of this tag is this record's
+            # (vlan_records): nothing is sent, and the delete route removes
+            # only the record.
+            if action == "delete":
+                raise ControllerRefusedError(409, NOT_CREATED_DELETE, record_only=True)
+            raise ControllerRefusedError(409, NOT_CREATED_EDIT)
 
         adapter = await _get_adapter_for_controller(ctrl)
 
@@ -1280,6 +1338,9 @@ async def _push_vlan_to_controller(
         # raising (controller rejection / read-only refusal), so inspect the result
         # — not just exceptions — before claiming controller_synced=True.
         refused = _result_refusal(result, action, "VLAN")
+        if action == "create" and refused is None:
+            existed = _was_there_before(result)
+            vlan_records.mark(net, vlan_records.NOT_CREATED if existed else vlan_records.CREATED)
     except Exception as e:
         logger.warning("Could not push VLAN %s to controller: %s", action, e)
         refused = _refusal_of(e, action, "VLAN")

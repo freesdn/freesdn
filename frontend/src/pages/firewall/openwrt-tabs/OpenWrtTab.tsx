@@ -379,7 +379,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
               {(pfQ.data?.data?.items || []).map((r, i) => (
                 <tr key={i} className="hover:bg-muted/30">
                   <Td><span className="font-mono text-xs">{r.name || r.uci_name || '-'}</span></Td>
-                  <Td><span className="text-xs font-mono">{String(r.interface || r.src || '*')}:{String(r.source_port || r.src_dport || '*')}</span></Td>
+                  <Td><span className="text-xs font-mono">{String(r.interface || r.src || '*')}:{String(r.src_dport || r.destination_port || '*')}</span></Td>
                   <Td><span className="text-xs font-mono">{String(r.target_ip || r.dest_ip || r.dest || '*')}:{String(r.target_port || r.dest_port || '*')}</span></Td>
                   <Td><span className="text-xs font-mono">{String(r.protocol || r.proto || 'any')}</span></Td>
                   <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>

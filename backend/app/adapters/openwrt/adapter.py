@@ -54,10 +54,227 @@ from app.adapters.openwrt.client import OpenWRTAPIError, OpenWRTClient
 logger = logging.getLogger(__name__)
 
 
+# libuci names an anonymous section ``cfg`` + its ordinal in the package (two or
+# more hex digits) + a hash of its type only: on the lab OpenWrt 25.12 every
+# firewall rule is ``cfgNN92bd``. The name is a position: when a section is
+# removed, the next one of the same type takes its name on the next load.
+_POSITIONAL_NAME = re.compile(r"^cfg[0-9a-f]{6,}$")
+OPENWRT_POSITIONAL_PAUSED = (
+    "Changing or deleting this OpenWrt entry from FreeSDN is paused in this "
+    "release: OpenWrt names an unnamed entry by its position, so an entry added or "
+    "removed since it was chosen could make FreeSDN change a different one. "
+    "Nothing was written. Make the change on the router (LuCI)"
+)
+
+
+def is_positional_uci_name(name: Any) -> bool:
+    """True for a libuci anonymous-section name (``cfg0592bd``): a position."""
+    return isinstance(name, str) and bool(_POSITIONAL_NAME.match(name))
+
+
 def _stable_id(*parts: str) -> str:
     """Generate a deterministic UUID from content parts."""
     h = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
     return str(uuid_mod.UUID(h))
+
+
+def _pick(body: dict[str, Any], *keys: str) -> Any:
+    """The first of ``keys`` present in ``body`` (the gateway API's name first,
+    then the UCI name older callers send)."""
+    for key in keys:
+        if key in body:
+            return body[key]
+    return None
+
+
+def _uci_proto(value: Any) -> str:
+    """fw4 lists several protocols separated by spaces (the API says tcp/udp)."""
+    return str(value or "tcp").replace("/", " ")
+
+
+_FALSE_WORDS = frozenset({"0", "false", "no", "off", "disabled", ""})
+
+
+def _uci_bool(value: Any) -> str:
+    """UCI's "1" / "0" from a bool or from UCI's own string.
+
+    ``"1" if value else "0"`` turned the string "0" (OpenWrt's own word for
+    disabled, which the OpenWrt tab's staged changes send) into "1".
+    """
+    if isinstance(value, str):
+        return "0" if value.strip().lower() in _FALSE_WORDS else "1"
+    return "1" if value else "0"
+
+
+def _blank(value: Any) -> bool:
+    # Not ``False``: a misspelled ``enabled`` sent as false must be refused.
+    return value is None or value == ""
+
+
+def _conflicting_names(body: dict[str, Any], fields: dict[str, tuple[str, ...]]) -> list[str]:
+    """Two names for one option that disagree (the API's and fw4's).
+
+    A row read back carries both; an edit that changes one must not lose to
+    the stale other (a narrowed ``src_ip`` lost to an empty ``source_net``).
+    """
+    clashes = []
+    for keys in fields.values():
+        present = [key for key in keys if key in body]
+        if len({"" if body[key] is None else str(body[key]) for key in present}) > 1:
+            clashes.append(" and ".join(present))
+    return clashes
+
+
+def _refuse_conflict(kind: str, clashes: list[str]) -> AdapterResult:
+    return AdapterResult.fail(
+        f"OpenWrt {kind}: {'; '.join(clashes)} disagree, send one of them; nothing was written",
+        error_code="INVALID_CONFIG",
+    )
+
+
+# Keys a write carries that are not fw4 options (the readers' own fields).
+_NOT_OPTIONS = frozenset({"id", "uuid", "uci_name", "enabled", "description"})
+
+
+def _unknown_fields(body: dict[str, Any], known: frozenset[str]) -> list[str]:
+    """Fields of ``body`` with a value this write does not know.
+
+    fw4 ignores an option it does not read, and a mapping drops a name it does
+    not know: either way a misspelled source limit leaves a rule or redirect
+    matching every source. Such a write is refused instead.
+    """
+    return sorted(
+        k for k, v in body.items() if k not in known and k not in _NOT_OPTIONS and not _blank(v)
+    )
+
+
+def _refuse_unknown(kind: str, fields: list[str]) -> AdapterResult:
+    return AdapterResult.fail(
+        f"OpenWrt {kind}: cannot write {', '.join(fields)}; nothing was written",
+        error_code="INVALID_CONFIG",
+    )
+
+
+# fw4 redirect options: the gateway API's name first, then fw4's own.
+_REDIRECT_FIELDS: dict[str, tuple[str, ...]] = {
+    "src": ("interface", "src"),
+    "proto": ("protocol", "proto"),
+    "src_ip": ("source_net", "src_ip"),
+    "src_port": ("source_port", "src_port"),
+    "src_dport": ("destination_port", "src_dport"),
+    "dest_ip": ("target_ip", "dest_ip"),
+    "dest_port": ("target_port", "dest_port"),
+    "name": ("description", "name"),
+}
+# fw4 redirect options the OpenWrt tab may send under fw4's own names.
+_REDIRECT_NATIVE = (
+    "src_dip",
+    "src_mac",
+    "reflection",
+    "reflection_src",
+    "family",
+    "ipset",
+    "helper",
+    "mark",
+    "start_date",
+    "stop_date",
+    "start_time",
+    "stop_time",
+    "weekdays",
+    "monthdays",
+    "utc_time",
+)
+_REDIRECT_KNOWN = frozenset(
+    {k for keys in _REDIRECT_FIELDS.values() for k in keys}
+    | set(_REDIRECT_NATIVE)
+    # ``dest`` and ``target`` are set by the write; ``log`` is not a match.
+    | {"dest", "target", "log"}
+)
+
+# fw4 rule options the OpenWrt tab may send (never ``extra``, raw nft text).
+_RULE_OPTIONS = frozenset(
+    {
+        "name",
+        "family",
+        "src",
+        "src_ip",
+        "src_mac",
+        "src_port",
+        "proto",
+        "icmp_type",
+        "dest",
+        "dest_ip",
+        "dest_port",
+        "ipset",
+        "mark",
+        "start_date",
+        "stop_date",
+        "start_time",
+        "stop_time",
+        "weekdays",
+        "monthdays",
+        "utc_time",
+        "target",
+        "set_mark",
+        "set_xmark",
+        "set_dscp",
+        "set_helper",
+        "helper",
+        "limit",
+        "limit_burst",
+        "log",
+        "log_limit",
+        "device",
+        "direction",
+        "dscp",
+    }
+)
+
+
+def _rule_values(rule: dict[str, Any]) -> dict[str, Any]:
+    values = {k: v for k, v in rule.items() if k in _RULE_OPTIONS}
+    if "name" not in values and rule.get("description"):
+        values["name"] = rule["description"]
+    if "enabled" in rule:
+        values["enabled"] = _uci_bool(rule["enabled"])
+    return values
+
+
+# fw4 SNAT redirect options the OpenWrt tab may send.
+_SNAT_OPTIONS = ("name", "src", "dest", "src_ip", "dest_ip", "dest_port", "proto", "src_dip")
+_SNAT_KNOWN = frozenset(_SNAT_OPTIONS) | {"target"}
+
+
+def _redirect_values(rule: dict[str, Any], *, create: bool) -> dict[str, Any]:
+    """A fw4 DNAT redirect from the gateway API's port forward.
+
+    ``src_dport`` is the port the outside connects to (the API's
+    ``destination_port``) and ``dest_port`` the port on the inside host (the
+    API's ``target_port``); ``source_net`` restricts who may connect
+    (``src_ip``). The old mapping dropped ``source_net`` and ``target_port`` and
+    put the API's source port into ``src_dport``: the forward matched every
+    source, every port on the zone, and went to the wrong inside port.
+    """
+    values: dict[str, Any] = {"target": "DNAT", "dest": rule.get("dest", "lan")} if create else {}
+    if not create and rule.get("dest") not in (None, ""):
+        # An edit that moves the forward to another inside zone: written. It
+        # was dropped, so the forward kept its old zone, enabled or not.
+        values["dest"] = str(rule["dest"])
+    for option, keys in _REDIRECT_FIELDS.items():
+        value = _pick(rule, *keys)
+        if value in (None, ""):
+            continue
+        values[option] = _uci_proto(value) if option == "proto" else str(value)
+    for option in _REDIRECT_NATIVE:
+        value = rule.get(option)
+        if value not in (None, ""):
+            values[option] = value if isinstance(value, list) else str(value)
+    if create:
+        values.setdefault("src", "wan")
+        values.setdefault("proto", "tcp")
+    if "enabled" in rule:
+        values["enabled"] = _uci_bool(rule["enabled"])
+    return values
 
 
 class OpenWRTAdapter(BaseAdapter):
@@ -549,7 +766,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("firewall", "rule", name),
                         "uci_name": name,
                         "name": section.get("name", ""),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "target": section.get("target", "DROP"),
                         "src": section.get("src", ""),
                         "dest": section.get("dest", ""),
@@ -567,8 +784,13 @@ class OpenWRTAdapter(BaseAdapter):
             return AdapterResult.fail(str(exc))
 
     async def create_firewall_rule(self, rule: dict[str, Any]) -> AdapterResult:
+        # fw4's own option names, as the OpenWrt tab stages them: anything else
+        # was handed to UCI as it came, where fw4 ignores it.
+        unknown = _unknown_fields(rule, _RULE_OPTIONS)
+        if unknown:
+            return _refuse_unknown("firewall rule", unknown)
         try:
-            values = {k: v for k, v in rule.items() if k not in ("id", "uci_name")}
+            values = _rule_values(rule)
             result = await self._api.uci_add("firewall", "rule", values=values)
             await self._api.uci_commit("firewall")
             await self._api.restart_service("firewall")
@@ -612,26 +834,11 @@ class OpenWRTAdapter(BaseAdapter):
         *,
         uci_name: str | None = None,
     ) -> AdapterResult:
+        unknown = _unknown_fields(rule, _RULE_OPTIONS)
+        if unknown:
+            return _refuse_unknown("firewall rule", unknown)
         try:
-            values = {}
-            _map = {
-                "name": "name",
-                "target": "target",
-                "src": "src",
-                "dest": "dest",
-                "src_ip": "src_ip",
-                "dest_ip": "dest_ip",
-                "src_port": "src_port",
-                "dest_port": "dest_port",
-                "proto": "proto",
-                "family": "family",
-                "description": "name",
-            }
-            for key, uci_key in _map.items():
-                if key in rule:
-                    values[uci_key] = rule[key]
-            if "enabled" in rule:
-                values["enabled"] = "1" if rule["enabled"] else "0"
+            values = _rule_values(rule)
             return await self._uci_update(
                 "firewall",
                 "rule",
@@ -679,13 +886,23 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("firewall", "redirect", name),
                         "uci_name": name,
                         "name": section.get("name", ""),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "interface": section.get("src", ""),
                         "protocol": section.get("proto", ""),
-                        "source_port": section.get("src_dport", ""),
-                        "destination_port": section.get("dest_port", ""),
+                        # The gateway API's names, which its edit dialog
+                        # loads: the outside port is ``src_dport``, not the
+                        # client's ``src_port`` (an edit moved the forward).
+                        "source_net": section.get("src_ip", ""),
+                        "source_port": section.get("src_port", ""),
+                        "destination_port": section.get("src_dport", ""),
                         "target_ip": section.get("dest_ip", ""),
                         "target_port": section.get("dest_port", ""),
+                        # fw4's own, for the OpenWrt tab.
+                        "src_ip": section.get("src_ip", ""),
+                        "src_port": section.get("src_port", ""),
+                        "src_dport": section.get("src_dport", ""),
+                        "dest_ip": section.get("dest_ip", ""),
+                        "dest_port": section.get("dest_port", ""),
                         "description": section.get("name", ""),
                     }
                 )
@@ -696,21 +913,19 @@ class OpenWRTAdapter(BaseAdapter):
             return AdapterResult.fail(str(exc))
 
     async def create_port_forward(self, rule: dict[str, Any]) -> AdapterResult:
+        unknown = _unknown_fields(rule, _REDIRECT_KNOWN)
+        if unknown:
+            return _refuse_unknown("port forward", unknown)
+        if clashes := _conflicting_names(rule, _REDIRECT_FIELDS):
+            return _refuse_conflict("port forward", clashes)
         try:
-            values: dict[str, Any] = {
-                "target": "DNAT",
-                "src": rule.get("interface", rule.get("src", "wan")),
-                "dest": rule.get("dest", "lan"),
-                "proto": rule.get("protocol", rule.get("proto", "tcp")),
-                "src_dport": str(rule.get("source_port", rule.get("src_dport", ""))),
-                "dest_ip": rule.get("target_ip", rule.get("dest_ip", "")),
-                "dest_port": str(rule.get("destination_port", rule.get("dest_port", ""))),
-            }
-            if rule.get("name"):
-                values["name"] = rule["name"]
-            if "enabled" in rule:
-                values["enabled"] = "1" if rule["enabled"] else "0"
-
+            values = _redirect_values(rule, create=True)
+            if not values.get("src_dport") or not values.get("dest_ip"):
+                # Without the outside port the redirect would take every port.
+                return AdapterResult.fail(
+                    "a port forward needs the outside port and the inside host",
+                    error_code="INVALID_CONFIG",
+                )
             result = await self._api.uci_add("firewall", "redirect", values=values)
             await self._api.uci_commit("firewall")
             await self._api.restart_service("firewall")
@@ -725,20 +940,13 @@ class OpenWRTAdapter(BaseAdapter):
         *,
         uci_name: str | None = None,
     ) -> AdapterResult:
+        unknown = _unknown_fields(rule, _REDIRECT_KNOWN)
+        if unknown:
+            return _refuse_unknown("port forward", unknown)
+        if clashes := _conflicting_names(rule, _REDIRECT_FIELDS):
+            return _refuse_conflict("port forward", clashes)
         try:
-            values: dict[str, Any] = {}
-            if "name" in rule:
-                values["name"] = rule["name"]
-            if "protocol" in rule or "proto" in rule:
-                values["proto"] = rule.get("protocol", rule.get("proto"))
-            if "source_port" in rule or "src_dport" in rule:
-                values["src_dport"] = str(rule.get("source_port", rule.get("src_dport")))
-            if "target_ip" in rule or "dest_ip" in rule:
-                values["dest_ip"] = rule.get("target_ip", rule.get("dest_ip"))
-            if "destination_port" in rule or "dest_port" in rule:
-                values["dest_port"] = str(rule.get("destination_port", rule.get("dest_port")))
-            if "enabled" in rule:
-                values["enabled"] = "1" if rule["enabled"] else "0"
+            values = _redirect_values(rule, create=False)
             return await self._uci_update(
                 "firewall",
                 "redirect",
@@ -783,7 +991,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("firewall", "redirect", name),
                         "uci_name": name,
                         "name": section.get("name", ""),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "target": "SNAT",
                         "src": section.get("src", ""),
                         "dest": section.get("dest", ""),
@@ -799,6 +1007,9 @@ class OpenWRTAdapter(BaseAdapter):
             return AdapterResult.fail(str(exc))
 
     async def create_source_nat_rule(self, rule: dict[str, Any]) -> AdapterResult:
+        unknown = _unknown_fields(rule, _SNAT_KNOWN)
+        if unknown:
+            return _refuse_unknown("source NAT rule", unknown)
         try:
             values: dict[str, Any] = {
                 "target": "SNAT",
@@ -810,7 +1021,7 @@ class OpenWRTAdapter(BaseAdapter):
                 if rule.get(key):
                     values[key] = rule[key]
             if "enabled" in rule:
-                values["enabled"] = "1" if rule["enabled"] else "0"
+                values["enabled"] = _uci_bool(rule["enabled"])
 
             result = await self._api.uci_add("firewall", "redirect", values=values)
             await self._api.uci_commit("firewall")
@@ -826,22 +1037,16 @@ class OpenWRTAdapter(BaseAdapter):
         *,
         uci_name: str | None = None,
     ) -> AdapterResult:
+        unknown = _unknown_fields(rule, _SNAT_KNOWN)
+        if unknown:
+            return _refuse_unknown("source NAT rule", unknown)
         try:
             values: dict[str, Any] = {}
-            for key in (
-                "name",
-                "src",
-                "dest",
-                "src_ip",
-                "dest_ip",
-                "dest_port",
-                "proto",
-                "src_dip",
-            ):
+            for key in _SNAT_OPTIONS:
                 if key in rule:
                     values[key] = rule[key]
             if "enabled" in rule:
-                values["enabled"] = "1" if rule["enabled"] else "0"
+                values["enabled"] = _uci_bool(rule["enabled"])
             return await self._uci_update(
                 "firewall",
                 "redirect",
@@ -884,7 +1089,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("firewall", "redirect", name),
                         "uci_name": name,
                         "name": section.get("name", ""),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "target": section.get("target", "DNAT"),
                         "src": section.get("src", ""),
                         "dest": section.get("dest", ""),
@@ -1634,7 +1839,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("system", "crontab", name),
                         "command": section.get("command", ""),
                         "schedule": section.get("schedule", ""),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                     }
                 )
             return AdapterResult.ok(data={"cron_jobs": crons, "count": len(crons)})
@@ -1723,7 +1928,7 @@ class OpenWRTAdapter(BaseAdapter):
                     tunnels["openvpn"].append(
                         {
                             "name": name,
-                            "enabled": section.get("enabled", "1") != "0",
+                            "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                             "proto": section.get("proto", ""),
                             "dev": section.get("dev", ""),
                         }
@@ -1951,7 +2156,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("openvpn", "openvpn", name),
                         "uci_name": name,
                         "name": name,
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "proto": section.get("proto", ""),
                         "dev": section.get("dev", ""),
                         "port": section.get("port", ""),
@@ -2030,7 +2235,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "name": section.get("name", name),
                         "match": section.get("match", "src_net"),
                         "storage": section.get("storage", "hash"),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "entries": entries,
                         "description": section.get("comment", ""),
                     }
@@ -2373,7 +2578,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "id": _stable_id("sqm", "queue", name),
                         "uci_name": name,
                         "interface": section.get("interface", ""),
-                        "enabled": section.get("enabled", "1") != "0",
+                        "enabled": _uci_bool(section.get("enabled", "1")) == "1",
                         "download": int(section.get("download", 0) or 0),
                         "upload": int(section.get("upload", 0) or 0),
                         "qdisc": section.get("qdisc", "fq_codel"),
@@ -2513,6 +2718,7 @@ class OpenWRTAdapter(BaseAdapter):
         Creates both a VLAN device (bridge-vlan or 802.1q) and a
         network interface with static IP configuration.
         """
+        staged = False
         try:
             if not 1 <= vlan_id <= 4094:
                 return AdapterResult.fail(
@@ -2531,16 +2737,7 @@ class OpenWRTAdapter(BaseAdapter):
 
             iface_name = f"vlan{vlan_id}"
             device_name = f"{resolved_parent}.{vlan_id}"
-
-            # Create VLAN device section
-            await self._api.uci_set(
-                "network",
-                iface_name,
-                {
-                    "proto": "static",
-                    "device": device_name,
-                },
-            )
+            wanted: dict[str, Any] = {"proto": "static", "device": device_name}
 
             # Set IP if provided
             if gateway_ip and subnet:
@@ -2554,15 +2751,42 @@ class OpenWRTAdapter(BaseAdapter):
                         f"Invalid subnet CIDR: {subnet}",
                         error_code="INVALID_SUBNET",
                     )
-                await self._api.uci_set(
-                    "network",
-                    iface_name,
-                    {
-                        "ipaddr": gateway_ip,
-                        "netmask": netmask,
-                    },
+                wanted.update({"ipaddr": gateway_ip, "netmask": netmask})
+
+            # An interface of this name the router already has is not this
+            # call's to change: uci set overwrote its protocol and device. The
+            # same settings again are no change; other settings are refused.
+            raw = await self._api.uci_get_all("network")
+            values = raw.get("values", raw) if isinstance(raw, dict) else {}
+            existing = values.get(iface_name) if isinstance(values, dict) else None
+            if isinstance(existing, dict):
+                if all(existing.get(key) == value for key, value in wanted.items()):
+                    return AdapterResult.ok(
+                        data={
+                            "tag": vlan_id,
+                            "parent": resolved_parent,
+                            "device": device_name,
+                            "interface": iface_name,
+                            "name": name,
+                            "subnet": subnet,
+                            "gateway_ip": gateway_ip,
+                            "existing": True,
+                        },
+                        message=(
+                            f"VLAN {vlan_id} on {resolved_parent} was already there; "
+                            "nothing changed"
+                        ),
+                    )
+                return AdapterResult.fail(
+                    f"The router already has an interface {iface_name} with other "
+                    "settings; nothing was changed",
+                    error_code="VLAN_EXISTS",
                 )
 
+            # A new named section: ``uci set`` changes only a section that
+            # exists, so a fresh interface is added with its name.
+            staged = True
+            await self._api.uci_add("network", "interface", name=iface_name, values=wanted)
             await self._api.uci_commit("network")
             await self._api.reload_network()
 
@@ -2581,9 +2805,11 @@ class OpenWRTAdapter(BaseAdapter):
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
-            # Revert on failure
-            with contextlib.suppress(Exception):
-                await self._api.uci_revert("network")
+            # Revert only what this call staged: a failed read staged nothing,
+            # and a revert drops the session's other pending network edits.
+            if staged:
+                with contextlib.suppress(Exception):
+                    await self._api.uci_revert("network")
             return AdapterResult.fail(str(exc))
 
     async def delete_vlan_interface(

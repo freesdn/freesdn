@@ -508,7 +508,7 @@
     },
     "deleteDialog": {
       "title": "删除 VLAN？",
-      "description": "确定要删除 VLAN {{vlanId}}（{{name}}）吗？此操作无法撤销，可能会影响使用该 VLAN 的设备。",
+      "description": "删除 FreeSDN 中 VLAN {{vlanId}}（{{name}}）的记录吗？该 VLAN 会保留在其控制器上；如不再需要，请在控制器上删除。",
       "deleting": "删除中..."
     },
     "errors": {
@@ -532,7 +532,7 @@
       "bulkDelete": {
         "title_one": "删除 {{count}} 个 VLAN？",
         "title_other": "删除 {{count}} 个 VLAN？",
-        "body": "每个 VLAN 都会立即从其控制器中删除（不经过暂存），使用它的端口和设备将失去该 VLAN。即使控制器拒绝删除，FreeSDN 也会删除其记录，此时该 VLAN 会保留在该控制器上。",
+        "body": "FreeSDN 会删除这些 VLAN 的记录。这些 VLAN 会保留在各自的控制器上；如不再需要，请在控制器上删除。",
         "action_one": "删除 VLAN",
         "action_other": "删除 VLAN"
       },

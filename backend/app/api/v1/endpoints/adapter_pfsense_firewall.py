@@ -34,6 +34,7 @@ from app.schemas.gateway_vpn import (
     PendingChangeResponse,
 )
 from app.services.adapter_pfsense_firewall import (
+    PFSENSE_RULE_PAUSED,
     GatewayPfsenseFirewallService,
 )
 from app.services.adapter_staging import AdapterStagingService
@@ -112,6 +113,8 @@ async def stage_pfsense_firewall_change(
             400,
             detail=("pfSense firewall endpoint only accepts pfsense.firewall.* features"),
         )
+    if feature == "pfsense.firewall.rule" and operation in ("update", "delete"):
+        raise HTTPException(400, detail=PFSENSE_RULE_PAUSED)
     svc = GatewayPfsenseFirewallService(session)
     change = await svc.stage_change(
         feature=feature,

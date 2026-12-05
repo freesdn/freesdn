@@ -131,6 +131,77 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
+# Fields of OPNsense's MVC filter rule (``OPNsense/Firewall/Filter.xml``) a
+# staged rule may carry. The filter API ignores any other name without an
+# error: a rule staged with ``disabled`` went live, and a restriction sent
+# under FreeSDN's names (``source_address``) was lost, so the rule matched
+# every source. To be widened only from the lab box's model.
+_OPNSENSE_RULE_FIELDS = frozenset(
+    {
+        "enabled",
+        "sequence",
+        "action",
+        "quick",
+        "interface",
+        "interfacenot",
+        "direction",
+        "ipprotocol",
+        "protocol",
+        "icmptype",
+        "source_net",
+        "source_not",
+        "source_port",
+        "destination_net",
+        "destination_not",
+        "destination_port",
+        "gateway",
+        "log",
+        "description",
+        "categories",
+        "statetype",
+        "sched",
+        "tag",
+        "tagged",
+    }
+)
+
+
+_RULE_ACTIONS = frozenset({"pass", "block", "reject"})
+
+
+def _refuse_actionless_rule(operation: str, payload: dict[str, Any]) -> None:
+    """A new rule must say pass, block or reject; an edit may leave it out.
+
+    OPNsense creates a rule without an action as pass. A "Block a source IP"
+    change staged before 26.12.0 has none: applying it let the source in.
+    """
+    if operation != "create" and "action" not in payload:
+        return
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in _RULE_ACTIONS:
+        raise HTTPException(
+            400,
+            detail=(
+                "This OPNsense rule names no action (pass, block or reject), and "
+                "OPNsense would create it as pass; nothing was written. Discard it "
+                "and stage it again"
+            ),
+        )
+
+
+def _refuse_unknown_rule_fields(payload: dict[str, Any]) -> None:
+    unknown = sorted(set(payload) - _OPNSENSE_RULE_FIELDS)
+    if not unknown:
+        return
+    hint = ' (a rule is switched off with "enabled": "0")' if "disabled" in unknown else ""
+    raise HTTPException(
+        400,
+        detail=(
+            f"OPNsense firewall rules have no field {', '.join(unknown)}{hint}; nothing was written"
+        ),
+    )
+
+
 class GatewayOpnsenseFirewallService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense firewall config."""
 
@@ -252,6 +323,12 @@ class GatewayOpnsenseFirewallService(GatewayServiceBase):
                         400,
                         detail=(f"{c.operation} on {c.feature} requires target_id"),
                     )
+                if c.feature == "opnsense.firewall.rule" and c.operation in (
+                    "create",
+                    "update",
+                ):
+                    _refuse_unknown_rule_fields(payload)
+                    _refuse_actionless_rule(c.operation, payload)
                 if c.feature == "opnsense.firewall.rule":
                     if c.operation == "create":
                         return await method(payload, force=True)

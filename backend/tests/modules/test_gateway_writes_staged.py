@@ -34,6 +34,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 import app.core.runtime_flags as rf
+import app.modules.firewall.gateway_service as gateway_service_module
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterError
 from app.core.config import settings
@@ -44,6 +45,14 @@ from app.models.security_audit import AuditLogRecord
 from app.models.staging import AdapterPendingChange
 from app.modules.firewall.gateway_service import GatewayService, adapter_registry
 from app.modules.firewall.models import GatewayConnection
+
+
+@pytest.fixture(autouse=True)
+def _paused_writes_lifted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """26.12.0 pauses creating and editing these kinds from the gateway page
+    (tests/modules/test_gateway_writes_paused.py); the staging, ledger and
+    read-only behaviour they share with every gateway write is checked here."""
+    monkeypatch.setattr(gateway_service_module, "_UNTRANSLATED_WRITES", frozenset())
 
 
 class _Gateway:

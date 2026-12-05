@@ -26,6 +26,7 @@ from app.adapters.exceptions import (
 )
 from app.adapters.pfsense.client import PfSenseAPIError, PfSenseClient
 from app.adapters.validation import validate_id
+from app.adapters.vlan_tag import vlan_tag
 from app.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -706,9 +707,15 @@ class PfSenseAdapter(BaseAdapter):
 
     async def _find_vlan_by_tag(self, vlan_id: int) -> dict[str, Any] | None:
         """Find existing VLAN by tag number."""
+        found = await self._vlans_with_tag(vlan_id)
+        return found[0] if found else None
+
+    async def _vlans_with_tag(self, vlan_id: int) -> list[dict[str, Any]]:
+        """Every VLAN with this tag (one tag can be on several parent interfaces)."""
         vlans = await self._api.get_vlans()
         if not isinstance(vlans, list):
             vlans = [vlans] if vlans else []
+        found = []
         for v in vlans:
             # Each entry must be a dict — reject non-dict shapes rather
             # than crashing on .get(). Bound implicit depth via the
@@ -718,10 +725,10 @@ class PfSenseAdapter(BaseAdapter):
             self._check_walk_depth(1, "vlans")
             try:
                 if int(v.get("tag", 0)) == vlan_id:
-                    return v
+                    found.append(v)
             except (TypeError, ValueError):
                 continue
-        return None
+        return found
 
     async def _find_interface_by_descr(self, descr: str) -> dict[str, Any] | None:
         """Find interface assignment by description."""
@@ -882,7 +889,17 @@ class PfSenseAdapter(BaseAdapter):
                 return AdapterResult.fail("Either vlan_id or iface_id is required")
 
             if vlan_id is not None:
-                existing = await self._find_vlan_by_tag(vlan_id)
+                # One tag on two parents: which one is FreeSDN's is not known,
+                # so nothing is deleted (this took whichever came first).
+                tagged = await self._vlans_with_tag(vlan_id)
+                if len(tagged) > 1:
+                    parents = ", ".join(sorted(str(v.get("if", "")) for v in tagged))
+                    return AdapterResult.fail(
+                        f"VLAN {vlan_id} is on several parent interfaces ({parents}); "
+                        "nothing was deleted: remove the one you mean on pfSense",
+                        error_code="AMBIGUOUS_VLAN",
+                    )
+                existing = tagged[0] if tagged else None
                 if not existing:
                     return AdapterResult.ok(message=f"VLAN {vlan_id} already absent")
 
@@ -1010,9 +1027,20 @@ class PfSenseAdapter(BaseAdapter):
         """
         return await self.create_vlan_interface(vlan_id, name=name)
 
-    async def delete_vlan(self, vlan_id: int) -> AdapterResult:
-        """Delete an L2 VLAN from a pfSense limb device."""
-        return await self.delete_vlan_interface(vlan_id=vlan_id)
+    async def delete_vlan(self, vlan_id: int | str) -> AdapterResult:
+        """Delete a VLAN by its tag; the VLAN page sends it as text ("20").
+
+        The lookup compared integers, so the page's "20" matched nothing and
+        answered "already absent" while the VLAN stayed.
+        """
+        tag = vlan_tag(vlan_id)
+        if tag is None:
+            return AdapterResult.fail(
+                "A pfSense VLAN is deleted by its tag (1 to 4094), and "
+                f"{str(vlan_id).strip()!r} is not one; nothing was deleted",
+                error_code="INVALID_IDENTIFIER",
+            )
+        return await self.delete_vlan_interface(vlan_id=tag)
 
     async def suppress_dhcp(self, vlan_id: int) -> AdapterResult:
         """

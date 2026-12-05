@@ -1,4 +1,4 @@
-FreeSDN Caddy 2.11.9 rebuild: third-party notices, 2026-11-11.
+FreeSDN Caddy 2.11.9 rebuild: third-party notices, 2026-12-04.
 Go 1.27.4; dependency versions and checksums are recorded in go.mod/go.sum.
 Caddy 2.11.9 builds against its own CEL release (cel.dev/cel-go 0.32.0), so the
 2.11.4 celmatcher.go compatibility patch is no longer applied: the released
@@ -13669,7 +13669,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel v1.46.0 / LICENSE
+go.opentelemetry.io/otel v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004
@@ -16489,7 +16489,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel/log v0.22.0 / LICENSE
+go.opentelemetry.io/otel/log v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004
@@ -16724,7 +16724,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel/metric v1.46.0 / LICENSE
+go.opentelemetry.io/otel/metric v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004
@@ -16959,7 +16959,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel/sdk v1.46.0 / LICENSE
+go.opentelemetry.io/otel/sdk v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004
@@ -17194,7 +17194,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel/sdk/log v0.22.0 / LICENSE
+go.opentelemetry.io/otel/sdk/log v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004
@@ -17429,7 +17429,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel/sdk/metric v1.46.0 / LICENSE
+go.opentelemetry.io/otel/sdk/metric v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004
@@ -17664,7 +17664,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-go.opentelemetry.io/otel/trace v1.46.0 / LICENSE
+go.opentelemetry.io/otel/trace v1.47.0 / LICENSE
 
                                  Apache License
                            Version 2.0, January 2004

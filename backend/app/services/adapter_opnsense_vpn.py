@@ -80,6 +80,40 @@ _PAYLOAD_ONLY_CREATE = frozenset(
     }
 )
 
+# Fields of OPNsense's WireGuard models (``OPNsense/Wireguard/Client.xml`` and
+# ``Server.xml``) a staged peer or instance may carry.
+_WIREGUARD_FIELDS: dict[str, frozenset[str]] = {
+    "opnsense.vpn.wireguard.peer": frozenset(
+        {
+            "enabled",
+            "name",
+            "pubkey",
+            "psk",
+            "tunneladdress",
+            "serveraddress",
+            "serverport",
+            "keepalive",
+        }
+    ),
+    "opnsense.vpn.wireguard.server": frozenset(
+        {
+            "enabled",
+            "name",
+            "instance",
+            "pubkey",
+            "privkey",
+            "port",
+            "mtu",
+            "dns",
+            "tunneladdress",
+            "disableroutes",
+            "gateway",
+            "carp_depend_on",
+            "peers",
+        }
+    ),
+}
+
 # Features whose applier passes target_id + payload (updates).
 _TARGET_AND_PAYLOAD_UPDATE = frozenset(
     {
@@ -278,6 +312,19 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                             ),
                         )
                     return await method(target_id, force=True)
+                known = _WIREGUARD_FIELDS.get(c.feature)
+                if known is not None and c.operation in ("create", "update"):
+                    unknown = sorted(set(payload) - known)
+                    if unknown:
+                        # OPNsense ignores a name it does not have: a peer's
+                        # narrowed range sent as ``tunnel_address`` kept the old one.
+                        raise HTTPException(
+                            400,
+                            detail=(
+                                f"OPNsense WireGuard has no field {', '.join(unknown)}; "
+                                "nothing was written"
+                            ),
+                        )
                 if c.operation == "create" and c.feature in _PAYLOAD_ONLY_CREATE:
                     return await method(payload, force=True)
                 if c.operation == "update" and c.feature in _TARGET_AND_PAYLOAD_UPDATE:

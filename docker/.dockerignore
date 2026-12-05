@@ -63,4 +63,4 @@ certbot/
 
 # Pinned public FFmpeg verification inputs; all other armored keys stay excluded.
 !ffmpeg-build/ffmpeg-devel.asc
-!ffmpeg-build/ffmpeg-9.0.2.tar.xz.asc
+!ffmpeg-build/ffmpeg-9.1.tar.xz.asc

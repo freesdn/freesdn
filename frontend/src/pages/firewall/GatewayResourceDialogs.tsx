@@ -60,6 +60,7 @@ import {
   type ShaperPipeRequest,
 } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { firstOf, splitEndpoint, splitPort, withPort } from './gatewayWriteFields';
 
 // ═══════════════════════════════════════════════════════════════════════
 // Shared helpers
@@ -158,10 +159,10 @@ export function DeleteResourceDialog({
 const emptyRule: GatewayRulePushRequest = {
   action: 'allow',
   protocol: 'any',
-  source: '',
+  source_address: '',
   source_port: '',
-  destination: '',
-  destination_port: '',
+  dest_address: '',
+  dest_port: '',
   description: '',
   enabled: true,
   log: false,
@@ -218,12 +219,12 @@ export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId }: BaseDi
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source || ''} onChange={(e) => set('source', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_address || ''} onChange={(e) => set('source_address', e.target.value)} /></div>
             <div><Label>{t('GatewayResourceDialogs.fields.sourcePort')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_port || ''} onChange={(e) => set('source_port', e.target.value)} /></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination || ''} onChange={(e) => set('destination', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.destinationPort')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination_port || ''} onChange={(e) => set('destination_port', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.dest_address || ''} onChange={(e) => set('dest_address', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.destinationPort')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.dest_port || ''} onChange={(e) => set('dest_port', e.target.value)} /></div>
           </div>
           <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.interfaceList')} value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
@@ -243,7 +244,7 @@ export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId }: BaseDi
 // 3. DNS Host Override · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyDns: DNSOverrideRequest = { host: '', domain: '', ip: '', description: '', enabled: true };
+const emptyDns: DNSOverrideRequest = { hostname: '', domain: '', server: '', description: '', enabled: true };
 
 export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
   const { t } = useTranslation('firewall');
@@ -253,7 +254,7 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
 
   useEffect(() => {
     if (item) {
-      setForm({ host: item.host || '', domain: item.domain || '', ip: item.ip || item.value || '', description: item.description || '', enabled: item.enabled !== false });
+      setForm({ hostname: item.hostname || item.host || '', domain: item.domain || '', server: item.server || firstOf(item.ip) || item.value || '', description: item.description || '', enabled: item.enabled !== false });
     } else if (open) { setForm({ ...emptyDns }); }
   }, [item, open]);
 
@@ -275,14 +276,14 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
           <DialogDescription>{t('GatewayResourceDialogs.dnsOverride.description')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.host} onChange={(e) => set('host', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.hostname} onChange={(e) => set('hostname', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.domain')}</Label><Input placeholder="example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}</Label><Input placeholder="192.168.1.100" value={form.ip} onChange={(e) => set('ip', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}</Label><Input placeholder="192.168.1.100" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.host || !form.domain || !form.ip}>
+          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.hostname || !form.domain || !form.server}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
@@ -295,25 +296,29 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
 // 4. DNS Domain Override · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyDnsDomain: DNSDomainOverrideRequest = { domain: '', server: '', port: 53, description: '', enabled: true };
+type DnsDomainForm = DNSDomainOverrideRequest & { port: number };
+const emptyDnsDomain: DnsDomainForm = { domain: '', server: '', port: 53, description: '', enabled: true };
 
 export function DNSDomainOverrideFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
   const { t } = useTranslation('firewall');
   const isEdit = !!item;
-  const [form, setForm] = useState<DNSDomainOverrideRequest>({ ...emptyDnsDomain });
-  const set = (k: keyof DNSDomainOverrideRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const [form, setForm] = useState<DnsDomainForm>({ ...emptyDnsDomain });
+  const set = (k: keyof DnsDomainForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const payload = (): DNSDomainOverrideRequest => ({
+    domain: form.domain, server: withPort(form.server, form.port), description: form.description, enabled: form.enabled,
+  });
 
   useEffect(() => {
     if (item) {
-      setForm({ domain: item.domain || '', server: item.server || '', port: item.port || 53, description: item.description || '', enabled: item.enabled !== false });
+      setForm({ domain: item.domain || '', ...splitPort(String(item.server || '')), ...(item.port ? { port: Number(item.port) } : {}), description: item.description || '', enabled: item.enabled !== false });
     } else if (open) { setForm({ ...emptyDnsDomain }); }
   }, [item, open]);
 
   const mutation = useWriteMutation(
     gatewayId,
     () => isEdit
-      ? gatewayApi.updateDNSDomainOverride(gatewayId, item.uuid || item.id, form)
-      : gatewayApi.createDNSDomainOverride(gatewayId, form),
+      ? gatewayApi.updateDNSDomainOverride(gatewayId, item.uuid || item.id, payload())
+      : gatewayApi.createDNSDomainOverride(gatewayId, payload()),
     ['dns-domain-overrides'],
     isEdit ? t('GatewayResourceDialogs.dnsDomainOverride.updated') : t('GatewayResourceDialogs.dnsDomainOverride.created'),
     () => onOpenChange(false),
@@ -347,7 +352,7 @@ export function DNSDomainOverrideFormDialog({ open, onOpenChange, gatewayId, ite
 // 5. DHCP Static Mapping · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyDhcpStatic: DHCPStaticMappingRequest = { mac: '', ipaddr: '', hostname: '', description: '', interface: 'lan' };
+const emptyDhcpStatic: DHCPStaticMappingRequest = { mac_address: '', ip_address: '', hostname: '', description: '', interface: 'lan' };
 
 export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
   const { t } = useTranslation('firewall');
@@ -357,7 +362,7 @@ export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, ite
 
   useEffect(() => {
     if (item) {
-      setForm({ mac: item.mac || '', ipaddr: item.ipaddr || item.ip || '', hostname: item.hostname || '', description: item.description || '', interface: item.interface || 'lan' });
+      setForm({ mac_address: item.mac_address || item.mac || '', ip_address: item.ip_address || item.ipaddr || item.ip || '', hostname: item.hostname || '', description: item.description || '', interface: item.interface || 'lan' });
     } else if (open) { setForm({ ...emptyDhcpStatic }); }
   }, [item, open]);
 
@@ -379,15 +384,15 @@ export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, ite
           <DialogDescription>{t('GatewayResourceDialogs.dhcpStatic.description')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.macAddress')}</Label><Input placeholder="00:11:22:33:44:55" value={form.mac} onChange={(e) => set('mac', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}</Label><Input placeholder="192.168.1.150" value={form.ipaddr} onChange={(e) => set('ipaddr', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.macAddress')}</Label><Input placeholder="00:11:22:33:44:55" value={form.mac_address} onChange={(e) => set('mac_address', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}</Label><Input placeholder="192.168.1.150" value={form.ip_address} onChange={(e) => set('ip_address', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input placeholder="my-server" value={form.hostname || ''} onChange={(e) => set('hostname', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input placeholder="lan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.mac || !form.ipaddr}>
+          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.mac_address || !form.ip_address}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
@@ -401,7 +406,7 @@ export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, ite
 // ═══════════════════════════════════════════════════════════════════════
 
 const emptyPortFwd: PortForwardRequest = {
-  interface: 'wan', protocol: 'tcp', src_address: '', src_port: '', dst_address: '', dst_port: '', target_ip: '', target_port: '', description: '', enabled: true,
+  interface: 'wan', protocol: 'tcp', source_net: '', source_port: '', destination_port: '', target_ip: '', target_port: '', description: '', enabled: true,
 };
 
 export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
@@ -414,8 +419,8 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
     if (item) {
       setForm({
         interface: item.interface || 'wan', protocol: item.protocol || 'tcp',
-        src_address: item.src_address || item.source || '', src_port: item.src_port || '',
-        dst_address: item.dst_address || '', dst_port: item.dst_port || item.port || '',
+        source_net: item.source_net || item.src_address || item.source || '', source_port: item.source_port || item.src_port || '',
+        destination_port: item.destination_port || item.dst_port || item.port || '',
         target_ip: item.target_ip || item.target || '', target_port: item.target_port || '',
         description: item.description || '', enabled: item.enabled !== false,
       });
@@ -455,18 +460,18 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.extPort')}</Label><Input placeholder="8080" value={form.dst_port} onChange={(e) => set('dst_port', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.extPort')}</Label><Input placeholder="8080" value={form.destination_port} onChange={(e) => set('destination_port', e.target.value)} /></div>
             <div><Label>{t('GatewayResourceDialogs.fields.targetIp')}</Label><Input placeholder="192.168.1.150" value={form.target_ip} onChange={(e) => set('target_ip', e.target.value)} /></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div><Label>{t('GatewayResourceDialogs.fields.targetPort')}</Label><Input placeholder="80" value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.src_address || ''} onChange={(e) => set('src_address', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
           </div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.dst_port || !form.target_ip || !form.target_port}>
+          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.destination_port || !form.target_ip || !form.target_port}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
@@ -586,7 +591,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
       onSubmit={async (values) => {
         const payload: AliasRequest = {
           name: values.name,
-          type: values.type,
+          alias_type: values.type,
           content: values.content.map((c) => c.value.trim()).filter(Boolean),
           description: values.description,
           enabled: values.enabled,
@@ -705,7 +710,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
 // 9. WireGuard Server · Create
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyWGServer: WireGuardServerRequest = { name: '', listen_port: 51820, tunnel_address: [], enabled: true };
+const emptyWGServer: WireGuardServerRequest = { name: '', listen_port: 51820, tunnel_address: '', enabled: true };
 
 export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
   const { t } = useTranslation('firewall');
@@ -717,7 +722,7 @@ export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId }: Bas
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createWireGuardServer(gatewayId, { ...form, tunnel_address: tunnelStr.split(',').map((s) => s.trim()).filter(Boolean) }),
+    () => gatewayApi.createWireGuardServer(gatewayId, { ...form, tunnel_address: tunnelStr.trim() }),
     ['wireguard'],
     t('GatewayResourceDialogs.wireGuardServer.created'),
     () => onOpenChange(false),
@@ -750,19 +755,20 @@ export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId }: Bas
 // 10. WireGuard Peer · Create
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyWGPeer: WireGuardPeerRequest = { name: '', public_key: '', allowed_ips: [], endpoint: '', keepalive: 25, enabled: true };
+const emptyWGPeer: WireGuardPeerRequest = { name: '', public_key: '', tunnel_address: '', keepalive: 25, enabled: true };
 
 export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
   const { t } = useTranslation('firewall');
   const [form, setForm] = useState<WireGuardPeerRequest>({ ...emptyWGPeer });
   const [allowedStr, setAllowedStr] = useState('');
+  const [endpointStr, setEndpointStr] = useState('');
   const set = (k: keyof WireGuardPeerRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
-  useEffect(() => { if (open) { setForm({ ...emptyWGPeer }); setAllowedStr(''); } }, [open]);
+  useEffect(() => { if (open) { setForm({ ...emptyWGPeer }); setAllowedStr(''); setEndpointStr(''); } }, [open]);
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createWireGuardPeer(gatewayId, { ...form, allowed_ips: allowedStr.split(',').map((s) => s.trim()).filter(Boolean) }),
+    () => gatewayApi.createWireGuardPeer(gatewayId, { ...form, tunnel_address: allowedStr.trim(), ...splitEndpoint(endpointStr) }),
     ['wireguard'],
     t('GatewayResourceDialogs.wireGuardPeer.created'),
     () => onOpenChange(false),
@@ -778,8 +784,8 @@ export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId }: BaseD
         <div className="space-y-3 py-2">
           <div><Label>{t('GatewayResourceDialogs.fields.name')}</Label><Input placeholder="peer-laptop" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.publicKey')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.base64PublicKey')} value={form.public_key} onChange={(e) => set('public_key', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.allowedIps')}</Label><Input placeholder="10.10.10.2/32, 192.168.1.0/24" value={allowedStr} onChange={(e) => setAllowedStr(e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.endpointOptional')}</Label><Input placeholder="vpn.example.com:51820" value={form.endpoint || ''} onChange={(e) => set('endpoint', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.allowedIps')}</Label><Input placeholder="10.10.10.2/32" value={allowedStr} onChange={(e) => setAllowedStr(e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.endpointOptional')}</Label><Input placeholder="vpn.example.com:51820" value={endpointStr} onChange={(e) => setEndpointStr(e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.keepalive')}</Label><Input type="number" value={form.keepalive || 25} onChange={(e) => set('keepalive', parseInt(e.target.value) || 25)} /></div>
         </div>
         <DialogFooter>
@@ -798,7 +804,7 @@ export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId }: BaseD
 // ═══════════════════════════════════════════════════════════════════════
 
 const emptyOVPN: OpenVPNInstanceRequest = {
-  description: '', role: 'server', protocol: 'udp', port: 1194, tunnel_network: '', local_network: '', remote_network: '', enabled: true,
+  description: '', role: 'server', protocol: 'udp', port: 1194, enabled: true,
 };
 
 export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
@@ -848,8 +854,6 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId }: Bas
             </div>
             <div><Label>{t('GatewayResourceDialogs.fields.port')}</Label><Input type="number" value={form.port || 1194} onChange={(e) => set('port', parseInt(e.target.value) || 1194)} /></div>
           </div>
-          <div><Label>{t('GatewayResourceDialogs.fields.tunnelNetwork')}</Label><Input placeholder="10.8.0.0/24" value={form.tunnel_network || ''} onChange={(e) => set('tunnel_network', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.localNetwork')}</Label><Input placeholder="192.168.1.0/24" value={form.local_network || ''} onChange={(e) => set('local_network', e.target.value)} /></div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
@@ -866,7 +870,7 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId }: Bas
 // 12. Static Route · Create
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyRoute: StaticRouteRequest = { network: '', gateway: '', description: '', disabled: false };
+const emptyRoute: StaticRouteRequest = { network: '', gateway: '', description: '', enabled: true };
 
 export function StaticRouteFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
   const { t } = useTranslation('firewall');
@@ -935,7 +939,7 @@ export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId }: BaseDial
           <DialogDescription>{t('GatewayResourceDialogs.shaperPipe.description')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.uploadLimit')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.uploadLimit')} value={form.description ?? ''} onChange={(e) => set('description', e.target.value)} /></div>
           <div className="grid grid-cols-2 gap-3">
             <div><Label>{t('GatewayResourceDialogs.fields.bandwidth')}</Label><Input type="number" value={form.bandwidth} onChange={(e) => set('bandwidth', parseInt(e.target.value) || 100)} /></div>
             <div>
@@ -1000,7 +1004,7 @@ export function IDSSettingsFormDialog({
     () => gatewayApi.updateIDSSettings(gatewayId, {
       enabled: form.enabled,
       ips_mode: form.ips_mode,
-      pattern_matcher: form.pattern_matcher,
+      settings: { pattern_matcher: form.pattern_matcher },
       interfaces: form.interfaces.split(',').map((s) => s.trim()).filter(Boolean),
     }),
     ['ids-settings'],

@@ -37,6 +37,19 @@ from app.core.adapter_result import raise_for_adapter_result
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 
+# 26.12.0: pfSense names a rule by its position in the list, and every rule
+# added or removed elsewhere moves the ones after it. An edit, toggle or delete
+# aimed at the rule the page showed, or staged earlier, could reach another one
+# (two staged deletes: the first moved the second's target, which could be a
+# block rule nobody selected). Paused until rules are addressed by their
+# tracker (27.01). Creating a rule does not name a position.
+PFSENSE_RULE_PAUSED = (
+    "Changing, switching or deleting pfSense rules from FreeSDN is paused in this "
+    "release: pfSense numbers rules by position, so a rule added or removed since "
+    "it was chosen could make FreeSDN change the wrong one. Nothing was written. "
+    "Make the change on the firewall itself"
+)
+
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada / OPNsense services use.
 _APPLY: dict[tuple[str, str], str] = {
@@ -151,38 +164,10 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
                     raise_for_adapter_result(result)
                     await client.apply_firewall_changes(force=True)
                     return result
-                # pfSense firewall rules are addressed by INTEGER id.
-                # The staging table carries ``target_id`` as a string;
-                # mirror the NAT/DHCP/DNS appliers and cast here so a
-                # malformed value (alpha, ``"1; DELETE"``, …) is
-                # caught at the FreeSDN edge with a clear 400, not at
-                # the controller as an opaque API error.
+                # Edits and deletes name a list position: paused in
+                # 26.12.0 (see PFSENSE_RULE_PAUSED), before the device.
                 if c.operation in ("update", "delete"):
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                f"{c.operation} on pfsense.firewall.rule "
-                                "requires target_id (rule id)"
-                            ),
-                        )
-                    try:
-                        rule_id = int(target_id)
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(
-                            400,
-                            detail=("pfsense.firewall.rule target_id must be a numeric rule id"),
-                        ) from exc
-                    if c.operation == "update":
-                        result = await method(rule_id, payload, force=True)
-                    else:
-                        result = await method(rule_id, force=True)
-                    # A failed write must NOT commit the ruleset or be marked
-                    # "applied" by the staging framework (which only checks for a
-                    # raised exception, not result.success) — raise on failure.
-                    raise_for_adapter_result(result)
-                    await client.apply_firewall_changes(force=True)
-                    return result
+                    raise HTTPException(400, detail=PFSENSE_RULE_PAUSED)
             if c.feature == "pfsense.firewall.alias":
                 if c.operation == "create":
                     result = await method(payload, force=True)

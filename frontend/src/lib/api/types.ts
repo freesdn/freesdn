@@ -3816,19 +3816,16 @@ export interface GatewaySummary {
   by_vendor: Record<string, number>;
 }
 
-export interface GatewayRulePushRequest {
-  action: 'allow' | 'block' | 'reject';
-  protocol?: string;
-  source?: string;
-  source_port?: string;
-  destination?: string;
-  destination_port?: string;
-  description?: string;
-  enabled?: boolean;
-  log?: boolean;
-  interface?: string;
-  chain?: string;
-}
+/**
+ * A request body exactly as the API declares it (generated from the backend), with
+ * the fields the API fills in by default left optional. Gateway write bodies are
+ * typed this way because hand-written copies drifted: the rule dialog sent
+ * `source` / `destination`, which the API dropped, so rules went out as any/any.
+ * The API now refuses unknown fields on these writes.
+ */
+type ApiRequest<T, Defaulted extends keyof T> = Omit<T, Defaulted> & Partial<Pick<T, Defaulted>>;
+
+export type GatewayRulePushRequest = ApiRequest<components['schemas']['GatewayRulePushRequest'], 'enabled' | 'log' | 'protocol'>;
 
 export interface GatewayWriteResponse {
   success: boolean;
@@ -3837,134 +3834,33 @@ export interface GatewayWriteResponse {
   data?: Record<string, any>;
 }
 
-export interface DNSOverrideRequest {
-  host: string;
-  domain: string;
-  ip: string;
-  description?: string;
-  enabled?: boolean;
-}
+export type DNSOverrideRequest = ApiRequest<components['schemas']['DNSOverrideRequest'], 'enabled'>;
 
-export interface DNSDomainOverrideRequest {
-  domain: string;
-  server: string;
-  port?: number;
-  description?: string;
-  enabled?: boolean;
-}
+export type DNSDomainOverrideRequest = ApiRequest<components['schemas']['DNSDomainOverrideRequest'], 'enabled'>;
 
-export interface DHCPStaticMappingRequest {
-  mac: string;
-  ipaddr: string;
-  hostname?: string;
-  description?: string;
-  interface?: string;
-}
+export type DHCPStaticMappingRequest = ApiRequest<components['schemas']['DHCPStaticMappingRequest'], never>;
 
-export interface PortForwardRequest {
-  interface: string;
-  protocol: string;
-  src_address?: string;
-  src_port?: string;
-  dst_address?: string;
-  dst_port: string;
-  target_ip: string;
-  target_port: string;
-  description?: string;
-  enabled?: boolean;
-}
+export type PortForwardRequest = ApiRequest<components['schemas']['PortForwardRequest'], 'enabled' | 'interface' | 'log' | 'protocol'>;
 
-export interface SourceNATRuleRequest {
-  interface: string;
-  protocol?: string;
-  source_net?: string;
-  destination_net?: string;
-  target?: string;
-  description?: string;
-  enabled?: boolean;
-}
+export type SourceNATRuleRequest = ApiRequest<components['schemas']['SourceNATRuleRequest'], 'enabled' | 'interface' | 'protocol' | 'target'>;
 
-export interface AliasRequest {
-  name: string;
-  type: string;
-  content: string[];
-  description?: string;
-  enabled?: boolean;
-}
+export type AliasRequest = ApiRequest<components['schemas']['AliasRequest'], 'alias_type' | 'enabled'>;
 
-export interface WireGuardServerRequest {
-  name: string;
-  listen_port: number;
-  tunnel_address: string[];
-  peers?: string[];
-  enabled?: boolean;
-}
+export type WireGuardServerRequest = ApiRequest<components['schemas']['WireGuardServerRequest'], 'enabled' | 'listen_port' | 'tunnel_address'>;
 
-export interface WireGuardPeerRequest {
-  name: string;
-  public_key: string;
-  allowed_ips: string[];
-  endpoint?: string;
-  keepalive?: number;
-  server_id?: string;
-  enabled?: boolean;
-}
+export type WireGuardPeerRequest = ApiRequest<components['schemas']['WireGuardPeerRequest'], 'enabled' | 'public_key' | 'tunnel_address'>;
 
-export interface OpenVPNInstanceRequest {
-  description: string;
-  role: 'server' | 'client';
-  protocol?: string;
-  port?: number;
-  tunnel_network?: string;
-  local_network?: string;
-  remote_network?: string;
-  enabled?: boolean;
-}
+export type OpenVPNInstanceRequest = ApiRequest<components['schemas']['OpenVPNInstanceRequest'], 'description' | 'dev_type' | 'enabled' | 'protocol' | 'role'>;
 
-export interface StaticRouteRequest {
-  network: string;
-  gateway: string;
-  description?: string;
-  disabled?: boolean;
-}
+export type StaticRouteRequest = ApiRequest<components['schemas']['StaticRouteRequest'], 'enabled'>;
 
-export interface IDSSettingsUpdateRequest {
-  enabled?: boolean;
-  ips_mode?: boolean;
-  pattern_matcher?: string;
-  block_io?: boolean;
-  interfaces?: string[];
-}
+export type IDSSettingsUpdateRequest = ApiRequest<components['schemas']['IDSSettingsUpdateRequest'], never>;
 
-export interface ShaperPipeRequest {
-  description: string;
-  bandwidth: number;
-  bandwidth_metric: string;
-  queue?: number;
-  mask?: string;
-  enabled?: boolean;
-}
+export type ShaperPipeRequest = ApiRequest<components['schemas']['ShaperPipeRequest'], 'bandwidth_metric' | 'enabled' | 'mask'>;
 
-export interface ShaperQueueRequest {
-  description?: string;
-  pipe?: string;
-  weight?: number;
-  mask?: string;
-  enabled?: boolean;
-}
+export type ShaperQueueRequest = ApiRequest<components['schemas']['ShaperQueueRequest'], 'description' | 'enabled' | 'mask' | 'pipe' | 'weight'>;
 
-export interface ShaperRuleRequest {
-  description?: string;
-  sequence?: number;
-  interface?: string;
-  protocol?: string;
-  source?: string;
-  destination?: string;
-  target_pipe?: string;
-  target_queue?: string;
-  direction?: string;
-  enabled?: boolean;
-}
+export type ShaperRuleRequest = ApiRequest<components['schemas']['ShaperRuleRequest'], 'description' | 'destination' | 'direction' | 'enabled' | 'interface' | 'protocol' | 'sequence' | 'source' | 'target_pipe' | 'target_queue'>;
 
 export interface IDSControlRequest {
   action: 'start' | 'stop' | 'restart' | 'update-rules';

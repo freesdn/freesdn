@@ -50,7 +50,6 @@ import {
   Upload,
   ArrowDownToLine,
   RefreshCw,
-  Undo2,
   ChevronDown,
   ChevronRight,
   Loader2,
@@ -452,13 +451,6 @@ export default function GatewayPage() {
     onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.retryDistributionFailed'), variant: 'destructive' }),
   });
 
-  const rollbackDistMutation = useMutation({
-    mutationFn: (id: string) => gatewayOrchApi.rollbackDistribution(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
-    },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.rollbackDistributionFailed'), variant: 'destructive' }),
-  });
 
   // =====================================================================
   // Render: Dashboard
@@ -643,10 +635,10 @@ export default function GatewayPage() {
                 <Play className="h-4 w-4 mr-2" />
                 {t('GatewayPage.vlanActions.distribute')}
               </DropdownMenuItem>
-              {/* Retract is performed per-distribution from the Distributions
-                  tab's Rollback action (POST /distribution/{id}/rollback, which
-                  the backend implements as retract_vlan). The old VLAN-row
-                  retract posted to a nonexistent /distribution/retract route. */}
+              {/* No retract here: removing a distributed VLAN from the devices
+                  (POST /distribution/{id}/rollback) is paused in 26.12.0, so it is
+                  removed on the devices themselves. The old VLAN-row retract
+                  posted to a nonexistent /distribution/retract route. */}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="text-destructive"
@@ -777,17 +769,13 @@ export default function GatewayPage() {
         id: 'actions',
         header: '',
         cell: (row: DistributionResponse) => {
-          if (row.status === 'failed') {
+          // Rollback is paused in 26.12.0 (the backend refuses it): it removed
+          // the VLAN by number and name, not what the distribution created. A
+          // failed removal is not retried: a retry distributes the VLAN again.
+          if (row.status === 'failed' && row.action === 'create') {
             return (
               <Button variant="ghost" size="sm" onClick={() => retryDistMutation.mutate(row.id)}>
                 <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('GatewayPage.distActions.retry')}
-              </Button>
-            );
-          }
-          if (row.status === 'completed') {
-            return (
-              <Button variant="ghost" size="sm" onClick={() => rollbackDistMutation.mutate(row.id)}>
-                <Undo2 className="h-3.5 w-3.5 mr-1" /> {t('GatewayPage.distActions.rollback')}
               </Button>
             );
           }
@@ -795,7 +783,7 @@ export default function GatewayPage() {
         },
       },
     ],
-    [t, expandedDistId, retryDistMutation, rollbackDistMutation],
+    [t, expandedDistId, retryDistMutation],
   );
 
   function renderDistribution() {

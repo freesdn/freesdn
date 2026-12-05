@@ -531,8 +531,16 @@ describe('Proxmox provider observations', () => {
 
   it('stops bulk writes after a provider accepts an asynchronous task', async () => {
     const user = userEvent.setup();
-    const first = makeChange({ id: 'first', feature: 'proxmox.vm.config' });
-    const second = makeChange({ id: 'second', feature: 'proxmox.vm.config' });
+    const first = makeChange({
+      id: 'first',
+      feature: 'proxmox.vm.config',
+      created_at: '2026-12-01T10:00:00Z',
+    });
+    const second = makeChange({
+      id: 'second',
+      feature: 'proxmox.vm.config',
+      created_at: '2026-12-01T11:00:00Z',
+    });
     mockList.mockResolvedValue([first, second]);
     mockApply.mockResolvedValue(ok({ ...first, status: 'applied', provider_task: { status: 'pending' } }));
     renderWithProviders(<PendingChangesDrawer {...baseProps} vendor="proxmox" />);
@@ -543,6 +551,23 @@ describe('Proxmox provider observations', () => {
     expect(await within(dialog).findByText(/bulk apply paused/i)).toBeInTheDocument();
     expect(mockApply).toHaveBeenCalledTimes(1);
     expect(mockApply.mock.calls[0][0]).toBe('first');
+  });
+
+  it('applies all in the order the changes were staged, oldest first', async () => {
+    // Newest first, an older edit of the same rule overwrote the newer one.
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([
+      makeChange({ id: 'newer', created_at: '2026-12-01T11:00:00Z' }),
+      makeChange({ id: 'older', created_at: '2026-12-01T10:00:00Z' }),
+    ]);
+    mockApply.mockResolvedValue(ok(makeChange({ status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(await screen.findByRole('button', { name: /^apply all$/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply all pending changes/i });
+    await user.type(within(dialog).getByPlaceholderText('APPLY ALL'), 'APPLY ALL');
+    await user.click(within(dialog).getByRole('button', { name: 'Apply 2' }));
+    await waitFor(() => expect(mockApply).toHaveBeenCalledTimes(2));
+    expect(mockApply.mock.calls.map((call) => call[0])).toEqual(['older', 'newer']);
   });
 
   it('blocks another bulk batch while a provider task remains unverified', async () => {

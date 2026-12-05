@@ -124,3 +124,64 @@ async def test_a_refusing_controller_is_reported_with_its_reason(
     assert resp.succeeded == 0 and resp.failed == 1
     assert resp.results[0].message == "UniFiAdapter does not support VLAN creation"
     assert added == []
+
+
+class _Deleting(_Adapter):
+    def __init__(self, result: AdapterResult) -> None:
+        super().__init__(result)
+        self.deleted: list[str] = []
+
+    async def delete_vlan(self, vlan_id: str) -> AdapterResult:
+        self.deleted.append(vlan_id)
+        return AdapterResult.ok(message="deleted")
+
+
+@pytest.mark.parametrize("message", ["VLAN already exists", "Created VLAN 30", "VLAN created"])
+async def test_a_later_refusal_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    """A later controller refuses, so the distribution stops. The VLAN already
+    applied stays and is recorded, whatever the controller answered: FreeSDN
+    cannot tell one it created from one the controller already had (Omada's
+    "already exists", OpenWrt's "Created" for an interface it updated), and
+    deleting it could take the controller's own VLAN."""
+    omada = _Deleting(AdapterResult.ok({"id": "net-1"}, message=message))
+    mikrotik = _Deleting(AdapterResult.fail("bridge refused", error_code="DEVICE_ERROR"))
+    resp, added = await _distribute(monkeypatch, {"omada": omada, "mikrotik": mikrotik})
+    assert omada.deleted == [] and mikrotik.deleted == []
+    assert resp.succeeded == 1 and resp.failed == 1
+    (row,) = added
+    assert row.external_id == "net-1"
+    kept = next(r for r in resp.results if r.controller_name == "omada-ctrl")
+    expected = "already on this controller" if "already" in message else "stays here"
+    assert kept.success and expected in kept.message
+    refused = next(r for r in resp.results if r.controller_name == "mikrotik-ctrl")
+    assert not refused.success and refused.message == "bridge refused"
+
+
+async def test_a_full_distribution_says_nothing_about_stopping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    omada = _Deleting(AdapterResult.ok({"id": "net-1"}, message="VLAN created"))
+    resp, added = await _distribute(monkeypatch, {"omada": omada})
+    assert resp.succeeded == 1 and "stopped" not in resp.results[0].message
+    (row,) = added
+    assert row.network_metadata == {"freesdn_created": True}
+
+
+async def test_a_vlan_the_controller_already_had_is_said_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenWrt answers success for a vlan<id> it already had with the same
+    settings: the result says so, does not ask to remove it, and the record is
+    marked so that deleting it never reaches the controller."""
+    openwrt = _Deleting(
+        AdapterResult.ok({"existing": True}, message="VLAN 30 was already there; nothing changed")
+    )
+    mikrotik = _Deleting(AdapterResult.fail("bridge refused", error_code="DEVICE_ERROR"))
+    resp, added = await _distribute(monkeypatch, {"openwrt": openwrt, "mikrotik": mikrotik})
+    kept = next(r for r in resp.results if r.controller_name == "openwrt-ctrl")
+    assert kept.success and "already on this controller" in kept.message
+    assert "remove it" not in kept.message
+    (row,) = added
+    assert row.network_metadata["freesdn_did_not_create"] is True

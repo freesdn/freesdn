@@ -136,7 +136,8 @@ def _row(f, kind: str) -> Any:
     return f.vlan if kind == "vlan" else f.wifi
 
 
-@pytest.mark.parametrize("kind", ["vlan", "wifi"])
+# A VLAN page delete never reaches the controller in 26.12.0 (see below).
+@pytest.mark.parametrize("kind", ["wifi"])
 async def test_a_delete_the_controller_accepts_removes_the_record(
     db_session, site, mode, kind
 ) -> None:
@@ -149,7 +150,8 @@ async def test_a_delete_the_controller_accepts_removes_the_record(
     assert row.status == "applied" and row.operation == "delete"
 
 
-@pytest.mark.parametrize("kind", ["vlan", "wifi"])
+# A VLAN page delete never reaches the controller in 26.12.0 (see below).
+@pytest.mark.parametrize("kind", ["wifi"])
 async def test_a_delete_the_controller_refuses_keeps_the_record(
     db_session, site, mode, kind
 ) -> None:
@@ -168,7 +170,7 @@ async def test_a_delete_the_controller_refuses_keeps_the_record(
     assert row.status == "failed"
 
 
-@pytest.mark.parametrize("kind", ["vlan", "wifi"])
+@pytest.mark.parametrize("kind", ["wifi"])
 async def test_read_only_mode_keeps_the_record(db_session, site, mode, kind) -> None:
     mode["read_only"] = True
 
@@ -181,7 +183,8 @@ async def test_read_only_mode_keeps_the_record(db_session, site, mode, kind) -> 
     assert _row(site, kind).deleted_at is None
 
 
-@pytest.mark.parametrize("kind", ["vlan", "wifi"])
+# A VLAN page delete never reaches the controller in 26.12.0 (see below).
+@pytest.mark.parametrize("kind", ["wifi"])
 async def test_an_object_the_controller_no_longer_has_is_removed(
     db_session, site, mode, kind
 ) -> None:
@@ -377,3 +380,221 @@ async def test_the_teardown_route_says_the_tunnel_was_kept(
         await api.teardown_tunnel(tunnel.row.id, local_only=False, db=db_session, user=user) is None
     )
     assert await _tunnel_gone(db_session, tunnel)
+
+
+# ---- a VLAN the controller did not take from FreeSDN --------------------------------
+# A create the controller refused (OpenWrt refuses a vlan<id> it already has)
+# still saved FreeSDN's record, and deleting that record removed the router's own
+# vlan<id> by name. Such a record is now edited and deleted only in FreeSDN.
+
+
+async def _create(f, db_session, vlan_id: int) -> Any:
+    body = f.net.VlanCreate(name="lab", vlan_id=vlan_id, site_id=str(f.site.id))
+    return await f.net.create_vlan(body, session=db_session, _user=f.user)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        AdapterResult.fail("The router already has an interface vlan40; nothing was changed"),
+        AdapterResult.ok({"existing": True}, message="VLAN 40 was already there; nothing changed"),
+    ],
+    ids=["refused", "already-there"],
+)
+async def test_a_vlan_the_controller_did_not_take_is_deleted_only_in_freesdn(
+    db_session, site, mode, answer
+) -> None:
+    site.box.answer = answer
+    created = await _create(site, db_session, 40)
+    site.box.answer = AdapterResult.ok({"id": "x"})
+    site.box.calls.clear()
+
+    out = await site.net.delete_vlan(
+        created.id, session=db_session, _user=site.user, local_only=False
+    )
+
+    assert out["success"] is True and out["controller_synced"] is False
+    assert "Removed from FreeSDN only" in out["controller_warning"]
+    assert site.box.calls == []
+    from uuid import UUID
+
+    row = await db_session.get(Network, UUID(created.id))
+    assert row is not None and row.deleted_at is not None
+
+
+async def test_read_only_mode_at_create_keeps_the_delete_off_the_controller(
+    db_session, site, mode
+) -> None:
+    mode["read_only"] = True
+    created = await _create(site, db_session, 41)
+    assert created.controller_synced is False
+    mode["read_only"] = False
+
+    out = await site.net.delete_vlan(
+        created.id, session=db_session, _user=site.user, local_only=False
+    )
+
+    assert out["success"] is True and site.box.calls == []
+
+
+async def test_an_edit_of_a_vlan_the_controller_did_not_take_is_not_sent(
+    db_session, site, mode
+) -> None:
+    site.box.answer = AdapterResult.fail("refused")
+    created = await _create(site, db_session, 42)
+    site.box.calls.clear()
+
+    out = await site.net.update_vlan(
+        created.id, site.net.VlanUpdate(name="lab 2"), session=db_session, _user=site.user
+    )
+
+    assert out.controller_synced is False and "not sent there" in (out.controller_warning or "")
+    assert site.box.calls == []
+
+
+async def test_even_a_vlan_freesdn_created_is_removed_only_in_freesdn(
+    db_session, site, mode
+) -> None:
+    """26.12.0 pauses VLAN deletes on the controller from the VLAN page: one by
+    tag could reach another VLAN of that tag. The page shows the warning."""
+    created = await _create(site, db_session, 43)
+    assert created.controller_synced is True
+    site.box.calls.clear()
+
+    out = await site.net.delete_vlan(
+        created.id, session=db_session, _user=site.user, local_only=False
+    )
+
+    assert out["success"] is True and out["controller_synced"] is False
+    assert "Removed from FreeSDN only" in out["controller_warning"]
+    assert site.box.calls == []
+
+
+# ---- a VLAN record with no proof that the controller's VLAN is its own --------------
+# The mark above was lost on a controller sync, and never set on a record saved
+# while the site had no controller, a create cut short, or a record from an
+# earlier version. Now only a record with proof (the controller's id for it, or
+# the controller's confirmed create) reaches the controller.
+
+
+async def _plain_record(f, db_session, vlan_id: int) -> Network:
+    row = Network(site_id=f.site.id, name="older", vlan_id=vlan_id)
+    db_session.add(row)
+    await db_session.commit()
+    return row
+
+
+async def test_a_record_without_proof_is_deleted_only_in_freesdn(db_session, site, mode) -> None:
+    """A record from an earlier version, or one whose create was cut short."""
+    row = await _plain_record(site, db_session, 50)
+
+    out = await site.net.delete_vlan(
+        str(row.id), session=db_session, _user=site.user, local_only=False
+    )
+
+    assert out["success"] is True and out["controller_synced"] is False
+    assert "Removed from FreeSDN only" in out["controller_warning"]
+    assert site.box.calls == []
+    await db_session.refresh(row)
+    assert row.deleted_at is not None
+
+
+async def test_an_edit_of_a_record_without_proof_is_not_sent(db_session, site, mode) -> None:
+    row = await _plain_record(site, db_session, 51)
+
+    out = await site.net.update_vlan(
+        str(row.id), site.net.VlanUpdate(name="older 2"), session=db_session, _user=site.user
+    )
+
+    assert out.controller_synced is False and "not sent there" in (out.controller_warning or "")
+    assert site.box.calls == []
+
+
+async def test_a_vlan_saved_before_its_site_had_a_controller_stays_local(
+    db_session, site, mode
+) -> None:
+    from datetime import UTC, datetime
+
+    site.ctrl.deleted_at = datetime.now(UTC)
+    await db_session.commit()
+    created = await _create(site, db_session, 52)
+    assert created.controller_synced is True and site.box.calls == []
+
+    site.ctrl.deleted_at = None
+    await db_session.commit()
+    out = await site.net.delete_vlan(
+        created.id, session=db_session, _user=site.user, local_only=False
+    )
+
+    assert out["success"] is True and out["controller_synced"] is False
+    assert site.box.calls == []
+
+
+async def test_a_created_vlan_carries_the_controllers_confirmation(db_session, site, mode) -> None:
+    from uuid import UUID
+
+    created = await _create(site, db_session, 53)
+
+    row = await db_session.get(Network, UUID(created.id))
+    assert row is not None and row.network_metadata == {"freesdn_created": True}
+
+
+class _Syncing:
+    def __init__(self, vlans: list[dict[str, Any]]) -> None:
+        self.vlans = vlans
+
+    async def get_vlans(self) -> AdapterResult:
+        return AdapterResult.ok(self.vlans)
+
+
+@pytest.mark.parametrize(
+    "key, reaches",
+    [("freesdn_did_not_create", False), ("freesdn_created", True)],
+)
+async def test_a_controller_sync_keeps_freesdns_marks(
+    db_session, site, mode, key: str, reaches: bool
+) -> None:
+    """A sync replaced the whole metadata: an Omada VLAN that was already there
+    lost its mark, and deleting its record removed the controller's VLAN."""
+    from app.services import controller_sync
+
+    row = Network(
+        site_id=site.site.id,
+        controller_id=site.ctrl.id,
+        name="nine",
+        vlan_id=9,
+        external_id="net-9",
+        network_metadata={key: True},
+    )
+    db_session.add(row)
+    await db_session.commit()
+
+    vlans = [{"id": "net-9", "vlan_id": 9, "name": "nine", "purpose": "corporate"}]
+    await controller_sync._sync_networks(db_session, _Syncing(vlans), site.ctrl, site.site.id)
+    await db_session.commit()
+    await db_session.refresh(row)
+    assert row.network_metadata[key] is True
+    assert row.network_metadata["purpose"] == "corporate"
+
+    # Edits follow the marks; deletes never reach the controller in 26.12.0.
+    assert site.net.vlan_records.reaches_controller(row) is reaches
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize("answer", [AdapterResult.ok(), AdapterResult.fail("in use")])
+async def test_a_vlan_page_delete_removes_only_freesdns_record(
+    db_session, site, mode, read_only: bool, answer: AdapterResult
+) -> None:
+    """Whatever the controller would answer, and in read-only mode too: no
+    controller write, no ledger row, the record goes, the warning says so."""
+    mode["read_only"] = read_only
+    site.box.answer = answer
+
+    out = await _delete(site, "vlan", db_session, local_only=False)
+
+    assert out["success"] is True and out["controller_synced"] is False
+    assert "Removed from FreeSDN only" in out["controller_warning"]
+    assert site.box.calls == []
+    assert await _ledger(db_session) == []
+    await db_session.refresh(site.vlan)
+    assert site.vlan.deleted_at is not None

@@ -2,7 +2,8 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * Bulk VLAN delete asks through the in-app confirmation dialog, names the
- * VLANs it is about to delete and says the delete reaches the controller. A
+ * VLANs it is about to delete and says the VLANs stay on their controllers
+ * (26.12.0 removes only FreeSDN's records). A
  * Cancel sends nothing; a confirm sends one delete per selected VLAN.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,7 +70,7 @@ describe('VlansPage bulk delete confirmation', () => {
 
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByRole('heading', { name: 'Delete 2 VLANs?' })).toBeInTheDocument();
-    expect(within(dialog).getByText(/deleted from its controller right away, without staging/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/The VLANs stay on their controllers/)).toBeInTheDocument();
     expect(within(dialog).getByText('This affects 2 items.')).toBeInTheDocument();
     const listed = within(within(dialog).getByRole('list', { name: 'Affected items' })).getAllByRole('listitem');
     expect(listed.map((li) => li.textContent)).toEqual(['10 mgmt', '20 voice']);

@@ -91,13 +91,15 @@ class TestOpnsenseFirewallE2E:
         fw = _fw_service(client)
         change = _make_change(
             feature="opnsense.firewall.rule", operation="create",
-            payload={"description": "allow ssh"},
+            payload={"action": "pass", "description": "allow ssh"},
         )
         applied = await _staging_for(change).apply_change(
             change.id, force=True, applier=fw.build_applier(change)
         )
         # Safe create passes the preflight gate; write dispatched with force=True.
-        client.add_firewall_rule.assert_awaited_once_with({"description": "allow ssh"}, force=True)
+        client.add_firewall_rule.assert_awaited_once_with(
+            {"action": "pass", "description": "allow ssh"}, force=True
+        )
         assert applied.status == "applied"
         # verify-read reflects the new rule.
         rules = await client.get_firewall_rules()

@@ -613,11 +613,19 @@ class MikroTikClient:
     async def get_bridge_ports(self) -> list[dict[str, Any]]:
         return await self.get("/interface/bridge/port")
 
-    async def get_bridge_vlans(self) -> list[dict[str, Any]]:
+    async def get_bridge_vlans(self, *, strict: bool = False) -> list[dict[str, Any]]:
+        """The bridge VLAN entries; ``[]`` when RouterOS does not answer, unless
+        ``strict`` (a delete must not read a failed listing as "none")."""
         try:
-            return await self.get("/interface/bridge/vlan")
+            rows = await self.get("/interface/bridge/vlan")
         except MikroTikAPIError:
+            if strict:
+                raise
             return []
+        if strict and not isinstance(rows, list):
+            # An empty answer body reads as {}: not a listing either.
+            raise MikroTikAPIError("RouterOS did not return the bridge VLAN list")
+        return rows
 
     # ``vlan-ids`` accepts a single id, a comma-separated list, or
     # dash-ranges (e.g. "10,20-25,40"). Reject anything outside that

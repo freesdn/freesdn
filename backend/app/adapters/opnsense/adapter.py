@@ -88,6 +88,7 @@ from app.adapters.opnsense.models import (
 from app.adapters.opnsense.system_health_reads import firmware_info, gateway_health, system_info
 from app.adapters.required_reads import gather_required_reads
 from app.adapters.trust_inventory import inventory_rows, inventory_settings, public_metadata
+from app.adapters.vlan_tag import vlan_tag
 from app.core.redaction import redact_secrets
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 
@@ -4688,9 +4689,10 @@ class OPNsenseAdapter(BaseAdapter):
 
     async def delete_vlan_interface(
         self,
-        vlan_id: int | None = None,
+        vlan_id: int | str | None = None,
         *,
         uuid: str | None = None,
+        parent_if: str | None = None,
     ) -> AdapterResult:
         """
         Delete a VLAN sub-interface by VLAN tag or OPNsense UUID.
@@ -4710,13 +4712,40 @@ class OPNsenseAdapter(BaseAdapter):
             target_uuid = uuid
 
             if not target_uuid and vlan_id is not None:
-                # Look up the VLAN device by tag
+                # The tag may arrive as text (the network module sends str); an
+                # int-to-str comparison never matched, so the VLAN was reported
+                # "not found" and left in place.
+                if isinstance(vlan_id, bool) or not str(vlan_id).strip().isdigit():
+                    return AdapterResult.fail(
+                        f"VLAN tag {vlan_id!r} is not a number", error_code="INVALID_VLAN_TAG"
+                    )
+                vlan_id = int(str(vlan_id).strip())
+                # The same tag can exist on several parents: only the one this
+                # gateway creates VLANs on is FreeSDN's to delete. With no parent
+                # configured, a tag on two parents is refused below.
+                parent = parent_if or self.config.get("parent_interface")
                 existing = await self.get_vlan_devices()
-                if existing.success and existing.data:
-                    for v in existing.data.get("vlans", []):
-                        if v.get("tag") == vlan_id:
-                            target_uuid = v.get("uuid")
-                            break
+                if not existing.success:
+                    return AdapterResult.fail(
+                        "Could not list the VLANs to find the one to delete",
+                        error_code="VLAN_LOOKUP_FAILED",
+                    )
+                tagged = [
+                    v
+                    for v in (existing.data or {}).get("vlans", [])
+                    if isinstance(v, dict) and v.get("tag") == vlan_id
+                ]
+                if parent:
+                    tagged = [v for v in tagged if v.get("parent") == parent]
+                if len(tagged) > 1:
+                    return AdapterResult.fail(
+                        f"VLAN tag {vlan_id} exists on several parents "
+                        f"({', '.join(sorted(str(v.get('parent')) for v in tagged))}); "
+                        "set 'parent_interface' in the gateway settings or delete by uuid",
+                        error_code="AMBIGUOUS_VLAN",
+                    )
+                if tagged:
+                    target_uuid = tagged[0].get("uuid")
 
             if not target_uuid:
                 if vlan_id is not None:
@@ -4774,13 +4803,18 @@ class OPNsenseAdapter(BaseAdapter):
             description=f"[FreeSdn:limb] {name}" if name else "",
         )
 
-    async def delete_vlan(self, vlan_id: int) -> AdapterResult:
+    async def delete_vlan(self, vlan_id: int | str) -> AdapterResult:
         """
         Delete an L2 VLAN from a limb device.
 
-        Called by the distribution engine for rollback / retraction.
+        Called by the distribution engine for rollback / retraction, and by the
+        network module with text: the tag ("20") or the uuid FreeSDN stored.
         """
-        return await self.delete_vlan_interface(vlan_id=vlan_id)
+        tag = vlan_tag(vlan_id)
+        if tag is not None:
+            return await self.delete_vlan_interface(vlan_id=tag)
+        # Anything that is not a tag must be a uuid (checked before any delete).
+        return await self.delete_vlan_interface(uuid=str(vlan_id).strip())
 
     async def suppress_dhcp(self, vlan_id: int) -> AdapterResult:
         """
@@ -5082,24 +5116,35 @@ class OPNsenseAdapter(BaseAdapter):
             backend = await self._detect_dhcp_backend()
 
             if backend == "kea":
-                # KEA: find subnet by description marker and delete it
+                # KEA: the subnet FreeSDN made for this interface carries exactly
+                # the description _create_dhcp_scope_kea writes. A substring
+                # match took vlan100's scope for vlan10.
+                marker = f"[FreeSdn:managed] {interface}"
                 try:
                     raw = await self._api.get_kea_dhcpv4_subnets()
-                    for row in self._rows(raw):
-                        desc = row.get("description", "")
-                        if interface in desc and "[FreeSdn" in desc:
-                            uuid = row.get("uuid", "")
-                            if uuid:
-                                self._validate_uuid(uuid)
-                                await self._api.del_kea_dhcpv4_subnet(
-                                    uuid,
-                                    force=self._direct_write_force,
-                                )
-                                await self._api.apply_kea_changes(force=self._direct_write_force)
-                                return AdapterResult.ok(
-                                    data={"interface": interface, "backend": "kea", "uuid": uuid},
-                                    message=f"Deleted KEA DHCP scope for {interface}",
-                                )
+                    ours = [
+                        row
+                        for row in self._rows(raw)
+                        if str(row.get("description") or "").strip() == marker
+                    ]
+                    if len(ours) > 1:
+                        return AdapterResult.fail(
+                            f"More than one KEA DHCP scope is described {marker!r}; "
+                            "nothing was deleted"
+                        )
+                    for row in ours:
+                        uuid = row.get("uuid", "")
+                        if uuid:
+                            self._validate_uuid(uuid)
+                            await self._api.del_kea_dhcpv4_subnet(
+                                uuid,
+                                force=self._direct_write_force,
+                            )
+                            await self._api.apply_kea_changes(force=self._direct_write_force)
+                            return AdapterResult.ok(
+                                data={"interface": interface, "backend": "kea", "uuid": uuid},
+                                message=f"Deleted KEA DHCP scope for {interface}",
+                            )
                 except Exception as exc:
                     logger.warning("KEA delete failed, trying ISC: %s", exc)
 

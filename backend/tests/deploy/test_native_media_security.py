@@ -170,7 +170,7 @@ REVIEW_REASON = "No fixed FFmpeg release exists; reviewed against how FreeSDN fe
 
 def native_match(vid="CVE-2026-0002", state="", versions=()):
     return {
-        "artifact": {"name": "ffmpeg", "version": "9.0.2"},
+        "artifact": {"name": "ffmpeg", "version": "9.1"},
         "vulnerability": {
             "id": vid,
             "severity": "High",
@@ -223,7 +223,7 @@ def test_unfixed_match_under_a_current_review_passes_and_is_reported(native, rev
     assert count == 1 and accepted == ["CVE-2026-0002"]
 
 
-@pytest.mark.parametrize("fix", [{"state": "fixed"}, {"versions": ["9.0.3"]}])
+@pytest.mark.parametrize("fix", [{"state": "fixed"}, {"versions": ["9.1.1"]}])
 def test_a_match_with_a_fix_fails_even_when_reviewed(native, reviews, fix):
     with pytest.raises(native.QualificationError, match="fixable"):
         native.validate_scan(
@@ -375,13 +375,13 @@ def payload_fixture(native, monkeypatch, tmp_path):
     recipe.mkdir()
     archive = b"synthetic upstream source material for hash-validation tests"
     lock = {
-        "version": "9.0.2",
-        "source_url": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+        "version": "9.1",
+        "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
         "source_sha256": hashlib.sha256(archive).hexdigest(),
     }
     files = {}
     prefix = "/usr/share/freesdn-sources/ffmpeg/"
-    for name in [*native.RECIPE_FILES, "ffmpeg-9.0.2.tar.xz.asc"]:
+    for name in [*native.RECIPE_FILES, "ffmpeg-9.1.tar.xz.asc"]:
         data = (
             json.dumps(lock).encode()
             if name == "source-lock.json"
@@ -389,7 +389,7 @@ def payload_fixture(native, monkeypatch, tmp_path):
         )
         (recipe / name).write_bytes(data)
         files[prefix + name] = data
-    files[prefix + "ffmpeg-9.0.2.tar.xz"] = archive
+    files[prefix + "ffmpeg-9.1.tar.xz"] = archive
     paths = native.runtime_files(manifest())
     hashes = []
     for path in paths:
@@ -413,8 +413,8 @@ def test_identity_covers_source_pin_all_runtime_files_and_checked_out_recipe(
 ):
     recipe, _, _ = payload_fixture
     identity = native.inspect_payload("owned", recipe)
-    assert identity["version"] == "9.0.2" and len(identity["runtime_files"]) == 10
-    assert set(identity["recipe_hashes"]) == {*native.RECIPE_FILES, "ffmpeg-9.0.2.tar.xz.asc"}
+    assert identity["version"] == "9.1" and len(identity["runtime_files"]) == 10
+    assert set(identity["recipe_hashes"]) == {*native.RECIPE_FILES, "ffmpeg-9.1.tar.xz.asc"}
 
 
 @pytest.mark.parametrize(
@@ -422,8 +422,8 @@ def test_identity_covers_source_pin_all_runtime_files_and_checked_out_recipe(
     [
         "source-lock.json",
         "package.sh",
-        "ffmpeg-9.0.2.tar.xz",
-        "ffmpeg-9.0.2.tar.xz.asc",
+        "ffmpeg-9.1.tar.xz",
+        "ffmpeg-9.1.tar.xz.asc",
         "/usr/local/bin/ffmpeg",
         "/usr/local/lib/libavcodec.so.1.2.3",
     ],
@@ -562,14 +562,14 @@ def test_every_ffmpeg_patch_is_applied_shipped_pinned_and_checked(native):
         pytest.skip("ffmpeg-build recipes not in this checkout")
     for recipe in recipes:
         patches = sorted(p.name for p in recipe.glob("*.patch"))
-        assert "posix-ioctl.patch" in patches and len(patches) > 1, recipe
+        assert "posix-ioctl.patch" in patches, recipe
         build = (recipe / "build.sh").read_text(encoding="utf-8")
         package = (recipe / "package.sh").read_text(encoding="utf-8")
         pinned = (recipe / "verified-inputs.sha256").read_text(encoding="utf-8").split()
         lock = json.loads((recipe / "source-lock.json").read_text(encoding="utf-8"))
         backports = {b["file"]: b for b in lock["backports"]}
         for name in patches:
-            assert f"patch -p1 --batch --fuzz=0 < ../{name}" in build, (recipe, name)
+            assert f"patch -p1 --forward --batch --fuzz=0 < ../{name}" in build, (recipe, name)
             assert f"/build/{name}" in package, (recipe, name)
             assert name in pinned, (recipe, name)
             assert name in native.RECIPE_FILES, name
@@ -578,3 +578,41 @@ def test_every_ffmpeg_patch_is_applied_shipped_pinned_and_checked(native):
                 assert backports[name]["sha256"] == digest, (recipe, name)
                 assert re.fullmatch(r"[0-9a-f]{40}", backports[name]["upstream_commit"]), name
         assert sorted(backports) == [p for p in patches if p != "posix-ioctl.patch"], recipe
+        # With --batch alone, patch(1) silently REVERSES a patch the source already
+        # contains and exits 0: upgrading FFmpeg would undo the upstream fix.
+        invocations = [line for line in build.splitlines() if line.startswith("patch ")]
+        assert invocations and all("--forward" in line for line in invocations), recipe
+
+
+@pytest.mark.parametrize("version", ["9.1", "9.0.2", "10.0"])
+def test_source_lock_accepts_ffmpeg_minor_and_point_release_versions(
+    native, payload_fixture, version
+):
+    import json
+
+    recipe, files, prefix = payload_fixture
+    lock = json.loads((recipe / "source-lock.json").read_text())
+    old = lock["version"]
+    lock["version"] = version
+    lock["source_url"] = f"https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"
+    data = json.dumps(lock).encode()
+    (recipe / "source-lock.json").write_bytes(data)
+    files[prefix + "source-lock.json"] = data
+    for suffix in (".tar.xz", ".tar.xz.asc"):
+        files[prefix + f"ffmpeg-{version}{suffix}"] = files.pop(prefix + f"ffmpeg-{old}{suffix}")
+    (recipe / f"ffmpeg-{old}.tar.xz.asc").rename(recipe / f"ffmpeg-{version}.tar.xz.asc")
+    assert native.inspect_payload("owned", recipe)["version"] == version
+
+
+@pytest.mark.parametrize("version", ["9", "9.1-rc1", "9.1.0.1", "v9.1", ""])
+def test_source_lock_rejects_malformed_versions(native, payload_fixture, version):
+    import json
+
+    recipe, files, prefix = payload_fixture
+    lock = json.loads((recipe / "source-lock.json").read_text())
+    lock["version"] = version
+    data = json.dumps(lock).encode()
+    (recipe / "source-lock.json").write_bytes(data)
+    files[prefix + "source-lock.json"] = data
+    with pytest.raises(native.QualificationError):
+        native.inspect_payload("owned", recipe)

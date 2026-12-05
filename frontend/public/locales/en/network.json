@@ -508,7 +508,7 @@
     },
     "deleteDialog": {
       "title": "Delete VLAN?",
-      "description": "Are you sure you want to delete VLAN {{vlanId}} ({{name}})? This action cannot be undone and may affect devices using this VLAN.",
+      "description": "Remove FreeSDN's record of VLAN {{vlanId}} ({{name}})? The VLAN stays on its controller: delete it there if it is no longer wanted.",
       "deleting": "Deleting..."
     },
     "errors": {
@@ -532,7 +532,7 @@
       "bulkDelete": {
         "title_one": "Delete {{count}} VLAN?",
         "title_other": "Delete {{count}} VLANs?",
-        "body": "Each VLAN is deleted from its controller right away, without staging, and ports and devices that use it lose it. FreeSDN removes its record even if a controller refuses, in which case the VLAN stays on that controller.",
+        "body": "FreeSDN removes its records of these VLANs. The VLANs stay on their controllers: delete them there if they are no longer wanted.",
         "action_one": "Delete VLAN",
         "action_other": "Delete VLANs"
       },

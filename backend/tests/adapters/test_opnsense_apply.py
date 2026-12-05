@@ -121,12 +121,12 @@ class TestRuleDispatch:
         change = _make_change(
             "opnsense.firewall.rule", "update",
             target_id=rule_uuid,
-            payload={"descr": "renamed"},
+            payload={"description": "renamed"},
         )
         applier = svc.build_applier(change)
         await applier(change)
         client.update_firewall_rule.assert_awaited_once_with(
-            rule_uuid, {"descr": "renamed"}, force=True,
+            rule_uuid, {"description": "renamed"}, force=True,
         )
 
     @pytest.mark.asyncio

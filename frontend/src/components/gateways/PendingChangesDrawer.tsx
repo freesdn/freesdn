@@ -349,11 +349,18 @@ export function PendingChangesDrawer({
   // Sequential, stops on first error. We update progress state inline
   // so the dialog can show "Applying 2 / 5..." and the user can decide
   // whether to retry the rest after a fix.
+  //
+  // Oldest first, the order they were staged in. The list shows the newest
+  // first, and applying it in that order let an older edit of the same rule
+  // overwrite a newer one (a broader source range undid the restriction).
 
   const runBulkApply = useCallback(async () => {
-    setBulkProgress({ current: 0, total: pending.length });
-    for (let i = 0; i < pending.length; i++) {
-      const change = pending[i];
+    const ordered = [...pending]
+      .reverse()
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+    setBulkProgress({ current: 0, total: ordered.length });
+    for (let i = 0; i < ordered.length; i++) {
+      const change = ordered[i];
       setBulkProgress({ current: i + 1, total: pending.length });
       try {
         // Bulk is disabled when any catastrophic change is queued, so these are

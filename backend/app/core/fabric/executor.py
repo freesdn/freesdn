@@ -239,6 +239,11 @@ class OperationExecutor:
             for k, v in ctx.params.items()
             if k not in ("controller_id", "site_id", "_staging_operation", "target_id")
         }
+        if op.stage_payload is not None:
+            try:
+                payload = op.stage_payload(payload)
+            except ValueError as exc:
+                return OperationResult.fail(str(exc), "BAD_INPUT")
 
         # A write op that consumes an input artifact (accepts non-empty, e.g.
         # storage.store_blob) is unappliable without one — fail CLEARLY here

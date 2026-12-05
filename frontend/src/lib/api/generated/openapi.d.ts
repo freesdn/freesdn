@@ -41052,6 +41052,8 @@ export interface components {
             description?: string | null;
             /** Hostname */
             hostname?: string | null;
+            /** Interface */
+            interface?: string | null;
             /** Ip Address */
             ip_address: string;
             /** Mac Address */

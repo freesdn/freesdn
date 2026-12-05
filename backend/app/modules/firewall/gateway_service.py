@@ -252,6 +252,154 @@ def _gateway_test_result_message(result: AdapterResult) -> str:
     )
 
 
+# The vendor keys each field of the gateway API's rule becomes. An edit sends
+# only the keys of the fields it names (see ``_translate_rule_to_vendor``).
+# Match fields an edit may clear with an explicit null (sent as "any" where
+# the vendor body can say so). A null anywhere else names nothing: a null
+# action must not become a pass.
+_CLEARABLE_MATCH = frozenset({"source_address", "source_port", "dest_address", "dest_port"})
+
+_RULE_EDIT_KEYS: dict[str, dict[str, tuple[str, ...]]] = {
+    "opnsense": {
+        "action": ("action",),
+        "protocol": ("protocol",),
+        "interface": ("interface",),
+        "source_address": ("source_net",),
+        "source_port": ("source_port",),
+        "dest_address": ("destination_net",),
+        "dest_port": ("destination_port",),
+        "description": ("description",),
+        "enabled": ("enabled",),
+        "log": ("log",),
+    },
+    "pfsense": {
+        "action": ("type",),
+        "protocol": ("protocol",),
+        "interface": ("interface",),
+        "source_address": ("src", "source"),
+        "source_port": ("srcport", "source_port"),
+        "dest_address": ("dst", "destination"),
+        "dest_port": ("dstport", "destination_port"),
+        "description": ("descr",),
+        "enabled": ("disabled",),
+        "log": ("log",),
+    },
+    "mikrotik": {
+        "chain": ("chain",),
+        "action": ("action",),
+        "protocol": ("protocol",),
+        "interface": ("in-interface", "out-interface"),
+        "source_address": ("src-address",),
+        "source_port": ("src-port",),
+        "dest_address": ("dst-address",),
+        "dest_port": ("dst-port",),
+        "description": ("comment",),
+        "enabled": ("disabled",),
+        "log": ("log",),
+    },
+}
+
+# 26.12.0: the gateway page's bodies for these reach the firewall in the API's
+# own names (the per-vendor translations come with 27.01, verified on real
+# devices). Creating or editing them from the page is refused here; deleting
+# them, firewall rules and the operational actions are not affected.
+
+# What a vendor's rule read calls each match field. MikroTik's edit body has
+# no way yet to unset a match it leaves out, and pfSense's none to unset a
+# port, so an edit that clears one is checked against the rule on the device.
+_DEVICE_MATCH_KEYS: dict[str, tuple[str, ...]] = {
+    "source_address": ("src-address",),
+    "source_port": ("src-port", "srcport", "source_port", "src_port"),
+    "dest_address": ("dst-address",),
+    "dest_port": ("dst-port", "dstport", "destination_port", "dst_port"),
+    "protocol": ("protocol",),
+}
+_MATCH_WORDS = {
+    "source_address": "source address",
+    "source_port": "source port",
+    "dest_address": "destination address",
+    "dest_port": "destination port",
+    "protocol": "protocol",
+}
+_VENDOR_WORDS = {"mikrotik": "MikroTik", "pfsense": "pfSense", "opnsense": "OPNsense"}
+
+
+def _uncarried_clears(vendor: Any, rule: dict[str, Any], body: dict[str, Any]) -> list[str]:
+    """Match fields an edit clears (null or empty) that its vendor body does not send."""
+    keys_for = _RULE_EDIT_KEYS.get(str(getattr(vendor, "value", vendor)).lower())
+    if keys_for is None:
+        return []
+    cleared = [
+        field
+        for field in _CLEARABLE_MATCH
+        if field in rule
+        and rule[field] in (None, "")
+        and not any(key in body for key in keys_for.get(field, ()))
+    ]
+    # "Any protocol" is a clear too: MikroTik's body leaves the protocol out,
+    # so RouterOS kept the old one (a block of every protocol stayed TCP only).
+    # A null protocol names nothing, like a null action.
+    if (
+        rule.get("protocol") is not None
+        and str(rule["protocol"]).strip().lower() in ("", "any")
+        and not any(key in body for key in keys_for.get("protocol", ()))
+    ):
+        cleared.append("protocol")
+    return sorted(cleared)
+
+
+def _set_on_device(device_rule: dict[str, Any], field: str) -> bool:
+    """Whether the rule, as the device reports it, still matches on ``field``."""
+    for key in _DEVICE_MATCH_KEYS[field]:
+        if device_rule.get(key) not in (None, "", "any"):
+            return True
+    if field.endswith("_port"):
+        side = device_rule.get("source" if field.startswith("source") else "destination")
+        if isinstance(side, dict) and side.get("port") not in (None, "", "any"):
+            return True
+    return False
+
+
+_UNTRANSLATED_WRITES = frozenset(
+    {
+        "alias",
+        "dhcp.static_mapping",
+        "dns.domain_override",
+        "dns.override",
+        "ids.settings",
+        "nat.port_forward",
+        "nat.source",
+        "openvpn.instance",
+        "route.static",
+        "shaper.pipe",
+        "shaper.queue",
+        "shaper.rule",
+        "wireguard.peer",
+        "wireguard.server",
+    }
+)
+
+
+def _bulk_order(vendor: Any, action: str, rule_ids: list[str]) -> list[str]:
+    """The order a bulk operation visits its rules, each once.
+
+    pfSense numbers rules by position, and deleting one renumbers every rule
+    after it: deleting positions 1 and 3 in that order removed the rule that
+    had been 4, which could be an unselected block rule. Deletes go from the
+    highest position down, so the positions still to delete stay where they
+    were. An id named twice is visited once (a second delete of a position
+    removed whichever rule had moved into it).
+    """
+    ordered = list(dict.fromkeys(rule_ids))
+    if (
+        action == "delete"
+        and str(getattr(vendor, "value", vendor)).lower() == "pfsense"
+        and all(str(rid).isdigit() for rid in ordered)
+    ):
+        ordered.sort(key=int, reverse=True)
+    return ordered
+
+
 class GatewayService:
     """
     Business logic for managing external firewall/router gateway integrations.
@@ -865,6 +1013,39 @@ class GatewayService:
         from app.services.device_writes import request_actor_id, write_through_staging
 
         gw = await self._get_gw(gw_id, org_id)
+        if (
+            feature in ("firewall_rule", "firewall_rule.bulk")
+            and operation != "create"
+            and str(gw.vendor).lower() == GatewayVendor.PFSENSE
+        ):
+            from app.services.adapter_pfsense_firewall import PFSENSE_RULE_PAUSED
+
+            raise_for_adapter_result(
+                AdapterResult.fail(PFSENSE_RULE_PAUSED, error_code="NOT_SUPPORTED")
+            )
+        if operation in ("create", "update") and feature in _UNTRANSLATED_WRITES:
+            raise_for_adapter_result(
+                AdapterResult.fail(
+                    "Creating or editing this from the gateway page is paused in this "
+                    "release until it is translated for each firewall and verified on a "
+                    "real one; nothing was written. Make the change on the firewall itself",
+                    error_code="NOT_SUPPORTED",
+                )
+            )
+        if str(gw.vendor).lower() == GatewayVendor.OPENWRT:
+            # The gateway page's names reach OpenWrt through a mapping that
+            # still loses a limit in places (rules, source NAT and WireGuard
+            # peer edits). Until each write is verified on a real router, none
+            # from this page reaches OpenWrt; the OpenWrt tab's staged changes
+            # write fw4's own names.
+            raise_for_adapter_result(
+                AdapterResult.fail(
+                    "Changes to OpenWrt from the gateway page are paused in this "
+                    "release until each one is verified on a real router; nothing "
+                    "was written. The OpenWrt tab's staged changes still work",
+                    error_code="NOT_SUPPORTED",
+                )
+            )
 
         async def _on_device() -> Any:
             async with self._connected(gw) as adapter:
@@ -2557,6 +2738,14 @@ class GatewayService:
         vendor_rule_id: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
+        await self._refuse_zoneless_rule(gw_id, org_id)
+
+        async def _edit(gw: GatewayConnection, adapter: BaseAdapter) -> Any:
+            refusal, body = await self._check_rule_edit(gw, adapter, vendor_rule_id, payload)
+            if refusal is not None:
+                return refusal
+            return await adapter.update_firewall_rule(vendor_rule_id, body)
+
         result = await self._gateway_write(
             gw_id,
             org_id,
@@ -2564,9 +2753,7 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_rule_id,
-            perform=lambda gw, adapter: adapter.update_firewall_rule(
-                vendor_rule_id, self._translate_rule_to_vendor(gw.vendor, payload)
-            ),
+            perform=_edit,
         )
         return self._write_result(result)
 
@@ -2861,6 +3048,24 @@ class GatewayService:
     # Rule Push (Tier A)
     # ═══════════════════════════════════════════════════════════════════════
 
+    async def _refuse_zoneless_rule(self, gw_id: UUID, org_id: UUID) -> None:
+        """Refuse a gateway rule write to OpenWrt before anything is staged.
+
+        An OpenWrt (fw4) rule goes between firewall zones (``src`` / ``dest``),
+        which the gateway rule form does not have. The rule reached UCI in the
+        form's own names (``action``, ``source_address`` ...), which fw4 does not
+        read, so it matched far more traffic than the operator asked for.
+        """
+        gw = await self._get_gw(gw_id, org_id)
+        if str(gw.vendor).lower() == GatewayVendor.OPENWRT:
+            raise_for_adapter_result(
+                AdapterResult.fail(
+                    "OpenWrt firewall rules need source and destination zones, which "
+                    "this form does not set yet; the rule was not written",
+                    error_code="NOT_SUPPORTED",
+                )
+            )
+
     async def push_firewall_rule(
         self,
         gw_id: UUID,
@@ -2868,6 +3073,7 @@ class GatewayService:
         rule: dict[str, Any],
     ) -> dict[str, Any]:
         """Push a vendor-normalised firewall rule to the gateway."""
+        await self._refuse_zoneless_rule(gw_id, org_id)
         vendors: list[str] = []
 
         def _translated(gw: GatewayConnection) -> dict[str, Any]:
@@ -2927,10 +3133,80 @@ class GatewayService:
     # ─── vendor translation helpers ──────────────────────────────────────
 
     @staticmethod
-    def _translate_rule_to_vendor(vendor: str, rule: dict[str, Any]) -> dict[str, Any]:
-        """Convert a normalised FreeSDN rule dict to vendor-specific format."""
+    async def _check_rule_edit(
+        gw: Any, adapter: Any, vendor_rule_id: str, payload: dict[str, Any]
+    ) -> tuple[AdapterResult | None, dict[str, Any]]:
+        """A rule edit's vendor body, or the refusal of a clear it cannot carry.
+
+        On MikroTik (any match) and pfSense (ports) an edit that cleared a
+        match sent nothing for it: the edit applied while the device kept
+        matching the old value, so a block rule stayed narrower than asked.
+        The rule is read first. Clearing a value the device still holds is
+        refused before anything is written; clearing one it never had (an
+        empty field in the dialog) changes nothing and goes through. Only
+        reads here: the caller's staged body sends the edit.
+        """
+        body = GatewayService._translate_rule_to_vendor(gw.vendor, payload, update=True)
+        uncarried = _uncarried_clears(gw.vendor, payload, body)
+        if uncarried:
+            current = await adapter.get_firewall_rule(vendor_rule_id)
+            device_rule = current.data if current.success else None
+            if isinstance(device_rule, list) and len(device_rule) == 1:
+                device_rule = device_rule[0]
+            if not isinstance(device_rule, dict) or not device_rule:
+                return AdapterResult.fail(
+                    "Could not read the rule from the firewall to check what this edit "
+                    "clears; nothing was written"
+                ), body
+            still_set = [field for field in uncarried if _set_on_device(device_rule, field)]
+            if still_set:
+                vendor = str(getattr(gw.vendor, "value", gw.vendor)).lower()
+                words = " and ".join(_MATCH_WORDS[field] for field in still_set)
+                return AdapterResult.fail(
+                    f"Clearing the {words} of a {_VENDOR_WORDS.get(vendor, vendor)} rule "
+                    "from FreeSDN is not supported in this release; nothing was written. "
+                    "Clear it on the firewall itself",
+                    error_code="NOT_SUPPORTED",
+                ), body
+        return None, body
+
+    @staticmethod
+    def _translate_rule_to_vendor(
+        vendor: str, rule: dict[str, Any], *, update: bool = False
+    ) -> dict[str, Any]:
+        """The vendor's body for a rule; for an edit, only the fields it names.
+
+        An edit sent the whole translated rule, so whatever it left out went
+        back to a new rule's defaults on the device: enabled (a disabled pass
+        rule went live), any address, direction in, IPv4. An edit now sends
+        the vendor keys of the fields it names (not None) and nothing else.
+        """
+        body = GatewayService._vendor_rule_body(vendor, rule, update=update)
+        if not update:
+            return body
+        keys_for = _RULE_EDIT_KEYS.get(str(getattr(vendor, "value", vendor)).lower())
+        if keys_for is None:
+            return body
+        named = [
+            field for field, value in rule.items() if value is not None or field in _CLEARABLE_MATCH
+        ]
+        keep = {key for field in named for key in keys_for.get(field, ())}
+        return {key: value for key, value in body.items() if key in keep}
+
+    @staticmethod
+    def _vendor_rule_body(
+        vendor: str, rule: dict[str, Any], *, update: bool = False
+    ) -> dict[str, Any]:
+        """Convert a normalised FreeSDN rule dict to vendor-specific format.
+
+        ``update``: an edit that names no interface (or, on MikroTik, no chain)
+        keeps the rule's own. Defaulting them as a new rule does moved a WAN
+        rule to LAN, or a router ``input`` rule to ``forward``, where it no
+        longer protects the router.
+        """
+        keep_interface = update and not rule.get("interface")
         action = rule.get("action", "pass")
-        protocol = rule.get("protocol", "any")
+        protocol = rule.get("protocol") or "any"
         src = rule.get("source_address", "")
         src_port = rule.get("source_port", "")
         dst = rule.get("dest_address", "")
@@ -2947,10 +3223,10 @@ class GatewayService:
                 "pass": "pass",
                 "block": "block",
             }
-            return {
+            opn: dict[str, Any] = {
                 "action": opn_action_map.get(action, "pass"),
                 "quick": "1",
-                "interface": rule.get("interface", "lan"),
+                "interface": rule.get("interface") or "lan",
                 "direction": "in",
                 "ipprotocol": "inet",
                 "protocol": protocol.upper() if protocol != "any" else "",
@@ -2959,9 +3235,14 @@ class GatewayService:
                 "destination_net": dst or "any",
                 "destination_port": dst_port or "",
                 "description": desc,
-                "disabled": "0" if enabled else "1",
+                # OPNsense's filter API reads ``enabled``. It ignored
+                # ``disabled``, so a rule asked for disabled went live.
+                "enabled": "1" if enabled else "0",
                 "log": "1" if log else "0",
             }
+            if keep_interface:
+                del opn["interface"]
+            return opn
 
         elif vendor == GatewayVendor.PFSENSE:
             pf_type_map = {
@@ -2973,7 +3254,7 @@ class GatewayService:
             }
             r: dict[str, Any] = {
                 "type": pf_type_map.get(action, "pass"),
-                "interface": rule.get("interface", "lan"),
+                "interface": rule.get("interface") or "lan",
                 "ipprotocol": "inet",
                 "protocol": protocol if protocol != "any" else "any",
                 "src": src or "any",
@@ -2985,6 +3266,8 @@ class GatewayService:
                 r["srcport"] = src_port
             if dst_port:
                 r["dstport"] = dst_port
+            if keep_interface:
+                del r["interface"]
             return r
 
         elif vendor == GatewayVendor.MIKROTIK:
@@ -2995,20 +3278,36 @@ class GatewayService:
                 "pass": "accept",
                 "block": "drop",
             }
+            # The API body always carries ``chain`` (None when unset): a new
+            # rule goes to ``forward``, an edit keeps the rule's own chain.
+            chain = rule.get("chain") or (None if update else "forward")
             r = {
-                "chain": rule.get("chain", "forward"),
                 "action": mt_action_map.get(action, "accept"),
                 "comment": desc,
                 "disabled": "true" if not enabled else "false",
             }
+            if chain:
+                r["chain"] = chain
             if protocol and protocol != "any":
                 r["protocol"] = protocol
             if src:
                 r["src-address"] = src
+            if src_port:
+                r["src-port"] = src_port
             if dst:
                 r["dst-address"] = dst
             if dst_port:
                 r["dst-port"] = dst_port
+            # The source port and interface were dropped: the rule matched
+            # every source port and every interface. RouterOS matches the
+            # inbound interface on input / forward / prerouting and the
+            # outbound one on output / postrouting.
+            interface = rule.get("interface")
+            if interface:
+                # An edit without its chain says in-interface: RouterOS
+                # refuses that on output and postrouting rather than widen.
+                outbound = chain in ("output", "postrouting")
+                r["out-interface" if outbound else "in-interface"] = interface
             if log:
                 r["log"] = "true"
             return r
@@ -3610,7 +3909,7 @@ class GatewayService:
 
         async def _batch(gw: GatewayConnection, adapter: BaseAdapter) -> dict[str, Any]:
             results: dict[str, list[Any]] = {"success": [], "failed": []}
-            for uuid in rule_uuids:
+            for uuid in _bulk_order(gw.vendor, action, rule_uuids):
                 try:
                     if action == "delete":
                         result = await adapter.delete_firewall_rule(uuid)
@@ -3655,7 +3954,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "action": action,
-                "total": len(rule_uuids),
+                "total": len(results["success"]) + len(results["failed"]),
                 "succeeded": len(results["success"]),
                 "failed": len(results["failed"]),
                 "details": results,

@@ -93,6 +93,92 @@ _LIST_FOR_VERIFY: dict[str, str] = {
 }
 
 
+def _strict_enabled(value: Any) -> bool:
+    """``enabled`` of a filter toggle: a JSON boolean, or true/false spelt out.
+
+    ``bool("false")`` is True, so a toggle sent as text switched a disabled
+    rule on. Anything else is refused before the router is contacted.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise HTTPException(
+        400,
+        detail='filter_toggle needs "enabled": true or false; nothing was written',
+    )
+
+
+RULE_FEATURES = frozenset(
+    {
+        "mikrotik.firewall.filter_rule",
+        "mikrotik.firewall.nat_rule",
+        "mikrotik.firewall.mangle_rule",
+    }
+)
+
+
+def refuse_unsent_clears(feature: str, operation: str, payload: dict[str, Any]) -> None:
+    """Refuse a rule edit that empties a property RouterOS would keep.
+
+    The edit is a PATCH, and RouterOS keeps a property the body leaves out.
+    FreeSDN does not send RouterOS's unset yet (it is to be verified on a
+    real router), so an edit that cleared a match applied while the rule
+    kept the old value: a block stayed narrower than asked. Only the comment
+    may be emptied.
+    """
+    if feature not in RULE_FEATURES or operation != "update":
+        return
+    cleared = sorted(k for k, v in payload.items() if k != "comment" and v in (None, ""))
+    if cleared:
+        raise HTTPException(
+            400,
+            detail=(
+                f"Clearing {', '.join(cleared)} of a MikroTik rule from FreeSDN is not "
+                "supported in this release; nothing was written. Clear it on the router "
+                "itself"
+            ),
+        )
+
+
+# 26.12.0 stages a MikroTik rule edit as the fields the operator changed, and
+# says so in the payload. Older versions, and a page loaded before the
+# upgrade, sent the whole form, the action included: applying one could undo
+# a change made on the router since (a drop set there went back to accept).
+# An edit without the mark is refused when staged and when applied; the mark
+# is taken out before the router sees the edit.
+EDIT_FORMAT_FIELD = "_edit_format"
+CHANGED_FIELDS = "changed_fields"
+OLD_PAGE_DETAIL = (
+    "This MikroTik rule edit came from a page loaded before FreeSDN was upgraded, "
+    "which sends the whole rule and could undo a change made on the router since. "
+    "Nothing was staged: reload the page and make the edit again (API clients: send "
+    f'only the fields to change, with "{EDIT_FORMAT_FIELD}": "{CHANGED_FIELDS}")'
+)
+STALE_EDIT_DETAIL = (
+    "This MikroTik rule edit was staged by an older FreeSDN, which sent the whole "
+    "rule; applying it could undo a change made on the router since. Nothing was "
+    "written: discard it and stage the edit again"
+)
+
+
+def is_changed_fields_edit(payload: dict[str, Any]) -> bool:
+    """Whether a rule edit says it names only the fields to change."""
+    return payload.get(EDIT_FORMAT_FIELD) == CHANGED_FIELDS
+
+
+# Paused in 26.12.0: RouterOS applies the moves one at a time, so a staged
+# order that is stale or partial, or a move that fails half way, could leave
+# a pass rule above the block meant to stop it. Comes back once the moves are
+# verified on a real router (an atomic multi-rule move).
+PAUSED_FEATURES = frozenset({"mikrotik.firewall.filter_reorder"})
+PAUSED_DETAIL = (
+    "Reordering MikroTik filter rules from FreeSDN is paused in this release "
+    "until it is verified on a real router; nothing was moved. Reorder them "
+    "on the router itself"
+)
+
+
 async def _verify_target_owned(
     client: Any,
     feature: str,
@@ -254,6 +340,9 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
         """
 
         async def _apply(c: Any) -> Any:
+            # A paused change is refused before the router is contacted.
+            if c.feature in PAUSED_FEATURES:
+                raise HTTPException(400, detail=PAUSED_DETAIL)
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
@@ -316,15 +405,15 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                         "mikrotik.firewall.filter_reorder",
                         rid,
                     )
+                # Placed from the end: the last rule goes to the tail (no
+                # ``destination``), then each one just before the rule already
+                # placed after it. Front to back, a rule moved before one not
+                # yet placed: from A, B, C the order B, C, A came out C, B, A,
+                # so a pass could overtake the block meant to stop it.
                 results: list[Any] = []
-                for idx, rid in enumerate(order):
-                    if idx < len(order) - 1:
-                        next_rid = order[idx + 1]
-                        results.append(await move(rid, next_rid, force=True))
-                    else:
-                        # Last rule — drop ``destination`` so RouterOS
-                        # places it at the chain tail.
-                        results.append(await move(rid, None, force=True))
+                for idx in range(len(order) - 1, -1, -1):
+                    after = order[idx + 1] if idx < len(order) - 1 else None
+                    results.append(await move(order[idx], after, force=True))
                 return {"moved": len(results), "results": results}
 
             # ``filter_toggle`` is the one feature where the method
@@ -344,7 +433,7 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                         400,
                         detail="filter_toggle requires target_id (rule id)",
                     )
-                enabled = bool(payload.get("enabled", False))
+                enabled = _strict_enabled(payload.get("enabled"))
                 method_name = (
                     "enable_firewall_filter_rule" if enabled else "disable_firewall_filter_rule"
                 )
@@ -392,8 +481,13 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                 "mikrotik.firewall.nat_rule",
                 "mikrotik.firewall.mangle_rule",
             ):
+                marked = is_changed_fields_edit(payload)
+                payload = {k: v for k, v in payload.items() if k != EDIT_FORMAT_FIELD}
                 if c.operation == "create":
                     return await method(payload, force=True)
+                if c.operation == "update" and not marked:
+                    raise HTTPException(409, detail=STALE_EDIT_DETAIL)
+                refuse_unsent_clears(c.feature, c.operation, payload)
                 # IDOR guard for update/delete — verify the rule lives
                 # on this controller before we interpolate the id into
                 # a RouterOS REST URL.
