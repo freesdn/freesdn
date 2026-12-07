@@ -16,7 +16,7 @@ RUN go build -mod=readonly -trimpath \
     -o /out/ tailscale.com/cmd/tailscale tailscale.com/cmd/tailscaled tailscale.com/cmd/containerboot
 
 # Optional private-access image. No Python, media stack or app credentials.
-FROM alpine:3.24 AS tailscale-access
+FROM alpine:3.25 AS tailscale-access
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates iptables ip6tables iproute2
 COPY --from=tailscale-builder /out/ /usr/local/bin/
 COPY tailscale-build/LICENSE tailscale-build/NOTICE /usr/share/licenses/tailscale/
@@ -36,7 +36,7 @@ ENTRYPOINT ["/usr/local/bin/freesdn-tailscale-access"]
 # no capability. It runs as uid 1001, the backend's appuser uid: tailscaled
 # gives LocalAPI write access to a client running as its own uid, which is how
 # the api and the workers run `tailscale up` over the shared socket volume.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tailscale-runtime
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS tailscale-runtime
 RUN apk upgrade --no-cache \
     && addgroup -S -g 1001 tailscale \
     && adduser -S -D -H -h /tmp -s /sbin/nologin -u 1001 -G tailscale tailscale \
@@ -75,7 +75,7 @@ RUN go build -mod=vendor -trimpath \
     && rm /tmp/netbird-modules
 
 # Signed upstream stable media build; stable Alpine dependencies only.
-FROM alpine:3.24 AS ffmpeg-builder
+FROM alpine:3.25 AS ffmpeg-builder
 WORKDIR /build
 COPY ffmpeg-build/ ./
 RUN sh /build/build.sh
