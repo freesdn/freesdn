@@ -2,9 +2,9 @@
   "welcome": "Welcome to FreeSDN",
   "welcomeUser": "Welcome, {{name}}!",
   "appName": "FreeSDN",
-  "appDescription": "Unified Network Management Platform",
-  "loading": "Loading...",
-  "saving": "Saving...",
+  "appDescription": "Unified network management platform",
+  "loading": "Loading…",
+  "saving": "Saving…",
   "success": "Success",
   "error": "Error",
   "warning": "Warning",
@@ -17,7 +17,7 @@
   "create": "Create",
   "update": "Update",
   "search": "Search",
-  "searchPlaceholder": "Search...",
+  "searchPlaceholder": "Search…",
   "filter": "Filter",
   "reset": "Reset",
   "apply": "Apply",
@@ -29,6 +29,170 @@
   "no": "No",
   "ok": "OK",
   "actions": "Actions",
+  "moreActions": "More actions",
+  "showSecret": "Show secret",
+  "hideSecret": "Hide secret",
+  "showPassword": "Show password",
+  "hidePassword": "Hide password",
+  "opensInNewTab": "(opens in a new tab)",
+  "view": "View",
+  "viewNamed": "View {{name}}",
+  "editNamed": "Edit {{name}}",
+  "deleteNamed": "Delete {{name}}",
+  "enableNamed": "Enable {{name}}",
+  "disableNamed": "Disable {{name}}",
+  "openNamed": "Open {{name}}",
+  "acknowledge": "Acknowledge",
+  "resolve": "Resolve",
+  "restore": "Restore",
+  "stop": "Stop",
+  "viewLog": "View log",
+  "filterLabels": {
+    "status": "Status",
+    "type": "Type",
+    "source": "Source",
+    "timeRange": "Time range",
+    "action": "Action",
+    "band": "Band",
+    "camera": "Camera",
+    "channel": "Channel",
+    "connection": "Connection",
+    "controller": "Controller",
+    "device": "Device",
+    "deviceType": "Device type",
+    "dhcp": "DHCP",
+    "direction": "Direction",
+    "nvr": "NVR",
+    "pbx": "PBX",
+    "platform": "Platform",
+    "role": "Role",
+    "scope": "Scope",
+    "severity": "Severity",
+    "site": "Site",
+    "state": "State",
+    "vendor": "Vendor",
+    "organization": "Organization",
+    "category": "Category",
+    "sort": "Sort by",
+    "eventType": "Event type",
+    "layout": "Layout"
+  },
+  "rateStars_one": "Rate {{count}} star",
+  "rateStars_other": "Rate {{count}} stars",
+  "remove": "Remove",
+  "examplePlaceholders": {
+    "firstName": "Alex",
+    "lastName": "Morgan",
+    "username": "amorgan",
+    "fullName": "Alex Morgan"
+  },
+  "statusValues": {
+    "online": "Online",
+    "offline": "Offline",
+    "unknown": "Unknown",
+    "ok": "OK",
+    "healthy": "Healthy",
+    "degraded": "Degraded",
+    "unhealthy": "Unhealthy",
+    "down": "Down",
+    "up": "Up",
+    "error": "Error",
+    "warning": "Warning",
+    "warnings": "Warnings",
+    "info": "Info",
+    "debug": "Debug",
+    "notice": "Notice",
+    "critical": "Critical",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "normal": "Normal",
+    "pending": "Pending",
+    "queued": "Queued",
+    "scheduled": "Scheduled",
+    "running": "Running",
+    "applying": "Applying",
+    "applied": "Applied",
+    "completed": "Completed",
+    "success": "Success",
+    "succeeded": "Succeeded",
+    "partial": "Partial",
+    "partially_failed": "Partially failed",
+    "failed": "Failed",
+    "failing": "Failing",
+    "cancelled": "Cancelled",
+    "skipped": "Skipped",
+    "timeout": "Timed out",
+    "discarded": "Discarded",
+    "denied": "Denied",
+    "rejected": "Rejected",
+    "approved": "Approved",
+    "active": "Active",
+    "inactive": "Inactive",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "started": "Started",
+    "stopped": "Stopped",
+    "paused": "Paused",
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "connecting": "Connecting",
+    "provisioning": "Provisioning",
+    "recording": "Recording",
+    "open": "Open",
+    "acknowledged": "Acknowledged",
+    "investigating": "Investigating",
+    "mitigated": "Mitigated",
+    "resolved": "Resolved",
+    "closed": "Closed",
+    "firing": "Firing",
+    "delivered": "Delivered",
+    "retrying": "Retrying",
+    "expired": "Expired",
+    "stale": "Stale",
+    "available": "Available",
+    "unavailable": "Unavailable",
+    "maintenance": "Maintenance",
+    "unreachable": "Unreachable",
+    "current": "Current",
+    "missing": "Missing",
+    "invalid": "Invalid",
+    "failure": "Failure",
+    "blocked": "Blocked",
+    "updating": "Updating",
+    "neutral": "Neutral",
+    "syncing": "Syncing",
+    "on": "On",
+    "off": "Off",
+    "lease_lost": "Interrupted (lease lost)"
+  },
+  "cronExpression": "Cron expression",
+  "accessLevel": "Access level",
+  "nameLabel": "Name",
+  "txPower": "Transmit power",
+  "decision": "Decision",
+  "clearSelection": "Clear selection",
+  "previousMonth": "Previous month",
+  "nextMonth": "Next month",
+  "dismiss": "Dismiss",
+  "refresh": "Refresh",
+  "download": "Download",
+  "exportPng": "Export as PNG",
+  "moveUp": "Move up",
+  "moveDown": "Move down",
+  "play": "Play",
+  "pause": "Pause",
+  "enterFullscreen": "Enter full screen",
+  "exitFullscreen": "Exit full screen",
+  "toggleSidebar": "Show or hide the side panel",
+  "gridView": "Grid view",
+  "listView": "List view",
+  "expandRow": "Expand row",
+  "collapseRow": "Collapse row",
+  "displayOptions": "Display options",
+  "muteAlertSound": "Mute alert sound",
+  "unmuteAlertSound": "Turn on alert sound",
+  "hangUp": "Hang up",
   "details": "Details",
   "settings": "Settings",
   "help": "Help",
@@ -38,17 +202,17 @@
   "profile": "Profile",
   "language": "Language",
   "theme": "Theme",
-  "darkMode": "Dark Mode",
-  "lightMode": "Light Mode",
+  "darkMode": "Dark mode",
+  "lightMode": "Light mode",
   "system": "System",
   "noData": "No data available",
-  "tryAgain": "Try Again",
-  "learnMore": "Learn More",
-  "viewAll": "View All",
-  "showMore": "Show More",
-  "showLess": "Show Less",
-  "selectAll": "Select All",
-  "deselectAll": "Deselect All",
+  "tryAgain": "Try again",
+  "learnMore": "Learn more",
+  "viewAll": "View all",
+  "showMore": "Show more",
+  "showLess": "Show less",
+  "selectAll": "Select all",
+  "deselectAll": "Deselect all",
   "noResults": "No results found",
   "pagination": {
     "showing": "Showing {{from}} to {{to}} of {{total}}",
@@ -77,15 +241,10 @@
   "organizations": {
     "title": "Organizations",
     "subtitle": "Manage multi-tenant organizations and their resources.",
-    "allOrganizations": "All Organizations",
-    "searchPlaceholder": "Search organizations...",
+    "allOrganizations": "All organizations",
+    "searchPlaceholder": "Search organizations…",
     "loading": "Loading organizations…",
     "owner": "Owner",
-    "plans": {
-      "free": "Free",
-      "pro": "Pro",
-      "enterprise": "Enterprise"
-    },
     "statuses": {
       "active": "Active",
       "suspended": "Suspended",
@@ -94,40 +253,33 @@
     "metrics": {
       "users": "Users",
       "sites": "Sites",
-      "deviceLimit": "Device Limit",
-      "totalOrganizations": "Total Organizations",
+      "totalOrganizations": "Total organizations",
       "active": "Active",
-      "totalUsers": "Total Users",
-      "enterprise": "Enterprise"
+      "totalUsers": "Total users",
+      "totalSites": "Total sites"
     },
     "actions": {
-      "addOrganization": "Add Organization",
-      "createOrganization": "Create Organization",
-      "editOrganization": "Edit Organization",
-      "deleteOrganization": "Delete Organization",
-      "apiKeys": "API Keys"
+      "addOrganization": "Add organization",
+      "createOrganization": "Create organization",
+      "editOrganization": "Edit organization",
+      "deleteOrganization": "Delete organization",
+      "apiKeys": "API keys"
     },
     "dialogs": {
-      "createTitle": "Create Organization",
+      "createTitle": "Create organization",
       "createDescription": "Create a new organization for multi-tenant management."
     },
     "fields": {
-      "name": "Organization Name",
-      "slug": "URL Slug",
-      "ownerEmail": "Owner Email",
-      "plan": "Plan",
+      "name": "Organization name",
+      "slug": "URL slug",
+      "ownerEmail": "Owner email",
       "description": "Description"
-    },
-    "planOptions": {
-      "free": "Free - 10 devices",
-      "pro": "Pro - 100 devices",
-      "enterprise": "Enterprise - Unlimited"
     },
     "placeholders": {
       "name": "Acme Corporation",
       "slug": "acme-corp",
-      "ownerEmail": "admin@acme.com",
-      "description": "Brief description...",
+      "ownerEmail": "admin@example.com",
+      "description": "Brief description…",
       "yourOrg": "your-org"
     },
     "hints": {
@@ -152,11 +304,11 @@
     }
   },
   "AddDeviceDialog": {
-    "title": "Add Camera / NVR",
+    "title": "Add camera / NVR",
     "description": "Discover devices on your network or add a camera manually.",
     "tabs": {
-      "discover": "Discover Device",
-      "manual": "Manual Add"
+      "discover": "Discover device",
+      "manual": "Manual add"
     },
     "common": {
       "site": "Site",
@@ -174,7 +326,7 @@
       "namePlaceholder": "Site name (e.g. Main Office)",
       "create": "Create",
       "createError": "Failed to create site",
-      "loading": "Loading...",
+      "loading": "Loading…",
       "noSitesCreate": "No sites · create one →",
       "selectPlaceholder": "Select site",
       "noSitesYet": "No sites exist yet",
@@ -183,15 +335,15 @@
     },
     "manual": {
       "createError": "Failed to create camera",
-      "cameraName": "Camera Name",
+      "cameraName": "Camera name",
       "cameraNamePlaceholder": "e.g. Front Door",
-      "ipAddress": "IP Address",
-      "cameraType": "Camera Type",
+      "ipAddress": "IP address",
+      "cameraType": "Camera type",
       "vendor": "Vendor",
       "vendorPlaceholder": "Select vendor",
       "location": "Location",
       "locationPlaceholder": "e.g. Building A",
-      "addCamera": "Add Camera",
+      "addCamera": "Add camera",
       "validation": {
         "nameRequired": "Camera name is required",
         "ipRequired": "IP address is required",
@@ -199,14 +351,19 @@
         "ipInvalid": "Enter a valid IP address or hostname"
       },
       "cameraTypes": {
-        "ipCamera": "IP Camera",
-        "ptzCamera": "PTZ Camera",
+        "ipCamera": "IP camera",
+        "ptzCamera": "PTZ camera",
         "doorbell": "Doorbell",
         "intercom": "Intercom"
       },
       "vendors": {
         "other": "Other"
-      }
+      },
+      "rtspPort": "RTSP port",
+      "rtspPortHint": "Where the camera streams video, usually 554.",
+      "webPort": "Web port",
+      "webPortPlaceholder": "Not set",
+      "webPortHint": "Where FreeSDN reaches the camera's web API (Hikvision ISAPI, ONVIF), often 80. Empty: 80 for Hikvision, otherwise the RTSP port."
     },
     "discover": {
       "scan": {
@@ -219,17 +376,17 @@
       },
       "steps": {
         "connect": "Connect",
-        "confirmCamera": "Confirm Camera",
-        "selectChannels": "Select Channels",
+        "confirmCamera": "Confirm camera",
+        "selectChannels": "Select channels",
         "done": "Done",
-        "chooseType": "Choose Type"
+        "chooseType": "Choose type"
       },
       "connect": {
-        "ipAddress": "NVR / Camera IP Address",
-        "success": "Connection Successful",
-        "failed": "Connection Failed:",
+        "ipAddress": "NVR / camera IP address",
+        "success": "Connection successful",
+        "failed": "Connection failed:",
         "test": "Test",
-        "discoverChannels": "Discover Channels",
+        "discoverChannels": "Discover channels",
         "testError": "Connection test failed. Check the IP address and try again.",
         "discoverError": "Discovery failed. Check credentials and try again.",
         "detail": {
@@ -239,48 +396,51 @@
           "firmware": "Firmware",
           "serial": "Serial"
         },
-        "invalidHost": "Enter a valid IP address or hostname"
+        "invalidHost": "Enter a valid IP address or hostname",
+        "webPort": "Web port",
+        "webPortHint": "The port of the device’s web page, usually 80."
       },
       "channels": {
         "channelCount": "{{count}} channels",
-        "nvrName": "NVR Name",
+        "channelCount_one": "{{count}} channel",
+        "nvrName": "NVR name",
         "nvrNamePlaceholder": "Office NVR",
-        "cameraChannels": "Camera Channels",
+        "cameraChannels": "Camera channels",
         "selectedCount": "{{selected}} / {{total}} selected",
         "onlineCount": "{{count}} Online",
         "offlineCount": "{{count}} Offline",
-        "searchPlaceholder": "Search cameras...",
-        "selectAll": "Select All",
-        "deselectAll": "Deselect All",
-        "onlineOnly": "Online Only",
+        "searchPlaceholder": "Search cameras…",
+        "selectAll": "Select all",
+        "deselectAll": "Deselect all",
+        "onlineOnly": "Online only",
         "noMatch": "No channels match your search or filter.",
         "noneDiscovered": "No camera channels discovered on this device.",
         "importError": "Import failed. If this NVR was previously added, use the Sync Channels option from the NVR list instead.",
-        "importCount_one": "Import {{count}} Camera",
-        "importCount_other": "Import {{count}} Cameras",
+        "importCount_one": "Import {{count}} camera",
+        "importCount_other": "Import {{count}} cameras",
         "filterOnline": "Filter to online channels",
         "filterOffline": "Filter to offline channels"
       },
       "cameraConfirm": {
-        "standaloneCamera": "Standalone Camera",
+        "standaloneCamera": "Standalone camera",
         "info": "This device is a standalone IP camera, not an NVR. It will be imported directly as a camera without channel selection.",
-        "cameraName": "Camera Name",
-        "cameraNamePlaceholder": "My Camera",
+        "cameraName": "Camera name",
+        "cameraNamePlaceholder": "My camera",
         "importError": "Camera import failed. The device may already be registered.",
-        "importCamera": "Import Camera"
+        "importCamera": "Import camera"
       },
       "done": {
         "errorTitle": "Something went wrong",
         "errorDescription": "The import may have completed, but the result could not be displayed.",
-        "tryAgain": "Try Again",
-        "completeTitle": "Import Complete",
+        "tryAgain": "Try again",
+        "completeTitle": "Import complete",
         "camerasImported_one": "{{count}} camera imported",
         "camerasImported_other": "{{count}} cameras imported",
         "camerasSkipped": ", {{count}} skipped",
         "cameraImportedSuccess": "{{name}} imported successfully",
         "channelBadge": "Ch {{id}}",
         "standalone": "Standalone",
-        "addAnother": "Add Another",
+        "addAnother": "Add another",
         "done": "Done",
         "camerasSynced_one": "{{count}} camera synced (already imported)",
         "camerasSynced_other": "{{count}} cameras synced (already imported)"
@@ -301,14 +461,15 @@
     }
   },
   "DetectionConfigPanel": {
-    "title": "Detection & Analytics",
+    "title": "Detection & analytics",
     "save": "Save",
     "loading": "Loading…",
     "loadingCapabilities": "Loading smart capabilities…",
     "sensitivity": "Sensitivity",
+    "sensitivityOf": "{{name}} sensitivity",
     "low": "Low",
     "high": "High",
-    "notSupported": "Not Supported",
+    "notSupported": "Not supported",
     "notAvailableShort": "N/A",
     "unsupportedFeature": "This camera does not support {{feature}}.",
     "capabilitiesError": {
@@ -317,18 +478,18 @@
     },
     "tabLabels": {
       "motion": "Motion",
-      "lineCrossing": "Line Crossing",
+      "lineCrossing": "Line crossing",
       "intrusion": "Intrusion",
-      "privacy": "Privacy Masks",
-      "face": "Face Detection"
+      "privacy": "Privacy masks",
+      "face": "Face detection"
     },
     "motion": {
-      "gridHint": "Click or drag cells to toggle motion detection regions",
-      "enableLabel": "Enable Motion Detection",
+      "gridHint": "Click or drag cells to toggle motion detection regions, or focus the grid and use the arrow keys and Space",
+      "enableLabel": "Enable motion detection",
       "enableDescription": "Triggers events when motion is detected in the field of view."
     },
     "lineCrossing": {
-      "enableLabel": "Enable Line Crossing Detection",
+      "enableLabel": "Enable line crossing detection",
       "enableDescription": "Alerts when objects cross a virtual line boundary.",
       "noRules": "No rules configured on this camera.",
       "rule": "Rule {{id}}",
@@ -336,31 +497,33 @@
       "editTitle": "Draw line-crossing tripwire"
     },
     "intrusion": {
-      "enableLabel": "Enable Intrusion Detection",
+      "enableLabel": "Enable intrusion detection",
       "enableDescription": "Triggers events when objects enter a restricted zone for longer than the threshold.",
       "noZones": "No intrusion zones configured on this camera.",
       "zone": "Zone {{id}}",
-      "timeThreshold": "Time Threshold (s)",
+      "timeThreshold": "Time threshold (s)",
       "addRule": "Add zone",
       "editTitle": "Draw intrusion zone"
     },
     "privacy": {
-      "enableLabel": "Enable Privacy Masks",
+      "enableLabel": "Enable privacy masks",
       "enableDescription": "Black-out regions of the camera image to protect sensitive areas.",
       "noRegions": "No privacy mask regions configured.",
       "region": "Region {{id}}",
       "points": "{{count}} pts",
+      "points_one": "{{count}} pt",
       "addRegion": "Add mask",
       "editTitle": "Draw privacy mask"
     },
     "face": {
-      "enableLabel": "Enable Face Detection",
+      "enableLabel": "Enable face detection",
       "enableDescription": "Detect and capture faces in the camera field of view.",
-      "snapInterval": "Snap Interval (ms)",
-      "generationSpeed": "Generation Speed",
+      "snapInterval": "Snap interval (ms)",
+      "generationSpeed": "Generation speed",
       "generationSpeedHint": "1 = fewest captures, 5 = most"
     },
-    "editArea": "Edit area ({{count}} pts)"
+    "editArea": "Edit area ({{count}} pts)",
+    "editArea_one": "Edit area ({{count}} pt)"
   },
   "RunScanDialog": {
     "trigger": {
@@ -406,32 +569,36 @@
       "currentScanner": "Current scanner",
       "started": "Started",
       "completed": "Completed"
+    },
+    "scanTypes": {
+      "quick": "Quick",
+      "full": "Full"
     }
   },
   "DeviceDetailsDialog": {
-    "title": "Device Details · {{ip}}",
+    "title": "Device details · {{ip}}",
     "status": {
       "adopted": "Adopted"
     },
     "actions": {
       "openHttp": "Open HTTP",
       "openHttps": "Open HTTPS",
-      "adoptDevice": "Adopt Device"
+      "adoptDevice": "Adopt device"
     },
     "cards": {
-      "networkInfo": "Network Info",
+      "networkInfo": "Network info",
       "classification": "Classification",
-      "openPorts": "Open Ports",
-      "driverMatch": "Driver Match",
-      "allDriverMatches": "All Driver Matches",
+      "openPorts": "Open ports",
+      "driverMatch": "Driver match",
+      "allDriverMatches": "All driver matches",
       "suggestions": "Suggestions"
     },
     "fields": {
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
       "hostname": "Hostname",
       "manufacturer": "Manufacturer",
-      "deviceType": "Device Type",
+      "deviceType": "Device type",
       "unknown": "Unknown",
       "confidence": "Confidence",
       "manageable": "Manageable",
@@ -443,6 +610,27 @@
       "noDriverMatch": "No driver match found"
     },
     "copyValue": "Copy {{label}}"
+  },
+  "CameraClockCard": {
+    "title": "Clock",
+    "mode": "Time mode",
+    "timeZone": "Time zone",
+    "deviceTime": "Camera's clock",
+    "server": "NTP server",
+    "port": "Port",
+    "interval": "Sync every (minutes)",
+    "help": "Saving switches the camera to NTP and syncs it with this server. It is a staged write, so read-only mode blocks it.",
+    "save": "Use this NTP server",
+    "saving": "Saving…",
+    "saved": "The camera now uses this server.",
+    "saveFailed": "The camera did not take the NTP server.",
+    "readFailed": "Could not read the camera's clock.",
+    "serverInvalid": "Enter an IP address or host name, with no spaces.",
+    "numbersInvalid": "Port is 1 to 65535; the interval is 1 to 10080 minutes.",
+    "needsManage": "Needs permission to manage cameras"
+  },
+  "CameraNotOffered": {
+    "text": "This camera does not offer this feature."
   },
   "CameraHealthPanel": {
     "chart": {
@@ -460,10 +648,10 @@
     "stats": {
       "status": "Status",
       "bitrate": "Bitrate",
-      "frameRate": "Frame Rate",
+      "frameRate": "Frame rate",
       "codec": "Codec",
       "resolution": "Resolution",
-      "lastChecked": "Last Checked"
+      "lastChecked": "Last checked"
     },
     "cards": {
       "bitrateHistory": "Bitrate History (24 h)",
@@ -477,14 +665,14 @@
     }
   },
   "FleetActivityPanel": {
-    "title": "Recent Activity",
+    "title": "Recent activity",
     "lastCount": "Last {{n}}",
     "error": "Could not load fleet activity.",
     "loading": "Loading…",
     "empty": "No scheduled runs yet. Once a daemon agent is connected and a schedule's cron matches, executions will appear here.",
     "columns": {
       "status": "Status",
-      "siteSchedule": "Site / Schedule",
+      "siteSchedule": "Site / schedule",
       "agent": "Agent",
       "when": "When",
       "duration": "Duration",
@@ -499,7 +687,7 @@
     }
   },
   "VPNDashboardWidget": {
-    "title": "VPN Health",
+    "title": "VPN health",
     "error": {
       "failedToLoad": "Failed to load VPN data"
     },
@@ -509,7 +697,7 @@
     "stats": {
       "connections": "Connections",
       "healthy": "Healthy",
-      "avgLatency": "Avg Latency",
+      "avgLatency": "Avg latency",
       "tunnels": "Tunnels"
     },
     "bandwidth": {
@@ -523,7 +711,7 @@
     }
   },
   "DataTable": {
-    "searchPlaceholder": "Search...",
+    "searchPlaceholder": "Search…",
     "selectAllRows": "Select all rows",
     "selectRow": "Select row",
     "selectRowNamed": "Select {{name}}",
@@ -535,7 +723,8 @@
       "searchDescription": "No {{itemName}} match \"{{searchQuery}}\". Try adjusting your search."
     },
     "pagination": {
-      "showing": "Showing {{startItem}} to {{endItem}} of {{totalItems}} {{itemName}}",
+      "showing": "Showing {{startItem}} to {{endItem}} of {{count}} {{itemName}}",
+      "showing_one": "Showing {{startItem}} of {{count}}",
       "rowsPerPage": "Rows per page",
       "pageOf": "Page {{current}} of {{total}}",
       "firstPage": "First page",
@@ -547,34 +736,35 @@
       "button": "Choose columns",
       "title": "Columns",
       "reset": "Reset to default"
-    }
+    },
+    "items": "items"
   },
   "ModuleGuard": {
-    "title": "Module Not Enabled",
+    "title": "Module not enabled",
     "disabledMessage": {
       "before": "The",
       "after": "module is not enabled for your organization."
     },
     "actions": {
       "goToSettings": "Go to Settings > Modules",
-      "goBack": "Go Back"
+      "goBack": "Go back"
     },
     "helpText": "Contact your administrator if you believe this module should be enabled."
   },
   "ProtectedRoute": {
-    "loading": "Loading...",
+    "loading": "Loading…",
     "unauthorized": {
       "title": "Access Denied",
       "description": "You don't have permission to access this page. Please contact your administrator if you believe this is an error.",
       "goToDashboard": "Go to Dashboard",
-      "goBack": "Go Back"
+      "goBack": "Go back"
     }
   },
   "BulkActionsBar": {
-    "selectedCount": "{{count}} {{item}} selected",
-    "selectAll": "Select all {{count}} {{item}}s",
+    "selectAll": "Select all {{count}}",
     "all": "(all)",
-    "clearSelection": "Clear selection"
+    "clearSelection": "Clear selection",
+    "selectedCount": "{{count}} selected"
   },
   "Dialog": {
     "close": {
@@ -583,28 +773,28 @@
     }
   },
   "ContextActionsMenu": {
-    "loading": "Loading..."
+    "loading": "Loading…"
   },
   "AddControllerModal": {
     "title": {
-      "omada": "Add Omada Controller",
-      "default": "Add Controller"
+      "omada": "Add Omada controller",
+      "default": "Add controller"
     },
     "description": {
       "omada": "Connect an Omada controller and map its sites to FreeSDN sites.",
       "default": "Connect an SDN controller to manage network devices. For firewalls, cameras, PBX, or hypervisors use their dedicated pages."
     },
-    "submitLabel": "Add Controller",
+    "submitLabel": "Add controller",
     "steps": {
       "connectionDetails": "Connection details",
       "siteMapping": "Site mapping"
     },
     "sections": {
-      "controllerDetails": "Controller Details"
+      "controllerDetails": "Controller details"
     },
     "fields": {
       "name": {
-        "label": "Controller Name *",
+        "label": "Controller name *",
         "placeholder": "e.g., HQ Omada Controller"
       },
       "site": {
@@ -612,11 +802,11 @@
         "placeholder": "Select a site"
       },
       "controllerType": {
-        "label": "Controller Type *",
+        "label": "Controller type *",
         "placeholder": "Select controller type"
       },
       "host": {
-        "label": "Host Address *",
+        "label": "Host address *",
         "placeholder": "e.g., 192.168.1.100 or controller.local"
       },
       "port": {
@@ -630,7 +820,7 @@
         "label": "Password *"
       },
       "cloudRegion": {
-        "label": "Cloud Region *",
+        "label": "Cloud region *",
         "placeholder": "Select cloud region"
       },
       "clientId": {
@@ -638,7 +828,7 @@
         "placeholder": "From Omada → Settings → Platform Integration → OpenAPI"
       },
       "clientSecret": {
-        "label": "Client Secret *"
+        "label": "Client secret *"
       },
       "omadaId": {
         "label": "Omada Controller ID (omadacId) *",
@@ -648,9 +838,9 @@
       }
     },
     "connectionMode": {
-      "label": "Connection Mode",
-      "local": "Local Controller",
-      "cloud": "Cloud Controller",
+      "label": "Connection mode",
+      "local": "Local controller",
+      "cloud": "Cloud controller",
       "descriptionCloud": "Connect via TP-Link Cloud OpenAPI (OAuth2). Go to your Omada Cloud Controller → Settings → Platform Integration → Open API → Add New App to get your Client ID and Secret.",
       "descriptionLocal": "Connect directly to a locally hosted Omada Controller via IP/hostname."
     },
@@ -662,16 +852,16 @@
     "ssl": {
       "useLabel": "Use SSL/TLS",
       "useHelper": "Connect using HTTPS",
-      "verifyLabel": "Verify SSL Certificate",
+      "verifyLabel": "Verify SSL certificate",
       "verifyHelper": "Disable for self-signed certs"
     },
     "test": {
-      "title": "Connection Test",
+      "title": "Connection test",
       "helper": "Verify connectivity before adding",
-      "button": "Test Connection",
-      "testing": "Testing...",
-      "successTitle": "Connection Successful",
-      "failedTitle": "Connection Failed",
+      "button": "Test connection",
+      "testing": "Testing…",
+      "successTitle": "Connection successful",
+      "failedTitle": "Connection failed",
       "details": {
         "latency": "Latency",
         "latencyValue": "{{ms}}ms",
@@ -691,7 +881,7 @@
       "unknownError": "Unknown error"
     },
     "siteBinding": {
-      "title": "Site Mapping",
+      "title": "Site mapping",
       "summaryOne": "Your Omada controller has 1 site. Map it to an existing FreeSDN site, or leave unmapped to skip.",
       "summaryMany": "Your Omada controller has {{count}} sites. Map each to an existing FreeSDN site, or leave unmapped to skip.",
       "selectPlaceholder": "Select a FreeSDN site",
@@ -714,9 +904,9 @@
       "statusAria": "Connection status: {{status}}",
       "connected": "Connected",
       "disconnected": "Disconnected",
-      "connectingLabel": "Connecting...",
+      "connectingLabel": "Connecting…",
       "tooltipOnline": "Real-time updates active",
-      "tooltipConnecting": "Establishing connection...",
+      "tooltipConnecting": "Establishing connection…",
       "tooltipOffline": "Click to reconnect"
     },
     "notifications": {
@@ -734,48 +924,48 @@
     "userMenu": {
       "ariaLabel": "User menu",
       "profile": "Profile",
-      "changePassword": "Change Password",
+      "changePassword": "Change password",
       "settings": "Settings",
       "security": "Security",
       "logout": "Log out"
     },
     "roles": {
-      "superAdmin": "Super Admin",
-      "orgAdmin": "Organization Admin",
+      "superAdmin": "Super admin",
+      "orgAdmin": "Organization admin",
       "user": "User"
     },
     "profileDialog": {
-      "title": "Profile Settings",
+      "title": "Profile settings",
       "description": "Manage your account settings and preferences.",
-      "fullName": "Full Name",
+      "fullName": "Full name",
       "email": "Email",
       "change": "Change",
       "role": "Role",
-      "mfaStatus": "MFA Status",
+      "mfaStatus": "MFA status",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "manage": "Manage",
       "enable": "Enable",
-      "deleteAccount": "Delete Account"
+      "deleteAccount": "Delete account"
     },
     "emailDialog": {
-      "title": "Change Email Address",
+      "title": "Change email address",
       "description": "Enter your new email address. You'll need to verify it before it becomes active.",
-      "currentEmail": "Current Email",
-      "newEmail": "New Email",
+      "currentEmail": "Current email",
+      "newEmail": "New email",
       "newEmailPlaceholder": "Enter new email address",
-      "submit": "Update Email"
+      "submit": "Update email"
     },
     "passwordDialog": {
-      "title": "Change Password",
+      "title": "Change password",
       "description": "Enter your current password and choose a new one.",
-      "currentPassword": "Current Password",
-      "newPassword": "New Password",
-      "confirmPassword": "Confirm New Password",
-      "submit": "Change Password"
+      "currentPassword": "Current password",
+      "newPassword": "New password",
+      "confirmPassword": "Confirm new password",
+      "submit": "Change password"
     },
     "deleteDialog": {
-      "title": "Delete Account",
+      "title": "Delete account",
       "description": "This action cannot be undone. This will permanently delete your account and remove all associated data.",
       "warningHeading": "Warning",
       "warningData": "• All your personal data will be deleted",
@@ -783,7 +973,7 @@
       "warningIrreversible": "• This action is irreversible",
       "confirmPrefix": "Type",
       "confirmSuffix": "to confirm",
-      "submit": "Delete My Account"
+      "submit": "Delete my account"
     },
     "actions": {
       "cancel": "Cancel",
@@ -812,38 +1002,38 @@
   },
   "UserProfile": {
     "header": {
-      "title": "Account Settings",
+      "title": "Account settings",
       "subtitle": "Manage your account and security settings"
     },
     "actions": {
-      "signOut": "Sign Out",
-      "saveChanges": "Save Changes",
+      "signOut": "Sign out",
+      "saveChanges": "Save changes",
       "cancel": "Cancel"
     },
     "profile": {
-      "title": "Profile Information",
+      "title": "Profile information",
       "email": "Email",
-      "firstName": "First Name",
-      "lastName": "Last Name",
+      "firstName": "First name",
+      "lastName": "Last name",
       "organization": "Organization",
       "none": "None",
       "roles": "Roles"
     },
     "password": {
-      "title": "Change Password",
-      "current": "Current Password",
-      "new": "New Password",
-      "confirm": "Confirm New Password",
+      "title": "Change password",
+      "current": "Current password",
+      "new": "New password",
+      "confirm": "Confirm new password",
       "showPasswords": "Show passwords"
     },
     "mfa": {
-      "title": "Two-Factor Authentication",
+      "title": "Two-factor authentication",
       "scanInstructions": "Scan the QR code with your authenticator app (Google Authenticator, Authy, etc.)",
-      "qrCodeAlt": "MFA QR Code",
+      "qrCodeAlt": "MFA QR code",
       "manualEntryKey": "Manual entry key:",
       "backupCodes": "Backup codes (save these!):",
       "enterCode": "Enter code from app to verify:",
-      "verifyEnable": "Verify & Enable",
+      "verifyEnable": "Verify & enable",
       "statusEnabled": "MFA is enabled",
       "statusDisabled": "MFA is not enabled",
       "statusEnabledDescription": "Your account is protected with two-factor authentication",
@@ -870,21 +1060,21 @@
   },
   "DiscoveredDeviceCard": {
     "actions": {
-      "viewDetails": "View Details",
+      "viewDetails": "View details",
       "copyIp": "Copy IP",
-      "openInBrowser": "Open in Browser",
-      "ignoreDevice": "Ignore Device",
-      "adoptDevice": "Adopt Device",
+      "openInBrowser": "Open in browser",
+      "ignoreDevice": "Ignore device",
+      "adoptDevice": "Adopt device",
       "details": "Details"
     },
     "confidence": {
-      "high": "High Match",
-      "good": "Good Match",
-      "low": "Low Match"
+      "high": "High match",
+      "good": "Good match",
+      "low": "Low match"
     },
     "status": {
       "adopted": "Adopted",
-      "matched": "Driver Matched",
+      "matched": "Driver matched",
       "ignored": "Ignored",
       "discovered": "Discovered"
     },
@@ -910,7 +1100,9 @@
     "legend": {
       "continuous": "Continuous",
       "motion": "Motion",
-      "alarm": "Alarm"
+      "alarm": "Alarm",
+      "manual": "Manual",
+      "other": "Other"
     },
     "errors": {
       "loadFailed": "Failed to load recordings"
@@ -918,7 +1110,8 @@
     "empty": {
       "noRecordings": "No recordings in this time range",
       "notSupported": "Timeline not available for this camera model"
-    }
+    },
+    "playbackPosition": "Playback position"
   },
   "vendorSupport": {
     "tiers": {
@@ -937,11 +1130,11 @@
       "title": "Cameras"
     },
     "search": {
-      "placeholder": "Search cameras..."
+      "placeholder": "Search cameras…"
     },
     "status": {
       "placeholder": "Status",
-      "all": "All Status",
+      "all": "All status",
       "online": "Online",
       "offline": "Offline",
       "recording": "Recording"
@@ -960,7 +1153,7 @@
   "QuickActions": {
     "actions": {
       "addDevice": {
-        "label": "Add Device",
+        "label": "Add device",
         "description": "Register a new device"
       },
       "discovery": {
@@ -968,7 +1161,7 @@
         "description": "Scan network for devices"
       },
       "sync": {
-        "label": "Sync All",
+        "label": "Sync all",
         "description": "Synchronize all controllers"
       },
       "backup": {
@@ -987,8 +1180,15 @@
       "criticalMany": "{{count}} critical alerts require attention"
     },
     "viewAll": "View all {{count}} alerts",
+    "viewAll_one": "View {{count}} alert",
     "acknowledge": "Acknowledge",
-    "acknowledgeAlert": "Acknowledge alert: {{title}}"
+    "acknowledgeAlert": "Acknowledge alert: {{title}}",
+    "unreadable": {
+      "title": "Alerts could not be read",
+      "description": "Open Alerts to see what is firing."
+    },
+    "partlyUnreadable": "Some alerts could not be read; this list may be incomplete.",
+    "ruleSource": "Alert rule"
   },
   "DeviceStatusWidget": {
     "status": {
@@ -998,7 +1198,8 @@
       "unknown": "Unknown"
     },
     "tooltip": {
-      "devices": "{{n}} devices"
+      "devices": "{{n}} devices",
+      "devices_one": "{{n}} device"
     }
   },
   "DestructiveConfirmDialog": {
@@ -1011,6 +1212,12 @@
       "message": "Read-only mode is on, so this change will be refused.",
       "link": "Turn it off in Settings"
     }
+  },
+  "UnsavedEdits": {
+    "title": "Leave this page?",
+    "body": "What you typed here has not been saved and will be lost.",
+    "leave": "Leave page",
+    "stay": "Stay"
   },
   "ConfirmDialog": {
     "confirm": "Confirm",
@@ -1034,32 +1241,32 @@
     "experimentalNote": "Built but not yet verified end-to-end against real infrastructure. Treat it as experimental."
   },
   "MaturityBadge": {
-    "readsVerified": "Reads: Verified",
+    "readsVerified": "Reads: verified",
     "experimental": "Experimental",
     "experimentalNote": "Implemented but not yet verified on real hardware. Please report results.",
     "write": {
       "live_validated": {
-        "label": "Writes: Live",
+        "label": "Writes: live",
         "note": "Write paths proven on real hardware with persisted evidence."
       },
       "partial": {
-        "label": "Writes: Partial",
+        "label": "Writes: partial",
         "note": "Some write paths proven live; others unit-tested against mocks only."
       },
       "mock_tested": {
-        "label": "Writes: Mock-tested",
+        "label": "Writes: mock-tested",
         "note": "Write code is gated and unit-tested, but not yet proven on real hardware."
       },
       "disabled": {
-        "label": "Writes: Off by design",
+        "label": "Writes: off by design",
         "note": "Writes are intentionally disabled; this integration runs read-only."
       },
       "not_implemented": {
-        "label": "Writes: Not implemented",
+        "label": "Writes: not implemented",
         "note": "Write transport is not built yet."
       },
       "experimental": {
-        "label": "Writes: Experimental",
+        "label": "Writes: experimental",
         "note": "Experimental adapter: writes are not verified."
       }
     }
@@ -1075,7 +1282,7 @@
   },
   "SiteRequiredGate": {
     "title": "Choose a site",
-    "description": "This page works on one site at a time. Pick the site you want to see; you can switch back to All Sites from the site menu at any time.",
+    "description": "This page works on one site at a time. Pick the site you want to see; you can switch back to All sites from the site menu at any time.",
     "noSites": "There are no sites yet.",
     "manageSites": "Create a site",
     "listLabel": "Sites"
@@ -1089,7 +1296,7 @@
     "fields_other": "{{count}} fields"
   },
   "PendingChangesDrawer": {
-    "title": "Pending Changes",
+    "title": "Pending changes",
     "refreshAria": "Refresh pending changes",
     "loading": "Loading…",
     "description": {
@@ -1107,7 +1314,8 @@
     "operations": {
       "create": "create",
       "update": "update",
-      "delete": "delete"
+      "delete": "delete",
+      "run": "run"
     },
     "change": {
       "targetLabel": "Target:",
@@ -1115,7 +1323,8 @@
       "applyAria": "Apply {{feature}}",
       "discardAria": "Discard {{feature}}",
       "payload": "Payload",
-      "applyResponse": "Apply response"
+      "applyResponse": "Apply response",
+      "heldBy": "An older change to the same object, made {{when}}, goes first: apply or discard it, then this one."
     },
     "readOnly": {
       "title": "Apply refused: API is read-only",
@@ -1170,7 +1379,8 @@
     },
     "bulkApply": {
       "title": "Apply all pending changes?",
-      "bodyBefore": "{{count}} change(s) will be pushed to",
+      "bodyBefore_one": "{{count}} change will be pushed to",
+      "bodyBefore_other": "{{count}} changes will be pushed to",
       "bodyAfter": " sequentially. Bulk apply STOPS on the first error.",
       "summaryAria": "Pending change summary",
       "stopped": "Stopped at {{current}} / {{total}}: {{error}}",
@@ -1195,7 +1405,8 @@
       },
       "allApplied": {
         "title": "All changes applied",
-        "description": "{{count}} change(s) pushed to {{gatewayName}}."
+        "description_one": "{{count}} change pushed to {{gatewayName}}.",
+        "description_other": "{{count}} changes pushed to {{gatewayName}}."
       }
     },
     "confirmResolve": {
@@ -1221,17 +1432,36 @@
       "pendingRestart": "The configuration is saved, but the current guest settings still differ. Arrange a restart; FreeSDN will check again without repeating the write.",
       "stateVerified": "The requested guest state was verified by reading the provider configuration.",
       "deletionVerified": "The deletion task completed and the guest ID was verified unused. This does not certify storage erasure.",
-      "nodePowerManual": "Verify host power/reboot through an independent management path before resolving this receipt. A lost connection does not prove completion.",
+      "nodePowerManual": "Verify host power/reboot through an independent management path before resolving this receipt. A lost connection does not prove completion. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller.",
       "haVerified": "The requested HA configuration was verified. Workload health and successful failover are not verified.",
       "certificateVerified": "Stored leaf and configured TLS endpoint verified. This does not verify every endpoint, full chain trust or private-key erasure.",
-      "certificateVerify": "Certificate activation is not fully verified. Check the configured endpoint and console recovery path before resolving. Do not repeat the write blindly."
+      "certificateVerify": "Certificate activation is not fully verified. Check the configured endpoint and console recovery path before resolving. Do not repeat the write blindly.",
+      "creationVerified": "The new guest's configuration was read back from Proxmox and matches the request. Whether the guest boots or is reachable is not verified.",
+      "backupJobVerified": "The backup job's configuration was read back from Proxmox and matches the request. Backups made by the job are not verified.",
+      "firewallVerified": "The firewall configuration was read back from Proxmox and matches the request. Whether traffic is filtered as intended is not verified.",
+      "uploadVerified": "The uploaded file is in the storage's inventory at the reviewed size. Its content is not checked again after the upload.",
+      "volumeAbsenceVerified": "The volume is no longer in the storage's inventory. This does not certify that the data was erased.",
+      "taskStopped": "The task is no longer running. What it did before it stopped is not verified, and stopping it undid nothing.",
+      "awaitingReadback": "Waiting to read the result back from Proxmox. FreeSDN checks again without repeating the write.",
+      "taskStillRunning": "The stop was requested, but the task is still running. FreeSDN checks again without repeating the request.",
+      "migrationRunning": "The migration is still running. FreeSDN checks again without repeating the request.",
+      "verifiedWithWarnings": "The change was verified, but Proxmox reported warnings. Read the task log on Proxmox before continuing.",
+      "certificateManual": "This node is not the one FreeSDN connects to, so FreeSDN could not check the certificate change. Check the node and its console recovery path, then mark this resolved. Do not repeat the write blindly. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller.",
+      "nodePowerAwaiting": "Proxmox accepted the request. FreeSDN is waiting to see it happen and checks every 30 seconds for up to 15 minutes, without repeating it. Until then this change cannot be discarded and other writes to this cluster wait.",
+      "nodeRebootNotYet": "The node still answers with the boot it had before the request: the reboot has not happened yet. FreeSDN checks every 30 seconds for up to 15 minutes. Until then this change cannot be discarded and other writes to this cluster wait.",
+      "nodeRebootAwaitingReturn": "The node does not answer: it is down or coming back. FreeSDN checks every 30 seconds for up to 15 minutes. Until then this change cannot be discarded and other writes to this cluster wait.",
+      "nodeShutdownAwaitingReport": "The cluster still reports the node online, or could not be asked. FreeSDN checks every 30 seconds for up to 15 minutes. Until then this change cannot be discarded and other writes to this cluster wait.",
+      "nodeRebootVerified": "The node answered with a boot time after the request, so it restarted. Its guests were not checked.",
+      "nodeShutdownVerified": "The cluster FreeSDN talks to reports the node offline. That is the cluster's view; it does not prove the power is off.",
+      "nodeShutdownSingleManual": "No other node can report the shutdown of a single node. Verify it through an independent management path before resolving this receipt. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller.",
+      "nodeShutdownConnectedManual": "This is the node FreeSDN talks to, so no node is left to report its shutdown. Verify it through an independent management path before resolving this receipt. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller."
     }
   },
   "CameraAccessPanel": {
-    "title": "Camera Access Control",
+    "title": "Camera access control",
     "description": "Manage who can access {{camera}} and what they can do.",
     "thisCamera": "this camera",
-    "loading": "Loading access grants...",
+    "loading": "Loading access grants…",
     "loadError": "Failed to load access grants.",
     "unknownUser": "Unknown user",
     "expired": "Expired",
@@ -1239,7 +1469,7 @@
     "confirmRevoke": "Revoke access for {{user}}?",
     "actions": {
       "cancel": "Cancel",
-      "grantAccess": "Grant Access",
+      "grantAccess": "Grant access",
       "retry": "Retry",
       "revokeAccess": "Revoke access"
     },
@@ -1279,8 +1509,8 @@
     },
     "form": {
       "userLabel": "User",
-      "userPlaceholder": "Select user...",
-      "accessLevelLabel": "Access Level",
+      "userPlaceholder": "Select user…",
+      "accessLevelLabel": "Access level",
       "expiresLabel": "Expires in (days)",
       "expiresPlaceholder": "Never",
       "options": {
@@ -1299,15 +1529,15 @@
     "confirmRevokeBody": "Their access to this camera falls back to what their role or a camera group grant allows."
   },
   "AgentDiscoveriesTab": {
-    "title": "Agent Discoveries",
+    "title": "Agent discoveries",
     "showAdopted": "Show adopted",
     "selectSitePrompt": "Select a site to view agent discoveries.",
     "filterPlaceholder": "Filter by IP, MAC, hostname, vendor…",
-    "adoptSelected": "Adopt Selected",
+    "adoptSelected": "Adopt selected",
     "adoptCount": "Adopt ({{count}})",
     "loadError": "Could not load discovered hosts.",
     "loading": "Loading…",
-    "empty": "No discovered hosts yet. Run a scan from an agent or via Agent Scan tab.",
+    "empty": "No discovered hosts yet. Run a scan from an agent, or from the Agent scan tab.",
     "selectAllAria": "Select all adoptable",
     "probeTooltip": "Deep probe this host (FINGERPRINT_DEVICE)",
     "columns": {
@@ -1347,7 +1577,7 @@
   },
   "Sidebar": {
     "search": {
-      "placeholder": "Search...",
+      "placeholder": "Search…",
       "ariaLabel": "Search navigation"
     },
     "dashboard": "Dashboard",
@@ -1356,12 +1586,12 @@
     "expand": "Expand sidebar",
     "collapse": "Collapse sidebar",
     "badge": {
-      "settings": "Badge Settings",
+      "settings": "Badge settings",
       "sources": "Sources",
-      "alertRules": "Alert Rules",
+      "alertRules": "Alert rules",
       "incidents": "Incidents",
-      "securityEvents": "Security Events",
-      "minimumSeverity": "Minimum Severity",
+      "securityEvents": "Security events",
+      "minimumSeverity": "Minimum severity",
       "clear": "Clear badge",
       "reset": "Reset to defaults"
     },
@@ -1370,21 +1600,22 @@
       "info": "Info & above",
       "warning": "Warning & above",
       "critical": "Critical only"
-    }
+    },
+    "navAriaLabel": "Main navigation"
   },
   "DeviceTypeIcon": {
     "types": {
       "switch": "Switch",
-      "access_point": "Access Point",
+      "access_point": "Access point",
       "router": "Router",
       "gateway": "Gateway",
       "firewall": "Firewall",
       "camera": "Camera",
       "nvr": "NVR",
       "dvr": "DVR",
-      "access_control": "Access Control",
+      "access_control": "Access control",
       "intercom": "Intercom",
-      "voip_phone": "VoIP Phone",
+      "voip_phone": "VoIP phone",
       "pbx": "PBX",
       "server": "Server",
       "hypervisor": "Hypervisor",
@@ -1397,10 +1628,10 @@
   "WallCell": {
     "eventLabels": {
       "motion": "Motion",
-      "lineCross": "Line Cross",
+      "lineCross": "Line cross",
       "intrusion": "Intrusion",
       "tamper": "Tamper",
-      "videoLoss": "Video Lost",
+      "videoLoss": "Video lost",
       "face": "Face",
       "audio": "Audio"
     },
@@ -1409,7 +1640,7 @@
       "label": "Replay"
     },
     "status": {
-      "reconnecting": "Reconnecting...",
+      "reconnecting": "Reconnecting…",
       "retry": "RETRY",
       "err": "ERR",
       "live": "LIVE",
@@ -1421,12 +1652,12 @@
       "remove": "Remove"
     },
     "menu": {
-      "replayLast30s": "Replay Last 30s",
+      "replayLast30s": "Replay last 30s",
       "replayLast1min": "Replay Last 1 min",
       "replayLast5min": "Replay Last 5 min",
-      "openLiveView": "Open Live View",
-      "openDetailPage": "Open Detail Page",
-      "removeFromWall": "Remove from Wall"
+      "openLiveView": "Open live view",
+      "openDetailPage": "Open detail page",
+      "removeFromWall": "Remove from wall"
     }
   },
   "DeleteControllerDialog": {
@@ -1441,7 +1672,8 @@
     },
     "warning": {
       "label": "Warning:",
-      "message": "This controller has {{count}} associated device(s). Deleting the controller will also remove all device records."
+      "message_one": "This controller has {{count}} associated device. Deleting the controller will also remove all device records.",
+      "message_other": "This controller has {{count}} associated devices. Deleting the controller will also remove all device records."
     },
     "confirmLabel": {
       "before": "Type ",
@@ -1449,14 +1681,14 @@
     }
   },
   "ScanHistoryPanel": {
-    "title": "Scan History",
+    "title": "Scan history",
     "empty": {
       "title": "No scans yet",
       "description": "Start a scan to discover devices on your network"
     },
     "scanType": {
-      "controller": "Controller Scan",
-      "network": "Network Scan"
+      "controller": "Controller scan",
+      "network": "Network scan"
     },
     "status": {
       "completed": "Completed",
@@ -1466,6 +1698,7 @@
       "pending": "Pending"
     },
     "devicesCount": "{{count}} devices",
+    "devicesCount_one": "{{count}} device",
     "time": {
       "justNow": "Just now",
       "minutesAgo": "{{count}}m ago",
@@ -1475,10 +1708,10 @@
   },
   "DiscoveryStats": {
     "stats": {
-      "totalScans": "Total Scans",
-      "devicesFound": "Devices Found",
+      "totalScans": "Total scans",
+      "devicesFound": "Devices found",
       "devicesAdopted": "Adopted",
-      "activeScans": "Active Scans",
+      "activeScans": "Active scans",
       "pendingDevices": "Pending",
       "failedScans": "Failed"
     }
@@ -1488,7 +1721,8 @@
       "title": "No results found",
       "descriptionWithQuery": "No results for \"{{query}}\". Try adjusting your search or filters.",
       "description": "Try adjusting your search or filters.",
-      "clear": "Clear search"
+      "clear": "Clear search",
+      "clearFilters": "Clear filters"
     },
     "noData": {
       "title": "No {{type}} yet",
@@ -1502,7 +1736,8 @@
     },
     "inlineError": {
       "retry": "Retry"
-    }
+    },
+    "staleRead": "Could not refresh. This is what was read {{when}}."
   },
   "WizardDialog": {
     "actions": {
@@ -1529,7 +1764,7 @@
     "srTitle": "Details"
   },
   "AgentSchedulesPanel": {
-    "title": "Scheduled Scans",
+    "title": "Scheduled scans",
     "selectSite": "Select a site to manage scan schedules.",
     "loading": "Loading…",
     "loadError": "Could not load schedules.",
@@ -1625,7 +1860,7 @@
   "CameraLiveViewModal": {
     "rec": "REC",
     "ptz": {
-      "control": "PTZ Control",
+      "control": "PTZ control",
       "directionControls": "PTZ direction controls",
       "panUp": "Pan up",
       "panDown": "Pan down",
@@ -1645,7 +1880,7 @@
       "presetName": "Preset {{id}}"
     },
     "stream": {
-      "connecting": "Connecting to stream...",
+      "connecting": "Connecting to stream…",
       "unavailable": "Stream unavailable",
       "retry": "Retry",
       "label": "Stream",
@@ -1655,20 +1890,20 @@
       "localTime": "local"
     },
     "offline": {
-      "title": "Camera Offline",
+      "title": "Camera offline",
       "description": "Unable to connect to stream"
     },
     "controls": {
       "play": "Play",
       "pause": "Pause",
-      "refreshStream": "Refresh Stream",
+      "refreshStream": "Refresh stream",
       "mute": "Mute",
       "unmute": "Unmute",
       "volume": "Volume",
-      "takeSnapshot": "Take Snapshot",
+      "takeSnapshot": "Take snapshot",
       "recordingManaged": "Recording managed by NVR schedule",
       "fullscreen": "Fullscreen",
-      "exitFullscreen": "Exit Fullscreen"
+      "exitFullscreen": "Exit fullscreen"
     },
     "fit": {
       "contain": "Fit (aspect ratio)",
@@ -1683,39 +1918,39 @@
     }
   },
   "LoginPageComponent": {
-    "tagline": "Vendor-Agnostic Network Management",
+    "tagline": "Vendor-agnostic network management",
     "errors": {
       "generic": "An error occurred"
     },
     "mfa": {
-      "subtitle": "Two-Factor Authentication",
-      "heading": "Verify Your Identity",
+      "subtitle": "Two-factor authentication",
+      "heading": "Verify your identity",
       "instructions": "Enter the 6-digit code from your authenticator app",
-      "codeLabel": "Authentication Code",
-      "verifying": "Verifying...",
-      "verifyButton": "Verify Code",
+      "codeLabel": "Authentication code",
+      "verifying": "Verifying…",
+      "verifyButton": "Verify code",
       "backToLogin": "Back to login"
     },
     "login": {
       "heading": "Welcome back",
       "subtitle": "Sign in to your account to continue",
-      "identifierLabel": "Email or Username",
+      "identifierLabel": "Email or username",
       "identifierPlaceholder": "you@example.com or admin",
       "passwordLabel": "Password",
       "forgotPassword": "Forgot password?",
       "rememberMe": "Remember me for 30 days",
       "hidePassword": "Hide password",
       "showPassword": "Show password",
-      "signingIn": "Signing in...",
+      "signingIn": "Signing in…",
       "signIn": "Sign In",
       "noAccount": "Don't have an account?",
       "requestAccess": "Request access"
     },
     "footer": {
       "agreePrefix": "By signing in, you agree to our",
-      "termsOfService": "Terms of Service",
+      "termsOfService": "Terms of service",
       "and": "and",
-      "privacyPolicy": "Privacy Policy"
+      "privacyPolicy": "Privacy policy"
     }
   },
   "AgentSettingsPanel": {
@@ -1756,25 +1991,26 @@
     }
   },
   "ForgotPasswordPage": {
-    "tagline": "Vendor-Agnostic Network Management",
+    "tagline": "Vendor-agnostic network management",
     "title": "Forgot Password?",
     "subtitle": "Enter your email and we'll send you a reset link",
     "emailLabel": "Email",
     "actions": {
-      "sending": "Sending...",
-      "sendResetLink": "Send Reset Link",
-      "backToLogin": "Back to Login"
+      "sending": "Sending…",
+      "sendResetLink": "Send reset link",
+      "backToLogin": "Back to login"
     },
     "success": {
-      "title": "Check Your Email",
+      "title": "Check your email",
       "description": "If an account exists for <strong>{{email}}</strong>, you will receive a password reset link shortly.",
       "spamHint": "Didn't receive the email? Check your spam folder or try again in a few minutes."
     }
   },
   "NetworkHealthWidget": {
+    "notMeasured": "Latency, packet loss, throughput and uptime need active measurements, and none are collected for this view yet. FreeSDN shows nothing rather than an estimate.",
     "metrics": {
       "latency": "Latency",
-      "packetLoss": "Packet Loss"
+      "packetLoss": "Packet loss"
     },
     "throughput": {
       "title": "Throughput",
@@ -1786,7 +2022,7 @@
     }
   },
   "RecordingSchedulePanel": {
-    "title": "Recording Schedule",
+    "title": "Recording schedule",
     "managedByNvr": "Recording on this NVR is managed by the device, a per-channel schedule isn't exposed through the API. Configure recording schedules directly on the NVR.",
     "status": {
       "enabled": "Enabled",
@@ -1811,30 +2047,25 @@
   },
   "CameraEventAlerts": {
     "eventTypes": {
-      "motionDetected": "Motion Detected",
-      "lineCrossing": "Line Crossing",
+      "motionDetected": "Motion detected",
+      "lineCrossing": "Line crossing",
       "intrusion": "Intrusion",
       "tampering": "Tampering",
-      "videoLoss": "Video Loss",
-      "diskError": "Disk Error",
-      "diskFull": "Disk Full",
-      "illegalAccess": "Illegal Access",
-      "alarmInput": "Alarm Input"
-    },
-    "time": {
-      "justNow": "just now",
-      "minutesAgo": "{{n}}m ago",
-      "hoursAgo": "{{n}}h ago",
-      "daysAgo": "{{n}}d ago"
+      "videoLoss": "Video loss",
+      "diskError": "Disk error",
+      "diskFull": "Disk full",
+      "illegalAccess": "Illegal access",
+      "alarmInput": "Alarm input"
     },
     "badge": {
       "cameraEvents": "Camera events",
-      "unacknowledgedTooltip": "{{n}} unacknowledged event(s)",
+      "unacknowledgedTooltip_one": "{{count}} unacknowledged event",
+      "unacknowledgedTooltip_other": "{{count}} unacknowledged events",
       "unacknowledgedAria": "Camera events ({{n}} unacknowledged)"
     },
     "feed": {
-      "title": "Camera Events",
-      "ackAll": "Ack All",
+      "title": "Camera events",
+      "ackAll": "Ack all",
       "hideAcknowledged": "Hide acknowledged",
       "hideAcknowledgedAria": "Hide acknowledged events",
       "showAllEvents": "Show all events",
@@ -1854,10 +2085,9 @@
       "selector": "Site selector",
       "search": "Search sites"
     },
-    "allSites": "All Sites",
-    "searchPlaceholder": "Search sites...",
-    "allSitesSummary": "{{count}} sites · {{devices}} devices",
-    "allSitesSummary_one": "{{count}} site · {{devices}} devices",
+    "allSites": "All sites",
+    "searchPlaceholder": "Search sites…",
+    "allSitesSummary": "{{sites}} · {{devices}}",
     "empty": {
       "noMatch": "No sites match your search",
       "none": "No sites created yet"
@@ -1865,7 +2095,7 @@
     "deviceCount": "{{count}} devices",
     "deviceCount_one": "{{count}} device",
     "offline": "{{count}} offline",
-    "manageSites": "Manage Sites"
+    "manageSites": "Manage sites"
   },
   "GreetingCard": {
     "greetings": {
@@ -1881,11 +2111,13 @@
       "title": "No cameras configured"
     },
     "actions": {
-      "addCamera": "Add Camera",
+      "addCamera": "Add camera",
       "viewAll": "View all cameras",
-      "viewAllCount": "View all {{count}} cameras"
+      "viewAllCount": "View all {{count}} cameras",
+      "viewAllCount_one": "View {{count}} camera"
     },
-    "recording": "REC"
+    "recording": "REC",
+    "loadFailed": "Could not load the cameras."
   },
   "Toast": {
     "dismiss": "Dismiss notification",
@@ -1899,14 +2131,15 @@
     "itemCount": {
       "ariaLabel": "Item count",
       "ofMax": "{{n}} of {{max}}",
-      "items": "{{n}} items"
+      "items": "{{count}} items",
+      "items_one": "{{count}} item"
     }
   },
   "ScanWizard": {
-    "title": "Scan Wizard",
+    "title": "Scan wizard",
     "steps": {
       "scanType": {
-        "title": "Scan Type",
+        "title": "Scan type",
         "description": "Choose discovery method"
       },
       "target": {
@@ -1924,15 +2157,15 @@
     },
     "scanTypes": {
       "subnet": {
-        "title": "Subnet Scan",
+        "title": "Subnet scan",
         "description": "Scan IP ranges to discover devices on your network.",
         "badges": {
-          "portScan": "Port Scan",
+          "portScan": "Port scan",
           "fingerprint": "Fingerprint"
         }
       },
       "controller": {
-        "title": "Controller Discovery",
+        "title": "Controller discovery",
         "description": "Query controllers to discover managed devices.",
         "badges": {
           "autoSync": "Auto-sync"
@@ -1941,21 +2174,21 @@
     },
     "fields": {
       "site": "Site",
-      "sitePlaceholder": "Select a site...",
-      "subnet": "Subnet / IP Range",
+      "sitePlaceholder": "Select a site…",
+      "subnet": "Subnet / IP range",
       "subnetHelper": "Enter CIDRs, IP ranges, or individual IPs (one per line)",
       "controller": "Controller",
-      "controllerPlaceholder": "Select a controller...",
+      "controllerPlaceholder": "Select a controller…",
       "controllerSelectSiteFirst": "Select a site to list its controllers.",
       "controllerNone": "No controllers registered for this site. Add one under Controllers first."
     },
     "options": {
       "fingerprint": {
-        "title": "Fingerprint Devices",
+        "title": "Fingerprint devices",
         "description": "Probe HTTP/RTSP/SNMP to identify vendors"
       },
       "portScan": {
-        "title": "Port Scan",
+        "title": "Port scan",
         "description": "Scan common ports (22, 80, 443, 554, 8080, etc.)"
       },
       "autoAdopt": {
@@ -1963,28 +2196,30 @@
         "description": "Automatically adopt devices with high-confidence driver matches"
       },
       "timeout": "Timeout (seconds)",
-      "threads": "Concurrent Threads"
+      "threads": "Concurrent threads"
     },
     "review": {
-      "scanType": "Scan Type",
+      "scanType": "Scan type",
       "site": "Site",
       "targets": "Targets",
-      "targetCount": "{{count}} target(s)",
+      "targetCount_one": "{{count}} target",
+      "targetCount_other": "{{count}} targets",
       "controller": "Controller",
       "timeoutBadge": "{{seconds}}s timeout",
       "threadsBadge": "{{count}} threads",
+      "threadsBadge_one": "{{count}} thread",
       "info": "The scan will probe the specified targets and identify devices on your network. This may take several minutes depending on the target range."
     },
     "actions": {
       "back": "Back",
       "cancel": "Cancel",
       "next": "Next",
-      "startScan": "Start Scan"
+      "startScan": "Start scan"
     }
   },
   "AdoptDeviceDialog": {
-    "title": "Adopt Device · {{ip}}",
-    "submitLabel": "Adopt Device",
+    "title": "Adopt device · {{ip}}",
+    "submitLabel": "Adopt device",
     "defaultCredentialName": "{{ip}} credential",
     "steps": {
       "driver": "Driver",
@@ -2005,17 +2240,17 @@
       "next": "Next"
     },
     "fields": {
-      "deviceName": "Device Name",
-      "selectDriver": "Select Driver",
+      "deviceName": "Device name",
+      "selectDriver": "Select driver",
       "nameOptional": "Name (optional)",
       "namePlaceholder": "e.g., Main switch admin",
       "username": "Username",
       "password": "Password"
     },
     "credentials": {
-      "useExisting": "Use Existing",
-      "createNew": "Create New",
-      "selectPlaceholder": "Select a credential...",
+      "useExisting": "Use existing",
+      "createNew": "Create new",
+      "selectPlaceholder": "Select a credential…",
       "noneFound": "No credentials found. Create a new one."
     },
     "review": {
@@ -2031,7 +2266,7 @@
   },
   "WallToolbar": {
     "tooltips": {
-      "sidebar": "Camera Sidebar"
+      "sidebar": "Camera sidebar"
     },
     "actions": {
       "fill": "Fill ({{count}})"
@@ -2045,7 +2280,7 @@
       "streamCount_other": "{{count}} streams",
       "overloaded_one": "· {{count}} NVR full",
       "overloaded_other": "· {{count}} NVRs full",
-      "title": "NVR Connection Load",
+      "title": "NVR connection load",
       "empty": "No active NVR connections"
     },
     "pagination": {
@@ -2062,15 +2297,16 @@
       "enabled": "Enabled",
       "disabled": "Disabled",
       "interval": "Interval",
-      "seconds": "{{count}} seconds"
+      "seconds": "{{count}} seconds",
+      "seconds_one": "{{count}} second"
     },
     "display": {
       "button": "Display",
-      "labels": "Camera Labels",
-      "statusIndicators": "Status Indicators",
-      "streamQuality": "Stream Quality",
-      "subStream": "Sub Stream (fast)",
-      "mainStream": "Main Stream (HD)"
+      "labels": "Camera labels",
+      "statusIndicators": "Status indicators",
+      "streamQuality": "Stream quality",
+      "subStream": "Sub stream (fast)",
+      "mainStream": "Main stream (HD)"
     },
     "alertSound": {
       "mute": "Mute alert sounds",
@@ -2088,6 +2324,12 @@
       "title": "Fullscreen",
       "exit": "Exit fullscreen",
       "enter": "Enter fullscreen"
+    },
+    "layout": "Layout",
+    "bandwidth": {
+      "moderate": "Moderate bandwidth usage",
+      "high": "High bandwidth · sub quality recommended",
+      "very-high": "Very high bandwidth · snapshots recommended for best performance"
     }
   },
   "HolidaySchedulePanel": {
@@ -2120,19 +2362,23 @@
       "alarm": "Alarm"
     },
     "definitions": {
-      "title": "Holiday Definitions",
+      "title": "Holiday definitions",
       "nvrLevel": "NVR-Level",
       "loading": "Loading holidays…",
       "help": "Define up to 32 holidays. These date ranges apply to all cameras on this NVR for holiday recording schedules.",
-      "addHoliday": "Add Holiday",
+      "addHoliday": "Add holiday",
       "empty": "No holidays configured",
       "namePlaceholder": "Holiday name",
       "saved": "Saved",
       "failed": "Failed",
-      "saveHolidays": "Save Holidays"
+      "saveHolidays": "Save holidays",
+      "startMonth": "Start month",
+      "startDay": "Start day",
+      "endMonth": "End month",
+      "endDay": "End day"
     },
     "schedule": {
-      "title": "Holiday Recording Schedule",
+      "title": "Holiday recording schedule",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "loading": "Loading holiday schedule…",
@@ -2144,7 +2390,7 @@
     }
   },
   "PTZToursPanel": {
-    "title": "PTZ Tours",
+    "title": "PTZ tours",
     "loading": "Loading tours…",
     "empty": "No PTZ tours configured on this camera.",
     "tourCount_one": "{{count}} tour",
@@ -2155,7 +2401,7 @@
     "stepCount_one": "{{count}} step",
     "stepCount_other": "{{count}} steps",
     "confirmDelete": "Delete this tour?",
-    "addStop": "Add Stop",
+    "addStop": "Add stop",
     "emptyStops": {
       "title": "No stops defined",
       "description": "Add preset stops to build the tour."
@@ -2172,11 +2418,15 @@
     "actions": {
       "start": "Start",
       "stop": "Stop",
-      "saveTour": "Save Tour",
+      "saveTour": "Save tour",
       "edit": "Edit tour",
       "delete": "Delete tour"
     },
-    "confirmDeleteDescription": "\"{{name}}\" is removed from the camera, for everyone who uses it."
+    "confirmDeleteDescription": "\"{{name}}\" is removed from the camera, for everyone who uses it.",
+    "refused": "The camera answered but did not accept the request.",
+    "refusedCode": "The camera answered but did not accept the request (HTTP {{code}}).",
+    "startAccepted": "The camera accepted the start. It does not report whether the tour is running.",
+    "stopAccepted": "The camera accepted the stop."
   },
   "ErrorBoundary": {
     "root": {
@@ -2192,14 +2442,14 @@
       "title": "This section failed to load"
     },
     "actions": {
-      "refreshPage": "Refresh Page",
+      "refreshPage": "Refresh page",
       "goToDashboard": "Go to Dashboard",
       "retry": "Retry"
     }
   },
   "ScanProgress": {
-    "title": "Discovery Scan",
-    "scanning": "Scanning...",
+    "title": "Discovery scan",
+    "scanning": "Scanning…",
     "status": {
       "running": "Running",
       "completed": "Completed",
@@ -2207,16 +2457,15 @@
       "cancelled": "Cancelled"
     },
     "phases": {
-      "protocolDiscovery": "Protocol Discovery",
-      "portScanning": "Port Scanning",
-      "serviceProbing": "Service Probing",
-      "hostnameResolution": "Hostname Resolution"
+      "protocolDiscovery": "Protocol discovery",
+      "portScanning": "Port scanning",
+      "serviceProbing": "Service probing",
+      "hostnameResolution": "Hostname resolution"
     },
     "stats": {
-      "scannedOf": "of {{total}} Scanned",
+      "scannedOf": "of {{total}} scanned",
       "scanned": "Scanned",
       "found": "Found",
-      "identified": "Identified",
       "elapsed": "Elapsed"
     },
     "errors": {
@@ -2224,8 +2473,9 @@
       "more": "+{{count}} more"
     },
     "actions": {
-      "cancelScan": "Cancel Scan",
-      "viewResults": "View Results ({{count}} devices)"
+      "cancelScan": "Cancel scan",
+      "viewResults": "View Results ({{count}} devices)",
+      "viewResults_one": "View Results ({{count}} device)"
     }
   },
   "SystemStatusWidget": {
@@ -2237,7 +2487,8 @@
     "overall": {
       "allOperational": "All systems operational",
       "needsAttention": "Some services need attention",
-      "servicesHealthy": "{{healthy}}/{{total}} services healthy"
+      "servicesHealthy": "{{healthy}}/{{total}} services healthy",
+      "servicesHealthy_one": "{{healthy}}/{{total}} service healthy"
     },
     "resources": {
       "heading": "Resources",
@@ -2265,7 +2516,7 @@
     },
     "actions": {
       "cancel": "Cancel",
-      "retryFailed": "Retry Failed ({{count}})",
+      "retryFailed": "Retry failed ({{count}})",
       "close": "Close",
       "done": "Done"
     }
@@ -2274,13 +2525,20 @@
     "label": "Pending",
     "ariaLabel": {
       "open": "Open pending changes panel",
-      "openStaged": "Open pending changes panel, {{count}} staged"
+      "openStaged": "Open pending changes panel, {{count}} staged",
+      "openReview": "Open pending changes panel, {{count}} staged, {{review}} to review",
+      "openUnavailable": "Open pending changes panel, the list could not be loaded"
     },
     "title": {
       "none": "No pending changes",
       "one": "{{count}} pending change for this gateway",
-      "many": "{{count}} pending changes for this gateway"
-    }
+      "many": "{{count}} pending changes for this gateway",
+      "needsReview_one": "{{count}} change has an outcome FreeSDN could not verify. Check the device, then mark it resolved.",
+      "needsReview_other": "{{count}} changes have an outcome FreeSDN could not verify. Check the device, then mark them resolved.",
+      "unavailable": "FreeSDN could not load the pending changes for this gateway. Open the panel to see why."
+    },
+    "needsReview_one": "{{count}} to review",
+    "needsReview_other": "{{count}} to review"
   },
   "PageHeader": {
     "actions": {
@@ -2289,15 +2547,42 @@
   },
   "CameraCanvasOverlay": {
     "snapshotAlt": "Camera view",
+    "snapshotFailed": "The camera snapshot could not be loaded.",
     "label": {
       "region": "R{{id}}",
       "line": "L{{id}}",
       "zone": "Z{{id}}"
+    },
+    "grid": {
+      "label": "Motion area, 22 by 18 cells. Row {{row}}, column {{col}}: {{state}}. Arrow keys move, Space switches the cell.",
+      "on": "on",
+      "off": "off"
     }
   },
+  "auditActions": {
+    "create": "Create",
+    "update": "Update",
+    "delete": "Delete",
+    "login": "Sign in",
+    "logout": "Sign out",
+    "acknowledge": "Acknowledge",
+    "reboot": "Reboot",
+    "apply": "Apply",
+    "approve": "Approve",
+    "reject": "Reject",
+    "restore": "Restore",
+    "export": "Export",
+    "import": "Import",
+    "test": "Test"
+  },
   "SearchBar": {
-    "placeholder": "Search...",
-    "clear": "Clear search"
+    "placeholder": "Search…",
+    "clear": "Clear search",
+    "results_one": "{{count}} result",
+    "results_other": "{{count}} results",
+    "noResults": "No results",
+    "noMatchTitle": "No matches",
+    "noMatchDescription": "Nothing matches \"{{query}}\". Try another search."
   },
   "ControllerDetailsSheet": {
     "status": {
@@ -2315,19 +2600,19 @@
       "no": "No"
     },
     "actions": {
-      "syncNow": "Sync Now",
+      "syncNow": "Sync now",
       "test": "Test",
       "edit": "Edit"
     },
     "test": {
       "failedMessage": "Connection test failed",
-      "successful": "Connection Successful",
-      "failed": "Connection Failed",
+      "successful": "Connection successful",
+      "failed": "Connection failed",
       "latency": "Latency",
       "version": "Version"
     },
     "health": {
-      "title": "Controller Health",
+      "title": "Controller health",
       "cpu": "CPU",
       "memory": "Memory",
       "disk": "Disk",
@@ -2339,15 +2624,20 @@
       "online": "Online",
       "offline": "Offline",
       "switchesCount": "{{count}} Switches",
+      "switchesCount_one": "{{count}} Switch",
       "apsCount": "{{count}} APs",
+      "apsCount_one": "{{count}} AP",
       "gatewaysCount": "{{count}} Gateways",
+      "gatewaysCount_one": "{{count}} Gateway",
       "clientsCount": "{{count}} Clients",
-      "managedDevices": "Managed Devices ({{count}})"
+      "clientsCount_one": "{{count}} Client",
+      "managedDevices": "Managed devices ({{count}})"
     },
     "poe": {
-      "title": "PoE Power Budget",
-      "consumedBudget": "Consumed / Budget",
-      "remaining": "{{watts}} remaining across {{count}} PoE switches"
+      "title": "PoE power budget",
+      "consumedBudget": "Consumed / budget",
+      "remaining": "{{watts}} remaining across {{count}} PoE switches",
+      "remaining_one": "{{watts}} remaining on {{count}} PoE switch"
     },
     "firmware": {
       "title": "Firmware",
@@ -2359,15 +2649,15 @@
       "host": "Host",
       "port": "Port",
       "ssl": "SSL/TLS",
-      "verifyCertificate": "Verify Certificate"
+      "verifyCertificate": "Verify certificate"
     },
     "sync": {
-      "title": "Sync Status",
+      "title": "Sync status",
       "autoSync": "Auto-Sync",
-      "interval": "Sync Interval",
-      "lastSync": "Last Sync",
-      "duration": "Sync Duration",
-      "errorHistory": "Error History ({{count}})"
+      "interval": "Sync interval",
+      "lastSync": "Last sync",
+      "duration": "Sync duration",
+      "errorHistory": "Error history ({{count}})"
     },
     "details": {
       "title": "Details",
@@ -2379,27 +2669,27 @@
     "copyValue": "Copy {{label}}"
   },
   "RegisterPage": {
-    "tagline": "Vendor-Agnostic Network Management",
+    "tagline": "Vendor-agnostic network management",
     "heading": "Create Account",
     "subheading": "Enter your details to get started",
-    "submit": "Create Account",
-    "submitting": "Creating account...",
+    "submit": "Create account",
+    "submitting": "Creating account…",
     "passwordMismatch": "Passwords do not match",
     "haveAccount": "Already have an account?",
     "signIn": "Sign in",
     "success": {
-      "title": "Registration Successful!",
+      "title": "Registration successful!",
       "description": "Your account has been created. You can now sign in with your credentials.",
-      "goToLogin": "Go to Login"
+      "goToLogin": "Go to login"
     },
     "fields": {
-      "firstName": "First Name",
-      "lastName": "Last Name",
+      "firstName": "First name",
+      "lastName": "Last name",
       "email": "Email",
-      "organizationName": "Organization Name",
+      "organizationName": "Organization name",
       "optional": "(optional)",
       "password": "Password",
-      "confirmPassword": "Confirm Password"
+      "confirmPassword": "Confirm password"
     },
     "placeholders": {
       "firstName": "John",
@@ -2415,9 +2705,9 @@
     },
     "legal": {
       "prefix": "By creating an account, you agree to our",
-      "terms": "Terms of Service",
+      "terms": "Terms of service",
       "and": "and",
-      "privacy": "Privacy Policy"
+      "privacy": "Privacy policy"
     }
   },
   "CommandPalette": {
@@ -2436,7 +2726,8 @@
       },
       "started": {
         "title": "Controller sync started",
-        "description": "Sync initiated for {{count}} controller(s)."
+        "description_one": "Sync initiated for {{count}} controller.",
+        "description_other": "Sync initiated for {{count}} controllers."
       },
       "failed": {
         "title": "Controller sync failed",
@@ -2444,46 +2735,47 @@
       },
       "partial": {
         "title": "Partial sync started",
-        "description": "Started {{succeeded}} controller(s); {{failed}} failed."
+        "description_one": "Started {{count}} controller; {{failed}} failed.",
+        "description_other": "Started {{count}} controllers; {{failed}} failed."
       },
       "error": "Failed to start controller sync."
     },
     "actions": {
-      "discovery": "Run Network Discovery",
-      "syncAll": "Sync All Controllers"
+      "discovery": "Run network discovery",
+      "syncAll": "Sync all controllers"
     },
     "theme": {
-      "light": "Switch to Light Theme",
-      "dark": "Switch to Dark Theme",
-      "system": "Use System Theme"
+      "light": "Switch to light theme",
+      "dark": "Switch to dark theme",
+      "system": "Use system theme"
     },
     "help": {
-      "docs": "View Documentation",
-      "shortcuts": "Keyboard Shortcuts",
-      "support": "Get Support",
-      "logout": "Sign Out"
+      "docs": "View documentation",
+      "shortcuts": "Keyboard shortcuts",
+      "support": "Get support",
+      "logout": "Sign out"
     }
   },
   "EditControllerModal": {
-    "title": "Edit Controller",
+    "title": "Edit controller",
     "description": "Update controller settings for {{name}}",
-    "submitLabel": "Save Changes",
-    "sectionHeading": "Controller Settings",
-    "unknownSite": "Unknown Site",
+    "submitLabel": "Save changes",
+    "sectionHeading": "Controller settings",
+    "unknownSite": "Unknown site",
     "fields": {
-      "name": "Controller Name *",
+      "name": "Controller name *",
       "description": "Description",
       "site": "Site",
-      "host": "Host Address *",
+      "host": "Host address *",
       "port": "Port *",
       "useSsl": "Use SSL/TLS",
-      "verifySsl": "Verify SSL Certificate",
-      "syncEnabled": "Auto-Sync Enabled",
-      "syncInterval": "Sync Interval (seconds)",
-      "isActive": "Controller Active"
+      "verifySsl": "Verify SSL certificate",
+      "syncEnabled": "Auto-sync enabled",
+      "syncInterval": "Sync interval (seconds)",
+      "isActive": "Controller active"
     },
     "placeholders": {
-      "description": "Optional description..."
+      "description": "Optional description…"
     },
     "descriptions": {
       "siteImmutable": "Site cannot be changed after creation",
@@ -2497,6 +2789,15 @@
       "hostRequired": "Host address is required",
       "portRange": "Port must be 1-65535",
       "minSeconds": "Minimum 60 seconds"
+    },
+    "secret": {
+      "label": {
+        "password": "Password",
+        "client_secret": "Client secret",
+        "token_secret": "API token secret"
+      },
+      "description": "A new address needs the secret again: the stored one is never sent to a new address.",
+      "required": "Enter the secret to save the new address"
     }
   },
   "AdHocScansPanel": {
@@ -2552,9 +2853,9 @@
     }
   },
   "TopologyDiscoveryTab": {
-    "title": "Agent Topology",
+    "title": "Agent topology",
     "selectSitePrompt": "Select a site to view its topology.",
-    "countBadge": "{{hosts}} hosts / {{subnets}} subnets",
+    "countBadge": "{{hosts}} / {{subnets}}",
     "error": "Could not load topology.",
     "loading": "Loading…",
     "empty": "No discoveries yet. Run a scan from an agent, hosts and subnet groups will appear here.",
@@ -2563,6 +2864,7 @@
     },
     "subnet": {
       "hostCount": "{{count}} hosts",
+      "hostCount_one": "{{count}} host",
       "vlanBadge": "VLAN {{id}}"
     },
     "legend": {
@@ -2597,10 +2899,34 @@
       "before": "Tip: For",
       "middle": "-prefixed shortcuts, press",
       "after": "then the second key within 1.5 seconds."
+    },
+    "groups": {
+      "General": "General",
+      "Navigation": "Navigation"
+    },
+    "actions": {
+      "commandPalette": "Open command palette",
+      "showShortcuts": "Show keyboard shortcuts",
+      "sidebarSearch": "Focus sidebar search",
+      "goToDashboard": "Go to Dashboard",
+      "goToDevices": "Go to Devices",
+      "goToNetwork": "Go to Network",
+      "goToCameras": "Go to Cameras",
+      "goToVoIP": "Go to VoIP",
+      "goToFirewall": "Go to Firewall",
+      "goToAlerts": "Go to Alerts",
+      "goToIncidents": "Go to Incidents",
+      "goToLogs": "Go to Logs",
+      "goToTopology": "Go to Topology",
+      "goToBackups": "Go to Backups",
+      "goToSites": "Go to Sites",
+      "goToUsers": "Go to Users",
+      "goToPlugins": "Go to Plugins",
+      "goToReconciliation": "Go to Reconciliation"
     }
   },
   "DriverSelector": {
-    "searchPlaceholder": "Search drivers...",
+    "searchPlaceholder": "Search drivers…",
     "empty": "No drivers found",
     "recommended": "Recommended"
   },
@@ -2613,7 +2939,7 @@
       "sites": "Sites",
       "cameras": "Cameras",
       "voip": "VoIP",
-      "access": "Access Control",
+      "access": "Access control",
       "firewall": "Firewall",
       "users": "Users",
       "settings": "Settings",
@@ -2686,7 +3012,7 @@
       "Gateway Firewall": "Gateway Firewall",
       "Gateway Hotspot": "Gateway Hotspot",
       "Gateway Profiles": "Gateway Profiles",
-      "Gateway Switch Advanced": "Gateway Switch Advanced",
+      "Gateway Switch Advanced": "Gateway Advanced Switching",
       "Gateway Diagnostics": "Gateway Diagnostics",
       "Gateway Insights": "Gateway Insights",
       "Pending Changes": "Pending Changes",
@@ -2725,7 +3051,9 @@
   "CameraPermissions": {
     "needsPtz": "Moving this camera and going to a preset need the cameras.ptz permission, which operators and above have.",
     "needsPtzTour": "Running and stopping patrol tours needs the cameras.ptz permission, which operators and above have.",
-    "needsManagePtzTour": "Editing and deleting patrol tours needs the cameras.manage_ptz permission, which site admins and above have."
+    "needsManagePtzTour": "Editing and deleting patrol tours needs the cameras.manage_ptz permission, which site admins and above have.",
+    "readOnlyLive": "Read-only mode is on: moving the camera, going to a preset and starting a patrol are refused. Stop still works.",
+    "readOnlyTour": "Read-only mode is on: starting a patrol is refused. Stop still works."
   },
   "LiveRead": {
     "asOf": "As of {{time}}",
@@ -2742,5 +3070,222 @@
     "noneDeleted_one": "Nothing was deleted: {{reason}}",
     "noneDeleted_other": "Nothing was deleted ({{count}} failed): {{reason}}",
     "someFailed": "{{deleted}} deleted, {{failed}} not deleted: {{reason}}"
+  },
+  "ReadOnlyBadge": {
+    "label": "Read only",
+    "aria": "Read-only mode: device writes are off",
+    "tooltip": "Read only: device writes are off",
+    "title": "Read-only mode: device writes are off. Click to change."
+  },
+  "Counted": {
+    "sites_one": "{{count}} site",
+    "sites_other": "{{count}} sites",
+    "devices_one": "{{count}} device",
+    "devices_other": "{{count}} devices",
+    "hosts_one": "{{count}} host",
+    "hosts_other": "{{count}} hosts",
+    "subnets_one": "{{count}} subnet",
+    "subnets_other": "{{count}} subnets",
+    "sources_one": "{{count}} source",
+    "sources_other": "{{count}} sources",
+    "operations_one": "{{count}} op",
+    "operations_other": "{{count}} ops",
+    "addedLines_one": "{{count}} added line",
+    "addedLines_other": "{{count}} added lines",
+    "removedLines_one": "{{count}} removed line",
+    "removedLines_other": "{{count}} removed lines",
+    "events_one": "{{count}} event",
+    "events_other": "{{count}} events",
+    "errors_one": "{{count}} error",
+    "errors_other": "{{count}} errors",
+    "vlans_one": "{{count}} VLAN",
+    "vlans_other": "{{count}} VLANs",
+    "controllers_one": "{{count}} controller",
+    "controllers_other": "{{count}} controllers",
+    "clients_one": "{{count}} client",
+    "clients_other": "{{count}} clients",
+    "macEntries_one": "{{count}} MAC entry",
+    "macEntries_other": "{{count}} MAC entries",
+    "extensions_one": "{{count}} extension",
+    "extensions_other": "{{count}} extensions",
+    "ringGroups_one": "{{count}} ring group",
+    "ringGroups_other": "{{count}} ring groups"
+  },
+  "RelativeTime": {
+    "justNow": "just now",
+    "never": "Never",
+    "unknown": "Unknown"
+  },
+  "Value": {
+    "notAvailable": "N/A"
+  },
+  "FlowLabels": {
+    "overlayOffline": "{{provider}} (offline)",
+    "nodeDescription": "Press enter or space to select a node. Press delete to remove it and escape to cancel.",
+    "nodeDescriptionKeyboard": "Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.",
+    "nodeMoved": "Moved the selected node. New position, x: {{x}}, y: {{y}}",
+    "edgeDescription": "Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.",
+    "controls": "Map controls",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "fitView": "Fit to view",
+    "interactive": "Toggle interactivity",
+    "minimap": "Mini map",
+    "handle": "Connection point",
+    "edgeLabel": "Link from {{from}} to {{to}}"
+  },
+  "DemoBanner": {
+    "text": "Demo - read-only, sample data.",
+    "docs": "Docs",
+    "getFreeSDN": "Get FreeSDN",
+    "blockedTitle": "Read-only demo",
+    "blockedMessage": "Demo mode: changes are disabled"
+  },
+  "securityEventTypes": {
+    "login_success": "Successful login",
+    "login_failed": "Failed login",
+    "logout": "Logout",
+    "password_change": "Password change",
+    "password_reset": "Password reset",
+    "password_reset_request": "Password reset request",
+    "mfa_enabled": "MFA enabled",
+    "mfa_disabled": "MFA disabled",
+    "mfa_failed": "MFA failed",
+    "api_key_created": "API key created",
+    "api_key_revoked": "API key revoked",
+    "api_key_used": "API key used",
+    "api_access": "API access",
+    "api_abuse": "API abuse detected",
+    "account_locked": "Account locked",
+    "account_unlocked": "Account unlocked",
+    "suspicious_activity": "Suspicious activity",
+    "permission_escalation": "Permission escalation",
+    "permission_denied": "Permission denied",
+    "permission_change": "Permission change",
+    "unauthorized_access": "Unauthorized access",
+    "session_created": "Session created",
+    "session_revoked": "Session revoked",
+    "session_hijack": "Session hijacking",
+    "brute_force": "Brute force attempt",
+    "brute_force_attempt": "Brute force attempt",
+    "user_created": "User created",
+    "data_export": "Data export",
+    "vpn_disconnect": "VPN disconnect"
+  },
+  "resourceTypes": {
+    "device": "Device",
+    "user": "User",
+    "site": "Site",
+    "organization": "Organization",
+    "role": "Role",
+    "vlan": "VLAN",
+    "wifi": "Wi-Fi",
+    "credential": "Credential",
+    "backup": "Backup",
+    "firmware": "Firmware",
+    "agent": "Agent",
+    "controller": "Controller",
+    "vm": "VM",
+    "settings": "Settings",
+    "dhcp": "DHCP",
+    "dhcp_scope": "DHCP scope",
+    "dns_record": "DNS record",
+    "auth_session": "Session",
+    "setup_wizard": "Setup wizard",
+    "auth": "Authentication",
+    "config": "Configuration",
+    "automation": "Automation",
+    "api": "API",
+    "system": "System",
+    "alert": "Alert",
+    "network": "Network",
+    "firewall": "Firewall",
+    "camera": "Camera"
+  },
+  "netInput": {
+    "address": "Not a valid IP address or network.",
+    "port": "Use a port from 1 to 65535, or a range such as 8000-8080.",
+    "mac": "Use a MAC address such as 02:00:00:aa:bb:cc.",
+    "singlePort": "Use a port from 1 to 65535.",
+    "deviceHost": "Enter a host name or IP address only, without https:// or a port.",
+    "dialNumber": "Use digits only, up to 20.",
+    "callerIdNumber": "Use digits, *, # or +, up to 20.",
+    "pin": "Use 4 to 10 digits.",
+    "callFrom": "Use letters, digits, * or #, up to 20.",
+    "callTo": "Use digits, letters, *, # or +, up to 40, without spaces or dashes."
+  },
+  "diagnosticResult": {
+    "failed": "The device could not run it: {{error}}",
+    "ms": "{{value}} ms",
+    "sent": "Sent",
+    "received": "Received",
+    "loss": "Loss",
+    "min": "Fastest",
+    "avg": "Average",
+    "max": "Slowest",
+    "stddev": "Spread (std dev)",
+    "noOutput": "The device returned no output.",
+    "errors": "Errors",
+    "hops": {
+      "hop": "Hop",
+      "address": "Address",
+      "host": "Host name",
+      "as": "AS",
+      "probes": "Replies"
+    },
+    "dns": {
+      "server": "Server",
+      "queryTime": "Query time",
+      "noRecords": "No records for {{hostname}}.",
+      "type": "Type",
+      "name": "Name",
+      "ttl": "TTL",
+      "value": "Value"
+    }
+  },
+  "objectView": {
+    "empty": "Nothing was returned.",
+    "emptyList": "None",
+    "raw": "Show the raw reply",
+    "moreRows": "Showing the first {{shown}} of {{count}}."
+  },
+  "RecorderClock": {
+    "seconds": "{{s}} s",
+    "minutes": "{{m}} min",
+    "minutesSeconds": "{{m}} min {{s}} s",
+    "behind": "The recorder's clock is {{amount}} behind FreeSDN's; playback allows for it, so the times shown are FreeSDN's.",
+    "ahead": "The recorder's clock is {{amount}} ahead of FreeSDN's; playback allows for it, so the times shown are FreeSDN's.",
+    "measured": "Measured {{when}}.",
+    "notMeasured": "The recorder's clock has not been measured; the times shown are the recorder's own.",
+    "holdWindow": "On the recorder's clock: {{window}} (moved {{amount}})"
+  },
+  "IntegerInput": {
+    "range": "Use a whole number from {{min}} to {{max}}.",
+    "min": "Use a whole number of {{min}} or more.",
+    "max": "Use a whole number up to {{max}}.",
+    "whole": "Use a whole number.",
+    "decimalRange": "Use a number from {{min}} to {{max}}.",
+    "decimalMin": "Use a number of {{min}} or more.",
+    "decimalMax": "Use a number up to {{max}}.",
+    "decimal": "Use a number."
+  },
+  "ListCapNote": {
+    "partial": "Showing {{shown}} of {{total}}. Search and counts here cover only the rows shown."
+  },
+  "moduleNames": {
+    "access_control": "Access control",
+    "ai": "AI assistant",
+    "backup": "Configuration backup",
+    "cameras": "Video surveillance",
+    "collector": "Observability",
+    "firewall": "Firewall",
+    "gateway": "Gateway orchestration",
+    "hypervisor": "Hypervisor",
+    "network": "Network management",
+    "storage": "Storage",
+    "voip": "VoIP and telephony"
+  },
+  "StatsGrid": {
+    "unavailable": "Could not be read"
   }
 }

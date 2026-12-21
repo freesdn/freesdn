@@ -14,7 +14,14 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 # A MAC is 12 hex digits with optional :/- separators (or bare). Validated on
 # Phone create/update because the value becomes a provisioning-config FILENAME
@@ -453,6 +460,12 @@ class OriginateCallRequest(BaseModel):
     context: str = Field(default="from-internal", pattern=r"^from-internal(-additional)?$")
 
 
+# An Asterisk channel as the PBX names it. A Local channel is a pair of halves named with
+# ";1" and ";2" (the legs of ring group and queue calls: Local/7913@from-queue-0000002a;1),
+# so that suffix may close the name; nothing else after it.
+CHANNEL_PATTERN = r"^(SIP|PJSIP|IAX2|Local|DAHDI)/[\w@/.\-]+(;[12])?$"
+
+
 class HangupCallRequest(BaseModel):
     """Hang up an active call."""
 
@@ -460,7 +473,7 @@ class HangupCallRequest(BaseModel):
         ...,
         min_length=1,
         max_length=200,
-        pattern=r"^(SIP|PJSIP|IAX2|Local|DAHDI)/[\w@/.\-]+$",
+        pattern=CHANNEL_PATTERN,
         description="Channel to hang up",
     )
 
@@ -472,7 +485,7 @@ class TransferCallRequest(BaseModel):
         ...,
         min_length=1,
         max_length=200,
-        pattern=r"^(SIP|PJSIP|IAX2|Local|DAHDI)/[\w@/.\-]+$",
+        pattern=CHANNEL_PATTERN,
         description="Active channel to transfer",
     )
     destination: str = Field(
@@ -546,26 +559,46 @@ class PhoneCreate(BaseModel):
         return _validate_mac_address(v)
 
 
+# What PATCH /voip/phones/{id} used to accept and then drop with a 200 (found 2026-12-09:
+# the lab phone "bound" to extension 7920 stayed unlinked), and where each is changed.
+_PHONE_UPDATE_ELSEWHERE = {
+    "pbx_id": "onboarding binds a phone to its PBX and extension",
+    "extension_id": "onboarding binds a phone to its PBX and extension",
+    "config_template_id": "onboarding sets a phone's template",
+    "ip_address": "the connection test moves a phone's address once it reports the phone's MAC",
+    "vendor": "the connection test reads it from the phone",
+    "serial_number": "the connection test reads it from the phone",
+    "lifecycle_state": "the lifecycle actions (onboard, maintenance, decommission) change it",
+    "firmware_target": "the firmware actions set it",
+    "settings": "it holds the phone's saved login; the credentials route changes that",
+}
+
+
 class PhoneUpdate(BaseModel):
-    """Schema for updating a phone."""
+    """What a phone's PATCH changes. Anything else is refused, not dropped."""
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
-    pbx_id: UUID | None = None
-    extension_id: UUID | None = None
-    config_template_id: UUID | None = None
-    ip_address: str | None = Field(default=None, max_length=45)
     mac_address: str | None = Field(default=None, max_length=17)
-    vendor: str | None = Field(default=None, max_length=100)
     model: str | None = Field(default=None, max_length=100)
     firmware_version: str | None = None
-    serial_number: str | None = None
     location: str | None = None
     status: str | None = None
-    lifecycle_state: str | None = None
-    firmware_target: str | None = None
     tags: list[str] | None = None
-    settings: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_what_is_changed_elsewhere(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            elsewhere = sorted(k for k in data if k in _PHONE_UPDATE_ELSEWHERE)
+            if elsewhere:
+                raise ValueError(
+                    "Not changed by a phone update: "
+                    + "; ".join(f"{k} ({_PHONE_UPDATE_ELSEWHERE[k]})" for k in elsewhere)
+                )
+        return data
 
     @field_validator("mac_address")
     @classmethod
@@ -1032,7 +1065,7 @@ class BulkConnectRequest(BulkOperationRequest):
     password: str = Field(..., max_length=128)
 
 
-class BulkOperationResponse(BaseModel):
+class PhoneBulkOperationResponse(BaseModel):
     """Response for bulk operations."""
 
     operation: str
@@ -1043,7 +1076,7 @@ class BulkOperationResponse(BaseModel):
     errors: list[dict[str, str]] = []
 
 
-class BulkConnectResponse(BulkOperationResponse):
+class BulkConnectResponse(PhoneBulkOperationResponse):
     """Response for bulk connect — includes per-phone results."""
 
     results: list[dict[str, Any]] = []

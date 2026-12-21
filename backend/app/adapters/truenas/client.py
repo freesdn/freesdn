@@ -53,6 +53,7 @@ from app.adapters.truenas.constants import (
     MAX_RESPONSE_BYTES,
 )
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ class TrueNASClient:
         # Match the WS transport: never downgrade authenticated REST to HTTP
         # merely because the appliance uses a nonstandard HTTPS port.
         tls_port = 443 if port in (80, 0) else port
-        self.base_url = f"https://{host}:{tls_port}"
+        self.base_url = f"https://{url_host(host)}:{tls_port}"
 
         self._client: httpx.AsyncClient | None = None
         self._breaker = CircuitBreaker(

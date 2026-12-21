@@ -6,10 +6,10 @@ import { Badge } from '@/components/ui/badge';
 export function HealthStatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('enterprise');
   const variants: Record<string, { label: string; className: string }> = {
-    healthy:  { label: t('HealthStatusBadge.status.healthy'),  className: 'bg-green-500/10 text-green-500 border-green-500/20' },
-    warning:  { label: t('HealthStatusBadge.status.warning'),  className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
-    degraded: { label: t('HealthStatusBadge.status.degraded'), className: 'bg-orange-500/10 text-orange-500 border-orange-500/20' },
-    critical: { label: t('HealthStatusBadge.status.critical'), className: 'bg-red-500/10 text-red-500 border-red-500/20' },
+    healthy:  { label: t('HealthStatusBadge.status.healthy'),  className: 'bg-success/10 text-success border-success/20' },
+    warning:  { label: t('HealthStatusBadge.status.warning'),  className: 'bg-warning/10 text-warning border-warning/20' },
+    degraded: { label: t('HealthStatusBadge.status.degraded'), className: 'bg-degraded/10 text-degraded border-degraded/20' },
+    critical: { label: t('HealthStatusBadge.status.critical'), className: 'bg-destructive/10 text-destructive border-destructive/20' },
     unknown:  { label: t('HealthStatusBadge.status.unknown'),  className: 'bg-muted text-muted-foreground' },
   };
   const v = variants[status] ?? variants.unknown;

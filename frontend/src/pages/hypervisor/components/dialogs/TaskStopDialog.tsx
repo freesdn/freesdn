@@ -5,7 +5,9 @@ import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { hypervisorApi } from '@/lib/api';
 import { newHypervisorRequestId } from '@/lib/api/hypervisor';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { useUIStore } from '@/stores';
+import { isRefusedReceipt, RefusedReceipt } from '../RefusedReceipt';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -44,7 +46,7 @@ export function TaskStopDialog({ controllerId, target, onClose, onTracked }: Pro
         request_id: frozen.request_id, expected_digest: reviewed.expected_digest, force: true, confirmed: true,
       });
     },
-    onSuccess: onTracked,
+    onSuccess: (response) => { if (!isRefusedReceipt(response.data)) onTracked(); },
   });
   const pending = review.isPending || mutation.isPending;
   return <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
@@ -57,11 +59,14 @@ export function TaskStopDialog({ controllerId, target, onClose, onTracked }: Pro
         <Label htmlFor="task-stop-confirm">{t('TaskStop.confirm', { node: frozen.node })}</Label>
         <Input id="task-stop-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending} autoComplete="off" />
       </>}
+      {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {(changed || review.isError || mutation.isError || (reviewed && !valid)) && <p role="alert" className="text-sm text-destructive">{t('TaskStop.error')}</p>}
+      {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
+      {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={frozen.controllerId} receipt={mutation.data.data} />}
       <DialogFooter>
-        <Button variant="outline" disabled={pending} onClick={onClose}>{t('common:actions.cancel')}</Button>
+        <Button variant="outline" disabled={pending} onClick={onClose}>{t('common:cancel')}</Button>
         <Button variant="outline" disabled={pending || changed || !!reviewed} onClick={() => review.mutate()}>{t('TaskStop.review')}</Button>
-        <Button variant="destructive" disabled={!valid || pending || changed || readOnly || confirmation !== frozen.node} onClick={() => mutation.mutate()}>{t('TaskStop.submit')}</Button>
+        <Button variant="destructive" disabled={!valid || pending || changed || readOnly || confirmation !== frozen.node || !!mutation.data} onClick={() => mutation.mutate()}>{t('TaskStop.submit')}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

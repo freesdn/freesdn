@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.adapters.recorder_clock import RecorderClock
 from app.core.config import settings
 from app.core.crypto import encrypt_credential
 from app.models.core import Organization, Site
@@ -31,6 +32,9 @@ pytestmark = pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe
 
 
 class _Recorder:
+    clock = RecorderClock()  # what the recorder's clock read finds
+    overlays: list[str] = []
+
     def __init__(self, host: str, **_kw: object) -> None:
         pass
 
@@ -40,7 +44,14 @@ class _Recorder:
     async def disconnect(self) -> None:
         return None
 
-    async def stream_clip_watermarked(self, **_kw: object):
+    async def ensure_recorded(self, start: str, end: str | None = None) -> dict:
+        def at(iso: str) -> datetime:
+            return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+
+        return self.clock.details(at(start), at(end or start))
+
+    async def stream_clip_watermarked(self, **kw: object):
+        _Recorder.overlays.append(str(kw.get("overlay_text")))
         data = CLIP.read_bytes()
         for i in range(0, len(data), 16384):
             yield data[i : i + 16384]
@@ -49,6 +60,8 @@ class _Recorder:
 @pytest.fixture
 def evidence(monkeypatch, db_session, tmp_path):
     monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", _Recorder)
+    monkeypatch.setattr(_Recorder, "clock", RecorderClock())
+    monkeypatch.setattr(_Recorder, "overlays", [])
 
     class _Ctx:
         async def __aenter__(self):
@@ -114,6 +127,43 @@ async def test_a_clip_covering_the_window_is_sealed(db_session, evidence):
     await db_session.refresh(arch)
     assert result["status"] == "ready", arch.error
     assert arch.sha256 and arch.file_path and os.path.isfile(arch.file_path)
+    # an unread clock: the hold says so, and the window was not moved
+    assert arch.recorder_clock["recorder_clock_offset_s"] is None
+    assert arch.recorder_clock["recorder_clock_shift_s"] == 0
+    assert "could not be read" in arch.recorder_clock["recorder_clock_note"]
+
+
+async def test_the_hold_keeps_how_its_window_allowed_for_the_recorder_clock(
+    db_session, evidence, monkeypatch
+):
+    """Owner decision 2026-12-07: a window moved for the recorder's clock is never moved
+    silently. The office NVR ran 809 s slow."""
+    measured = datetime.now(UTC) - timedelta(seconds=5)
+    monkeypatch.setattr(
+        _Recorder, "clock", RecorderClock(utc_offset="-05:00", error_s=-809.4, measured_at=measured)
+    )
+    arch = await _hold(db_session, seconds=6)
+    result = await cam_tasks._archive_evidence(arch.id)
+    await db_session.refresh(arch)
+    assert result["status"] == "ready", arch.error
+    held = arch.recorder_clock
+    start, end = held["requested_window"].split("/")
+    moved_start, moved_end = held["recorder_clock_window"].split("/")
+    assert (start, end) == (
+        arch.start_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        arch.end_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    def at(iso: str) -> datetime:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+
+    assert (at(start) - at(moved_start)).total_seconds() == 809
+    assert (at(end) - at(moved_end)).total_seconds() == 809
+    assert held["recorder_clock_offset_s"] == -809
+    assert held["recorder_clock_shift_s"] == -809
+    assert held["recorder_clock_measured_at"] == measured.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert "809 s behind" in held["recorder_clock_note"]
+    assert _Recorder.overlays and _Recorder.overlays[0].endswith("recorder clock -809 s")
 
 
 async def test_a_clip_that_stops_early_is_not_sealed(db_session, evidence):

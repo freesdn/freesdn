@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import dependencies
 from app.core.dependencies import CurrentUser
+from app.core.site_access import reachable_site_ids
 from app.db import session as sessions
 from app.modules.firewall.gateway_service import GatewayNotFoundError, GatewayService
 from app.modules.firewall.models import GatewayConnection
@@ -80,7 +81,7 @@ class GatewayLogStream:
         ):
             raise dependencies.AuthenticationError()
         await dependencies.require_permissions("firewall.view")(user)
-        sites = user.accessible_site_ids if user.is_site_limited else None
+        sites = reachable_site_ids(user)
         if self.initial_sites is not None:
             # Removing the final grant must not widen an existing subscription
             # through the legacy zero-grant/unrestricted account policy.

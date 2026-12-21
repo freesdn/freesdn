@@ -51,13 +51,16 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
   mikrotikApi,
   type MikroTikQueueTree,
   type MikroTikSimpleQueue,
 } from '@/lib/api';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikQueuesTabProps {
   controllerId: string;
   isActive: boolean;
@@ -78,6 +81,36 @@ type SimpleForm = {
   comment: string;
 };
 
+/** The simple queue as RouterOS names it, trimmed; an empty priority is RouterOS's 8. */
+function simpleRos(f: SimpleForm): Record<string, string> {
+  return {
+    name: f.name.trim(),
+    target: f.target.trim(),
+    'max-limit': `${f.maxLimitUp.trim()}/${f.maxLimitDown.trim()}`,
+    priority: f.priority.trim() || '8',
+    parent: f.parent.trim(),
+    comment: f.comment.trim(),
+  };
+}
+
+function simpleFormOf(row: MikroTikSimpleQueue): SimpleForm {
+  const [up, down] = splitRxTx(row['max-limit']);
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    target: typeof row.target === 'string' ? row.target : '',
+    maxLimitUp: up,
+    maxLimitDown: down,
+    priority:
+      typeof row.priority === 'string'
+        ? row.priority
+        : typeof row.priority === 'number'
+          ? String(row.priority)
+          : '8',
+    parent: typeof row.parent === 'string' ? row.parent : '',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+  };
+}
+
 const BLANK_SIMPLE: SimpleForm = {
   name: '',
   target: '',
@@ -93,12 +126,6 @@ function asStr(value: unknown): string {
   if (typeof value === 'string') return value || '-';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
 }
 
 /** Split a RouterOS rx/tx string like ``5M/10M`` into [up, down]. */
@@ -128,14 +155,14 @@ export function MikroTikQueuesTab({
     queryKey: SIMPLE_KEY(controllerId),
     queryFn: () => mikrotikApi.getSimpleQueues(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const tree = useQuery({
     queryKey: TREE_KEY(controllerId),
     queryFn: () => mikrotikApi.getQueueTree(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   // MEDIUM-4: stable row arrays across renders.
@@ -203,21 +230,7 @@ export function MikroTikQueuesTab({
 
   function openEditSimple(row: MikroTikSimpleQueue) {
     setEditingSimple(row);
-    const [up, down] = splitRxTx(row['max-limit']);
-    setSimpleForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      target: typeof row.target === 'string' ? row.target : '',
-      maxLimitUp: up,
-      maxLimitDown: down,
-      priority:
-        typeof row.priority === 'string'
-          ? row.priority
-          : typeof row.priority === 'number'
-            ? String(row.priority)
-            : '8',
-      parent: typeof row.parent === 'string' ? row.parent : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setSimpleForm(simpleFormOf(row));
     setSimpleFormOpen(true);
   }
 
@@ -233,14 +246,7 @@ export function MikroTikQueuesTab({
     };
     if (!trimmed.name || !trimmed.target) return;
     if (!trimmed.maxLimitUp || !trimmed.maxLimitDown) return;
-    const payload: Record<string, unknown> = {
-      name: trimmed.name,
-      target: trimmed.target,
-      'max-limit': `${trimmed.maxLimitUp}/${trimmed.maxLimitDown}`,
-      priority: trimmed.priority,
-    };
-    if (trimmed.parent) payload.parent = trimmed.parent;
-    if (trimmed.comment) payload.comment = trimmed.comment;
+    const next = simpleRos(simpleForm);
 
     if (editingSimple) {
       const id = (editingSimple['.id'] as string | undefined) ?? '';
@@ -252,9 +258,11 @@ export function MikroTikQueuesTab({
         });
         return;
       }
-      updateSimpleMut.mutate({ id, payload });
+      const edit = routerosEdit(next, simpleRos(simpleFormOf(editingSimple)));
+      if (!editToStage(edit, t, toast, () => setSimpleFormOpen(false))) return;
+      updateSimpleMut.mutate({ id, payload: edit.payload });
     } else {
-      createSimpleMut.mutate(payload);
+      createSimpleMut.mutate(givenFields(next));
     }
   }
 
@@ -352,7 +360,7 @@ export function MikroTikQueuesTab({
                 <tbody>
                   {simpleRows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
-                    const enabled = !asBool(row.disabled);
+                    const enabled = !flagOn(row.disabled);
                     const queueLabel =
                       asStr(row.name) !== '-'
                         ? asStr(row.name)
@@ -378,7 +386,7 @@ export function MikroTikQueuesTab({
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikQueuesTab.actions.editAria', { name: queueLabel })}
+                              aria-label={t('MikroTikQueuesTab.actions.editAria', { name: queueLabel })} title={t('MikroTikQueuesTab.actions.editAria', { name: queueLabel })}
                               onClick={() => openEditSimple(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -387,7 +395,7 @@ export function MikroTikQueuesTab({
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikQueuesTab.actions.deleteAria', { name: queueLabel })}
+                              aria-label={t('MikroTikQueuesTab.actions.deleteAria', { name: queueLabel })} title={t('MikroTikQueuesTab.actions.deleteAria', { name: queueLabel })}
                               onClick={() => setDeleteTarget(row)}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -463,7 +471,7 @@ export function MikroTikQueuesTab({
       </Card>
 
       {/* Simple queue form dialog */}
-      <Dialog open={simpleFormOpen} onOpenChange={setSimpleFormOpen}>
+      <Dialog open={simpleFormOpen} onOpenChange={(o) => { if (!(createSimpleMut.isPending || updateSimpleMut.isPending)) setSimpleFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -475,6 +483,7 @@ export function MikroTikQueuesTab({
               {t('MikroTikQueuesTab.dialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitSimple(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-q-name">{t('MikroTikQueuesTab.form.name')}</Label>
@@ -500,7 +509,7 @@ export function MikroTikQueuesTab({
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="mtk-q-up">{t('MikroTikQueuesTab.form.maxLimitUp')}</Label>
-                <Input
+                <Input verbatim
                   id="mtk-q-up"
                   value={simpleForm.maxLimitUp}
                   onChange={(e) =>
@@ -511,7 +520,7 @@ export function MikroTikQueuesTab({
               </div>
               <div className="space-y-2">
                 <Label htmlFor="mtk-q-down">{t('MikroTikQueuesTab.form.maxLimitDown')}</Label>
-                <Input
+                <Input verbatim
                   id="mtk-q-down"
                   value={simpleForm.maxLimitDown}
                   onChange={(e) =>
@@ -524,7 +533,7 @@ export function MikroTikQueuesTab({
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="mtk-q-prio">{t('MikroTikQueuesTab.form.priority')}</Label>
-                <Input
+                <Input inputMode="numeric" verbatim
                   id="mtk-q-prio"
                   value={simpleForm.priority}
                   onChange={(e) =>
@@ -557,11 +566,11 @@ export function MikroTikQueuesTab({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSimpleFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setSimpleFormOpen(false)}>
               {t('MikroTikQueuesTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitSimple}
+              type="submit"
               disabled={
                 createSimpleMut.isPending ||
                 updateSimpleMut.isPending ||
@@ -579,6 +588,7 @@ export function MikroTikQueuesTab({
                 : t('MikroTikQueuesTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

@@ -18,7 +18,12 @@ from app.core.redaction import redact_secrets
 from app.core.site_access import current_user_var
 from app.models.core import User
 from app.modules.hypervisor import api
-from app.modules.hypervisor.schemas import CreateContainerRequest, CreateVMRequest
+from app.modules.hypervisor.schemas import (
+    CloneRequest,
+    CreateContainerRequest,
+    CreateVMRequest,
+    UpdateConfigRequest,
+)
 from app.services import proxmox_task_tracking as tracking
 from app.services.adapter_proxmox_container import GatewayProxmoxContainerService
 from app.services.adapter_proxmox_vm import GatewayProxmoxVmService
@@ -40,7 +45,7 @@ async def creation(power, monkeypatch):
         kind="qemu",
         writes=[],
         mode="accepted",
-        available=101,
+        available="101",  # Proxmox answers nextid?vmid=N with the id as a string
         ack=None,
         config={},
         inventory=None,
@@ -154,8 +159,11 @@ async def test_acceptance_replay_and_readback(creation, kind):
     ]
     if kind == "qemu":
         assert sent["balloon"] == ["0"]
+        assert "features" not in sent
     else:
         assert sent["password"] == [PASSWORD]
+        # Unprivileged by default, so nesting by default, as in Proxmox's own wizard.
+        assert sent["features"] == ["nesting=1"]
         row = (await rows(c))[0]
         assert PASSWORD not in json.dumps(row.payload)
         assert row.payload["password"] and row.payload["password"] not in json.dumps(
@@ -194,7 +202,14 @@ async def test_mismatched_ack_requires_reconciliation(creation, kind, ack):
     assert len(c.creation.writes) == 1
 
 
-@pytest.mark.parametrize("available", [None, 102, True, "101"])
+@pytest.mark.parametrize("available", ["101", 101])
+async def test_proxmox_string_or_int_answer_verifies_the_allocation(creation, available):
+    creation.creation.available = available
+    assert (await submit(creation)).status == "applied"
+    assert len(creation.creation.writes) == 1
+
+
+@pytest.mark.parametrize("available", [None, 102, "102", True, "abc", "１０１"])
 async def test_no_write_when_allocation_cannot_be_verified(creation, available):
     creation.creation.available = available
     assert (await submit(creation)).status == "failed"
@@ -203,7 +218,8 @@ async def test_no_write_when_allocation_cannot_be_verified(creation, available):
 
 @pytest.mark.parametrize("kind", ["qemu", "lxc"])
 @pytest.mark.parametrize(
-    "case", ["missing", "wrong_node", "wrong_type", "marker", "memory", "disk", "locked", "start"]
+    "case",
+    ["missing", "twice", "bad_node", "wrong_type", "marker", "memory", "disk", "locked", "start"],
 )
 async def test_task_ok_is_not_sufficient(creation, kind, case):
     c = creation
@@ -211,11 +227,17 @@ async def test_task_ok_is_not_sufficient(creation, kind, case):
     await submit(c, **({"start_after_create": True} if case == "start" else {}))
     if case == "missing":
         c.creation.inventory = []
-    elif case in {"wrong_node", "wrong_type"}:
+    elif case == "twice":
+        c.creation.inventory = [
+            {"vmid": 101, "node": "pve1", "type": kind},
+            {"vmid": 101, "node": "pve2", "type": kind},
+        ]
+    elif case in {"bad_node", "wrong_type"}:
         c.creation.inventory = [
             {
                 "vmid": 101,
-                "node": "other" if case == "wrong_node" else "pve1",
+                # A node name that is not one goes into no request path.
+                "node": "../pve1" if case == "bad_node" else "pve1",
                 "type": "other" if case == "wrong_type" else kind,
             }
         ]
@@ -230,6 +252,24 @@ async def test_task_ok_is_not_sufficient(creation, kind, case):
         c.creation.config[key] = value
     await tracking.poll_due_tasks()
     assert (await rows(c))[0].provider_task["status"] == "unknown"
+    assert len(c.creation.writes) == 1
+    if case == "bad_node":
+        assert not [p for _, p in c.calls if p.endswith("/config")]
+
+
+@pytest.mark.parametrize("kind", ["qemu", "lxc"])
+async def test_a_guest_moved_after_its_creation_task_still_verifies(creation, kind):
+    # Lab VE 9.3, 2026-12-08: VM 100 was migrated to pve2 seconds after its creation
+    # task; the readback wanted it on pve1, said "not verified" until it came back,
+    # and the guest guard refused its reviewed deletion meanwhile.
+    c = creation
+    c.creation.kind = kind
+    await submit(c)
+    c.creation.inventory = [{"vmid": 101, "node": "pve2", "type": kind, "status": "stopped"}]
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["detail"] == "guest_creation_verified"
+    reads = [p for _, p in c.calls if p.endswith("/config")]
+    assert reads and all(f"/nodes/pve2/{kind}/101/config" in p for p in reads)
     assert len(c.creation.writes) == 1
 
 
@@ -265,7 +305,8 @@ async def test_distinct_intents_cannot_dispatch_same_unresolved_id(creation):
 
 @pytest.mark.parametrize("kind", ["qemu", "lxc"])
 @pytest.mark.parametrize(
-    "tamper", ["legacy", "unknown_option", "target", "version", "plaintext", "foreign_token"]
+    "tamper",
+    ["legacy", "unknown_option", "target", "version", "plaintext", "foreign_token", "name"],
 )
 async def test_generic_create_cannot_bypass_plan_validation(creation, kind, tamper):
     c = creation
@@ -282,6 +323,8 @@ async def test_generic_create_cannot_bypass_plan_validation(creation, kind, tamp
         row.payload["creation_version"] = True
     elif tamper == "plaintext":
         row.payload["password"] = PASSWORD
+    elif tamper == "name":
+        row.payload["options"]["name" if kind == "qemu" else "hostname"] = "web_server"
     else:
         row.id = uuid4()
         if kind == "qemu":
@@ -315,6 +358,63 @@ def test_creation_requires_fixed_id_and_strict_force():
     for options in [{"vmid": None}, {"force": "true"}, {"vmid": True}, {"extra": 1}]:
         with pytest.raises(ValidationError):
             CreateVMRequest(**({"request_id": uuid4(), "node": "pve1", "vmid": 101} | options))
+
+
+def _guest_name_requests():
+    """Each request that names a guest, valid but for the name, and its name field."""
+    intent = {"request_id": uuid4()}
+    create = intent | {"vmid": 101, "node": "pve1"}
+    return [
+        (CreateVMRequest, create, "name"),
+        (
+            CreateContainerRequest,
+            create | {"ostemplate": "local:vztmpl/debian.tar.zst"},
+            "hostname",
+        ),
+        (CloneRequest, intent | {"newid": 102}, "name"),
+        (UpdateConfigRequest, intent | {"expected_digest": "0" * 40}, "name"),
+    ]
+
+
+@pytest.mark.parametrize("name", ["web server 1", "web_server", "-web", "web-", "a..b", "web."])
+def test_a_guest_name_proxmox_would_refuse_is_refused_before_staging(name):
+    """Proxmox takes a VM name or a container hostname only in its dns-name format and
+    refuses another only when it runs the task, after FreeSDN staged and applied it."""
+    for model, data, field in _guest_name_requests():
+        with pytest.raises(ValidationError) as e:
+            model.model_validate(data | {field: name})
+        assert [(err["loc"], err["type"]) for err in e.value.errors()] == [
+            ((field,), "string_pattern_mismatch")
+        ]
+
+
+@pytest.mark.parametrize("name", ["", "web-1", "web-1.lab.example", "VM101", "a"])
+def test_a_guest_name_proxmox_takes_passes(name):
+    for model, data, field in _guest_name_requests():
+        assert getattr(model.model_validate(data | {field: name}), field) == name
+
+
+def _guest_tag_requests():
+    return [(model, data) for model, data, _ in _guest_name_requests() if model is not CloneRequest]
+
+
+@pytest.mark.parametrize("tags", ["prod!", "#lab", "web;db!", "-web", "web/db", "née"])
+def test_a_tag_proxmox_would_refuse_is_refused_before_staging(tags):
+    for model, data in _guest_tag_requests():
+        with pytest.raises(ValidationError) as e:
+            model.model_validate(data | {"tags": tags})
+        assert [(err["loc"], err["type"]) for err in e.value.errors()] == [
+            (("tags",), "string_pattern_mismatch")
+        ]
+
+
+@pytest.mark.parametrize(
+    "tags", ["", "web", "web;db", "web, db", "Prod lab", "a_b+c.d-e", "_x", "web;db;"]
+)
+def test_tags_proxmox_takes_pass(tags):
+    # Proxmox splits the list on commas, semicolons and spaces, in any letter case.
+    for model, data in _guest_tag_requests():
+        assert model.model_validate(data | {"tags": tags}).tags == tags
 
 
 async def test_read_only_blocks_before_credentials(creation, monkeypatch):
@@ -446,7 +546,17 @@ async def test_readback_exception_resets_task_success_to_unknown(creation, kind)
 
 @pytest.mark.parametrize(
     "value,success",
-    [(101, True), (None, False), (True, False), ("101", False), (0, False), (1000000000, False)],
+    [
+        (101, True),
+        # Proxmox sends the id as a string (lab PVE 9.3.1, 2026-12-07).
+        ("101", True),
+        (None, False),
+        (True, False),
+        ("abc", False),
+        ("99", False),
+        (0, False),
+        (1000000000, False),
+    ],
 )
 async def test_next_id_is_validated_not_guessed(value, success):
     async def dispatch(request):
@@ -458,3 +568,62 @@ async def test_next_id_is_validated_not_guessed(value, success):
         assert result.success is success
     finally:
         await adapter.disconnect()
+
+
+# Nesting (lab VE 9.3.1, 2026-12-08): a Debian 13 container created without it ended
+# "WARNINGS: Systemd 257 detected. You may need to enable nesting."; Proxmox's wizard
+# turns it on for an unprivileged container, FreeSDN could not set it at all.
+
+
+async def test_a_privileged_container_is_created_without_nesting(creation):
+    c = creation
+    c.creation.kind = "lxc"
+    await submit(c, unprivileged=False)
+    sent = parse_qs(c.creation.writes[0].content.decode())
+    assert sent["unprivileged"] == ["0"] and "features" not in sent
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["detail"] == "guest_creation_verified"
+
+
+async def test_nesting_on_a_privileged_container_is_refused_before_any_call(creation):
+    c = creation
+    c.creation.kind = "lxc"
+    with pytest.raises(HTTPException) as e:
+        await submit(c, unprivileged=False, nesting=True)
+    assert e.value.status_code == 400 and "unprivileged" in e.value.detail
+    assert not c.calls and not await rows(c)
+
+
+async def test_nesting_can_be_turned_off_and_is_read_back(creation):
+    c = creation
+    c.creation.kind = "lxc"
+    await submit(c, nesting=False)
+    assert "features" not in parse_qs(c.creation.writes[0].content.decode())
+    c.creation.config["features"] = "nesting=1"  # not what was reviewed
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "unknown"
+
+
+async def test_a_container_without_the_reviewed_nesting_is_not_verified(creation):
+    c = creation
+    c.creation.kind = "lxc"
+    await submit(c)
+    c.creation.config.pop("features")
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "unknown"
+
+
+async def test_a_container_reviewed_before_nesting_was_offered_still_verifies(creation):
+    """A plan stored before nesting was offered has no such option: it still validates
+    (as created without nesting) and its readback does not ask for nesting."""
+    from app.services import hypervisor_creation
+
+    c = creation
+    c.creation.kind = "lxc"
+    await submit(c, nesting=False)
+    row = (await rows(c))[0]
+    del row.payload["options"]["nesting"]
+    assert "nesting" not in hypervisor_creation.validated_plan(row)["options"]
+    adapter = await tracking.build_proxmox_adapter(None)
+    verdict = await hypervisor_creation.readback(adapter, row, task("lxc"))
+    assert verdict == {"status": "succeeded", "detail": "guest_creation_verified"}

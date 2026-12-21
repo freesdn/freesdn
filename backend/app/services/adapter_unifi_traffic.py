@@ -31,6 +31,14 @@ class GatewayUniFiTrafficService(GatewayUniFiServiceBase):
 
     FEATURE_PREFIX = "unifi.traffic."
     APPLY_MAP = _APPLY
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
+    # Lab Network 11.1.61: a traffic route with only a name is refused (matchingTarget
+    # must not be null); a traffic rule create answers 501 there.
+    CREATE_NEEDS_MORE_THAN_A_NAME = frozenset(
+        {"unifi.traffic.create_rule", "unifi.traffic.create_route"}
+    )
 
     async def list_rules(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

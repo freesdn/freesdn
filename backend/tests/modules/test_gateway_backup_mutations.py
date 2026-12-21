@@ -83,7 +83,10 @@ async def test_gateway_write_status_reflects_actual_vendor_outcome(
     assert response.status_code == expected
     if outcome == "success":
         assert response.json()["success"] is True
-        assert response.json()["data"] == {"status": status, "filename": FILENAME}
+        # A revert also says OPNsense reloaded nothing (e755b7851): its services keep
+        # the previous settings until each is applied again.
+        reloaded = {"services_reloaded": False} if operation == "revert" else {}
+        assert response.json()["data"] == {"status": status, "filename": FILENAME, **reloaded}
     else:
         assert response.json()["error"]["message"] == (
             "Backup not found"

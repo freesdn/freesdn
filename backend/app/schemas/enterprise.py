@@ -34,6 +34,15 @@ class SiteGroupUpdate(BaseModel):
     parent_id: UUID | None = None
 
 
+class SiteGroupSiteResponse(BaseModel):
+    """A site in a site group."""
+
+    id: UUID
+    name: str
+
+    model_config = {"from_attributes": True}
+
+
 class SiteGroupResponse(BaseModel):
     id: UUID
     organization_id: UUID
@@ -53,6 +62,14 @@ class SiteGroupResponse(BaseModel):
 # Same 64 KB cap rationale as ConfigTemplate.config — see _validate_config_size.
 _MAX_MATCH_RULES_BYTES = 64 * 1024
 
+#: The rules are kept and shown, never evaluated: nothing reads them, and a bulk
+#: operation aimed at a group reaches its explicit members only (fsdn-lab,
+#: 2026-12-10). Say so where the API describes them.
+_MATCH_RULES_STORED_ONLY = (
+    "Stored only, not evaluated: a device is in the group when it is added to it "
+    "(POST /enterprise/device-groups/{group_id}/devices/{device_id})."
+)
+
 
 def _validate_match_rules_size(v: dict[str, Any] | None) -> dict[str, Any] | None:
     if v is None:
@@ -71,7 +88,7 @@ class DeviceGroupCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = Field(None, max_length=1024)
     site_id: UUID
-    match_rules: dict[str, Any] = Field(default_factory=dict)
+    match_rules: dict[str, Any] = Field(default_factory=dict, description=_MATCH_RULES_STORED_ONLY)
 
     @field_validator("match_rules")
     @classmethod
@@ -82,7 +99,7 @@ class DeviceGroupCreate(BaseModel):
 class DeviceGroupUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=1024)
-    match_rules: dict[str, Any] | None = None
+    match_rules: dict[str, Any] | None = Field(None, description=_MATCH_RULES_STORED_ONLY)
     is_active: bool | None = None
     # the edit dialog let users change the site, but the field
     # was absent from this schema so the PATCH silently ignored it.
@@ -473,6 +490,18 @@ class BulkOperationCreate(BaseModel):
         return v
 
 
+class BulkDeviceResult(BaseModel):
+    """One device's outcome in a bulk operation, in the order the job ran them."""
+
+    device_id: str
+    # The device's name now; None when it was deleted since.
+    device_name: str | None = None
+    status: str
+    # A short reason, hidden whole when it may hold a credential.
+    error: str | None = None
+    duration_ms: int | None = None
+
+
 class BulkOperationResponse(BaseModel):
     job_id: UUID
     operation: str
@@ -489,6 +518,10 @@ class BulkOperationResponse(BaseModel):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     error_message: str | None = None
+    # Each device's outcome (status and reason): stored on the job but never
+    # returned, so a failed job said only how many failed. The list leaves it
+    # out (null); one job (and a new one) carries it.
+    device_results: list[BulkDeviceResult] | None = None
 
 
 # ==========================================================================
@@ -552,6 +585,39 @@ class PlatformVersionInfo(BaseModel):
     node_version: str | None = None
     redis_version: str | None = None
     postgres_version: str | None = None
+    cache_server: str | None = Field(
+        default=None, description='The cache server name: "valkey" or "redis" (admins only)'
+    )
+    cache_version: str | None = Field(
+        default=None,
+        description=(
+            "The cache server's own version (admins only). Valkey also reports a "
+            "Redis-compatible redis_version, which is not its own"
+        ),
+    )
+    modules_loaded: list[str] | None = Field(
+        default=None, description="The modules this instance loaded, by id (admins only)"
+    )
+
+
+class InfraDatabaseInfo(BaseModel):
+    """What the System page shows about the databases, read from this instance."""
+
+    schema_count: int | None = Field(
+        default=None, description="PostgreSQL schemas in the main database, system schemas excluded"
+    )
+    pool_size: int | None = Field(
+        default=None, description="Connections each API process keeps open"
+    )
+    pool_max_overflow: int | None = Field(
+        default=None, description="Extra connections each API process may open under load"
+    )
+    logdb_configured: bool = Field(
+        default=False, description="Whether this installation has a LogDB (optional on lite)"
+    )
+    logdb_connected: bool | None = Field(
+        default=None, description="Whether the LogDB answered just now; null when there is none"
+    )
 
 
 class InfrastructureHealthResponse(BaseModel):
@@ -559,6 +625,7 @@ class InfrastructureHealthResponse(BaseModel):
     uptime_seconds: float = 0
     components: list[InfraComponentHealth] = Field(default_factory=list)
     platform: PlatformVersionInfo | None = None
+    database: InfraDatabaseInfo | None = None
 
 
 class ModuleHealthSummary(BaseModel):

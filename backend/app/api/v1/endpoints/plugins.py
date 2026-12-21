@@ -11,7 +11,9 @@ Requires org_admin role minimum.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -28,6 +30,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
 )
 from app.core.http_client import build_async_client
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.plugins import InstalledPlugin, PluginOrganizationState, PluginSetting
 from app.plugins.capabilities import (
@@ -35,7 +38,12 @@ from app.plugins.capabilities import (
     MUTATING_CAPABILITIES,
     known_codes,
 )
-from app.plugins.loader import PluginLoadError, plugin_loader
+from app.plugins.loader import (
+    PluginLoadError,
+    PluginStartSuperseded,
+    plugin_loader,
+    shown_install_source,
+)
 from app.plugins.mutation_authority import capture_plugin_mutation_authority
 from app.plugins.public_auth import (
     PLUGIN_PUBLIC_NONCE_HEADER,
@@ -67,6 +75,8 @@ async def _audit_plugin_install(
     user: CurrentUser,
     record: InstalledPlugin,
     source: str,
+    *,
+    signed: bool | None = None,
 ) -> None:
     """Log a plugin installation to the audit trail."""
     try:
@@ -83,6 +93,7 @@ async def _audit_plugin_install(
                 "plugin_id": record.plugin_id,
                 "plugin_version": record.version,
                 "source": source,
+                **({} if signed is None else {"signed": signed}),
             },
             tags=["plugin", "supply-chain"],
         )
@@ -346,7 +357,8 @@ def _serialize_plugin(
         homepage=plugin.homepage,
         plugin_dir=plugin.plugin_dir,
         manifest_cache=plugin.manifest_cache,
-        installed_from=plugin.installed_from,
+        # Rows stored before the address was reduced are reduced on the way out.
+        installed_from=shown_install_source(plugin.installed_from),
     )
 
 
@@ -398,7 +410,13 @@ async def _start_plugin_for_org(
     session: AsyncSession,
     app: Any | None = None,
     replace_routes: bool = False,
-) -> None:
+    marks: tuple[int, int] | None = None,
+    created: list[tuple[Any, Any]] | None = None,
+) -> bool:
+    """Load and start the plugin for one organization; False when a stop overtook the
+    start, which then left it stopped. ``marks``: the stop counts as read when the start
+    was decided (:meth:`PluginLoader.stop_marks_of`); without them the start reads its
+    own. ``created`` gets the runtime this start made."""
     if plugin_id not in plugin_loader.get_loaded():
         await plugin_loader.load_plugin(plugin_id, session)
 
@@ -409,11 +427,49 @@ async def _start_plugin_for_org(
         # endpoint, and nothing anywhere saying so.
         plugin_loader.register_plugin_routes(app, plugin_id, replace=replace_routes)
 
-    await plugin_loader.start_for_org(plugin_id, organization_id, session)
+    try:
+        if created is None:
+            await plugin_loader.start_for_org(plugin_id, organization_id, session, marks=marks)
+        else:
+            await plugin_loader.start_for_org(
+                plugin_id, organization_id, session, marks=marks, created=created
+            )
+    except PluginStartSuperseded:
+        # A disable, an upgrade or an uninstall came while it started: it wins.
+        logger.info(
+            "Plugin %s was stopped for org %s while it started; left stopped",
+            plugin_id,
+            organization_id,
+        )
+        return False
+    return True
 
 
-def _with_reload_note(record: Any) -> Any:
-    """Attach the reload verdict to a record on its way out.
+#: The note an upload or URL install answers with (owner, 2026-12-17 night): such a
+#: plugin carries no publisher signature, unlike a marketplace install.
+UNSIGNED_PLUGIN_WARNING = (
+    "Unsigned plugin: it was uploaded or downloaded directly, so no publisher signature "
+    "vouches for its code. It runs inside FreeSDN with the access its manifest asks for; "
+    "install only plugins you trust."
+)
+
+
+def _refuse_uploads_when_off() -> None:
+    """ZIP uploads stay on by default (the standard path for private plugins); an
+    operator can turn them off, leaving only the signed marketplace."""
+    if not settings.PLUGIN_ENABLE_UPLOADS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Plugin uploads are turned off (PLUGIN_ENABLE_UPLOADS=false). Install "
+                "from the signed marketplace instead."
+            ),
+        )
+
+
+def _with_reload_note(record: Any, *, unsigned: bool = False) -> Any:
+    """Attach the reload verdict to a record on its way out, after the unsigned
+    warning for an upload or URL install.
 
     Set on the object rather than returned separately so it flows through
     ``response_model=PluginDetail`` unchanged. The record is a live ORM row, so
@@ -421,8 +477,155 @@ def _with_reload_note(record: Any) -> Any:
     """
     info = _reload_note(record.plugin_id)
     record.restart_required = info["restart_required"]
-    record.note = info.get("note")
+    notes = [UNSIGNED_PLUGIN_WARNING] if unsigned else []
+    if info.get("note"):
+        notes.append(info["note"])
+    record.note = " ".join(notes) or None
     return record
+
+
+async def _keep_unsigned_record(session: AsyncSession, record: Any) -> None:
+    """Log and commit an unsigned install's audit row before the plugin starts. The
+    loader has committed the install by then; recorded after the start, an
+    ``on_start`` that raised left an unsigned plugin installed with no audit row and
+    no warning (12-18 review, Medium)."""
+    logger.warning("Plugin %s %s installed unsigned", record.plugin_id, record.version)
+    await session.commit()
+
+
+async def _plugin_state(session: AsyncSession, plugin_id: str) -> tuple[bool, str] | None:
+    """The plugin row's is_active and status, read from the database now rather than
+    from the session's copy; None when the row is gone."""
+    row = await _plugin_row_now(session, plugin_id)
+    return (row[0], row[1]) if row is not None else None
+
+
+async def _plugin_row_now(session: AsyncSession, plugin_id: str) -> tuple[bool, str, str] | None:
+    """The plugin row's is_active, status and version, read together from the database
+    now: read apart, an upgrade committed between them paired the old status with the
+    new version. None when the row is gone."""
+    row = (
+        await session.execute(
+            select(
+                InstalledPlugin.is_active, InstalledPlugin.status, InstalledPlugin.version
+            ).where(InstalledPlugin.plugin_id == plugin_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return (bool(row[0]), str(row[1]), str(row[2]))
+
+
+#: An enable's own detached runtimes' on_stop, run apart from the request.
+_ENABLE_STOPS: set[asyncio.Task[None]] = set()
+
+
+def _stop_what_the_enable_started(plugin_id: str, created: list[tuple[Any, Any]]) -> None:
+    """Take back the runtimes the enable's starts made, those still running: the
+    plugin was turned off while they started. Left to the reconciler they ran on, its
+    routes callable, until its pass reached this worker, or for good while another
+    organization's stop held the plugin (High). Counts no stop: a newer
+    enable's start goes on. Their on_stop runs in a task with its own session."""
+    for organization_id, runtime in created:
+        if not plugin_loader.detach_if_current(plugin_id, organization_id, runtime):
+            continue
+        task = asyncio.create_task(_finish_stop_apart(plugin_id, organization_id, runtime))
+        _ENABLE_STOPS.add(task)
+        task.add_done_callback(_ENABLE_STOPS.discard)
+
+
+async def _finish_stop_apart(plugin_id: str, organization_id: Any, runtime: Any) -> None:
+    """The on_stop of a runtime already taken out, in its own session, given up after
+    :data:`STOP_HOOK_SECONDS`. Its failure is logged: the plugin is off either way."""
+    from app.db import async_session_factory
+
+    try:
+        async with async_session_factory() as stop_db:
+            await asyncio.wait_for(
+                plugin_loader.finish_stop(plugin_id, organization_id, runtime, stop_db),
+                timeout=STOP_HOOK_SECONDS,
+            )
+    except Exception:  # noqa: BLE001 - a hook's failure does not undo the stop
+        logger.warning(
+            "Plugin %s: on_stop failed or timed out for org %s",
+            plugin_id,
+            organization_id,
+            exc_info=True,
+        )
+
+
+async def _finish_stops(plugin_id: str, detached: list[tuple[Any, Any]]) -> None:
+    """The on_stop of each runtime a disable or an install's re-check took out under the
+    plugin's lifecycle lock, run after the lock is released. Run under it, an on_stop
+    that hung held every enable, disable, upgrade and reconcile pass of the plugin, and
+    the request with it (SORT F37)."""
+    for organization_id, runtime in detached:
+        await _finish_stop_apart(plugin_id, organization_id, runtime)
+
+
+#: How long a taken-out runtime's on_stop may run before it is given up.
+STOP_HOOK_SECONDS = 60.0
+
+
+def _is_installed(state: tuple[bool, str] | None) -> bool:
+    return state is not None and state[0] and state[1] == "installed"
+
+
+async def _start_unless_disabled(
+    plugin_id: str,
+    session: AsyncSession,
+    app: Any | None,
+    record: Any,
+    *,
+    replace_routes: bool = False,
+) -> None:
+    """Start a plugin just installed, unless it was disabled after its install was
+        committed. A global disable made while the install waited on its audit row stopped
+        the plugin, which the install then started anyway (12-18 recheck, Medium).
+
+        The start runs outside the plugin's lifecycle lock: the loader takes that lock
+        itself while it loads (held here, the request never returned), and an on_start
+        hook held it for as long as it ran, blocking every disable. A disable
+        that committed while the plugin started stopped only what was running then: the
+        row is read again after the start, and the plugin stopped. The reply shows the
+        plugin as that read found it.
+
+        The read after the start, and taking the runtimes out, hold the lifecycle lock: an
+        enable commits under it, so it is either seen or comes after the stop. Read and
+        stopped apart, an enable between them was stopped while its reply said active
+    . Their on_stop runs after the lock is released (:func:`_finish_stops`),
+        and after the read's transaction is ended: run under the lock, a hook that hung held
+        every change of the plugin (SORT F37), and with the read still open the request kept
+        a pooled connection for as long as the hooks ran (SORT F5)."""
+    state = await _plugin_state(session, plugin_id)
+    if _is_installed(state):
+        await _start_plugin_everywhere(plugin_id, session, app, replace_routes)
+        async with plugin_loader.lifecycle_lock(plugin_id):
+            state = await _plugin_state(session, plugin_id)
+            if _is_installed(state):
+                return
+            detached = plugin_loader.detach_everywhere(plugin_id)
+        await session.commit()
+        await _finish_stops(plugin_id, detached)
+        logger.warning("Plugin %s was disabled while it started; stopped again", plugin_id)
+    else:
+        logger.warning("Plugin %s was disabled before it started; left stopped", plugin_id)
+    if state is not None:
+        _show_state(record, state)
+
+
+def _show_state(record: Any, state: tuple[bool, str]) -> None:
+    """Show the plugin's state on the record the reply is built from, without writing
+    it: set on the session's row, the install's last commit wrote it back over an
+    enable committed since."""
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    if sa_inspect(record, raiseerr=False) is None:
+        record.is_active, record.status = state
+        return
+    set_committed_value(record, "is_active", state[0])
+    set_committed_value(record, "status", state[1])
 
 
 def _reload_note(plugin_id: str) -> dict[str, Any]:
@@ -476,7 +679,7 @@ async def _validate_plugin_config(plugin_id: str, organization_id: Any) -> str |
     except PluginNotReady as exc:
         # Worth reporting and NOT worth treating as a bad configuration: the
         # settings may be perfect and the remote merely down.
-        return f"Could not check: {exc.reason}"
+        return reply_text(f"Could not check: {exc.reason}")
     except PluginQuarantined:
         return None
     except TimeoutError:
@@ -491,19 +694,32 @@ async def _start_plugin_everywhere(
     session: AsyncSession,
     app: Any | None = None,
     replace_routes: bool = False,
-) -> None:
+    decided: Callable[[Any], tuple[int, int]] | None = None,
+    created: list[tuple[Any, Any]] | None = None,
+) -> bool:
+    """Start the plugin for every active organization that has not turned it off;
+    False when a stop overtook any of the starts. ``decided``: each organization's stop
+    counts as read when the starts were decided (:meth:`PluginLoader.stop_marks_of`).
+    ``created`` gets the runtimes these starts made."""
     disabled_org_ids = await _get_disabled_org_ids(session, plugin_id)
     started_orgs: list[Any] = []
+    every_one = True
     try:
         for org_id in await _get_active_org_ids(session):
             if org_id in disabled_org_ids:
                 continue
-            await _start_plugin_for_org(plugin_id, org_id, session, app, replace_routes)
-            started_orgs.append(org_id)
+            marks = decided(org_id) if decided is not None else None
+            if await _start_plugin_for_org(
+                plugin_id, org_id, session, app, replace_routes, marks=marks, created=created
+            ):
+                started_orgs.append(org_id)
+            else:
+                every_one = False
     except Exception:
         for org_id in started_orgs:
             await plugin_loader.stop_for_org(plugin_id, org_id, session)
         raise
+    return every_one
 
 
 async def _download_plugin_archive(url: str) -> bytes:
@@ -521,10 +737,16 @@ async def _download_plugin_archive(url: str) -> bytes:
     from app.core.security_utils import _is_ip_safe, _resolve_and_validate
 
     parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
+    # HTTPS only: a plugin is code this server runs, and over http:// anyone on the
+    # path could swap the archive (security review 2026-12-12). The marketplace
+    # catalog already refused http:// download addresses; a direct install did not.
+    if parsed.scheme != "https":
         raise HTTPException(
             status_code=400,
-            detail=f"Plugin URL scheme {parsed.scheme!r} not allowed",
+            detail=(
+                f"Plugin URL scheme {parsed.scheme!r} not allowed: a plugin downloads "
+                "over https:// only"
+            ),
         )
     if not parsed.hostname:
         raise HTTPException(status_code=400, detail="Plugin URL has no hostname")
@@ -543,7 +765,9 @@ async def _download_plugin_archive(url: str) -> bytes:
         else:
             resolved = _resolve_and_validate(parsed.hostname)
     except ValueError as ssrf_err:
-        raise HTTPException(status_code=400, detail=f"SSRF blocked: {ssrf_err}") from ssrf_err
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"SSRF blocked: {ssrf_err}")
+        ) from ssrf_err
 
     # Build IP-pinned URL preserving port/path/query/fragment.
     port = parsed.port
@@ -739,6 +963,7 @@ async def install_plugin(
 ) -> InstalledPlugin:
     """Install a plugin from a ZIP file upload."""
     _require_plugin_platform_admin(current_user)
+    _refuse_uploads_when_off()
     check_authority = capture_plugin_mutation_authority(request, current_user, session)
     if not file:
         raise HTTPException(status_code=400, detail="No file provided")
@@ -749,15 +974,18 @@ async def install_plugin(
             installed_by_id=current_user.id,
             before_mutation=check_authority,
         )
-        await _start_plugin_everywhere(record.plugin_id, session, request.app)
-        await _audit_plugin_install(session, current_user, record, source="upload")
-        return _with_reload_note(record)
+        await _audit_plugin_install(session, current_user, record, source="upload", signed=False)
+        await _keep_unsigned_record(session, record)
+        await _start_unless_disabled(record.plugin_id, session, request.app, record)
+        return _with_reload_note(record, unsigned=True)
     except PluginLoadError as exc:
         # Name the reason. The endpoint requires an unscoped super admin, so
         # there is no audience here that should not see a plugin diagnostic --
         # and the person who can fix it is the person reading the response.
         logger.error("Plugin install failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=400, detail=f"Plugin installation failed: {exc}")
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"Plugin installation failed: {exc}")
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -776,6 +1004,16 @@ async def install_plugin_from_url(
     _require_plugin_platform_admin(current_user)
     check_authority = capture_plugin_mutation_authority(request, current_user, session)
     try:
+        if not settings.PLUGIN_ENABLE_UPLOADS:
+            # An archive from a URL is as unsigned as an uploaded one: with uploads
+            # off and URL installs on, it still went in (12-18 review, Medium).
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Unsigned plugin installs are turned off (PLUGIN_ENABLE_UPLOADS=false), "
+                    "from a URL too. Install from the signed marketplace instead."
+                ),
+            )
         if not settings.PLUGIN_ENABLE_DIRECT_URL_INSTALLS:
             raise HTTPException(
                 status_code=403,
@@ -814,12 +1052,23 @@ async def install_plugin_from_url(
             before_mutation=check_authority,
             source_url=body.url,
         )
-        await _start_plugin_everywhere(record.plugin_id, session, request.app)
-        await _audit_plugin_install(session, current_user, record, source=f"url:{body.url}")
-        return _with_reload_note(record)
+        # The address as the plugin record shows it: a login or a signed query in
+        # the URL went into the audit row whole (12-18 review, Medium).
+        await _audit_plugin_install(
+            session,
+            current_user,
+            record,
+            source=f"url:{shown_install_source(body.url)}",
+            signed=False,
+        )
+        await _keep_unsigned_record(session, record)
+        await _start_unless_disabled(record.plugin_id, session, request.app, record)
+        return _with_reload_note(record, unsigned=True)
     except PluginLoadError as exc:
         logger.error("Plugin install-url failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=400, detail=f"Plugin installation failed: {exc}")
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"Plugin installation failed: {exc}")
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -942,6 +1191,10 @@ async def enable_plugin(
     start_scope: tuple[str, Any] | None = None
     async with plugin_loader.lifecycle_lock(plugin_id):
         await check_authority()
+        # The stop counts as this enable decides: a disable committed after the lock is
+        # released counts after these, and undoes the starts below. Read by each start
+        # itself, they already counted it, and the plugin ran though disabled.
+        decided = plugin_loader.stop_marks_of(plugin_id)
         if _is_global_scope(current_user):
             plugin.is_active = True
             plugin.status = "installed"
@@ -972,11 +1225,51 @@ async def enable_plugin(
             }
 
     # Lock released — safe to let the loader take it for itself.
+    # A disable, upgrade or uninstall that overtook a start wins, and the reply says what
+    # won: it said active while the plugin was off.
     if start_scope is not None:
+        # What stands after the starts, read again whatever they answered: a disable,
+        # an uninstall or an upgrade overtakes a start, and one committed on
+        # another worker counts no stop here, so the starts ran the plugin it had
+        # turned off and the reply said active (High). The enable stops
+        # nothing itself: its stops undid a newer enable's start and stopped the
+        # version an upgrade had just started. A runtime the rows turned off
+        # is stopped by the reconciler, on this worker as on every other, within a pass.
+        # Read alone, a turn-off left what the starts made running until the
+        # reconciler's pass came, or for good while the plugin's lock was held (round
+        # 9): the enable takes back what its own starts made, as below.
+        created: list[tuple[Any, Any]] = []
+        version = plugin.version
         if start_scope[0] == "global":
-            await _start_plugin_everywhere(plugin_id, session, request.app)
+            await _start_plugin_everywhere(
+                plugin_id, session, request.app, decided=decided, created=created
+            )
+            row = await _plugin_row_now(session, plugin_id)
+            if row is not None:
+                version = row[2]
+            if not _is_installed((row[0], row[1]) if row is not None else None):
+                effective_status = row[1] if row is not None else "uninstalled"
         else:
-            await _start_plugin_for_org(plugin_id, start_scope[1], session, request.app)
+            org_id = start_scope[1]
+            started = await _start_plugin_for_org(
+                plugin_id, org_id, session, request.app, marks=decided(org_id), created=created
+            )
+            row = await _plugin_row_now(session, plugin_id)
+            if row is not None:
+                version = row[2]
+            if not _is_installed((row[0], row[1]) if row is not None else None):
+                effective_status = row[1] if row is not None else "uninstalled"
+            elif org_id in await _get_disabled_org_ids(session, plugin_id):
+                effective_status = "disabled"
+            elif started is False and not plugin_loader.is_active_for_org(plugin_id, org_id):
+                # Undone by a stop whose change is not committed yet (an uninstall
+                # waiting in its hook): not running here, whatever the row says.
+                effective_status = "disabled"
+        # An upgrade under way stops and starts the runtimes itself.
+        if effective_status not in ("installed", "upgrading"):
+            _stop_what_the_enable_started(plugin_id, created)
+    else:
+        version = plugin.version
     # audit lifecycle operation
     await _audit_plugin_lifecycle(
         session,
@@ -984,13 +1277,13 @@ async def enable_plugin(
         action=AuditAction.ENABLE,
         plugin_id=plugin_id,
         plugin_name=plugin.name,
-        version=plugin.version,
+        version=version,
         extra=extra_metadata,
     )
     return PluginSummary(
         plugin_id=plugin.plugin_id,
         name=plugin.name,
-        version=plugin.version,
+        version=version,
         description=plugin.description,
         author=plugin.author,
         is_active=(effective_status == "installed"),
@@ -1015,14 +1308,17 @@ async def disable_plugin(
     plugin = result.scalar_one_or_none()
     if not plugin:
         raise HTTPException(status_code=404, detail="Plugin not found")
-    # NOTE: serialise disable via per-plugin lifecycle lock.
+    # NOTE: serialise disable via per-plugin lifecycle lock. The runtimes are taken out
+    # under it; their on_stop runs after it is released, each in its own session and
+    # bounded (SORT F37): under it, a hook that hung held every change of the plugin.
+    detached: list[tuple[Any, Any]] = []
     async with plugin_loader.lifecycle_lock(plugin_id):
         await check_authority()
         if _is_global_scope(current_user):
             plugin.is_active = False
             plugin.status = "disabled"
             await session.commit()
-            await plugin_loader.stop_plugin_everywhere(plugin_id, session)
+            detached = plugin_loader.detach_everywhere(plugin_id)
             effective_status = "disabled"
             extra_metadata = {"scope": "global"}
         else:
@@ -1035,12 +1331,15 @@ async def disable_plugin(
                 is_enabled=False,
             )
             await session.commit()
-            await plugin_loader.stop_for_org(plugin_id, current_user.organization_id, session)
+            runtime = plugin_loader.detach_for_org(plugin_id, current_user.organization_id)
+            if runtime is not None:
+                detached = [(current_user.organization_id, runtime)]
             effective_status = "disabled"
             extra_metadata = {
                 "scope": "organization",
                 "organization_id": str(current_user.organization_id),
             }
+    await _finish_stops(plugin_id, detached)
     # audit lifecycle operation
     await _audit_plugin_lifecycle(
         session,
@@ -1072,6 +1371,7 @@ async def upgrade_plugin(
 ) -> InstalledPlugin:
     """Upgrade an installed plugin by uploading a new ZIP."""
     _require_plugin_platform_admin(current_user)
+    _refuse_uploads_when_off()
     check_authority = capture_plugin_mutation_authority(request, current_user, session)
     if not file:
         raise HTTPException(status_code=400, detail="No file provided")
@@ -1091,8 +1391,7 @@ async def upgrade_plugin(
             installed_by_id=current_user.id,
             before_mutation=check_authority,
         )
-        await _start_plugin_everywhere(plugin_id, session, request.app, replace_routes=True)
-        # audit lifecycle operation
+        # audit lifecycle operation, kept before the start (see _keep_unsigned_record)
         await _audit_plugin_lifecycle(
             session,
             current_user,
@@ -1100,12 +1399,14 @@ async def upgrade_plugin(
             plugin_id=plugin_id,
             plugin_name=record.name,
             version=record.version,
-            extra={"previous_version": pre_version},
+            extra={"previous_version": pre_version, "signed": False},
         )
-        return _with_reload_note(record)
+        await _keep_unsigned_record(session, record)
+        await _start_unless_disabled(plugin_id, session, request.app, record, replace_routes=True)
+        return _with_reload_note(record, unsigned=True)
     except PluginLoadError as exc:
         logger.error("Plugin upgrade failed for %s: %s", plugin_id, exc, exc_info=True)
-        raise HTTPException(status_code=400, detail=f"Plugin upgrade failed: {exc}")
+        raise HTTPException(status_code=400, detail=reply_text(f"Plugin upgrade failed: {exc}"))
     except HTTPException:
         raise
     except Exception as exc:
@@ -1405,7 +1706,7 @@ async def get_plugin_health(
         # Covers a quarantined plugin, a timeout and anything the plugin raises.
         # A health endpoint that 500s because the thing it reports on is broken
         # is the least useful possible behaviour.
-        details = {"status": "unhealthy", "error": f"{type(exc).__name__}: {exc}"[:300]}
+        details = {"status": "unhealthy", "error": reply_text(f"{type(exc).__name__}: {exc}")[:300]}
     normalized_details = details if isinstance(details, dict) else {"result": details}
 
     # What SUPERVISION knows, which is the part the plugin cannot self-report:
@@ -1433,6 +1734,40 @@ async def get_plugin_health(
     )
 
 
+async def _declared_schedules(
+    plugin_id: str,
+    organization_id: UUID,
+    session: AsyncSession,
+) -> tuple[list[Any], bool]:
+    """The schedules a plugin declares, and whether it runs for this organization.
+
+    Only the running plugin used to be asked, so a disabled plugin showed no
+    schedules at all and toggling one answered "declares no schedule named ..."
+    (lab, 2026-12-10): an operator could not turn off, say, a five-minute push
+    before enabling the plugin. The manifest is stored with the install, so a
+    plugin that is not running reads its schedules from there.
+    """
+    from pydantic import ValidationError
+
+    from app.plugins.schema import PluginSchedule
+
+    runtime = plugin_loader.get_active_for_org(plugin_id, organization_id)
+    if runtime is not None:
+        manifest = getattr(runtime, "_plugin_manifest_data", None)
+        return list(getattr(manifest, "schedules", None) or []), True
+    cached = await session.scalar(
+        select(InstalledPlugin.manifest_cache).where(InstalledPlugin.plugin_id == plugin_id)
+    )
+    declared = cached.get("schedules") if isinstance(cached, dict) else None
+    schedules: list[Any] = []
+    for item in declared if isinstance(declared, list) else []:
+        try:
+            schedules.append(PluginSchedule.model_validate(item))
+        except ValidationError:
+            continue
+    return schedules, False
+
+
 async def _schedule_infos(
     plugin_id: str,
     organization_id: UUID,
@@ -1441,11 +1776,7 @@ async def _schedule_infos(
     from app.models.plugins import PluginSetting
     from app.plugins.scheduler import DISABLED_SETTING_PREFIX, plugin_scheduler
 
-    runtime = plugin_loader.get_active_for_org(plugin_id, organization_id)
-    if runtime is None:
-        return []
-    manifest = getattr(runtime, "_plugin_manifest_data", None)
-    schedules = list(getattr(manifest, "schedules", None) or [])
+    schedules, running = await _declared_schedules(plugin_id, organization_id, session)
     if not schedules:
         return []
 
@@ -1475,7 +1806,7 @@ async def _schedule_infos(
                 enabled=enabled,
                 next_run_at=(
                     plugin_scheduler.next_run_at(plugin_id, organization_id, sched)
-                    if enabled
+                    if enabled and running
                     else None
                 ),
                 last_run=await plugin_scheduler.last_run(plugin_id, organization_id, sched.name),
@@ -1525,9 +1856,8 @@ async def set_plugin_schedule_enabled(
     if not org_id:
         raise HTTPException(status_code=400, detail="Organization required")
 
-    runtime = plugin_loader.get_active_for_org(plugin_id, org_id)
-    manifest = getattr(runtime, "_plugin_manifest_data", None) if runtime else None
-    known = {s.name for s in (getattr(manifest, "schedules", None) or [])}
+    declared, _running = await _declared_schedules(plugin_id, org_id, session)
+    known = {s.name for s in declared}
     if name not in known:
         # 404 rather than silently storing a toggle for a schedule that does not
         # exist -- which would read as success and change nothing forever.

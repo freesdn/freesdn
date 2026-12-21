@@ -3,10 +3,10 @@
   "streams": "Streams",
   "recordings": "Recordings",
   "events": "Events",
-  "ptz": "PTZ Control",
-  "liveView": "Live View",
+  "ptz": "PTZ control",
+  "liveView": "Live view",
   "playback": "Playback",
-  "cameraName": "Camera Name",
+  "cameraName": "Camera name",
   "resolution": "Resolution",
   "fps": "FPS",
   "codec": "Codec",
@@ -14,17 +14,17 @@
   "online": "Online",
   "offline": "Offline",
   "recording": "Recording",
-  "motionDetected": "Motion Detected",
-  "noMotion": "No Motion",
+  "motionDetected": "Motion detected",
+  "noMotion": "No motion",
   "snapshot": "Snapshot",
   "fullscreen": "Fullscreen",
   "pan": "Pan",
   "tilt": "Tilt",
   "zoom": "Zoom",
   "preset": "Preset",
-  "nvrSettings": "NVR Settings",
-  "retentionDays": "Retention (Days)",
-  "storageUsed": "Storage Used",
+  "nvrSettings": "NVR settings",
+  "retentionDays": "Retention (days)",
+  "storageUsed": "Storage used",
   "wall": {
     "replay": {
       "forbidden": "Instant replay requires the site-admin role",
@@ -42,7 +42,7 @@
     "notFound": {
       "title": "Camera not found",
       "description": "The camera you're looking for doesn't exist or has been removed.",
-      "backToCameras": "Back to Cameras"
+      "backToCameras": "Back to cameras"
     },
     "invalidLink": {
       "title": "Invalid camera link",
@@ -54,7 +54,7 @@
     },
     "tabs": {
       "overview": "Overview",
-      "liveView": "Live View",
+      "liveView": "Live view",
       "ptz": "PTZ",
       "image": "Image",
       "recordings": "Recordings",
@@ -72,66 +72,80 @@
       "unknown": "Unknown"
     },
     "overview": {
-      "deviceInformation": "Device Information",
+      "deviceInformation": "Device information",
       "resolution": "Resolution",
       "fields": {
         "name": "Name",
-        "ipAddress": "IP Address",
+        "ipAddress": "IP address",
         "port": "Port",
-        "macAddress": "MAC Address",
+        "macAddress": "MAC address",
         "vendor": "Vendor",
         "model": "Model",
         "firmware": "Firmware",
-        "serialNumber": "Serial Number",
-        "cameraType": "Camera Type",
-        "deviceType": "Device Type",
+        "serialNumber": "Serial number",
+        "cameraType": "Camera type",
+        "deviceType": "Device type",
         "location": "Location",
         "floor": "Floor",
-        "nvrChannel": "NVR Channel",
-        "lastSeen": "Last Seen",
+        "nvrChannel": "NVR channel",
+        "lastSeen": "Last seen",
         "created": "Created"
       },
       "capabilities": {
         "title": "Capabilities",
         "ptz": "PTZ",
         "audio": "Audio",
-        "twoWayAudio": "Two-Way Audio",
+        "twoWayAudio": "Two-way audio",
         "infrared": "Infrared",
-        "motionDetection": "Motion Detection",
+        "motionDetection": "Motion detection",
         "recording": "Recording"
       },
       "streamUrls": {
         "title": "Stream URLs",
-        "mainStream": "Main Stream",
-        "subStream": "Sub Stream"
+        "mainStream": "Main stream",
+        "subStream": "Sub stream"
       },
       "encryption": {
-        "title": "Stream Encryption",
+        "title": "Stream encryption",
         "description": "FreeSDN cannot play a stream that has Hikvision stream encryption turned on. To view this camera here, turn stream encryption off on the camera or NVR. A key saved below is stored but not used yet.",
-        "keyLabel": "Encryption Key",
+        "keyLabel": "Encryption key",
         "keyPlaceholder": "Enter encryption key (hex)",
-        "saveKey": "Save Key",
-        "removeKey": "Remove Key",
+        "saveKey": "Save key",
+        "removeKey": "Remove key",
         "saved": "Saved",
         "keyConfigured": "Encryption key configured",
         "savedToast": "Encryption key saved",
-        "saveFailedToast": "Failed to save encryption key"
+        "saveFailedToast": "Failed to save encryption key",
+        "removeConfirm": {
+          "title": "Remove the encryption key?",
+          "description": "FreeSDN deletes the key it stored for this camera. The camera itself is not changed.",
+          "action": "Remove key"
+        }
+      },
+      "webPort": {
+        "title": "Web port",
+        "label": "Web API port",
+        "description": "The port of the camera's web API (Hikvision ISAPI, ONVIF), used for snapshots and settings. The video stream uses the RTSP port. Empty: 80 for Hikvision, otherwise the RTSP port.",
+        "placeholder": "Not set",
+        "save": "Save port",
+        "savedToast": "Web port saved",
+        "saveFailedToast": "Could not save the web port"
       }
     },
     "stream": {
-      "connecting": "Connecting to stream...",
-      "mainStreamHd": "Main Stream (HD)",
-      "subStreamSd": "Sub Stream (SD)",
+      "connecting": "Connecting to stream…",
+      "mainStreamHd": "Main stream (HD)",
+      "subStreamSd": "Sub stream (SD)",
       "unavailable": "Stream unavailable",
       "retry": "Retry",
-      "offline": "Camera Offline",
+      "offline": "Camera offline",
       "unableToConnect": "Unable to connect to stream",
-      "switchToSub": "Switch to Sub Stream (SD)",
-      "switchToMain": "Switch to Main Stream (HD)",
-      "downloadSnapshot": "Download Snapshot"
+      "switchToSub": "Switch to sub stream (SD)",
+      "switchToMain": "Switch to main stream (HD)",
+      "downloadSnapshot": "Download snapshot"
     },
     "ptz": {
-      "control": "PTZ Control",
+      "control": "PTZ control",
       "zoom": "Zoom",
       "speed": "Speed",
       "presets": "Presets",
@@ -140,9 +154,9 @@
       "commandFailed": "PTZ command failed"
     },
     "image": {
-      "title": "Image Settings",
+      "title": "Image settings",
       "unsaved": "Unsaved",
-      "loading": "Loading image settings...",
+      "loading": "Loading image settings…",
       "unavailable": "Unable to load image settings. This camera may not support image adjustment.",
       "retry": "Retry",
       "brightness": "Brightness",
@@ -150,24 +164,59 @@
       "saturation": "Saturation",
       "sharpness": "Sharpness",
       "hue": "Hue",
-      "exposureMode": "Exposure Mode",
-      "irCutFilter": "IR Cut Filter",
+      "exposureMode": "Exposure mode",
+      "irCutFilter": "IR cut filter",
       "backlight": "Backlight",
       "wdr": "WDR",
-      "noiseReduction": "Noise Reduction",
+      "noiseReduction": "Noise reduction",
       "reset": "Reset",
       "save": "Save",
       "saveError": "Failed to save settings. Please try again.",
       "saveSuccess": "Settings saved successfully.",
-      "saveFailedToast": "Failed to save image settings"
+      "saveFailedToast": "Failed to save image settings",
+      "values": {
+        "off": "Off",
+        "close": "Off",
+        "on": "On",
+        "open": "On",
+        "auto": "Auto",
+        "manual": "Manual",
+        "day": "Day",
+        "night": "Night",
+        "schedule": "Schedule",
+        "eventtrigger": "Event trigger",
+        "general": "General",
+        "advanced": "Advanced",
+        "irisfirst": "Iris priority",
+        "shutterfirst": "Shutter priority",
+        "gainfirst": "Gain priority",
+        "pal": "PAL",
+        "ntsc": "NTSC",
+        "up": "Top",
+        "down": "Bottom",
+        "left": "Left",
+        "right": "Right",
+        "middle": "Centre",
+        "center": "Centre"
+      },
+      "notReported": "Not reported",
+      "withLevel": "{{value}}, level {{level}}",
+      "readFailed": "The camera did not answer with its image settings. It may be offline or busy; try again.",
+      "wdrMode": {
+        "open": "On",
+        "close": "Off",
+        "auto": "Auto"
+      },
+      "wdrLevel": "Level {{level}}",
+      "wdrHelp": "Auto leaves wide dynamic range to the camera. A camera that has only on and off refuses Auto, and the change is rolled back."
     },
     "recordings": {
       "exportClip": {
-        "title": "Export Video Clip",
+        "title": "Export video clip",
         "start": "Start",
         "end": "End",
         "exporting": "Exporting…",
-        "downloadClip": "Download Clip",
+        "downloadClip": "Download clip",
         "downloadSuccess": "Clip downloaded successfully!",
         "duration": "Duration",
         "maxHours": "(max 4 hours)",
@@ -209,6 +258,13 @@
         "maxDuration": "Maximum clip duration is 4 hours",
         "exportFailed": "Export failed"
       }
+    },
+    "cameraTypes": {
+      "ip_camera": "IP camera",
+      "ptz_camera": "PTZ camera",
+      "doorbell": "Doorbell",
+      "intercom": "Intercom",
+      "fixed": "Fixed"
     }
   },
   "CameraDisplayWall": {
@@ -222,28 +278,29 @@
     },
     "display": {
       "heading": "Display",
-      "cameraLabels": "Camera Labels",
-      "clockOverlay": "Clock Overlay"
+      "cameraLabels": "Camera labels",
+      "clockOverlay": "Clock overlay"
     },
     "streamQuality": {
-      "heading": "Stream Quality",
-      "sub": "Sub Stream (fast)",
-      "main": "Main Stream (HD)"
+      "heading": "Stream quality",
+      "sub": "Sub stream (fast)",
+      "main": "Main stream (HD)"
     },
     "shortcuts": {
       "heading": "Shortcuts",
-      "row1": "F · Fullscreen · L · Live/Snapshot · H · Labels",
+      "row1": "F · fullscreen · L · live/snapshot · H · labels",
       "row2": "← → · Pages · Esc · Exit focus"
     },
     "empty": {
       "title": "No cameras displayed",
-      "autoFill": "Auto-Fill with Online Cameras"
+      "autoFill": "Auto-fill with online cameras"
     }
   },
   "CamerasPage": {
     "title": "Cameras",
     "headerDescription": "{{total}} cameras · {{online}} online",
-    "searchPlaceholder": "Search cameras...",
+    "headerDescription_one": "{{total}} camera · {{online}} online",
+    "searchPlaceholder": "Search cameras…",
     "unknown": "Unknown",
     "unknownCamera": "Unknown camera",
     "itemNameCameras": "cameras",
@@ -265,55 +322,57 @@
       "healthTitle": "{{fps}} fps · {{kbps}} kbps"
     },
     "actions": {
-      "liveView": "Live View",
+      "liveView": "Live view",
       "cancel": "Cancel",
-      "saving": "Saving...",
+      "saving": "Saving…",
       "update": "Update",
       "create": "Create",
-      "saveView": "Save View",
-      "displayWall": "Display Wall",
+      "saveView": "Save view",
+      "displayWall": "Display wall",
       "multiPlayback": "Multi-Playback",
-      "liveWall": "Live Wall",
+      "liveWall": "Live wall",
       "select": "Select",
-      "addCamera": "Add Camera",
+      "addCamera": "Add camera",
       "views": "Views",
       "retry": "Retry",
       "refresh": "Refresh",
       "detail": "Detail",
-      "ptzControl": "PTZ Control",
+      "ptzControl": "PTZ control",
       "settings": "Settings",
       "delete": "Delete",
       "deleteViewAria": "Delete view {{name}}"
     },
     "groupDialog": {
-      "editTitle": "Edit Group",
-      "createTitle": "Create Camera Group",
-      "nameLabel": "Group Name",
-      "namePlaceholder": "e.g. Parking Lot",
+      "editTitle": "Edit group",
+      "createTitle": "Create camera group",
+      "nameLabel": "Group name",
+      "namePlaceholder": "e.g. Parking lot",
       "descriptionLabel": "Description",
       "optional": "(optional)",
-      "descriptionPlaceholder": "Brief description...",
+      "descriptionPlaceholder": "Brief description…",
       "colorLabel": "Color",
-      "selectCameras": "Select Cameras",
+      "selectCameras": "Select cameras",
       "selectedCount": "{{count}} selected",
       "deselectAll": "Deselect all",
       "selectAll": "Select all ({{count}})",
       "clearSelection": "Clear selection",
       "noMatchTitle": "No cameras match filters",
       "noMatchDescription": "Try adjusting your search or filter criteria.",
-      "selectColor": "Select color {{color}}"
+      "selectColor": "Select color {{color}}",
+      "description": "Name the group and pick the cameras that belong to it."
     },
     "saveViewDialog": {
-      "title": "Save Custom View",
-      "nameLabel": "View Name",
-      "namePlaceholder": "e.g. Front Entrance",
+      "title": "Save custom view",
+      "nameLabel": "View name",
+      "namePlaceholder": "e.g. Front entrance",
       "shareLabel": "Share with team",
-      "summary": "Layout: {{layout}} · {{count}} camera(s)"
+      "summary_one": "Layout: {{layout}} · {{count}} camera",
+      "summary_other": "Layout: {{layout}} · {{count}} cameras"
     },
     "sidebar": {
       "groups": "Groups",
-      "allCameras": "All Cameras",
-      "newGroup": "New Group",
+      "allCameras": "All cameras",
+      "newGroup": "New group",
       "filters": "Filters",
       "deleteGroupAria": "Delete group {{name}}"
     },
@@ -321,19 +380,19 @@
       "all": "All",
       "allNvrs": "All NVRs",
       "standalone": "Standalone",
-      "allStatus": "All Status",
+      "allStatus": "All status",
       "statusLabel": "Status",
-      "allStatuses": "All Statuses",
+      "allStatuses": "All statuses",
       "vendorLabel": "Vendor",
-      "allVendors": "All Vendors",
+      "allVendors": "All vendors",
       "floorLabel": "Floor",
-      "allFloors": "All Floors",
+      "allFloors": "All floors",
       "zoneLabel": "Zone",
-      "allZones": "All Zones",
+      "allZones": "All zones",
       "featuresLabel": "Features",
-      "ptzOnly": "PTZ Only",
-      "audioOnly": "Audio Only",
-      "clearFilters": "Clear Filters"
+      "ptzOnly": "PTZ only",
+      "audioOnly": "Audio only",
+      "clearFilters": "Clear filters"
     },
     "tabs": {
       "dashboard": "Dashboard",
@@ -341,25 +400,27 @@
     },
     "viewModes": {
       "grid": "Grid",
-      "liveWall": "Live Wall",
+      "liveWall": "Live wall",
       "events": "Events",
       "health": "Health",
-      "fleetHealth": "Fleet Health"
+      "fleetHealth": "Fleet health"
     },
     "stats": {
-      "totalCameras": "Total Cameras",
+      "totalCameras": "Total cameras",
       "allRegistered": "All registered",
       "online": "Online",
       "reachable": "{{percent}}% reachable",
       "noCameras": "No cameras",
       "recording": "Recording",
+      "recordingNotTracked": "Not tracked yet",
       "activelyRecording": "Actively recording",
       "issues": "Issues",
-      "issuesDescription": "{{offline}} offline · {{errors}} errors"
+      "issuesDescription": "{{offline}} offline · {{errors}} errors",
+      "issuesDescription_one": "{{offline}} offline · {{errors}} error"
     },
     "columns": {
       "camera": "Camera",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "location": "Location",
       "status": "Status",
       "features": "Features"
@@ -370,28 +431,31 @@
     },
     "empty": {
       "noCamerasTitle": "No cameras found",
-      "noCamerasDescription": "Adjust your filters or add a new camera."
+      "noCamerasDescription": "Adjust your filters or add a new camera.",
+      "noMatchTitle": "No cameras match these filters"
     },
     "pagination": {
       "previous": "Previous",
       "next": "Next",
       "pageOf": "{{current}} of {{total}}",
       "cameraCount": "({{count}} cameras)",
+      "cameraCount_one": "({{count}} camera)",
       "cameraTotal": "{{count}} cameras",
+      "cameraTotal_one": "{{count}} camera",
       "serverPage": "set {{current}}/{{total}}",
       "range": "{{from}}-{{to}} of {{total}}"
     },
     "events": {
       "eventTypePlaceholder": "Event type",
-      "allTypes": "All Types",
+      "allTypes": "All types",
       "types": {
         "motion": "Motion",
-        "lineCross": "Line Crossing",
+        "lineCross": "Line crossing",
         "intrusion": "Intrusion",
         "tamper": "Tampering",
-        "videoLoss": "Video Loss",
-        "faceDetect": "Face Detection",
-        "audioDetect": "Audio Detection",
+        "videoLoss": "Video loss",
+        "faceDetect": "Face detection",
+        "audioDetect": "Audio detection",
         "face": "Face"
       },
       "unacknowledged": "Unacknowledged",
@@ -406,40 +470,41 @@
     "health": {
       "loadFailed": "Failed to load fleet health data.",
       "total": "Total",
-      "avgBitrate": "Avg Bitrate",
-      "totalBandwidth": "Total Bandwidth",
-      "perCameraTitle": "Per-Camera Health",
+      "avgBitrate": "Avg bitrate",
+      "totalBandwidth": "Total bandwidth",
+      "perCameraTitle": "Per-camera health",
       "healthy": "Healthy",
       "degraded": "Degraded",
       "emptyTitle": "No cameras",
       "emptyDescription": "Add cameras to view health metrics."
     },
     "templates": {
-      "title": "Recording Templates",
-      "newTemplate": "New Template",
+      "title": "Recording templates",
+      "newTemplate": "New template",
       "namePrompt": "Template name:",
       "descriptionPrompt": "Description (optional):",
       "empty": "No recording templates. Create one to apply schedules to cameras in bulk.",
       "builtIn": "Built-in",
       "applyToSelected": "Apply to {{count}} selected",
       "deleteTemplateAria": "Delete template {{name}}",
-      "createDialogTitle": "New Recording Template",
+      "createDialogTitle": "New recording template",
       "createDialogDescription": "Create a template you can apply to cameras in bulk.",
-      "nameLabel": "Template Name",
-      "namePlaceholder": "e.g. 24/7 Continuous",
+      "nameLabel": "Template name",
+      "namePlaceholder": "e.g. 24/7 continuous",
       "descriptionLabel": "Description",
-      "descriptionPlaceholder": "Brief description..."
+      "descriptionPlaceholder": "Brief description…"
     },
     "bulk": {
-      "openInLiveWall": "Open in Live Wall",
-      "assignGroup": "Assign Group",
+      "openInLiveWall": "Open in live wall",
+      "assignGroup": "Assign group",
       "noGroups": "No groups · create one first"
     },
     "confirm": {
       "deleteGroup": "Delete group \"{{name}}\"?",
       "deleteView": "Delete view \"{{name}}\"?",
       "deleteTemplate": "Delete template \"{{name}}\"?",
-      "deleteCameras": "Delete {{count}} camera(s)? This cannot be undone."
+      "deleteCameras_one": "Delete {{count}} camera? This cannot be undone.",
+      "deleteCameras_other": "Delete {{count}} cameras? This cannot be undone."
     },
     "eventToasts": {
       "motion": "Motion detected",
@@ -458,19 +523,23 @@
       "deleteGroupFailed": "Failed to delete group",
       "deleteViewFailed": "Failed to delete view",
       "ackEventFailed": "Failed to acknowledge event",
-      "eventsAcknowledged": "{{count}} event(s) acknowledged",
+      "eventsAcknowledged_one": "{{count}} event acknowledged",
+      "eventsAcknowledged_other": "{{count}} events acknowledged",
       "ackEventsFailed": "Failed to acknowledge events",
       "templateDeleted": "Template deleted",
       "deleteTemplateFailed": "Failed to delete template",
-      "camerasDeleted": "{{count}} camera(s) deleted",
+      "camerasDeleted_one": "{{count}} camera deleted",
+      "camerasDeleted_other": "{{count}} cameras deleted",
       "camerasDeletedPartial": "{{succeeded}} of {{total}} deleted, {{failed}} failed",
       "deleteCamerasFailed": "Failed to delete cameras",
       "camerasAddedToGroup": "Cameras added to group",
       "assignGroupFailed": "Failed to assign cameras to group",
       "templateCreated": "Template \"{{name}}\" created",
       "createTemplateFailed": "Failed to create template",
-      "scheduleApplied": "Schedule applied to {{count}} camera(s)",
-      "applyScheduleFailed": "Failed to apply schedule"
+      "scheduleApplied_one": "Schedule applied to {{count}} camera",
+      "scheduleApplied_other": "Schedule applied to {{count}} cameras",
+      "applyScheduleFailed": "Failed to apply schedule",
+      "groupMembersUnknown": "The group's cameras could not be read, so nothing was added."
     },
     "deleteDialog": {
       "groupTitle": "Delete group?",
@@ -480,15 +549,17 @@
       "templateTitle": "Delete template?",
       "templateDescription": "Delete template \"{{name}}\"? This cannot be undone.",
       "bulkTitle": "Delete cameras?",
-      "bulkDescription": "Delete {{count}} camera(s)? This cannot be undone."
+      "bulkDescription_one": "Delete {{count}} camera? This cannot be undone.",
+      "bulkDescription_other": "Delete {{count}} cameras? This cannot be undone."
     }
   },
   "CameraWallPage": {
     "title": "Camera Wall",
     "description": "{{count}} cameras available",
+    "description_one": "{{count}} camera available",
     "actions": {
-      "displayMode": "Display Mode",
-      "backToCameras": "Back to Cameras"
+      "displayMode": "Display mode",
+      "backToCameras": "Back to cameras"
     },
     "errors": {
       "loadFailed": "Failed to load cameras."
@@ -496,7 +567,7 @@
   },
   "CameraWallPopout": {
     "documentTitle": "Camera Wall",
-    "loading": "Loading cameras...",
+    "loading": "Loading cameras…",
     "error": "Failed to load cameras. Check your connection and reload."
   },
   "MultiPlaybackPage": {
@@ -505,7 +576,7 @@
       "description": "Synchronized recording playback for incident investigation"
     },
     "actions": {
-      "backToCameras": "Back to Cameras"
+      "backToCameras": "Back to cameras"
     },
     "error": {
       "loadFailed": "Failed to load cameras."
@@ -519,13 +590,13 @@
       "offline": "Offline"
     },
     "cell": {
-      "cameraOffline": "Camera Offline",
-      "streamError": "Stream Error",
+      "cameraOffline": "Camera offline",
+      "streamError": "Stream error",
       "noRecording": "No recording at this time"
     },
     "picker": {
       "title": "Cameras",
-      "searchPlaceholder": "Search cameras...",
+      "searchPlaceholder": "Search cameras…",
       "active": "Active",
       "noCamerasFound": "No cameras found"
     },
@@ -536,7 +607,7 @@
       "forward1Minute": "Forward 1 minute"
     },
     "timeline": {
-      "shared": "Shared Timeline"
+      "shared": "Shared timeline"
     },
     "ranges": {
       "1h": "1 Hour",
@@ -559,12 +630,15 @@
       "duration": "Duration",
       "watermark": "Watermark",
       "holdN": "Hold {{count}} cameras",
+      "holdN_one": "Hold {{count}} camera",
       "hint": "Seals the same window from every camera in the grid to tamper-evident storage with a SHA-256 hash, one clip each, court-grade chain-of-custody.",
       "held": "Evidence hold created for {{count}} cameras, archiving in the background",
+      "held_one": "Evidence hold created for {{count}} camera, archiving in the background",
       "failed": "Could not create evidence holds",
       "releaseFailed": "Could not release evidence hold",
       "holdsTitle": "Holds for these cameras",
-      "downloadBundle": "Download bundle ({{count}})"
+      "downloadBundle": "Download bundle ({{count}})",
+      "holdsUnavailable": "FreeSDN could not load the holds for these cameras, so a hold may exist that is not shown here. {{reason}}"
     }
   },
   "CameraReportsPage": {
@@ -590,13 +664,6 @@
       "yes": "Yes",
       "no": "No"
     },
-    "timeAgo": {
-      "never": "never",
-      "justNow": "just now",
-      "minutes": "{{n}}m ago",
-      "hours": "{{n}}h ago",
-      "days": "{{n}}d ago"
-    },
     "status": {
       "online": "Online",
       "offline": "Offline",
@@ -612,7 +679,7 @@
       "critical": "Critical"
     },
     "notFound": {
-      "title": "NVR Not Found",
+      "title": "NVR not found",
       "description": "The requested NVR could not be loaded.",
       "back": "Back to NVRs"
     },
@@ -622,8 +689,8 @@
       "settings": "Settings"
     },
     "menu": {
-      "refreshStorage": "Refresh Storage",
-      "refreshSystemInfo": "Refresh System Info",
+      "refreshStorage": "Refresh storage",
+      "refreshSystemInfo": "Refresh system info",
       "rebootNvr": "Reboot NVR",
       "deleteNvr": "Delete NVR"
     },
@@ -649,83 +716,112 @@
       "online": "Online",
       "offline": "Offline",
       "recording": "Recording",
+      "recordingNotTracked": "Not tracked yet",
       "cpu": "CPU",
       "storage": "Storage"
     },
     "tabs": {
       "overview": "Overview",
-      "channels": "Channels ({{n}})",
+      "channels": "Channels",
       "storage": "Storage",
       "network": "Network",
       "playback": "Playback",
-      "channelStatus": "Channel Status",
+      "channelStatus": "Channel status",
       "holidays": "Holidays"
     },
     "deviceInfo": {
-      "title": "Device Information",
+      "title": "Device information",
       "name": "Name",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "model": "Model",
       "vendor": "Vendor",
       "firmware": "Firmware",
-      "serialNumber": "Serial Number",
-      "macAddress": "MAC Address",
-      "channelCapacity": "Channel Capacity",
-      "deviceType": "Device Type",
+      "serialNumber": "Serial number",
+      "macAddress": "MAC address",
+      "channelCapacity": "Channel capacity",
+      "deviceType": "Device type",
       "deviceId": "Device ID",
-      "hardwareVer": "Hardware Ver.",
-      "encoderVer": "Encoder Ver.",
-      "firmwareDate": "Firmware Date"
+      "hardwareVer": "Hardware ver.",
+      "encoderVer": "Encoder ver.",
+      "firmwareDate": "Firmware date"
     },
     "health": {
-      "title": "Status & Health",
+      "title": "Status & health",
       "status": "Status",
-      "lastSeen": "Last Seen",
-      "lastSynced": "Last Synced",
+      "lastSeen": "Last seen",
+      "lastSynced": "Last synced",
       "created": "Created",
       "cpu": "CPU",
       "memory": "Memory",
       "storage": "Storage"
     },
     "time": {
-      "nvrClock": "NVR Clock",
-      "timeMode": "Time Mode",
+      "nvrClock": "NVR clock",
+      "timeMode": "Time mode",
       "manual": "Manual",
-      "ntpServer": "NTP Server"
+      "ntpServer": "NTP server",
+      "offset": {
+        "label": "Clock offset",
+        "inStep": "In step with FreeSDN",
+        "behind": "{{amount}} behind FreeSDN",
+        "ahead": "{{amount}} ahead of FreeSDN",
+        "seconds": "{{s}} s",
+        "minutes": "{{m}} min",
+        "minutesSeconds": "{{m}} min {{s}} s",
+        "warnHint": "Set the recorder's time (NTP). Recordings carry its clock, so FreeSDN's times miss by this much and the latest minutes will not play."
+      }
     },
     "tracks": {
-      "title": "Recording Tracks ({{n}})",
+      "title": "Recording tracks ({{n}})",
       "trackId": "Track ID",
       "channel": "Channel",
+      "stream": "Stream",
+      "codec": "Codec",
+      "resolution": "Resolution",
+      "mode": "Mode",
       "type": "Type",
       "enabled": "Enabled",
       "loop": "Loop",
       "description": "Description",
       "showingCount": "Showing {{shown}} of {{total}}",
       "showAll": "Show all",
-      "showLess": "Show less"
+      "showLess": "Show less",
+      "streams": {
+        "main": "Main",
+        "sub": "Sub",
+        "third": "Third"
+      },
+      "modes": {
+        "CMR": "Continuous"
+      },
+      "enabledHint": "From the recording schedule switch"
     },
     "encryption": {
-      "title": "Stream Encryption",
+      "title": "Stream encryption",
       "configured": "Configured",
       "description": "Encryption key shared by all cameras on this NVR. Applied to RTSP stream URLs.",
       "placeholder": "Enter hex encryption key",
-      "saveKey": "Save Key",
+      "saveKey": "Save key",
       "remove": "Remove",
       "saved": "Saved",
-      "saveError": "Failed to save the encryption key. Please try again."
+      "saveError": "Failed to save the encryption key. Please try again.",
+      "removeConfirm": {
+        "title": "Remove the encryption key?",
+        "description": "FreeSDN deletes the key it stored for this NVR. The NVR itself is not changed.",
+        "action": "Remove key"
+      }
     },
     "channels": {
       "empty": "No channels found. Try syncing the NVR.",
-      "syncNow": "Sync Now",
+      "syncNow": "Sync now",
       "chShort": "CH {{n}}",
       "audio": "Audio",
       "rec": "REC",
-      "detailsTitle": "Channel Details",
+      "detailsTitle": "Channel details",
       "chHeader": "CH",
       "name": "Name",
       "status": "Status",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "model": "Model",
       "capabilities": "Capabilities",
       "recording": "Recording",
@@ -748,24 +844,29 @@
       "actionOpenDetail": "Open channel detail"
     },
     "storage": {
-      "realtimeTitle": "Real-Time Storage & Health",
-      "disksDetected": "{{n}} disk(s) detected",
-      "disksNeedAttention": "· {{n}} disk(s) need attention",
+      "realtimeTitle": "Real-time storage & health",
+      "disksDetected_one": "{{count}} disk detected",
+      "disksDetected_other": "{{count}} disks detected",
+      "disksNeedAttention_one": "· {{count}} disk need attention",
+      "disksNeedAttention_other": "· {{count}} disks need attention",
       "refresh": "Refresh",
-      "totalCapacity": "Total Capacity",
+      "totalCapacity": "Total capacity",
       "used": "Used",
       "free": "Free",
-      "diskHealth": "Disk Health",
+      "diskHealth": "Disk health",
       "pctUtilised": "{{pct}}% utilised",
       "pctAvailable": "{{pct}}% available",
-      "issues": "{{n}} Issue(s)",
+      "issues_one": "{{count}} Issue",
+      "issues_other": "{{count}} Issues",
       "attentionRequired": "Immediate attention required",
-      "allGood": "All Good",
-      "disksHealthy": "{{n}} disk(s) healthy",
+      "allGood": "All good",
+      "disksHealthy_one": "{{count}} disk healthy",
+      "disksHealthy_other": "{{count}} disks healthy",
       "usedValue": "{{value}} used",
       "freeValue": "{{value}} free",
       "freeOfTotal": "{{free}} free of {{total}}",
       "pctOfTotal": "{{pct}}% of {{total}}",
+      "fullIsNormal": "Full disks are normal on an NVR that overwrites its oldest recordings. If overwriting is off, recording stops once the disks fill.",
       "utilisationRemaining": "{{pct}}% utilisation · {{remaining}} remaining",
       "usedCached": "{{value}} used (cached)",
       "totalValue": "{{value}} total",
@@ -775,21 +876,25 @@
       "liveError": "Live storage data could not be loaded, figures below may be cached or unavailable."
     },
     "forecast": {
-      "title": "Storage Forecast",
+      "title": "Storage forecast",
       "dailyRateLabel": "Estimated daily rate",
       "dailyRateValue": "~{{value}} GB/day",
       "daysRemainingLabel": "Days remaining",
       "daysRemainingValue": "~{{n}} days",
+      "daysRemainingValue_one": "~{{n}} day",
       "criticalTitle": "Storage critically low",
       "criticalBody": "Consider enabling motion-only recording or expanding storage capacity.",
       "mediumTip": "Tip: Enable motion-only recording to extend storage life to approximately {{n}} days.",
+      "mediumTip_one": "Tip: Enable motion-only recording to extend storage life to approximately {{n}} day.",
       "estimateBadge": "Estimate",
       "estimateDisclaimer": "Estimated from a single usage snapshot, not a measured trend. Treat as a rough guide.",
+      "fullNoEstimate": "No estimate while the disks are full. An NVR that overwrites its oldest recordings stays full; check that it records, rather than how long space lasts.",
       "daysRemainingValueEstimate": "~{{n}} days",
+      "daysRemainingValueEstimate_one": "~{{n}} day",
       "watchBody": "Estimated free space is getting low. Keep an eye on utilisation over the next few days before acting."
     },
     "disks": {
-      "title": "Individual Disks ({{n}})",
+      "title": "Individual disks ({{n}})",
       "diskN": "Disk {{n}}",
       "hddN": "HDD #{{n}}",
       "typePrefix": "Type: {{value}}",
@@ -798,17 +903,17 @@
       "statusUnknown": "unknown",
       "smartLabel": "S.M.A.R.T. {{status}}",
       "temperature": "Temperature",
-      "powerOnTime": "Power-On Time",
+      "powerOnTime": "Power-on time",
       "model": "Model",
-      "serialNumber": "Serial Number",
+      "serialNumber": "Serial number",
       "firmware": "Firmware",
-      "diskType": "Disk Type",
+      "diskType": "Disk type",
       "property": "Property",
-      "smartTest": "SMART Test",
+      "smartTest": "SMART test",
       "smartTestProgress": "{{pct}}% complete"
     },
     "smartTable": {
-      "title": "S.M.A.R.T. Attributes ({{n}})",
+      "title": "S.M.A.R.T. attributes ({{n}})",
       "id": "ID",
       "attribute": "Attribute",
       "current": "Current",
@@ -822,14 +927,14 @@
       "loading": "Loading network configuration…",
       "offline": "NVR is offline. Network data unavailable.",
       "timeNtpTitle": "Time & NTP",
-      "deviceTime": "Device Time",
-      "timeMode": "Time Mode",
-      "timeZone": "Time Zone",
-      "ntpServer": "NTP Server",
-      "ntpPort": "NTP Port",
-      "interfacesTitle": "Network Interfaces ({{n}})",
+      "deviceTime": "Device time",
+      "timeMode": "Time mode",
+      "timeZone": "Time zone",
+      "ntpServer": "NTP server",
+      "ntpPort": "NTP port",
+      "interfacesTitle": "Network interfaces ({{n}})",
       "interface": "Interface",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "subnet": "Subnet",
       "gateway": "Gateway",
       "speed": "Speed",
@@ -839,7 +944,7 @@
     },
     "playback": {
       "offline": "NVR is offline. Playback unavailable.",
-      "searchTitle": "Recording Search",
+      "searchTitle": "Recording search",
       "searchDescription": "Search for recorded footage by channel, date, and time range.",
       "channel": "Channel",
       "selectChannel": "Select channel",
@@ -848,14 +953,14 @@
       "end": "End",
       "searching": "Searching…",
       "search": "Search",
-      "streamTitle": "Playback Stream",
-      "rtspUrl": "RTSP Playback URL",
+      "streamTitle": "Playback stream",
+      "rtspUrl": "RTSP playback URL",
       "copyUrl": "Copy URL",
       "vlcHint": "Open this URL in VLC or any RTSP-compatible player to view the recorded footage.",
-      "segmentsTitle": "Recording Segments ({{n}})",
+      "segmentsTitle": "Recording segments ({{n}})",
       "noRecordings": "No recordings found for the selected time range.",
-      "startTime": "Start Time",
-      "endTime": "End Time",
+      "startTime": "Start time",
+      "endTime": "End time",
       "duration": "Duration",
       "type": "Type",
       "codec": "Codec",
@@ -882,23 +987,25 @@
     },
     "channelStatus": {
       "error": "Failed to load channel status. The NVR may be unreachable.",
-      "title": "Channel Status ({{n}} channels)",
+      "title": "Channel status ({{n}} channels)",
+      "title_one": "Channel status ({{n}} channel)",
       "online": "Online",
       "offline": "Offline",
       "channelN": "Channel {{n}}"
     },
     "settings": {
-      "title": "NVR Settings",
+      "title": "NVR settings",
       "description": "Update the NVR configuration. IP address changes require deleting and re-importing.",
       "name": "Name",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional description",
-      "port": "Port",
-      "ipAddress": "IP Address",
-      "serialNumber": "Serial Number",
+      "port": "Web port",
+      "ipAddress": "IP address",
+      "serialNumber": "Serial number",
       "cancel": "Cancel",
       "saving": "Saving…",
-      "save": "Save"
+      "save": "Save",
+      "portHint": "The port of the recorder’s web page, usually 80."
     },
     "aria": {
       "back": "Back to NVR list",
@@ -944,7 +1051,7 @@
       "descriptionEditable": "Add, edit, or remove holiday schedule entries, then Save to apply them to the NVR.",
       "add": "Add holiday",
       "emptyEditable": "No holiday entries configured. Add one to get started.",
-      "newHolidayName": "New Holiday",
+      "newHolidayName": "New holiday",
       "colStart": "Start (M/D)",
       "colEnd": "End (M/D)",
       "colActions": "Actions",
@@ -966,11 +1073,11 @@
       "name": "Name",
       "channelId": "Channel ID",
       "status": "Status",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "model": "Model",
       "vendor": "Vendor",
-      "startTime": "Start Time",
-      "endTime": "End Time",
+      "startTime": "Start time",
+      "endTime": "End time",
       "durationSeconds": "Duration (s)",
       "type": "Type",
       "codec": "Codec",
@@ -979,8 +1086,12 @@
       "smartCurrent": "Current",
       "smartWorst": "Worst",
       "smartThreshold": "Threshold",
-      "smartRaw": "Raw Value",
+      "smartRaw": "Raw value",
       "smartStatus": "Status"
+    },
+    "readFailed": {
+      "tracks": "The recording tracks were not read:",
+      "channelStatus": "The live channel status was not read, so the cards show the last synced status:"
     }
   },
   "NVRListPage": {
@@ -998,8 +1109,8 @@
       "percentOf": "{{pct}}% of {{total}}"
     },
     "actions": {
-      "viewDetails": "View Details",
-      "syncChannels": "Sync Channels",
+      "viewDetails": "View details",
+      "syncChannels": "Sync channels",
       "delete": "Delete",
       "export": "Export",
       "addNvr": "Add NVR"
@@ -1007,6 +1118,7 @@
     "card": {
       "channel": "{{count}} channel",
       "channels": "{{count}} channels",
+      "channels_one": "{{count}} channel",
       "online": "{{count}} online",
       "firmware": "FW {{version}}",
       "unknownVendor": "Unknown vendor",
@@ -1015,7 +1127,8 @@
     },
     "header": {
       "title": "NVR Management",
-      "description": "{{total}} NVRs · {{online}} online"
+      "description": "{{total}} NVRs · {{online}} online",
+      "description_one": "{{total}} NVR · {{online}} online"
     },
     "stats": {
       "totalNvrs": "Total NVRs",
@@ -1025,9 +1138,10 @@
       "noNvrs": "No NVRs",
       "offline": "Offline",
       "needsAttention": "Needs attention",
-      "activeStreams": "Active Streams",
+      "activeStreams": "Active streams",
       "fpsTarget": "{{fps}} fps target",
-      "noLiveStreams": "No live streams"
+      "noLiveStreams": "No live streams",
+      "notAvailable": "Count not available"
     },
     "toolbar": {
       "searchPlaceholder": "Search NVRs by name, IP, model, or serial…",
@@ -1047,20 +1161,20 @@
       "nvr": "NVR",
       "serialNumber": "S/N: {{serial}}",
       "status": "Status",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "model": "Model",
       "channels": "Channels",
       "storage": "Storage",
       "firmware": "Firmware",
-      "lastSynced": "Last Synced",
+      "lastSynced": "Last synced",
       "never": "Never",
       "itemName": "NVRs"
     },
     "bulk": {
       "itemName": "NVR",
-      "syncAll": "Sync All",
+      "syncAll": "Sync all",
       "deleteToast": {
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "description": "Please delete NVRs individually for safety."
       }
     },
@@ -1069,11 +1183,12 @@
       "confirmPrefix": "Are you sure you want to delete",
       "confirmSuffix": "This will remove the NVR and all associated camera records. This action cannot be undone.",
       "cancel": "Cancel",
-      "deleting": "Deleting...",
+      "deleting": "Deleting…",
       "delete": "Delete"
     },
     "toasts": {
       "syncSuccess": "Synced {{count}} channels",
+      "syncSuccess_one": "Synced {{count}} channel",
       "syncFailed": "Failed to sync NVR",
       "deleteFailed": "Failed to delete NVR"
     }
@@ -1092,7 +1207,9 @@
     "starting": "Starting playback…",
     "startFailed": "Couldn't start recorded playback.",
     "notSupported": "Recorded video playback isn't available for this device.",
-    "notDecodable": "This NVR can't play back recordings for this camera, its recorded video stream isn't decodable. Live view still works."
+    "notDecodable": "This NVR can't play back recordings for this camera, its recorded video stream isn't decodable. Live view still works.",
+    "relayMissing": "Recorded playback needs the video relay, which isn't running. It comes with the cameras profile.",
+    "recorderBehind": "The recorder has no footage from this time yet: its own clock has not reached it."
   },
   "CameraEventsPage": {
     "title": "Review",
@@ -1157,7 +1274,8 @@
     "maxEventsReached": "Showing the {{max}} most recent events. Narrow the time range or filters to see more.",
     "toasts": {
       "ackFailed": "Failed to mark reviewed",
-      "bulkAcked": "Marked {{count}} events reviewed"
+      "bulkAcked": "Marked {{count}} events reviewed",
+      "bulkAcked_one": "Marked {{count}} event reviewed"
     }
   },
   "RegionEditor": {
@@ -1172,6 +1290,7 @@
     "lineDesc": "Click two points on the image to place the tripwire line.",
     "polygonDesc": "Click to add points and drag to adjust. At least 3 points form the zone.",
     "loadingSnapshot": "Loading camera snapshot…",
+    "snapshotFailed": "The camera snapshot could not be loaded. You can still draw the region; it is placed by position in the frame.",
     "cancel": "Cancel",
     "save": "Save area"
   }

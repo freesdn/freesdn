@@ -5,7 +5,10 @@
   },
   "actions": {
     "addTrueNAS": "Agregar almacenamiento TrueNAS",
-    "newDataset": "Nuevo dataset"
+    "newDataset": "Nuevo dataset",
+    "newPool": "Nuevo pool",
+    "noFreeDisks": "Ningún disco está libre para un pool nuevo",
+    "noPoolYet": "Cree primero un pool"
   },
   "errors": {
     "loadAppliances": "No se pudieron cargar los dispositivos de almacenamiento.",
@@ -50,14 +53,7 @@
   "time": {
     "uptimeDays": "{{d}} d {{h}} h",
     "uptimeHours": "{{h}} h {{m}} min",
-    "uptimeMinutes": "{{m}} min",
-    "justNow": "ahora mismo",
-    "daysAgo_one": "hace {{count}} día",
-    "daysAgo_other": "hace {{count}} días",
-    "hoursAgo_one": "hace {{count}} hora",
-    "hoursAgo_other": "hace {{count}} horas",
-    "minutesAgo_one": "hace {{count}} minuto",
-    "minutesAgo_other": "hace {{count}} minutos"
+    "uptimeMinutes": "{{m}} min"
   },
   "sections": {
     "pools": "Pools",
@@ -66,7 +62,8 @@
     "disksBadge": "{{disks}} · {{raw}} sin formato",
     "datasets": "Datasets",
     "snapshots": "Instantáneas",
-    "snapshotsBadgeOf": "{{shown}} de {{total}}"
+    "snapshotsBadgeOf": "{{shown}} de {{total}}",
+    "disksItemName": "discos"
   },
   "services": {
     "running": "en ejecución",
@@ -204,5 +201,42 @@
       "username": "El propietario de la clave de API es obligatorio",
       "apiKey": "La clave de API es obligatoria"
     }
+  },
+  "poolDialog": {
+    "title": "Crear un pool",
+    "description": "Un pool ZFS con discos que TrueNAS indica como no usados. Esto prepara la solicitud para que la aplique; TrueNAS crea el pool al aplicarla.",
+    "submit": "Preparar pool",
+    "staged": "Pool {{pool}} preparado para revisión.",
+    "nameLabel": "Nombre del pool",
+    "layoutLabel": "Disposición",
+    "disksLabel": "Discos",
+    "minDisks_one": "al menos {{count}} disco",
+    "minDisks_other": "al menos {{count}} discos",
+    "tooFewDisks_one": "{{layout}}: al menos {{count}} disco",
+    "tooFewDisks_other": "{{layout}}: al menos {{count}} discos",
+    "noDisks": "No hay discos libres: todos están en un pool o contienen un pool exportado.",
+    "disksHelp": "Discos que TrueNAS indica que no están en ningún pool. Al aplicar el cambio, TrueNAS vuelve a comprobarlo, rechaza un disco en uso y no se escribe nada.",
+    "layouts": {
+      "STRIPE": "Stripe",
+      "MIRROR": "Espejo",
+      "RAIDZ1": "RAIDZ1",
+      "RAIDZ2": "RAIDZ2",
+      "RAIDZ3": "RAIDZ3"
+    },
+    "layoutHelp": {
+      "STRIPE": "Sin redundancia: perder un solo disco pierde todo el pool.",
+      "MIRROR": "Cada disco guarda los mismos datos; el pool sobrevive mientras quede un disco.",
+      "RAIDZ1": "Sobrevive al fallo de un disco.",
+      "RAIDZ2": "Sobrevive al fallo de dos discos.",
+      "RAIDZ3": "Sobrevive al fallo de tres discos."
+    },
+    "nameErrors": {
+      "required": "El nombre del pool es obligatorio",
+      "tooLong": "Un nombre de pool tiene como máximo 50 caracteres",
+      "characters": "Empiece con una letra; después solo letras, números y _ . : -",
+      "reserved": "ZFS reserva este nombre (mirror, raidz, draid, spare, log, c seguida de un dígito, boot-pool)"
+    },
+    "unconfirmed": "TrueNAS no indicó qué discos no se usan, así que estos son los discos que ningún pool de esta página nombra, entre ellos los de arranque. Al aplicar el cambio, TrueNAS rechaza un disco en uso y no se escribe nada.",
+    "exportedPool": "Contiene el pool exportado {{pool}}; crear un pool lo destruiría"
   }
 }

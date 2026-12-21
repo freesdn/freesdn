@@ -204,8 +204,10 @@ class GatewayConnection(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
 
     # Credentials (stored as encrypted JSON)
     credentials: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=lambda: {})
-    # For opnsense/pfsense: {"api_key": "...", "api_secret": "..."}
-    # For mikrotik:          {"username": "...", "password": "..."}
+    # For opnsense:        {"api_key": "...", "api_secret": "..."}
+    # For pfsense:         {"api_key": "..."} or {"username": "...", "password": "..."}
+    #                      (older rows: {"api_key", "api_secret"}, read as Basic auth)
+    # For mikrotik:        {"username": "...", "password": "..."}
 
     # Sync configuration
     sync_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -221,13 +223,10 @@ class GatewayConnection(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     is_online: Mapped[bool] = mapped_column(Boolean, default=False)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # Detected capabilities / info cache
+    # Detected info cache
     detected_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
     detected_hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
     detected_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    capabilities: Mapped[list[Any]] = mapped_column(
-        JSONB, default=lambda: []
-    )  # list of Capability strings
 
     # Vendor-specific settings (NOTE: splatted into the adapter constructor by
     # GatewayService._build_adapter — do NOT stash non-adapter keys here).

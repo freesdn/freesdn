@@ -182,7 +182,7 @@ def _device_led(monkeypatch, w, adapter):
 def _hotspot(monkeypatch, w, adapter):
     from app.api.v1.endpoints import controllers as m
 
-    async def _ctrl_and_adapter(*_a: Any) -> Any:
+    async def _ctrl_and_adapter(*_a: Any, **_k: Any) -> Any:
         return w.ctrl, adapter
 
     monkeypatch.setattr(m, "_get_controller_and_adapter", _ctrl_and_adapter)
@@ -290,7 +290,7 @@ def _ap_reboot(monkeypatch, w, adapter):
 def _controller_backup(monkeypatch, w, adapter):
     from app.api.v1.endpoints import controllers as m
 
-    async def _ctrl_and_adapter(*_a: Any) -> Any:
+    async def _ctrl_and_adapter(*_a: Any, **_k: Any) -> Any:
         return w.ctrl, adapter
 
     monkeypatch.setattr(m, "_get_controller_and_adapter", _ctrl_and_adapter)

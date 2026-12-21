@@ -5,14 +5,14 @@
       "description": "Configure alert rules, manage firing alerts, and set up notification channels"
     },
     "actions": {
-      "alertsConsole": "Alerts Console",
-      "evaluateNow": "Evaluate Now",
-      "newRule": "New Rule",
+      "alertsConsole": "Alerts console",
+      "evaluateNow": "Evaluate now",
+      "newRule": "New rule",
       "editRule": "Edit rule",
       "cancel": "Cancel",
-      "saving": "Saving...",
-      "updateRule": "Update Rule",
-      "createRule": "Create Rule",
+      "saving": "Saving…",
+      "updateRule": "Update rule",
+      "createRule": "Create rule",
       "acknowledge": "Acknowledge",
       "resolve": "Resolve",
       "close": "Close"
@@ -21,10 +21,10 @@
       "message": "Some data failed to load. Results may be incomplete."
     },
     "stats": {
-      "activeRules": "Active Rules",
-      "firingAlerts": "Firing Alerts",
+      "activeRules": "Active rules",
+      "firingAlerts": "Firing alerts",
       "alerts24h": "Alerts (24h)",
-      "criticalFiring": "Critical Firing"
+      "criticalFiring": "Critical firing"
     },
     "toolbar": {
       "searchPlaceholder": "Search rules, alerts, providers…",
@@ -34,9 +34,9 @@
       "clearFilters": "Clear filters"
     },
     "tabs": {
-      "rules": "Rules ({{count}})",
-      "alerts": "Alerts ({{count}})",
-      "channels": "Notification Channels ({{count}})"
+      "rules": "Rules",
+      "alerts": "Alerts",
+      "channels": "Notification channels"
     },
     "ruleColumns": {
       "rule": "Rule",
@@ -46,7 +46,7 @@
       "channels": "Channels",
       "scope": "Scope",
       "fired": "Fired",
-      "lastEvaluated": "Last Evaluated"
+      "lastEvaluated": "Last evaluated"
     },
     "alertColumns": {
       "severity": "Severity",
@@ -62,19 +62,20 @@
     },
     "confirm": {
       "deleteRule": "Delete rule \"{{name}}\"?",
-      "deleteRules": "Delete {{count}} rule(s)?",
+      "deleteRules_one": "Delete {{count}} rule?",
+      "deleteRules_other": "Delete {{count}} rules?",
       "deleteRuleDescription": "It stops raising new alerts. Alerts it already raised stay in the Alerts list.",
       "deleteRuleAction": "Delete rule",
       "deleteRulesDescription": "They stop raising new alerts. Alerts they already raised stay in the Alerts list.",
       "deleteRulesAction": "Delete rules"
     },
     "emptyRules": {
-      "title": "No Rules Found",
+      "title": "No rules found",
       "description": "Create your first alert rule to get started.",
       "searchDescription": "No rules match your search."
     },
     "emptyAlerts": {
-      "title": "All Clear",
+      "title": "All clear",
       "description": "No rule-based alerts found."
     },
     "itemNames": {
@@ -88,8 +89,8 @@
       "delete": "Delete"
     },
     "dialog": {
-      "createTitle": "Create Alert Rule",
-      "editTitle": "Edit Alert Rule"
+      "createTitle": "Create alert rule",
+      "editTitle": "Edit alert rule"
     },
     "toast": {
       "errorTitle": "Error",
@@ -111,18 +112,19 @@
       "webhook": "Webhook",
       "teams": "Microsoft Teams",
       "inApp": "In-App",
-      "inAppNotifications": "In-App Notifications"
+      "inAppNotifications": "In-app notifications"
     },
     "channelsTab": {
       "notConfigured": "Not configured",
       "activeCount": "{{enabled}}/{{count}} active",
-      "noProvidersTitle": "No Notification Providers",
+      "noProvidersTitle": "No notification providers",
       "noProvidersDescription": "Configure notification providers to enable alert notifications via Email, Slack, SMS, Webhook, and more. Providers are managed in the system settings.",
-      "configureProviders": "Configure Providers",
-      "providerCount": "{{count}} provider(s)",
+      "configureProviders": "Configure providers",
+      "providerCount_one": "{{count}} provider",
+      "providerCount_other": "{{count}} providers",
       "default": "Default",
       "test": "Test",
-      "availableTypesTitle": "Available Provider Types",
+      "availableTypesTitle": "Available provider types",
       "availableTypesDescription": "These notification provider types can be configured in system settings."
     },
     "ruleTypes": {
@@ -141,7 +143,7 @@
     "scopes": {
       "organization": "Organization",
       "site": "Site",
-      "deviceGroup": "Device Group",
+      "deviceGroup": "Device group",
       "device": "Device"
     },
     "operators": {
@@ -154,11 +156,11 @@
     },
     "form": {
       "dialogDescription": "Configure rule conditions, severity, and notification channels.",
-      "basicInformation": "Basic Information",
-      "ruleName": "Rule Name *",
+      "basicInformation": "Basic information",
+      "ruleName": "Rule name *",
       "ruleNamePlaceholder": "e.g. High CPU Alert",
       "description": "Description",
-      "descriptionPlaceholder": "Optional description of what this rule monitors...",
+      "descriptionPlaceholder": "Optional description of what this rule monitors…",
       "type": "Type",
       "severity": "Severity",
       "scope": "Scope",
@@ -167,52 +169,62 @@
       "metricThresholdPlaceholder": "e.g. cpu_utilization, memory_percent, packet_loss",
       "metricAnomalyPlaceholder": "e.g. traffic_volume, error_rate",
       "operator": "Operator",
-      "thresholdValue": "Threshold Value",
-      "eventType": "Event Type",
+      "thresholdValue": "Threshold value",
+      "eventType": "Event type",
       "eventTypePlaceholder": "e.g. device.offline, link.down",
-      "minimumCount": "Minimum Count",
-      "timeWindow": "Time Window (seconds)",
+      "minimumCount": "Minimum count",
+      "timeWindow": "Time window (seconds)",
       "anomalyDescription": "Anomaly detection uses machine learning to identify unusual behavior patterns. Configure the metric to monitor and the system will automatically detect outliers.",
-      "timingBehavior": "Timing & Behavior",
-      "checkInterval": "Check Interval (seconds)",
+      "timingBehavior": "Timing & behavior",
+      "checkInterval": "Check interval (seconds)",
       "checkIntervalHint": "How often to evaluate",
-      "forDuration": "For Duration (seconds)",
+      "forDuration": "For duration (seconds)",
       "forDurationHint": "Must be true for this long to fire",
       "cooldown": "Cooldown (seconds)",
       "cooldownHint": "Wait between re-fires",
-      "dedupeWindow": "Dedupe Window (seconds)",
+      "dedupeWindow": "Dedupe window (seconds)",
       "dedupeWindowHint": "Group same alerts within this window",
       "autoResolve": "Auto-resolve when condition clears",
       "notifyOnResolve": "Notify on resolve",
-      "notificationChannels": "Notification Channels",
+      "notificationChannels": "Notification channels",
       "notificationChannelsHint": "Select which channels should be notified when this rule fires. Configure channel-specific settings below.",
       "recipients": "Recipients (comma-separated)",
-      "minSeverityEmail": "Minimum Severity for Email",
-      "slackChannel": "Slack Channel",
+      "minSeverityEmail": "Minimum severity for email",
+      "slackChannel": "Slack channel",
       "mention": "Mention",
       "mentionPlaceholder": "@oncall, @channel · leave empty for no mention",
-      "phoneNumbers": "Phone Numbers (comma-separated)",
-      "minSeveritySms": "Minimum Severity for SMS",
+      "phoneNumbers": "Phone numbers (comma-separated)",
+      "minSeveritySms": "Minimum severity for SMS",
       "webhookUrl": "Webhook URL",
-      "httpMethod": "HTTP Method",
-      "secretHeader": "Secret Header",
+      "httpMethod": "HTTP method",
+      "secretHeader": "Secret header",
       "secretHeaderPlaceholder": "Optional auth secret",
-      "customHeaders": "Custom Headers (JSON)",
-      "teamsWebhookUrl": "Teams Webhook URL",
+      "customHeaders": "Custom headers (JSON)",
+      "teamsWebhookUrl": "Teams webhook URL",
       "inAppHint": "In-app notifications will appear in the sidebar badge and notification center. No additional configuration required.",
       "noProviderConfigured": "No provider configured",
-      "tags": "Tags (comma-separated)"
+      "tags": "Tags (comma-separated)",
+      "removeTag": "Remove tag {{tag}}"
     },
     "detail": {
       "status": "Status",
       "occurrences": "Occurrences",
-      "notificationsSent": "Notifications Sent",
-      "lastNotified": "Last Notified",
+      "notificationsSent": "Notifications sent",
+      "lastNotified": "Last notified",
       "acknowledged": "Acknowledged",
       "resolved": "Resolved",
       "message": "Message",
       "tags": "Tags",
       "details": "Details"
+    },
+    "paused": {
+      "badge": "Paused",
+      "reasons": {
+        "author_cannot_edit": "its author can no longer edit alert rules",
+        "author_lacks_all_sites": "its author can no longer edit rules for every site",
+        "author_lacks_site": "its author can no longer edit rules for site {{site}}"
+      },
+      "banner": "Paused: {{reason}}. Its alerts stay open until it runs again. Save it to run it again."
     }
   },
   "BulkOperationsPage": {
@@ -228,22 +240,22 @@
       "completed": "Completed",
       "failed": "Failed",
       "cancelled": "Cancelled",
-      "rollingBack": "Rolling Back",
-      "rolledBack": "Rolled Back"
+      "rollingBack": "Rolling back",
+      "rolledBack": "Rolled back"
     },
     "errorState": {
       "message": "Failed to load bulk operations"
     },
     "actions": {
-      "newOperation": "New Operation",
+      "newOperation": "New operation",
       "details": "Details",
       "cancel": "Cancel",
-      "creating": "Creating...",
-      "createAndRun": "Create & Run"
+      "creating": "Creating…",
+      "createAndRun": "Create & run"
     },
     "stats": {
       "totalJobs": {
-        "title": "Total Jobs",
+        "title": "Total jobs",
         "description": "All operations"
       },
       "running": {
@@ -260,7 +272,7 @@
       }
     },
     "filters": {
-      "allStatuses": "All Statuses",
+      "allStatuses": "All statuses",
       "clear": "Clear filters"
     },
     "columns": {
@@ -276,38 +288,38 @@
       "stage": "Stage {{stage}}"
     },
     "bulkActions": {
-      "cancelRunning": "Cancel Running"
+      "cancelRunning": "Cancel running"
     },
     "createDialog": {
-      "title": "New Bulk Operation",
+      "title": "New bulk operation",
       "description": "Push configuration, reboot devices, or trigger firmware updates across a set of devices.",
-      "operationType": "Operation Type",
-      "targetScope": "Target Scope",
+      "operationType": "Operation type",
+      "targetScope": "Target scope",
       "scopeId": "Scope ID",
       "scopeIdPlaceholder": "UUID of site/group",
-      "deviceType": "Device Type (optional)",
+      "deviceType": "Device type (optional)",
       "tag": "Tag",
       "tagPlaceholder": "floor-3",
       "deviceIds": "Device IDs",
       "deviceIdsPlaceholder": "Paste device UUIDs, one per line or comma-separated",
       "deviceIdsHint": "Enter device UUIDs separated by new lines or commas (up to 500).",
-      "configPayload": "Config Payload (JSON)",
+      "configPayload": "Config payload (JSON)",
       "confirmFirmware": "I understand this flashes firmware on every targeted device and cannot be undone."
     },
     "operations": {
-      "pushConfig": "Push Config",
+      "pushConfig": "Push config",
       "reboot": "Reboot",
-      "firmwareUpdate": "Firmware Update"
+      "firmwareUpdate": "Firmware update"
     },
     "scopes": {
       "site": "Site",
-      "deviceGroup": "Device Group",
+      "deviceGroup": "Device group",
       "tag": "Tag",
-      "deviceList": "Device List"
+      "deviceList": "Device list"
     },
     "deviceTypes": {
-      "all": "All Types",
-      "accessPoint": "Access Point",
+      "all": "All types",
+      "accessPoint": "Access point",
       "switch": "Switch",
       "router": "Router"
     },
@@ -316,14 +328,14 @@
       "staged": "Staged"
     },
     "rollout": {
-      "title": "Rollout Strategy",
-      "failureThreshold": "Failure Threshold (%)",
+      "title": "Rollout strategy",
+      "failureThreshold": "Failure threshold (%)",
       "autoRollback": "Auto-rollback",
       "stages": "Stages (JSON)",
       "stagesHint": "Each stage:"
     },
     "detailsDialog": {
-      "title": "Operation Details",
+      "title": "Operation details",
       "jobId": "Job ID",
       "status": "Status",
       "operation": "Operation",
@@ -345,7 +357,8 @@
       "cancelRequested": "Cancel requested",
       "queued": {
         "title": "Bulk operation queued",
-        "description": "{{operation}} dispatched ({{count}} devices)"
+        "description": "{{operation}} dispatched ({{count}} devices)",
+        "description_one": "{{operation}} dispatched ({{count}} device)"
       },
       "nothingToCancel": {
         "title": "Nothing to cancel",
@@ -359,7 +372,7 @@
     }
   },
   "ActiveAlertsPanel": {
-    "title": "Active Alerts",
+    "title": "Active alerts",
     "error": "Failed to load active alerts.",
     "empty": "No firing alerts.",
     "fallbackTitle": "Alert",
@@ -372,32 +385,32 @@
     }
   },
   "DeviceHealthDrawer": {
-    "title": "Device Health Detail",
-    "loading": "Loading...",
+    "title": "Device health detail",
+    "loading": "Loading…",
     "error": "Failed to load device health data.",
     "site": "Site",
     "notAvailable": "N/A",
-    "componentScores": "Component Scores",
+    "componentScores": "Component scores",
     "scores": {
       "reachability": "Reachability",
       "latency": "Latency",
-      "configDrift": "Config Drift",
-      "errorRate": "Error Rate",
+      "configDrift": "Config drift",
+      "errorRate": "Error rate",
       "utilization": "Utilization",
       "firmware": "Firmware"
     },
-    "scoreHistory": "Score History",
+    "scoreHistory": "Score history",
     "scoreLabel": "Score",
     "lastUpdated": "Last updated"
   },
   "DeviceHealthTable": {
-    "title": "Device Health",
+    "title": "Device health",
     "common": {
       "notAvailable": "N/A"
     },
-    "allTypes": "All Types",
+    "allTypes": "All types",
     "statusOptions": {
-      "all": "All Statuses",
+      "all": "All statuses",
       "healthy": "Healthy",
       "warning": "Warning",
       "degraded": "Degraded",
@@ -418,7 +431,7 @@
       "reachability": "Reachability",
       "latency": "Latency",
       "drift": "Drift",
-      "errorRate": "Error Rate",
+      "errorRate": "Error rate",
       "utilization": "Utilization",
       "firmware": "Firmware"
     },
@@ -440,12 +453,12 @@
     }
   },
   "HealthTrendChart": {
-    "title": "Health Trend",
+    "title": "Health trend",
     "empty": "No trend data available",
-    "healthScore": "Health Score"
+    "healthScore": "Health score"
   },
   "InfrastructureHealthPanel": {
-    "title": "Infrastructure Health",
+    "title": "Infrastructure health",
     "loadError": "Failed to load infrastructure health.",
     "systemStatus": "System {{status}}",
     "uptime": "Uptime: {{hours}}h {{minutes}}m",
@@ -453,7 +466,7 @@
     "latencyValue": "{{ms}}ms"
   },
   "ModuleHealthGrid": {
-    "title": "Module Health",
+    "title": "Module health",
     "error": "Failed to load module health.",
     "empty": "No module data available.",
     "deviceCount_one": "{{count}} device",
@@ -469,34 +482,34 @@
     "notAvailable": "N/A"
   },
   "SiteRankingTable": {
-    "title": "Site Ranking",
+    "title": "Site ranking",
     "error": "Failed to load site ranking data.",
     "empty": "No site ranking data available.",
     "columns": {
       "site": "Site",
-      "healthScore": "Health Score",
+      "healthScore": "Health score",
       "uptimePercent": "Uptime %",
       "devices": "Devices",
       "trend": "Trend"
     }
   },
   "SLAComplianceCard": {
-    "title": "SLA Compliance",
+    "title": "SLA compliance",
     "error": "Failed to load SLA data.",
     "notAvailable": "N/A",
-    "overallCompliance": "Overall Compliance",
+    "overallCompliance": "Overall compliance",
     "noPolicies": "No SLA policies defined",
-    "activePolicies": "Active Policies",
-    "activeBreaches": "Active Breaches",
-    "viewDashboard": "View SLA Dashboard"
+    "activePolicies": "Active policies",
+    "activeBreaches": "Active breaches",
+    "viewDashboard": "View SLA dashboard"
   },
   "TopIssuesPanel": {
-    "title": "Top Issues",
+    "title": "Top issues",
     "error": "Failed to load top issues.",
     "empty": "No health issues detected."
   },
   "WANHealthPanel": {
-    "title": "WAN Health",
+    "title": "WAN health",
     "error": "Failed to load WAN health data.",
     "empty": "No WAN devices found.",
     "columns": {
@@ -510,17 +523,19 @@
   },
   "HealthDashboardPage": {
     "measurementCoverage": "{{measured}} / {{total}} health records measured",
+    "measurementCoverage_one": "{{measured}} / {{total}} health record measured",
     "title": "Network Health",
     "description": {
       "site": "Site health monitoring · {{devices}} devices",
-      "org": "Organization-wide health monitoring · {{sites}} sites, {{devices}} devices"
+      "site_one": "Site health monitoring · {{devices}} device",
+      "org": "Organization-wide health monitoring · {{sites}}, {{devices}}"
     },
     "error": {
       "loadFailed": "Failed to load health data. Please try again."
     },
     "stats": {
-      "overallScore": "Overall Score",
-      "healthyDevices": "Healthy Devices",
+      "overallScore": "Overall score",
+      "healthyDevices": "Healthy devices",
       "warnings": "Warnings",
       "critical": "Critical"
     },
@@ -532,19 +547,21 @@
     },
     "siteCard": {
       "deviceCount": "{{count}} devices",
+      "deviceCount_one": "{{count}} device",
       "uptime": "{{percent}}% uptime"
     },
     "orgHealth": {
-      "heading": "Organization Health",
-      "summary": "Aggregated health across {{sites}} sites and {{devices}} devices. Scores are computed from reachability, latency, config drift, error rates, utilization, and firmware currency."
+      "heading": "Organization health",
+      "summary": "Aggregated health across {{sites}} and {{devices}}. Scores are computed from reachability, latency, config drift, error rates, utilization, and firmware currency."
     },
     "actions": {
-      "reconcileAll": "Reconcile All"
+      "reconcileAll": "Reconcile all"
     },
     "toast": {
       "reconcileDispatched": {
         "title": "Reconcile dispatched",
-        "description": "{{count}} devices queued for drift check."
+        "description": "{{count}} devices queued for drift check.",
+        "description_one": "{{count}} device queued for drift check."
       },
       "reconcileFailed": {
         "title": "Reconcile failed"
@@ -556,20 +573,20 @@
       "devices": "Devices",
       "alerts": "Alerts & SLA",
       "infrastructure": "Infrastructure",
-      "scores": "Score Info"
+      "scores": "Score info"
     },
     "empty": {
       "noData": "No health data available yet."
     },
     "scoreInfo": {
-      "title": "Health Score Components",
+      "title": "Health score components",
       "description": "Understanding how health scores are calculated",
-      "weightsHeading": "Score Weights",
+      "weightsHeading": "Score weights",
       "weights": {
         "reachability": "Reachability",
-        "configDrift": "Config Drift",
+        "configDrift": "Config drift",
         "latency": "Latency (preview)",
-        "errorRate": "Error Rate (preview)",
+        "errorRate": "Error rate (preview)",
         "utilization": "Utilization (preview)",
         "firmware": "Firmware (preview)"
       },
@@ -581,7 +598,10 @@
         "degraded": "50-69 · Degraded",
         "critical": "0-49 · Critical"
       }
-    }
+    },
+    "unmeasured_one": "{{count}} device has no health record. FreeSDN measures adopted (managed) devices every few minutes; a discovered device is measured once it is adopted.",
+    "unmeasured_other": "{{count}} devices have no health record. FreeSDN measures adopted (managed) devices every few minutes; a discovered device is measured once it is adopted.",
+    "unmeasuredLink": "See devices"
   },
   "IncidentsPage": {
     "header": {
@@ -590,11 +610,11 @@
     },
     "stats": {
       "activeRules": {
-        "title": "Active Rules",
+        "title": "Active rules",
         "description": "Currently enabled"
       },
       "openIncidents": {
-        "title": "Open Incidents",
+        "title": "Open incidents",
         "description": "Need attention"
       },
       "last24h": {
@@ -602,13 +622,14 @@
         "description": "Recent incidents"
       },
       "totalRules": {
-        "title": "Total Rules",
+        "title": "Total rules",
         "description": "Configured rules"
       }
     },
     "tabs": {
-      "incidents": "Incidents ({{count}})",
-      "rules": "Correlation Rules ({{count}})"
+      "incidents": "Incidents",
+      "rules": "Correlation rules ({{count}})",
+      "rulesLabel": "Correlation rules"
     },
     "columns": {
       "severity": "Severity",
@@ -624,7 +645,8 @@
       "patterns": "Patterns"
     },
     "rules": {
-      "patternsCount": "{{count}} patterns"
+      "patternsCount": "{{count}} patterns",
+      "patternsCount_one": "{{count}} pattern"
     },
     "search": {
       "placeholder": "Search incidents by title, severity, or status…"
@@ -649,7 +671,7 @@
     },
     "scope": {
       "site": "Site",
-      "deviceGroup": "Device Group",
+      "deviceGroup": "Device group",
       "organization": "Organization"
     },
     "itemNames": {
@@ -658,13 +680,13 @@
       "rules": "rules"
     },
     "actions": {
-      "runCorrelation": "Run Correlation",
-      "newRule": "New Rule",
+      "runCorrelation": "Run correlation",
+      "newRule": "New rule",
       "investigate": "Investigate",
       "acknowledge": "Acknowledge",
       "assign": "Assign",
       "close": "Close",
-      "startInvestigation": "Start Investigation",
+      "startInvestigation": "Start investigation",
       "resolve": "Resolve"
     },
     "detail": {
@@ -672,8 +694,8 @@
       "openedLabel": "Opened:",
       "eventsLabel": "Events:",
       "devicesLabel": "Devices:",
-      "rootCause": "Root Cause",
-      "linkedEvents": "Linked Events",
+      "rootCause": "Root cause",
+      "linkedEvents": "Linked events",
       "loading": "Loading…",
       "unknownEventType": "unknown",
       "patternPrefix": "pattern: {{pattern}}"
@@ -682,19 +704,19 @@
       "name": "Name",
       "scope": "Scope",
       "severity": "Severity",
-      "timeWindow": "Time Window (seconds)",
-      "eventPatterns": "Event Patterns (JSON)"
+      "timeWindow": "Time window (seconds)",
+      "eventPatterns": "Event patterns (JSON)"
     },
     "dialogs": {
       "newRule": {
-        "title": "New Correlation Rule",
-        "submit": "Create Rule"
+        "title": "New correlation rule",
+        "submit": "Create rule"
       },
       "trigger": {
-        "title": "Run Event Correlation",
+        "title": "Run event correlation",
         "description": "Manually scan recent events and create incidents based on active correlation rules.",
-        "dryRun": "Dry Run",
-        "runNow": "Run Now"
+        "dryRun": "Dry run",
+        "runNow": "Run now"
       }
     },
     "validation": {
@@ -721,9 +743,9 @@
     "title": "Device Lifecycle",
     "description": "Manage device states from discovery through decommission",
     "loadError": "Failed to load device lifecycle data",
-    "stateMachine": "State Machine",
+    "stateMachine": "State machine",
     "searchPlaceholder": "Search devices by name or IP…",
-    "allStates": "All States",
+    "allStates": "All states",
     "clearFilters": "Clear filters",
     "unnamed": "Unnamed",
     "states": {
@@ -758,8 +780,8 @@
     "columns": {
       "device": "Device",
       "type": "Type",
-      "lifecycleState": "Lifecycle State",
-      "lastChanged": "Last Changed",
+      "lifecycleState": "Lifecycle state",
+      "lastChanged": "Last changed",
       "error": "Error"
     },
     "historyColumns": {
@@ -771,13 +793,13 @@
     "actions": {
       "history": "History",
       "transition": "Transition",
-      "transitioning": "Transitioning...",
+      "transitioning": "Transitioning…",
       "cancel": "Cancel"
     },
     "bulkActions": {
       "approve": "Approve",
       "reject": "Reject",
-      "markStale": "Mark Stale"
+      "markStale": "Mark stale"
     },
     "itemName": {
       "devices": "devices",
@@ -785,12 +807,12 @@
       "entries": "entries"
     },
     "historyDialog": {
-      "title": "Lifecycle History · {{name}}",
+      "title": "Lifecycle history · {{name}}",
       "description": "Full transition audit trail for this device"
     },
     "transitionDialog": {
-      "title": "Transition Device State",
-      "currentState": "Current State",
+      "title": "Transition device state",
+      "currentState": "Current state",
       "transitionTo": "Transition To",
       "selectTarget": "Select target state"
     },
@@ -802,6 +824,12 @@
     }
   },
   "NotificationProvidersPage": {
+    "typeNames": {
+      "smtp": "SMTP e-mail",
+      "webhook": "Generic webhook",
+      "twilio": "Twilio SMS",
+      "in_app": "In-app notification"
+    },
     "common": {
       "default": "Default",
       "never": "never",
@@ -816,11 +844,11 @@
         "desc": "Manage delivery providers"
       },
       "testing": {
-        "label": "Testing Console",
+        "label": "Testing console",
         "desc": "Test & debug providers"
       },
       "health": {
-        "label": "Health & Diagnostics",
+        "label": "Health & diagnostics",
         "desc": "Provider health overview"
       }
     },
@@ -830,7 +858,7 @@
       "loadError": "Failed to load notification providers. Please try again."
     },
     "stats": {
-      "total": "Total Providers",
+      "total": "Total providers",
       "enabled": "Enabled",
       "verified": "Verified",
       "errors": "Errors",
@@ -847,11 +875,11 @@
       "unverified": "Unverified"
     },
     "row": {
-      "editConfig": "Edit Configuration",
-      "verifyConnection": "Verify Connection",
-      "sendTest": "Send Test",
-      "setDefault": "Set as Default",
-      "deleteProvider": "Delete Provider"
+      "editConfig": "Edit configuration",
+      "verifyConnection": "Verify connection",
+      "sendTest": "Send test",
+      "setDefault": "Set as default",
+      "deleteProvider": "Delete provider"
     },
     "toolbar": {
       "searchPlaceholder": "Search providers…",
@@ -861,24 +889,24 @@
       "allStatus": "All status",
       "statusEnabled": "Enabled",
       "statusDisabled": "Disabled",
-      "statusError": "Has Errors",
+      "statusError": "Has errors",
       "clearFilters": "Clear filters",
       "countOf": "{{shown}} of {{total}}",
       "refresh": "Refresh",
-      "addProvider": "Add Provider"
+      "addProvider": "Add provider"
     },
     "empty": {
-      "title": "No Providers Found",
+      "title": "No providers found",
       "filtered": "No providers match your current filters. Try adjusting the search or filter criteria.",
       "none": "Add your first notification provider to start sending alerts via Email, Slack, Teams, SMS, or webhooks.",
-      "addFirst": "Add First Provider"
+      "addFirst": "Add first provider"
     },
     "table": {
       "provider": "Provider",
       "channel": "Channel",
       "status": "Status",
-      "lastVerified": "Last Verified",
-      "rateLimits": "Rate Limits",
+      "lastVerified": "Last verified",
+      "rateLimits": "Rate limits",
       "created": "Created",
       "enabled": "Enabled"
     },
@@ -886,12 +914,13 @@
       "verify": "Verify",
       "disable": "Disable",
       "delete": "Delete",
-      "confirmDelete": "Delete {{count}} provider(s)?",
+      "confirmDelete_one": "Delete {{count}} provider?",
+      "confirmDelete_other": "Delete {{count}} providers?",
       "confirmDeleteDescription": "They are permanently deleted with their stored credentials. Active notifications that use them will fail.",
       "confirmDeleteAction": "Delete providers"
     },
     "deleteDialog": {
-      "title": "Delete Provider",
+      "title": "Delete provider",
       "confirm": "Permanently delete {{name}}?",
       "warning": "Active notifications using this provider will fail."
     },
@@ -906,13 +935,13 @@
     },
     "form": {
       "title": {
-        "edit": "Edit Provider",
-        "selectType": "Select Provider Type",
-        "configure": "Configure Provider"
+        "edit": "Edit provider",
+        "selectType": "Select provider type",
+        "configure": "Configure provider"
       },
       "submit": {
-        "save": "Save Changes",
-        "create": "Create Provider"
+        "save": "Save changes",
+        "create": "Create provider"
       },
       "description": {
         "edit": "Update {{name}} configuration.",
@@ -926,9 +955,9 @@
         "fieldRequired": "{{field}} is required"
       },
       "changeType": "Change type",
-      "displayName": "Display Name",
+      "displayName": "Display name",
       "displayNamePlaceholder": "e.g. Production Mailgun",
-      "providerType": "Provider Type",
+      "providerType": "Provider type",
       "configuration": "Configuration",
       "enabled": "Enabled",
       "disabled": "Disabled",
@@ -942,54 +971,76 @@
     "testing": {
       "selectProviderFirst": "Select a provider first",
       "testFailed": "Test failed",
-      "singleTitle": "Single Provider Test",
+      "singleTitle": "Single provider test",
       "singleDesc": "Send a test notification through a specific provider.",
       "providerLabel": "Provider",
       "selectProvider": "Select provider…",
       "recipientLabel": "Recipient",
-      "sendTest": "Send Test",
-      "bulkTitle": "Bulk Channel Test",
+      "sendTest": "Send test",
+      "bulkTitle": "Bulk channel test",
       "bulkDesc": "Test all enabled providers in a channel at once.",
       "channelLabel": "Channel",
       "selectChannel": "Select channel…",
       "channelOption": "{{channel}} ({{count}} providers)",
+      "channelOption_one": "{{channel}} ({{count}} provider)",
       "recipientAllPlaceholder": "Recipient for all tests",
-      "testAll": "Test All Providers",
-      "testAllChannel": "Test All {{channel}} Providers",
-      "resultsTitle": "Test Results",
+      "testAll": "Test all providers",
+      "testAllChannel": "Test all {{channel}} providers",
+      "resultsTitle": "Test results",
       "resultsDesc": "Real-time test results for this session.",
-      "clearLog": "Clear Log",
+      "clearLog": "Clear log",
       "emptyResults": "Run a test to see results here.",
       "toLabel": "To:",
-      "showDebug": "Show Debug Details",
-      "hideDebug": "Hide Debug Details"
+      "showDebug": "Show debug details",
+      "hideDebug": "Hide debug details"
     },
     "health": {
       "verifyFailed": "Verify failed",
-      "connectivityCheck": "Connectivity Check",
+      "connectivityCheck": "Connectivity check",
       "connectivityDesc": "Verify all enabled providers can reach their endpoints.",
-      "providersToCheck": "{{count}} provider(s) to check.",
-      "verifyAll": "Verify All ({{count}})",
-      "channelReadiness": "Channel Readiness",
+      "providersToCheck_one": "{{count}} provider to check.",
+      "providersToCheck_other": "{{count}} providers to check.",
+      "verifyAll": "Verify all ({{count}})",
+      "channelReadiness": "Channel readiness",
       "channelReadinessDesc": "Overview of channel delivery capability.",
       "statusReady": "Ready",
       "statusPartial": "Partial",
       "statusFailing": "Failing",
       "statusNotConfigured": "Not configured",
       "enabledVerified": "{{enabled}} enabled · {{verified}} verified",
-      "healthDetails": "Provider Health Details",
+      "healthDetails": "Provider health details",
       "providersCount": "{{count}} providers",
+      "providersCount_one": "{{count}} provider",
       "noProviders": "No providers configured.",
       "on": "On",
       "off": "Off",
       "verifiedLabel": "Verified",
-      "lastVerifiedLabel": "Last Verified",
-      "rateLimitsLabel": "Rate Limits",
+      "lastVerifiedLabel": "Last verified",
+      "rateLimitsLabel": "Rate limits",
       "createdLabel": "Created",
       "updatedLabel": "Updated",
       "neverCapitalized": "Never",
-      "hideConfig": "Hide Config",
-      "viewConfig": "View Config (masked)"
+      "hideConfig": "Hide config",
+      "viewConfig": "View config (masked)"
+    },
+    "channels": {
+      "email": "Email",
+      "slack": "Slack",
+      "sms": "SMS",
+      "webhook": "Webhook",
+      "teams": "Teams",
+      "in_app": "In-app"
+    },
+    "ownerCheck": {
+      "title_one": "{{count}} provider needs an owner check",
+      "title_other": "{{count}} providers need an owner check",
+      "description": "Check its owner: this provider has no organization and may have belonged to a deleted one. Confirm it as a platform provider, or remove it. It keeps sending until then.",
+      "superAdminOnly": "Only a super administrator can confirm a platform provider.",
+      "confirm": "Confirm",
+      "confirmNamed": "Confirm {{name}} as a platform provider",
+      "remove": "Remove",
+      "removeNamed": "Remove {{name}}",
+      "confirmFailed": "Confirm owner failed"
     }
   },
   "ReconciliationPage": {
@@ -1008,36 +1059,36 @@
     "actions": {
       "inspect": "Inspect",
       "reconcile": "Reconcile",
-      "reconcileAll": "Reconcile All",
+      "reconcileAll": "Reconcile all",
       "clearFilters": "Clear filters",
       "rerun": "Re-run",
-      "dismissDiff": "Dismiss Diff"
+      "dismissDiff": "Dismiss diff"
     },
     "status": {
-      "driftDetected": "Drift Detected",
+      "driftDetected": "Drift detected",
       "compliant": "Compliant"
     },
-    "driftDetails": "Drift Details",
+    "driftDetails": "Drift details",
     "tabs": {
-      "threeState": "Three-State View",
-      "resolved": "Resolved Config",
-      "overrides": "Device Overrides"
+      "threeState": "Three-state view",
+      "resolved": "Resolved config",
+      "overrides": "Device overrides"
     },
     "threeState": {
-      "desired": "Desired Config",
-      "pushed": "Pushed Config",
-      "running": "Running Config",
+      "desired": "Desired config",
+      "pushed": "Pushed config",
+      "running": "Running config",
       "lastPushed": "Last pushed: {{date}}",
       "lastSynced": "| Last synced: {{date}}"
     },
     "resolved": {
-      "templateChain": "Template Chain:",
+      "templateChain": "Template chain:",
       "empty": "No resolved config available"
     },
     "inspector": {
-      "title": "Config Inspector",
-      "description": "Three-state config model for device {{id}}...",
-      "loading": "Loading config...",
+      "title": "Config inspector",
+      "description": "Three-state config model for device {{id}}…",
+      "loading": "Loading config…",
       "push": "Push: {{value}}",
       "neverPushed": "Never pushed",
       "version": "Version: {{value}}",
@@ -1064,20 +1115,20 @@
       "description": "Organize your infrastructure with site groups and device groups for template hierarchy"
     },
     "tabs": {
-      "siteGroups": "Site Groups",
-      "deviceGroups": "Device Groups"
+      "siteGroups": "Site groups",
+      "deviceGroups": "Device groups"
     },
     "stats": {
       "siteGroups": {
-        "title": "Site Groups",
+        "title": "Site groups",
         "description": "Configured site groups"
       },
       "deviceGroups": {
-        "title": "Device Groups",
+        "title": "Device groups",
         "description": "Configured device groups"
       },
       "rootGroups": {
-        "title": "Root Groups",
+        "title": "Root groups",
         "description": "Top-level"
       },
       "activeDeviceGroups": {
@@ -1098,8 +1149,8 @@
       "inactive": "Inactive"
     },
     "actions": {
-      "newSiteGroup": "New Site Group",
-      "newDeviceGroup": "New Device Group",
+      "newSiteGroup": "New site group",
+      "newDeviceGroup": "New device group",
       "clearFilters": "Clear filters",
       "delete": "Delete",
       "save": "Save",
@@ -1118,8 +1169,10 @@
     "confirm": {
       "deleteSiteGroup": "Delete site group \"{{name}}\"?",
       "deleteDeviceGroup": "Delete device group \"{{name}}\"?",
-      "bulkDeleteSiteGroups": "Delete {{count}} site group(s)?",
-      "bulkDeleteDeviceGroups": "Delete {{count}} device group(s)?",
+      "bulkDeleteSiteGroups_one": "Delete {{count}} site group?",
+      "bulkDeleteSiteGroups_other": "Delete {{count}} site groups?",
+      "bulkDeleteDeviceGroups_one": "Delete {{count}} device group?",
+      "bulkDeleteDeviceGroups_other": "Delete {{count}} device groups?",
       "deleteSiteGroupDescription": "Its sites are unlinked from the group, not deleted, and its child groups move to the top level.",
       "deleteSiteGroupAction": "Delete site group",
       "bulkDeleteSiteGroupsDescription": "Their sites are unlinked from the groups, not deleted, and their child groups move to the top level.",
@@ -1131,13 +1184,13 @@
     },
     "dialogs": {
       "siteGroup": {
-        "createTitle": "Create Site Group",
-        "editTitle": "Edit Site Group",
+        "createTitle": "Create site group",
+        "editTitle": "Edit site group",
         "description": "Site groups organize sites for template inheritance."
       },
       "deviceGroup": {
-        "createTitle": "Create Device Group",
-        "editTitle": "Edit Device Group",
+        "createTitle": "Create device group",
+        "editTitle": "Edit device group",
         "description": "Device groups organize devices within a site for template targeting."
       }
     },
@@ -1149,7 +1202,7 @@
         "label": "Description"
       },
       "siteGroupName": {
-        "placeholder": "Branch Offices"
+        "placeholder": "Branch offices"
       },
       "siteGroupDescription": {
         "placeholder": "All branch office locations"
@@ -1161,7 +1214,7 @@
         "placeholder": "Access points on floor 3"
       },
       "parentGroup": {
-        "label": "Parent Group",
+        "label": "Parent group",
         "none": "None (root)"
       },
       "siteId": {
@@ -1169,7 +1222,7 @@
         "placeholder": "UUID of the site"
       },
       "matchRules": {
-        "label": "Match Rules (JSON)"
+        "label": "Match rules (JSON)"
       }
     },
     "validation": {
@@ -1205,15 +1258,15 @@
     "stats": {
       "notAvailable": "N/A",
       "activePolicies": {
-        "title": "Active Policies",
+        "title": "Active policies",
         "description": "Currently enforced"
       },
       "activeBreaches": {
-        "title": "Active Breaches",
+        "title": "Active breaches",
         "description": "Open violations"
       },
       "avgCompliance": {
-        "title": "Avg Compliance",
+        "title": "Avg compliance",
         "description": "Across all policies"
       },
       "breaches24h": {
@@ -1224,18 +1277,19 @@
     "tabs": {
       "overview": "Overview",
       "policies": "Policies ({{count}})",
-      "breaches": "Breaches ({{count}})",
+      "policiesLabel": "Policies",
+      "breaches": "Breaches",
       "reports": "Reports"
     },
     "overview": {
-      "worstPerforming": "Worst Performing SLA"
+      "worstPerforming": "Worst performing SLA"
     },
     "actions": {
-      "evaluateNow": "Evaluate Now",
-      "newPolicy": "New Policy",
+      "evaluateNow": "Evaluate now",
+      "newPolicy": "New policy",
       "acknowledge": "Acknowledge",
       "clearFilters": "Clear filters",
-      "editThresholds": "Edit Thresholds",
+      "editThresholds": "Edit thresholds",
       "delete": "Delete"
     },
     "columns": {
@@ -1244,7 +1298,7 @@
       "scope": "Scope",
       "target": "Target",
       "compliance": "Compliance",
-      "lastEvaluated": "Last Evaluated",
+      "lastEvaluated": "Last evaluated",
       "never": "Never",
       "severity": "Severity",
       "metric": "Metric",
@@ -1272,15 +1326,15 @@
     "detail": {
       "scope": "Scope:",
       "target": "Target:",
-      "evalWindow": "Eval Window:",
+      "evalWindow": "Eval window:",
       "consecutive": "Consecutive:",
       "minutes": "{{count}}min",
       "thresholds": "Thresholds",
       "lastEvaluated": "Last evaluated: {{date}}"
     },
     "dialog": {
-      "newPolicyTitle": "New SLA Policy",
-      "createPolicy": "Create Policy"
+      "newPolicyTitle": "New SLA policy",
+      "createPolicy": "Create policy"
     },
     "form": {
       "nameRequired": "Name is required",
@@ -1290,18 +1344,18 @@
       "scopeOptions": {
         "organization": "Organization",
         "site": "Site",
-        "siteGroup": "Site Group",
-        "deviceGroup": "Device Group",
+        "siteGroup": "Site group",
+        "deviceGroup": "Device group",
         "ssid": "SSID"
       },
-      "evalWindow": "Eval Window (min)",
+      "evalWindow": "Eval window (min)",
       "scopeId": "Scope ID",
       "scopeIdPlaceholder": "UUID",
-      "scopeName": "Scope Name",
+      "scopeName": "Scope name",
       "scopeNamePlaceholder": "Display name",
-      "healthScoreMin": "Health Score Min",
-      "uptimePercentMin": "Uptime % Min",
-      "latencyMsMax": "Latency ms Max",
+      "healthScoreMin": "Health score min",
+      "uptimePercentMin": "Uptime % min",
+      "latencyMsMax": "Latency ms max",
       "optional": "optional"
     },
     "measurementScope": "Compliance requires data for every configured target. Site and organization policies currently measure device health; sampled uptime is available for camera and NVR policies. Missing observations show N/A, not success. Historical reports are not a contractual availability guarantee.",
@@ -1316,6 +1370,19 @@
         "description": "Their breach history and compliance snapshots are deleted with them. This cannot be undone.",
         "confirmLabel": "Delete policies"
       }
+    },
+    "policyStatus": {
+      "active": "Active",
+      "disabled": "Disabled",
+      "draft": "Draft"
+    },
+    "metrics": {
+      "health_score_min": "Health score (minimum)",
+      "uptime_percent_min": "Uptime % (minimum)",
+      "latency_ms_max": "Latency ms (maximum)",
+      "packet_loss_percent_max": "Packet loss % (maximum)",
+      "client_satisfaction_min": "Client satisfaction (minimum)",
+      "error_rate_max": "Error rate (maximum)"
     }
   },
   "ConfigTemplatesPage": {
@@ -1325,12 +1392,12 @@
       "descriptionShort": "Manage configuration templates with hierarchical inheritance"
     },
     "actions": {
-      "newTemplate": "New Template",
+      "newTemplate": "New template",
       "clearFilters": "Clear filters"
     },
     "stats": {
       "total": {
-        "title": "Total Templates",
+        "title": "Total templates",
         "description": "All templates"
       },
       "organization": {
@@ -1338,11 +1405,11 @@
         "description": "Org-wide"
       },
       "siteGroup": {
-        "title": "Site Group",
+        "title": "Site group",
         "description": "Site groups"
       },
       "siteDevice": {
-        "title": "Site / Device",
+        "title": "Site / device",
         "description": "Targeted"
       }
     },
@@ -1351,18 +1418,18 @@
     },
     "filter": {
       "scopePlaceholder": "Filter scope",
-      "allScopes": "All Scopes"
+      "allScopes": "All scopes"
     },
     "scopes": {
       "organization": "Organization",
-      "site_group": "Site Group",
+      "site_group": "Site group",
       "site": "Site",
-      "device_group": "Device Group"
+      "device_group": "Device group"
     },
     "columns": {
-      "name": "Template Name",
+      "name": "Template name",
       "scope": "Scope",
-      "deviceType": "Device Type",
+      "deviceType": "Device type",
       "priority": "Priority",
       "status": "Status"
     },
@@ -1382,34 +1449,35 @@
     },
     "confirm": {
       "deleteOne": "Delete template \"{{name}}\"?",
-      "deleteMany": "Delete {{count}} template(s)?",
+      "deleteMany_one": "Delete {{count}} template?",
+      "deleteMany_other": "Delete {{count}} templates?",
       "deleteOneDescription": "The template is removed from FreeSDN and cannot be restored. Devices keep their current configuration.",
       "deleteOneAction": "Delete template",
       "deleteManyDescription": "The templates are removed from FreeSDN and cannot be restored. Devices keep their current configuration.",
       "deleteManyAction": "Delete templates"
     },
     "dialog": {
-      "createTitle": "Create Template",
-      "editTitle": "Edit Template",
+      "createTitle": "Create template",
+      "editTitle": "Edit template",
       "description": "Templates define configuration that cascades down through the hierarchy.",
-      "createSubmit": "Create Template",
-      "saveChanges": "Save Changes"
+      "createSubmit": "Create template",
+      "saveChanges": "Save changes"
     },
     "form": {
       "name": "Name",
-      "namePlaceholder": "Branch Office APs",
+      "namePlaceholder": "Branch office APs",
       "priority": "Priority (lower = higher)",
       "description": "Description",
       "descriptionPlaceholder": "Standard config for branch office access points",
       "scope": "Scope",
       "scopeId": "Scope ID",
       "scopeIdPlaceholder": "UUID (optional for org)",
-      "deviceType": "Device Type",
+      "deviceType": "Device type",
       "config": "Config (JSON)"
     },
     "deviceTypes": {
-      "all": "All Types",
-      "accessPoint": "Access Point",
+      "all": "All types",
+      "accessPoint": "Access point",
       "switch": "Switch",
       "router": "Router",
       "gateway": "Gateway"
@@ -1428,7 +1496,8 @@
       "deleteFailed": "Delete template failed",
       "duplicateFailed": "Duplicate template failed",
       "loadFailed": "Failed to load config templates"
-    }
+    },
+    "tableItemName": "templates"
   },
   "TopologyPage": {
     "header": {
@@ -1445,26 +1514,26 @@
       "types": "Types"
     },
     "toolbar": {
-      "searchPlaceholder": "Search devices...",
+      "searchPlaceholder": "Search devices…",
       "health": "Health",
       "exportPng": "Export as PNG",
       "fullscreen": "Fullscreen",
-      "exitFullscreen": "Exit Fullscreen",
+      "exitFullscreen": "Exit fullscreen",
       "saveLayoutDisabledHint": "Select a site to save layout"
     },
     "layoutAlgorithm": {
-      "auto": "Auto Layout",
+      "auto": "Auto layout",
       "hierarchical": "Hierarchical",
-      "forceDirected": "Force Directed"
+      "forceDirected": "Force directed"
     },
     "actions": {
-      "saveLayout": "Save Layout",
-      "saving": "Saving...",
-      "viewDevice": "View Device",
+      "saveLayout": "Save layout",
+      "saving": "Saving…",
+      "viewDevice": "View device",
       "reboot": "Reboot",
-      "rebooting": "Rebooting..."
+      "rebooting": "Rebooting…"
     },
-    "loading": "Loading topology...",
+    "loading": "Loading topology…",
     "empty": {
       "title": "No topology data",
       "description": "Devices will appear here once controllers are synced and link discovery is enabled."
@@ -1483,16 +1552,16 @@
       "layer": "Layer: {{layer}}"
     },
     "detail": {
-      "sheetTitle": "Device Details",
+      "sheetTitle": "Device details",
       "sheetDescription": "Detailed information about the selected device",
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
       "model": "Model",
-      "networkLayer": "Network Layer",
+      "networkLayer": "Network layer",
       "site": "Site",
-      "healthScore": "Health Score",
-      "connectedDevices": "Connected Devices ({{n}})",
-      "quickActions": "Quick Actions"
+      "healthScore": "Health score",
+      "connectedDevices": "Connected devices ({{n}})",
+      "quickActions": "Quick actions"
     },
     "confirm": {
       "reboot": "Reboot {{label}}?",
@@ -1521,16 +1590,16 @@
     },
     "deviceTypes": {
       "switch": "Switch",
-      "access_point": "Access Point",
+      "access_point": "Access point",
       "router": "Router",
       "gateway": "Gateway",
       "firewall": "Firewall",
       "camera": "Camera",
       "nvr": "NVR",
       "dvr": "DVR",
-      "access_control": "Access Control",
+      "access_control": "Access control",
       "intercom": "Intercom",
-      "voip_phone": "VoIP Phone",
+      "voip_phone": "VoIP phone",
       "pbx": "PBX",
       "server": "Server",
       "iot": "IoT",

@@ -5,6 +5,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '../../stores/authStore';
 import { Loader2 } from 'lucide-react';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -81,8 +82,9 @@ export function ProtectedRoute({
  */
 export function UnauthorizedPage() {
   const { t } = useTranslation('common');
+  useDocumentTitle(t('ProtectedRoute.unauthorized.title'));
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+    <main className="min-h-screen flex items-center justify-center bg-background p-4">
       <div className="text-center space-y-4">
         <div className="text-6xl font-bold text-muted-foreground">403</div>
         <h1 className="text-2xl font-semibold">{t('ProtectedRoute.unauthorized.title')}</h1>
@@ -90,10 +92,8 @@ export function UnauthorizedPage() {
           {t('ProtectedRoute.unauthorized.description')}
         </p>
         <div className="flex gap-4 justify-center pt-4">
-          <a href="/">
-            <button className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90">
-              {t('ProtectedRoute.unauthorized.goToDashboard')}
-            </button>
+          <a href="/" className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90">
+            {t('ProtectedRoute.unauthorized.goToDashboard')}
           </a>
           <button
             onClick={() => window.history.back()}
@@ -103,6 +103,6 @@ export function UnauthorizedPage() {
           </button>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

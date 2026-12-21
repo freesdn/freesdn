@@ -37,6 +37,7 @@ from app.adapters.omada.exceptions import (
     OmadaAuthorizationError,
     OmadaNotFoundError,
     OmadaRateLimitError,
+    OmadaReadOnlyError,
     OmadaSessionExpiredError,
     OmadaTimeoutError,
     OmadaUnsupportedEndpointError,
@@ -72,6 +73,8 @@ from app.adapters.omada.models import (
     OmadaDeviceMetrics,
 )
 from app.adapters.omada.utils import normalize_mac
+from app.core.url_host import url_host
+from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +130,116 @@ def _canonical_radio_band(band: str) -> str:
     passed through unchanged so a genuinely new band is not silently dropped.
     """
     return _RADIO_BAND_ALIASES.get(str(band).strip().lower(), band)
+
+
+#: The fields of the controller's own 802.1X form (6.3.0.111 web UI); the read leaves
+#: out the ones not set while 802.1X is off.
+_DOT1X_FORM_FIELDS = frozenset(
+    {
+        "enable",
+        "nasId",
+        "radiusProfileId",
+        "authMode",
+        "authType",
+        "vlanAssign",
+        "switches",
+        "macFormat",
+        "resource",
+        "guestVlan",
+    }
+)
+
+
+#: 6.3's gateway ACL ends (``sourceType`` / ``destinationType``), protocols and policy
+#: (the web UI's enums; lab 6.3.0.111, 2026-12-15).
+_ACL_END_KINDS = {
+    0: "network",
+    1: "ipGroup",
+    2: "ipPortGroup",
+    9: "locationGroup",
+    10: "domainGroup",
+}
+_ACL_PROTOCOL_NAMES = {256: "all", 1: "icmp", 6: "tcp", 17: "udp"}
+_ACL_ACTIONS = {0: "drop", 1: "accept"}
+
+
+def _gateway_acl_rule(row: dict[str, Any]) -> NormalizedFirewallRule:
+    """One 6.3 gateway ACL. Its source and destination are ids of the kind ``src_type`` /
+    ``dst_type`` names (networks or groups), carried in ``*_ip_group_id`` as a comma
+    list; the direction reads as ``lan_to_wan``, ``lan_to_lan``, ``wan_in:<id>`` or
+    ``vpn_in:<id>``."""
+
+    def ids(key: str) -> str | None:
+        found = row.get(key)
+        return ", ".join(str(i) for i in found) if isinstance(found, list) and found else None
+
+    def kind(key: str) -> str | None:
+        value = row.get(key)
+        return _ACL_END_KINDS.get(value) if type(value) is int else None
+
+    protocols = row.get("protocols")
+    direction = row.get("direction")
+    ways: list[str] = []
+    if isinstance(direction, dict):
+        ways += ["lan_to_wan"] if direction.get("lanToWan") else []
+        ways += ["lan_to_lan"] if direction.get("lanToLan") else []
+        ways += [f"wan_in:{i}" for i in direction.get("wanInIds") or []]
+        ways += [f"vpn_in:{i}" for i in direction.get("vpnInIds") or []]
+    policy = row.get("policy")
+    return NormalizedFirewallRule(
+        id=row.get("id"),
+        name=row.get("name"),
+        enabled=row.get("status", True),
+        index=row.get("index"),
+        action=_ACL_ACTIONS.get(policy) if type(policy) is int else None,
+        protocol=(
+            ", ".join(_ACL_PROTOCOL_NAMES.get(p, str(p)) for p in protocols)
+            if isinstance(protocols, list) and protocols
+            else None
+        ),
+        src_type=kind("sourceType"),
+        src_ip_group_id=ids("sourceIds"),
+        dst_type=kind("destinationType"),
+        dst_ip_group_id=ids("destinationIds"),
+        direction=", ".join(ways) or None,
+        log=row.get("syslog") is True,
+    )
+
+
+def _static_route(row: dict[str, Any]) -> dict[str, Any]:
+    """One static route, from 6.3's row (``status``, ``destinations``, ``nextHopIp``,
+    ``interfaceId``) or an older one. Several destinations read as one comma list."""
+    destinations = row.get("destinations")
+    if isinstance(destinations, list):
+        destination: Any = ", ".join(str(d) for d in destinations)
+    else:
+        destination = row.get("destination") or row.get("dest")
+    metric = row.get("metric")
+    return NormalizedStaticRoute(
+        id=row.get("id"),
+        name=row.get("name"),
+        enabled=row.get("status", row.get("enable", True)),
+        destination=destination,
+        subnet_mask=row.get("subnetMask") or row.get("mask"),
+        gateway=row.get("nextHopIp") or row.get("gateway") or row.get("nexthop"),
+        interface=row.get("interfaceId") or row.get("interface"),
+        metric=metric if metric is not None else row.get("distance"),
+    ).model_dump()
+
+
+def _ip_group_type(value: Any) -> str | None:
+    """6.3 names an IP group's type by number (0, a group of subnets: ``{ip, mask}``)."""
+    if isinstance(value, str):
+        return value
+    return "ip_subnet" if value == 0 and not isinstance(value, bool) else None
+
+
+def _ip_group_entry(entry: Any) -> str:
+    """6.3 keeps an IP group's entry as ``{ip, mask}``; older firmware as a string."""
+    if isinstance(entry, dict):
+        mask = entry.get("mask")
+        return f"{entry.get('ip')}" + (f"/{mask}" if mask is not None else "")
+    return str(entry)
 
 
 class OmadaAdapter(BaseAdapter):
@@ -309,7 +422,9 @@ class OmadaAdapter(BaseAdapter):
         self.verify_ssl = kwargs.get("verify_ssl", False)
         self.controller_id: str | None = None
         self.csrf_token: str | None = None
-        self.base_url = f"https://{host}" if host and not host.startswith("http") else host
+        self.base_url = (
+            f"https://{url_host(host)}" if host and not host.startswith("http") else host
+        )
         self._client = OmadaApiClient(
             OmadaClientConfig(
                 mode=mode,
@@ -361,7 +476,7 @@ class OmadaAdapter(BaseAdapter):
             )
         except Exception as e:
             logger.error("Connection test failed: %s", e)
-            return AdapterResult.fail(str(e), error_code="CONNECTION_FAILED", message=str(e))
+            return AdapterResult.fail(str(e), error_code="CONNECTION_FAILED", message=reply_text(e))
 
     async def connect(self) -> bool:
         """Connect to Omada controller (local session or cloud OAuth2)."""
@@ -417,7 +532,12 @@ class OmadaAdapter(BaseAdapter):
         default_message: str | None = None,
     ) -> AdapterResult:
         """Translate Omada/client exceptions into stable adapter error results."""
-        if isinstance(exc, OmadaValidationError):
+        if isinstance(exc, OmadaReadOnlyError):
+            # Read-only mode's refusal, not the controller's (403, not 502).
+            code = "READ_ONLY"
+            error = "read_only"
+            message = default_message or str(exc)
+        elif isinstance(exc, OmadaValidationError):
             code = "VALIDATION_ERROR"
             error = "invalid_configuration"
             message = default_message or str(exc)
@@ -555,7 +675,32 @@ class OmadaAdapter(BaseAdapter):
 
     async def get_device_status(self, device_id: str) -> dict[str, Any]:
         """Get current status of a device."""
-        device = await self.get_device_info(device_id)
+        return self._status_of(await self.get_device_info(device_id))
+
+    async def get_device_statuses(self, device_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The status of each of ``device_ids`` (a MAC or a serial, as
+        :meth:`get_device_status` takes it) from one read of the inventory, by the id it
+        was asked by. Each lookup read and normalized the whole inventory: 300 devices
+        on a controller made 90,000 normalizations a status pass (baseline review B35)."""
+        devices = await self.discover_devices()
+        by_mac: dict[str, int] = {}
+        by_serial: dict[str, int] = {}
+        for index, device in enumerate(devices):
+            by_mac.setdefault(device.mac_address, index)
+            by_serial.setdefault(device.serial_number, index)
+        statuses: dict[str, dict[str, Any]] = {}
+        for device_id in device_ids:
+            # The first device of the inventory either names, as get_device_info finds it.
+            found = [
+                index
+                for index in (by_mac.get(normalize_mac(device_id)), by_serial.get(device_id))
+                if index is not None
+            ]
+            statuses[device_id] = self._status_of(devices[min(found)] if found else None)
+        return statuses
+
+    @staticmethod
+    def _status_of(device: DiscoveredDevice | None) -> dict[str, Any]:
         if device:
             return {
                 "status": device.status,
@@ -812,15 +957,23 @@ class OmadaAdapter(BaseAdapter):
         )
 
     # Omada security enum → string mapping
+    # Omada's ``security`` (6.3 web UI, lab 2026-12-15): 0 none, 2 WPA-Enterprise,
+    # 3 WPA-Personal, 4 PPSK without RADIUS, 5 PPSK with RADIUS. A PPSK SSID reads as
+    # ppsk (it read as enterprise, SORT row 60), which an SSID write refuses, so an edit
+    # in FreeSDN never sends it as another mode. 2 was read as WPA/WPA2 personal, so a
+    # rename made an enterprise SSID a personal one.
     _OMADA_SECURITY_MAP = {
         0: "open",
         1: "wep",
-        2: "wpa_wpa2_personal",
+        2: "wpa2_enterprise",
         3: "wpa2_personal",  # refine by pskSetting.versionPsk
-        4: "wpa2_enterprise",  # refine by enterprise version
+        4: "ppsk",  # PPSK without RADIUS
+        5: "ppsk",  # PPSK with RADIUS
     }
+    # ``pskSetting.versionPsk`` (6.3 web UI, 2.4/5 GHz): 1 WPA-PSK, 2 WPA2-PSK,
+    # 3 WPA/WPA2-PSK, 4 WPA2-PSK/WPA3-SAE.
     _OMADA_PSK_VERSION_MAP = {
-        1: "wpa_wpa2_personal",
+        1: "wpa_personal",
         2: "wpa2_personal",
         3: "wpa_wpa2_personal",
         4: "wpa2_wpa3_personal",
@@ -883,12 +1036,16 @@ class OmadaAdapter(BaseAdapter):
             vlan_id = raw.get("vlanId")
         vs = raw.get("vlanSetting") or {}
         if not vlan_id and vs.get("mode") == 1:
-            vlan_id = vs.get("currentVlanId") or vs.get("vlanId")
+            # 6.3 keeps it as ``customConfig.vlanId`` (lab 6.3.0.111, 2026-12-15); read as
+            # no VLAN, a rename in FreeSDN sent the SSID's VLAN off.
+            custom = vs.get("customConfig") or {}
+            vlan_id = vs.get("currentVlanId") or vs.get("vlanId") or custom.get("vlanId")
 
         return NormalizedSsid(
             id=raw.get("id"),
             name=raw.get("name") or raw.get("ssid"),
-            enabled=raw.get("enable", True) if "enable" in raw else True,
+            # 6.3's row says ``ssidEnable``; an older one ``enable``.
+            enabled=raw["enable"] if "enable" in raw else raw.get("ssidEnable", True),
             vlan_id=vlan_id,
             security=security,
             band=band,
@@ -979,7 +1136,10 @@ class OmadaAdapter(BaseAdapter):
 
     @staticmethod
     def _normalize_firewall_rule(raw: dict[str, Any]) -> NormalizedFirewallRule:
-        """Normalize a single Omada firewall rule dict."""
+        """Normalize a single Omada firewall rule dict: 6.3's gateway ACL row or an older
+        one."""
+        if "policy" in raw and "sourceIds" in raw:
+            return _gateway_acl_rule(raw)
         return NormalizedFirewallRule(
             id=raw.get("id"),
             name=raw.get("name"),
@@ -2093,22 +2253,96 @@ class OmadaAdapter(BaseAdapter):
             logger.error("Failed to get VLANs: %s", e)
             return []
 
+    @staticmethod
+    def _written_back(row: dict[str, Any]) -> dict[str, Any]:
+        """A row as read, as the body of a 6.3 update.
+
+        A 6.3 PATCH of a network or a port profile replaces the whole object: a
+        field it leaves out goes back to its default, and a body of only the
+        changed field is refused ("must not be null"). The controller also refuses
+        an empty object it reads back (a network's ``dhcpGuard: {}``) and its own
+        ids (lab controller, 2026-12-15).
+        """
+
+        def clean(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: clean(v) for k, v in value.items() if v is not None}
+            if isinstance(value, list):
+                return [clean(v) for v in value]
+            return value
+
+        return {
+            key: clean(value)
+            for key, value in row.items()
+            if key not in ("id", "site", "resource") and value is not None and value != {}
+        }
+
+    @classmethod
+    def _merged(cls, stored: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
+        """``stored`` with ``change`` applied, nested objects merged key by key: a
+        change to one spanning-tree setting keeps the others (6.3 replaces the whole
+        object it is sent)."""
+        merged = dict(stored)
+        for key, value in change.items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key] = cls._merged(merged[key], value)
+            else:
+                merged[key] = value
+        return merged
+
+    @staticmethod
+    def _network_body(payload: dict[str, Any]) -> dict[str, Any]:
+        """FreeSDN's names for a network's fields, as the controller names them.
+
+        An Omada network's purpose is ``interface`` (routed by the gateway) or
+        ``vlan``; FreeSDN's own purposes (general, guest, iot, ...) say what the
+        VLAN is for and become ``vlan``.
+        """
+        body = dict(payload)
+        for alias in ("vlanId", "vlan_id"):
+            if alias in body:
+                value = body.pop(alias)
+                body.setdefault("vlan", value)
+        if "subnet_mask" in body and "subnetMask" not in body:
+            body["subnetMask"] = body.pop("subnet_mask")
+        if "purpose" in body:
+            purpose = str(body["purpose"]).lower()
+            body["purpose"] = purpose if purpose in ("interface", "vlan") else "vlan"
+        return body
+
+    async def _network_now(self, site_id: str, vlan_id: str | int) -> dict[str, Any] | None:
+        """The network with this id or tag as the controller holds it now."""
+        rows = await self._client.get_networks_fresh(site_id)
+        wanted = str(vlan_id)
+        by_id = next((row for row in rows if str(row.get("id")) == wanted), None)
+        if by_id is not None:
+            return by_id
+        return next(
+            (row for row in rows if str(row.get("vlan", row.get("vlanId"))) == wanted), None
+        )
+
     async def create_vlan(
         self,
         vlan_id: int | dict[str, Any],
         name: str | None = None,
         **kwargs: Any,
     ) -> AdapterResult:
-        """Create VLAN with idempotent behavior for duplicates."""
+        """Create VLAN with idempotent behavior for duplicates.
+
+        6.3 takes the tag as ``vlan`` (``vlanId`` is ignored) and refuses a
+        network without ``purpose`` or ``igmpSnoopEnable`` (lab, 2026-12-15).
+        """
         site_id = await self._ensure_site_id()
         if not site_id:
             return AdapterResult.fail("No site available", error_code="NO_SITE")
 
         if isinstance(vlan_id, dict):
             payload = dict(vlan_id)
-            target_vlan = int(payload.get("vlanId") or payload.get("vlan_id") or 0)
+            target_vlan = int(
+                payload.get("vlanId") or payload.get("vlan_id") or payload.get("vlan") or 0
+            )
         else:
-            payload = {"vlanId": vlan_id, "name": name, **kwargs}
+            payload = {"vlan": vlan_id, "name": name, **kwargs}
             target_vlan = int(vlan_id)
 
         existing = await self.get_vlans(site_id)
@@ -2119,10 +2353,9 @@ class OmadaAdapter(BaseAdapter):
         if existing_match:
             return AdapterResult.ok(existing_match, message="VLAN already exists")
 
-        if "vlan_id" in payload and "vlanId" not in payload:
-            payload["vlanId"] = payload.pop("vlan_id")
-        if "subnet_mask" in payload and "subnetMask" not in payload:
-            payload["subnetMask"] = payload.pop("subnet_mask")
+        payload = self._network_body(payload)
+        payload.setdefault("purpose", "vlan")
+        payload.setdefault("igmpSnoopEnable", False)
 
         try:
             data = await self._client.create_network(site_id, payload)
@@ -2137,26 +2370,14 @@ class OmadaAdapter(BaseAdapter):
         if not site_id:
             return AdapterResult.fail("No site available", error_code="NO_SITE")
 
-        existing = await self.get_vlans(site_id)
-        target = next(
-            (
-                row
-                for row in existing
-                if str(row.get("id")) == str(vlan_id) or str(row.get("vlan_id")) == str(vlan_id)
-            ),
-            None,
-        )
-        if not target:
-            return AdapterResult.fail("VLAN not found", error_code="NOT_FOUND")
-
-        network_id = str(target.get("id"))
-        payload = dict(config)
-        if "vlan_id" in payload and "vlanId" not in payload:
-            payload["vlanId"] = payload.pop("vlan_id")
-        if "subnet_mask" in payload and "subnetMask" not in payload:
-            payload["subnetMask"] = payload.pop("subnet_mask")
-
         try:
+            # Found by today's id or tag, and sent whole with the change: 6.3 resets
+            # what a PATCH leaves out.
+            stored = await self._network_now(site_id, vlan_id)
+            if stored is None:
+                return AdapterResult.fail("VLAN not found", error_code="NOT_FOUND")
+            network_id = str(stored.get("id"))
+            payload = self._merged(self._written_back(stored), self._network_body(config))
             data = await self._client.update_network(site_id, network_id, payload)
             return AdapterResult.ok(data, message="VLAN updated")
         except Exception as e:
@@ -2169,20 +2390,13 @@ class OmadaAdapter(BaseAdapter):
         if not site_id:
             return AdapterResult.fail("No site available", error_code="NO_SITE")
 
-        existing = await self.get_vlans(site_id)
-        target = next(
-            (
-                row
-                for row in existing
-                if str(row.get("id")) == str(vlan_id) or str(row.get("vlan_id")) == str(vlan_id)
-            ),
-            None,
-        )
-        if not target:
-            return AdapterResult.ok(None, message="VLAN already absent")
-
-        network_id = str(target.get("id"))
         try:
+            # By today's id or tag: a cached tag could name a network retagged since.
+            # A failed read is a failure, never "already absent".
+            target = await self._network_now(site_id, vlan_id)
+            if target is None:
+                return AdapterResult.ok(None, message="VLAN already absent")
+            network_id = str(target.get("id"))
             await self._client.delete_network(site_id, network_id)
             return AdapterResult.ok(None, message="VLAN deleted")
         except Exception as e:
@@ -2501,7 +2715,12 @@ class OmadaAdapter(BaseAdapter):
         if not site_id:
             return AdapterResult.fail("No site available", error_code="NO_SITE")
         try:
-            data = await self._client.update_port_profile(site_id, profile_id, config)
+            # The whole profile with the change: 6.3 refuses a partial one.
+            stored = await self._client.get_port_profile(site_id, profile_id, fresh=True)
+            if not stored:
+                return AdapterResult.fail("Port profile not found", error_code="NOT_FOUND")
+            payload = self._merged(self._written_back(stored), config)
+            data = await self._client.update_port_profile(site_id, profile_id, payload)
             return AdapterResult.ok(data, message="Port profile updated")
         except Exception as e:
             logger.error("Failed to update port profile: %s", e)
@@ -2666,7 +2885,11 @@ class OmadaAdapter(BaseAdapter):
                 await call
                 checks[name] = {"ok": True}
             except Exception as exc:
-                checks[name] = {"ok": False, "error": exc.__class__.__name__, "message": str(exc)}
+                checks[name] = {
+                    "ok": False,
+                    "error": exc.__class__.__name__,
+                    "message": reply_text(exc),
+                }
 
         await _probe("sites", self._client.get_sites())
 
@@ -3144,8 +3367,9 @@ class OmadaAdapter(BaseAdapter):
                     ip_address=r.get("ip") or r.get("fixedIp"),
                     hostname=r.get("hostname") or r.get("clientName"),
                     description=r.get("description"),
-                    enabled=r.get("enable", True),
-                    network_id=network_id,
+                    # 6.3 names it ``status``: a turned-off reservation read as on.
+                    enabled=r.get("status", r.get("enable", True)),
+                    network_id=r.get("netId") or network_id,
                 ).model_dump()
                 for r in rows
             ]
@@ -3192,8 +3416,8 @@ class OmadaAdapter(BaseAdapter):
                 NormalizedIPGroup(
                     id=r.get("id") or r.get("groupId"),
                     name=r.get("name"),
-                    type=r.get("type"),
-                    ip_list=r.get("ipList", []),
+                    type=_ip_group_type(r.get("type")),
+                    ip_list=[_ip_group_entry(e) for e in r.get("ipList") or []],
                     subnet=r.get("subnet"),
                 ).model_dump()
                 for r in rows
@@ -3300,19 +3524,7 @@ class OmadaAdapter(BaseAdapter):
             return []
         try:
             rows = await self._client.get_static_routes(site_id)
-            return [
-                NormalizedStaticRoute(
-                    id=r.get("id"),
-                    name=r.get("name"),
-                    enabled=r.get("enable", True),
-                    destination=r.get("destination") or r.get("dest"),
-                    subnet_mask=r.get("subnetMask") or r.get("mask"),
-                    gateway=r.get("gateway") or r.get("nexthop"),
-                    interface=r.get("interface"),
-                    metric=r.get("metric") or r.get("distance"),
-                ).model_dump()
-                for r in rows
-            ]
+            return [_static_route(r) for r in rows]
         except Exception as e:
             logger.error("Failed to get static routes: %s", e)
             return []
@@ -3762,16 +3974,55 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_dot1x_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get 802.1x config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve 802.1X settings: {e}"
+            ) from e
 
     async def update_dot1x_config(self, config: dict[str, Any]) -> AdapterResult:
+        """Change the site's 802.1X settings.
+
+        The controller takes them whole, so the change goes onto today's settings, read
+        fresh. A field that is neither in those settings nor in the controller's own 802.1X
+        form is refused before anything is sent (the RADIUS push's own field names are not
+        Omada's). The settings are read back after the write: with 802.1X off, 6.3 answers
+        "Success." to a change and keeps nothing (lab 6.3.0.111, 2026-12-15), so a value
+        not kept is a failure, never a change made.
+        """
         site_id = await self._ensure_site_id()
         if not site_id:
             return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
-            data = await self._client.update_dot1x_config(site_id, config)
+            stored = await self._client.get_dot1x_config(site_id, fresh=True)
+            if not isinstance(stored, dict) or not stored:
+                unread = "The controller's 802.1X settings could not be read; nothing was sent"
+                return AdapterResult.fail(unread, error_code="DOT1X_FAILED", message=unread)
+            current = {k: v for k, v in stored.items() if k not in ("id", "site")}
+            unknown = sorted(set(config) - set(current) - _DOT1X_FORM_FIELDS)
+            if unknown:
+                refused = (
+                    "Not settings of this controller's 802.1X: "
+                    f"{', '.join(unknown)}; nothing was sent"
+                )
+                return AdapterResult.fail(
+                    refused, error_code="DOT1X_UNKNOWN_FIELDS", message=refused
+                )
+            data = await self._client.update_dot1x_config(site_id, self._merged(current, config))
+            after = await self._client.get_dot1x_config(site_id, fresh=True)
+            unkept = sorted(k for k, v in config.items() if after.get(k) != v)
+            if unkept:
+                hint = (
+                    " (6.3 keeps 802.1X settings only while 802.1X is on)"
+                    if not after.get("enable")
+                    else ""
+                )
+                lost = (
+                    "The controller answered the 802.1X write but did not keep: "
+                    f"{', '.join(unkept)}{hint}"
+                )
+                return AdapterResult.fail(lost, error_code="DOT1X_NOT_KEPT", message=lost)
             return AdapterResult.ok(data, message="802.1x config updated")
         except Exception as e:
             return self._fail_from_exception(e, default_error_code="DOT1X_FAILED")
@@ -3783,9 +4034,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_qos_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get QoS config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve QoS settings: {e}"
+            ) from e
 
     async def update_qos_config(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()
@@ -3803,9 +4057,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_dhcp_snooping_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get DHCP snooping config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve DHCP snooping settings: {e}"
+            ) from e
 
     async def update_dhcp_snooping_config(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()
@@ -3844,9 +4101,12 @@ class OmadaAdapter(BaseAdapter):
                 ).model_dump()
                 for r in rows
             ]
-        except Exception as e:
-            logger.error("Failed to get rogue APs: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve rogue APs: {e}"
+            ) from e
 
     async def get_channel_utilization(self) -> list[dict[str, Any]]:
         """Get RF channel utilization stats across all APs for optimization."""
@@ -3872,9 +4132,12 @@ class OmadaAdapter(BaseAdapter):
                 ).model_dump()
                 for r in rows
             ]
-        except Exception as e:
-            logger.error("Failed to get channel utilization: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve channel utilization: {e}"
+            ) from e
 
     async def get_site_radio_settings(self) -> dict[str, Any]:
         """Get site-level radio settings (global channel plan, tx power, etc.)."""
@@ -3883,9 +4146,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_site_radio_settings(site_id)
-        except Exception as e:
-            logger.error("Failed to get site radio settings: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve site radio settings: {e}"
+            ) from e
 
     async def update_site_radio_settings(self, band: str, config: dict[str, Any]) -> AdapterResult:
         """Update site-level radio settings for a specific band (2g, 5g, 6g)."""
@@ -3908,9 +4174,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_hotspot_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get hotspot config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve hotspot settings: {e}"
+            ) from e
 
     async def update_hotspot_config(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()
@@ -3928,9 +4197,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_captive_portal_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get captive portal config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve captive portal settings: {e}"
+            ) from e
 
     async def update_captive_portal_config(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()
@@ -3948,9 +4220,12 @@ class OmadaAdapter(BaseAdapter):
             return []
         try:
             return await self._client.get_vouchers(site_id)
-        except Exception as e:
-            logger.error("Failed to get vouchers: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve hotspot vouchers: {e}"
+            ) from e
 
     async def create_vouchers(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()
@@ -3996,14 +4271,25 @@ class OmadaAdapter(BaseAdapter):
                 ).model_dump()
                 for r in rows
             ]
-        except Exception as e:
-            logger.error("Failed to get events: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve events: {e}"
+            ) from e
 
-    async def get_alerts(self, limit: int = 100) -> list[dict[str, Any]]:
-        """Get active alerts from the controller."""
+    async def get_alerts(self, limit: int = 100, *, strict: bool = False) -> list[dict[str, Any]]:
+        """Get active alerts from the controller. ``strict``: a site that cannot be
+        resolved is an error, not an empty log (the alert monitor: an empty log
+        announced the alerts it held and forgot the ones it knew, which came back
+        announced again)."""
         site_id = await self._ensure_site_id()
         if not site_id:
+            if strict:
+                raise AdapterConnectionError(
+                    "The controller's site could not be resolved: its alert log was not read.",
+                    adapter_id="omada",
+                )
             return []
         try:
             rows = await self._client.get_alerts(site_id, limit=limit)
@@ -4020,9 +4306,12 @@ class OmadaAdapter(BaseAdapter):
                 ).model_dump()
                 for r in rows
             ]
-        except Exception as e:
-            logger.error("Failed to get alerts: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve alerts: {e}"
+            ) from e
 
     # =========================================================================
     # Enterprise: 802.1X Auth Events
@@ -4045,9 +4334,12 @@ class OmadaAdapter(BaseAdapter):
 
         try:
             raw_events = await self._client.get_events(site_id, limit=limit * 3)
-        except Exception as e:
-            logger.error("Failed to fetch events for auth filtering: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve events: {e}"
+            ) from e
 
         auth_events: list[dict[str, Any]] = []
         for ev in raw_events:
@@ -4140,22 +4432,59 @@ class OmadaAdapter(BaseAdapter):
             return []
         try:
             rows = await self._client.get_poe_schedules(site_id)
-            return [
-                NormalizedPoESchedule(
-                    id=r.get("id"),
-                    name=r.get("name"),
-                    enabled=r.get("enable", True),
-                    ports=r.get("ports", []),
-                    days=r.get("days", []),
-                    start_time=r.get("startTime"),
-                    end_time=r.get("endTime"),
-                    action=r.get("action", "disable"),
-                ).model_dump()
-                for r in rows
-            ]
+            return [self._normalize_poe_schedule(r).model_dump() for r in rows]
         except Exception as e:
             logger.error("Failed to get PoE schedules: %s", e)
             return []
+
+    #: 6.3's ``poeScheduleType`` (web UI form, lab 6.3.0.111, 2026-12-15): 0 PoE is
+    #: supplied in a time range, 1 the PoE ports are restarted at a time.
+    _OMADA_POE_SCHEDULE_ACTION = {0: "supply", 1: "reboot"}
+
+    @staticmethod
+    def _normalize_poe_schedule(r: dict[str, Any]) -> NormalizedPoESchedule:
+        """A PoE schedule row. 6.3's (probed 2026-12-15, not recorded) has ``status``,
+        ``poeScheduleType``, ``turnOnTime`` (a time-range profile id, supply only),
+        ``occurrence`` (reboot only) and ``portsMap`` ({switch MAC: [ports]}), and none of
+        the older row's ``enable``, ``ports``, ``days``, ``startTime``, ``endTime`` or
+        ``action``: read as the older row, a schedule turned off read as on, with no
+        port and no time (SORT row 62)."""
+        if "portsMap" not in r and "poeScheduleType" not in r:
+            return NormalizedPoESchedule(
+                id=r.get("id"),
+                name=r.get("name"),
+                enabled=r.get("enable", True),
+                ports=r.get("ports", []),
+                days=r.get("days", []),
+                start_time=r.get("startTime"),
+                end_time=r.get("endTime"),
+                action=r.get("action", "disable"),
+            )
+        ports_map = r.get("portsMap")
+        by_switch = {
+            str(mac).upper(): sorted(
+                p for p in ports if isinstance(p, int) and not isinstance(p, bool)
+            )
+            for mac, ports in (ports_map.items() if isinstance(ports_map, dict) else [])
+            if isinstance(ports, list)
+        }
+        kind = r.get("poeScheduleType")
+        known = isinstance(kind, int) and not isinstance(kind, bool)
+        action = (
+            OmadaAdapter._OMADA_POE_SCHEDULE_ACTION.get(kind, "unknown") if known else "unknown"
+        )
+        time_range = r.get("turnOnTime") if action == "supply" else None
+        occurrence = r.get("occurrence") if action == "reboot" else None
+        return NormalizedPoESchedule(
+            id=r.get("id"),
+            name=r.get("name"),
+            enabled=r.get("status") is True,
+            ports=next(iter(by_switch.values())) if len(by_switch) == 1 else [],
+            action=action,
+            ports_by_switch=by_switch,
+            time_range_id=str(time_range) if time_range not in (None, "") else None,
+            occurrence=occurrence if isinstance(occurrence, dict) else None,
+        )
 
     async def create_poe_schedule(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()

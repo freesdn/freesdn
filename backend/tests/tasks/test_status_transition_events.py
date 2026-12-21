@@ -19,15 +19,18 @@ Real PostgreSQL (rolled back), adapters replaced, the bus calls observed.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 import app.tasks.discovery as discovery
 import app.tasks.sync as sync_tasks
 from app.adapters.base import DiscoveredDevice
 from app.core.crypto import encrypt_dict
+from app.db.models import Device, DeviceStatus
 from app.models.core import Controller, ControllerStatus, Organization, Site
 from app.modules.firewall.models import GatewayConnection
 from app.modules.gateway.services import sync_service
@@ -149,6 +152,127 @@ async def test_discovery_announces_a_device_going_offline_and_coming_back(db_ses
     await discovery._discover_devices_for_controller_impl(str(ctrl.id))
     [back] = changes()
     assert (back["data"]["old_status"], back["data"]["new_status"]) == ("offline", "online")
+
+
+def _commit_lost() -> OperationalError:
+    return OperationalError("COMMIT", {}, ConnectionResetError("database went away"))
+
+
+async def test_a_discovery_whose_batch_is_not_committed_announces_no_status_change(
+    db_session, monkeypatch
+):
+    """A status change announced before a commit that failed was stored, and a pattern
+    rule counted a change the device never made (G05-1,)."""
+    org, site = await _org_site(db_session)
+    ctrl = Controller(
+        name="omada",
+        controller_type="omada",
+        host="10.0.0.1",
+        port=8043,
+        site_id=site.id,
+        is_active=True,
+        sync_enabled=True,
+        config={},
+    )
+    db_session.add(ctrl)
+    await db_session.flush()
+
+    published: list[str] = []
+    state = {"listed": False, "fail": False}
+
+    class _Listing(_DiscoveryAdapter):
+        async def discover_devices(self):
+            state["listed"] = True
+            return await super().discover_devices()
+
+    async def _capture(event_type, **_kwargs):
+        published.append(str(event_type))
+
+    async def _noop(*_a, **_k):
+        return {}
+
+    async def _commit():
+        # The batch's commit, the first after the controller's listing, fails.
+        if state["fail"] and state["listed"]:
+            state["fail"] = False
+            raise _commit_lost()
+        await db_session.flush()
+
+    async def _forget():
+        return None
+
+    monkeypatch.setattr(discovery, "build_adapter_for_controller", lambda *_a, **_k: _Listing())
+    monkeypatch.setattr(discovery, "AsyncSessionLocal", lambda: _Ctx(db_session))
+    monkeypatch.setattr(db_session, "commit", _commit)
+    monkeypatch.setattr(discovery, "publish_controller_event", _noop)
+    monkeypatch.setattr(discovery, "publish_device_event", _capture)
+    monkeypatch.setattr(discovery, "deep_sync_controller", _noop)
+    from app.services.ztp import ZTPEngine
+
+    async def _ztp(self, device, session):
+        return None
+
+    monkeypatch.setattr(ZTPEngine, "evaluate_device", _ztp)
+
+    _DiscoveryAdapter.statuses = {"AA:BB:CC:00:00:03": "online"}
+    await discovery._discover_devices_for_controller_impl(str(ctrl.id))
+
+    published.clear()
+    _DiscoveryAdapter.statuses["AA:BB:CC:00:00:03"] = "offline"
+    state.update(listed=False, fail=True)
+    # The failed run's own rollback would end the test's transaction: forgotten here.
+    monkeypatch.setattr(db_session, "rollback", _forget)
+    await discovery._discover_devices_for_controller_impl(str(ctrl.id))
+
+    assert state["fail"] is False  # the batch's commit was the one that failed
+    assert "device.status.changed" not in published
+
+
+async def test_the_stale_sweep_announces_only_what_it_committed(db_session, monkeypatch):
+    """A change announced before the sweep's commit failed was stored, and a pattern rule
+    counted a change the device never made (G05-1,)."""
+    org, site = await _org_site(db_session)
+    device = Device(
+        id=uuid4(),
+        site_id=site.id,
+        name="sw-stale",
+        device_type="switch",
+        status=DeviceStatus.ONLINE,
+        last_seen=datetime.now(UTC) - timedelta(hours=2),
+    )
+    db_session.add(device)
+    await db_session.flush()
+
+    published: list[dict] = []
+    commits = {"made": 0, "fail": True}
+
+    async def _capture(event_type, **kwargs):
+        if kwargs.get("device_id") == str(device.id):
+            published.append({"type": str(event_type), "commits": commits["made"], **kwargs})
+
+    async def _commit():
+        if commits["fail"]:
+            commits["fail"] = False
+            raise _commit_lost()
+        await db_session.flush()
+        commits["made"] += 1
+
+    monkeypatch.setattr(sync_tasks, "AsyncSessionLocal", lambda: _Ctx(db_session))
+    monkeypatch.setattr(db_session, "commit", _commit)
+    monkeypatch.setattr(sync_tasks, "publish_device_event", _capture)
+
+    with pytest.raises(OperationalError):
+        await sync_tasks._mark_stale_devices_offline()
+    assert published == []
+
+    device.status = DeviceStatus.ONLINE  # as the commit that failed left it
+    await db_session.flush()
+    await sync_tasks._mark_stale_devices_offline()
+
+    [change] = published
+    assert change["type"] == "device.status.changed"
+    assert change["commits"] == 1  # announced after the commit
+    assert change["data"]["new_status"] == DeviceStatus.OFFLINE
 
 
 # --------------------------------------------------------------------------

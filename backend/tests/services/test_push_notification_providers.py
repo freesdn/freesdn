@@ -329,15 +329,42 @@ async def test_the_allowlist_is_read_per_call(monkeypatch):
     assert "b.test" in _notification_allowed_hosts()
 
 
-@pytest.mark.parametrize("func", ["_post", "send"])
+@pytest.mark.parametrize("func", ["_post", "send", "verify"])
 def test_every_outbound_notification_path_passes_the_allowlist(func: str):
     """
     The push providers and the generic webhook. Threading it through one and not
-    the other would leave half the destinations unreachable with no hint why.
+    the other would leave half the destinations unreachable with no hint why: the
+    webhook's verify (the Alert Rules page's Test button) said "blocked (SSRF)" for
+    a receiver its send reached (lab, 2026-12-10).
     """
     import inspect
 
     from app.services.notification import WebhookProvider
 
-    target = _PushProvider._post if func == "_post" else WebhookProvider.send
+    target = {
+        "_post": _PushProvider._post,
+        "send": WebhookProvider.send,
+        "verify": WebhookProvider.verify,
+    }[func]
     assert "allow_hosts=_notification_allowed_hosts()" in inspect.getsource(target)
+
+
+async def test_verify_reaches_a_declared_receiver_on_the_lan(monkeypatch):
+    """The guard refuses a private host unless the deploy owner listed it."""
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+    from app.services.notification import WebhookProvider
+
+    async def _guard(method, url, *, allow_hosts=frozenset(), **_kw):
+        if "10.0.0.50" not in allow_hosts:
+            raise ValueError("private address (SSRF blocked)")
+        return SimpleNamespace(status_code=405)
+
+    monkeypatch.setattr("app.services.notification.safe_http_request", _guard)
+    monkeypatch.setattr(settings, "NOTIFICATION_ALLOWED_HOSTS", "10.0.0.50")
+    ok, message = await WebhookProvider({"url": "http://10.0.0.50/hook"}).verify()
+    assert ok, message
+    monkeypatch.setattr(settings, "NOTIFICATION_ALLOWED_HOSTS", "")
+    ok, message = await WebhookProvider({"url": "http://10.0.0.50/hook"}).verify()
+    assert not ok and "blocked" in message

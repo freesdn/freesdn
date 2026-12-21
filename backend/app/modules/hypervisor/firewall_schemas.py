@@ -132,4 +132,7 @@ class FirewallOperationResponse(BaseModel):
     change_id: UUID
     status: str
     provider_task: ProviderTaskResponse | None = None
+    # Why the change failed (status ``failed``), as Pending Changes shows it; a 202 can
+    # carry a refusal (a stale review, a guest outside HA), not only an acceptance.
+    failure_reason: str | None = None
     message: str

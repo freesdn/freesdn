@@ -3,6 +3,8 @@ FROM python:3.14.10-alpine3.24
 COPY python-security/ /usr/local/share/freesdn/python-security/
 RUN python -B /usr/local/share/freesdn/python-security/apply_backports.py \
     && python -B /usr/local/share/freesdn/python-security/apply_backports.py --verify
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache
 # This service uses only the standard library. Remove the installer and its
 # vendored packages, including bootstrap wheels; no pip code runs in production.

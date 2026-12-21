@@ -28,6 +28,8 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Power,
+  PowerOff,
   RefreshCw,
   Trash2,
   UserCheck,
@@ -55,6 +57,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -62,7 +65,9 @@ import {
   type MikroTikHotspotUserProfile,
 } from '@/lib/api';
 import { getRouterId } from './_shared';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikHotspotTabProps {
   controllerId: string;
   isActive: boolean;
@@ -79,7 +84,6 @@ type ServerForm = {
   iface: string;
   pool: string;
   profile: string;
-  comment: string;
 };
 
 type ProfileForm = {
@@ -90,12 +94,57 @@ type ProfileForm = {
   sharedUsers: string;
 };
 
+/** The hotspot server as RouterOS names it, trimmed. No comment: RouterOS keeps none on a hotspot server. */
+function serverRos(f: ServerForm): Record<string, string> {
+  return { name: f.name.trim(), interface: f.iface.trim(), 'address-pool': f.pool.trim(), profile: f.profile.trim() };
+}
+
+function serverFormOf(row: MikroTikHotspotServer): ServerForm {
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    iface: typeof row.interface === 'string' ? row.interface : '',
+    pool: typeof row['address-pool'] === 'string' ? row['address-pool'] : '',
+    profile: typeof row.profile === 'string' ? row.profile : '',
+  };
+}
+
+/**
+ * What a user profile edit may empty: RouterOS 7.25.2 reads an empty rate limit as no limit, an empty idle timeout as
+ * none and an empty shared-users as unlimited (main agent's lab check, 0b2605ce7). Its session timeout it refuses.
+ */
+const PROFILE_CLEARABLE: ReadonlySet<string> = new Set(['comment', 'rate-limit', 'idle-timeout', 'shared-users']);
+
+/** The user profile as RouterOS names it, trimmed. */
+function profileRos(f: ProfileForm): Record<string, string> {
+  return {
+    name: f.name.trim(),
+    'rate-limit': f.rateLimit.trim(),
+    'session-timeout': f.sessionTimeout.trim(),
+    'idle-timeout': f.idleTimeout.trim(),
+    'shared-users': f.sharedUsers.trim(),
+  };
+}
+
+function profileFormOf(row: MikroTikHotspotUserProfile): ProfileForm {
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    rateLimit: typeof row['rate-limit'] === 'string' ? row['rate-limit'] : '',
+    sessionTimeout: typeof row['session-timeout'] === 'string' ? row['session-timeout'] : '',
+    idleTimeout: typeof row['idle-timeout'] === 'string' ? row['idle-timeout'] : '',
+    sharedUsers:
+      typeof row['shared-users'] === 'string'
+        ? row['shared-users']
+        : typeof row['shared-users'] === 'number'
+          ? String(row['shared-users'])
+          : '',
+  };
+}
+
 const BLANK_SERVER: ServerForm = {
   name: '',
   iface: '',
   pool: '',
   profile: '',
-  comment: '',
 };
 
 const BLANK_PROFILE: ProfileForm = {
@@ -111,12 +160,6 @@ function asStr(value: unknown): string {
   if (typeof value === 'string') return value || '-';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
 }
 
 type DeleteTarget =
@@ -149,21 +192,21 @@ export function MikroTikHotspotTab({
     queryKey: SERVERS_KEY(controllerId),
     queryFn: () => mikrotikApi.getHotspotServers(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const profiles = useQuery({
     queryKey: PROFILES_KEY(controllerId),
     queryFn: () => mikrotikApi.getHotspotUserProfiles(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const active = useQuery({
     queryKey: ACTIVE_KEY(controllerId),
     queryFn: () => mikrotikApi.getHotspotActive(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
 
   // MEDIUM-4: memoise so dependent consumers don't see a fresh array
@@ -230,6 +273,23 @@ export function MikroTikHotspotTab({
       }),
   });
 
+  // RouterOS creates a hotspot server switched off when the change does not say otherwise, so a server added here
+  // starts off; this is the only way to switch it on (or off) from FreeSDN.
+  const switchServerMut = useMutation({
+    mutationFn: ({ id, on }: { id: string; on: boolean }) =>
+      mikrotikApi.updateHotspotServer(controllerId, id, { disabled: on ? 'false' : 'true' }),
+    onSuccess: (_data, { on }) => {
+      toast({ title: t(on ? 'MikroTikHotspotTab.toasts.serverSwitchOnStaged' : 'MikroTikHotspotTab.toasts.serverSwitchOffStaged') });
+      queryClient.invalidateQueries({ queryKey: SERVERS_KEY(controllerId) });
+    },
+    onError: (err) =>
+      toast({
+        title: `${ctx}${t('MikroTikHotspotTab.toasts.serverSwitchFailed')}`,
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
   const createProfileMut = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       mikrotikApi.createHotspotUserProfile(controllerId, payload),
@@ -286,32 +346,13 @@ export function MikroTikHotspotTab({
 
   function openEditServer(row: MikroTikHotspotServer) {
     setEditingServer(row);
-    setServerForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      iface: typeof row.interface === 'string' ? row.interface : '',
-      pool: typeof row['address-pool'] === 'string' ? row['address-pool'] : '',
-      profile: typeof row.profile === 'string' ? row.profile : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setServerForm(serverFormOf(row));
     setServerFormOpen(true);
   }
 
   function submitServer() {
-    const trimmed = {
-      name: serverForm.name.trim(),
-      iface: serverForm.iface.trim(),
-      pool: serverForm.pool.trim(),
-      profile: serverForm.profile.trim(),
-      comment: serverForm.comment.trim(),
-    };
-    if (!trimmed.name || !trimmed.iface) return;
-    const payload: Record<string, unknown> = {
-      name: trimmed.name,
-      interface: trimmed.iface,
-    };
-    if (trimmed.pool) payload['address-pool'] = trimmed.pool;
-    if (trimmed.profile) payload.profile = trimmed.profile;
-    if (trimmed.comment) payload.comment = trimmed.comment;
+    const next = serverRos(serverForm);
+    if (!next.name || !next.interface) return;
 
     if (editingServer) {
       const id = getRouterId(editingServer);
@@ -323,9 +364,11 @@ export function MikroTikHotspotTab({
         });
         return;
       }
-      updateServerMut.mutate({ id, payload });
+      const edit = routerosEdit(next, serverRos(serverFormOf(editingServer)));
+      if (!editToStage(edit, t, toast, () => setServerFormOpen(false))) return;
+      updateServerMut.mutate({ id, payload: edit.payload });
     } else {
-      createServerMut.mutate(payload);
+      createServerMut.mutate(givenFields(next));
     }
   }
 
@@ -337,37 +380,13 @@ export function MikroTikHotspotTab({
 
   function openEditProfile(row: MikroTikHotspotUserProfile) {
     setEditingProfile(row);
-    setProfileForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      rateLimit: typeof row['rate-limit'] === 'string' ? row['rate-limit'] : '',
-      sessionTimeout:
-        typeof row['session-timeout'] === 'string' ? row['session-timeout'] : '',
-      idleTimeout:
-        typeof row['idle-timeout'] === 'string' ? row['idle-timeout'] : '',
-      sharedUsers:
-        typeof row['shared-users'] === 'string'
-          ? row['shared-users']
-          : typeof row['shared-users'] === 'number'
-            ? String(row['shared-users'])
-            : '',
-    });
+    setProfileForm(profileFormOf(row));
     setProfileFormOpen(true);
   }
 
   function submitProfile() {
-    const trimmed = {
-      name: profileForm.name.trim(),
-      rateLimit: profileForm.rateLimit.trim(),
-      sessionTimeout: profileForm.sessionTimeout.trim(),
-      idleTimeout: profileForm.idleTimeout.trim(),
-      sharedUsers: profileForm.sharedUsers.trim(),
-    };
-    if (!trimmed.name) return;
-    const payload: Record<string, unknown> = { name: trimmed.name };
-    if (trimmed.rateLimit) payload['rate-limit'] = trimmed.rateLimit;
-    if (trimmed.sessionTimeout) payload['session-timeout'] = trimmed.sessionTimeout;
-    if (trimmed.idleTimeout) payload['idle-timeout'] = trimmed.idleTimeout;
-    if (trimmed.sharedUsers) payload['shared-users'] = trimmed.sharedUsers;
+    const next = profileRos(profileForm);
+    if (!next.name) return;
 
     if (editingProfile) {
       const id = getRouterId(editingProfile);
@@ -379,9 +398,11 @@ export function MikroTikHotspotTab({
         });
         return;
       }
-      updateProfileMut.mutate({ id, payload });
+      const edit = routerosEdit(next, profileRos(profileFormOf(editingProfile)), PROFILE_CLEARABLE);
+      if (!editToStage(edit, t, toast, () => setProfileFormOpen(false))) return;
+      updateProfileMut.mutate({ id, payload: edit.payload });
     } else {
-      createProfileMut.mutate(payload);
+      createProfileMut.mutate(givenFields(next));
     }
   }
 
@@ -483,14 +504,13 @@ export function MikroTikHotspotTab({
                     <th className="px-3 py-2 font-medium">{t('MikroTikHotspotTab.columns.pool')}</th>
                     <th className="px-3 py-2 font-medium">{t('MikroTikHotspotTab.columns.profile')}</th>
                     <th className="px-3 py-2 font-medium">{t('MikroTikHotspotTab.columns.enabled')}</th>
-                    <th className="px-3 py-2 font-medium">{t('MikroTikHotspotTab.columns.comment')}</th>
                     <th className="px-3 py-2 font-medium text-right">{t('MikroTikHotspotTab.columns.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {serverRows.map((row) => {
                     const id = getRouterId(row);
-                    const enabled = !asBool(row.disabled);
+                    const enabled = !flagOn(row.disabled);
                     const serverLabel = asStr(row.name) !== '-' ? asStr(row.name) : id || t('MikroTikHotspotTab.fallback.server');
                     return (
                       <tr key={id || row.name || Math.random()} className="border-b last:border-0">
@@ -503,14 +523,25 @@ export function MikroTikHotspotTab({
                             {enabled ? t('MikroTikHotspotTab.common.yes') : t('MikroTikHotspotTab.common.no')}
                           </Badge>
                         </td>
-                        <td className="px-3 py-2 text-xs text-muted-foreground">{asStr(row.comment)}</td>
                         <td className="px-3 py-2 text-right">
                           <div className="flex items-center gap-1 justify-end">
                             <Button
                               variant="ghost"
                               size="sm"
+                              disabled={!id || switchServerMut.isPending}
+                              aria-label={t(enabled ? 'MikroTikHotspotTab.aria.switchOffServer' : 'MikroTikHotspotTab.aria.switchOnServer', { name: serverLabel })}
+                              title={t(enabled ? 'MikroTikHotspotTab.aria.switchOffServer' : 'MikroTikHotspotTab.aria.switchOnServer', { name: serverLabel })}
+                              onClick={() => id && switchServerMut.mutate({ id, on: !enabled })}
+                            >
+                              {enabled
+                                ? <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
+                                : <Power className="h-3.5 w-3.5" aria-hidden="true" />}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikHotspotTab.aria.editServer', { name: serverLabel })}
+                              aria-label={t('MikroTikHotspotTab.aria.editServer', { name: serverLabel })} title={t('MikroTikHotspotTab.aria.editServer', { name: serverLabel })}
                               onClick={() => openEditServer(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -519,7 +550,7 @@ export function MikroTikHotspotTab({
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikHotspotTab.aria.deleteServer', { name: serverLabel })}
+                              aria-label={t('MikroTikHotspotTab.aria.deleteServer', { name: serverLabel })} title={t('MikroTikHotspotTab.aria.deleteServer', { name: serverLabel })}
                               onClick={() => setDeleteTarget({ kind: 'server', row })}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -587,7 +618,7 @@ export function MikroTikHotspotTab({
                       <tr key={id || row.name || Math.random()} className="border-b last:border-0">
                         <td className="px-3 py-2 font-medium">
                           {asStr(row.name)}
-                          {asBool(row.default) && (
+                          {flagOn(row.default) && (
                             <Badge variant="secondary" className="ml-2">
                               {t('MikroTikHotspotTab.common.default')}
                             </Badge>
@@ -602,8 +633,8 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || asBool(row.default)}
-                              aria-label={t('MikroTikHotspotTab.aria.editProfile', { name: profileLabel })}
+                              disabled={!id || flagOn(row.default)}
+                              aria-label={t('MikroTikHotspotTab.aria.editProfile', { name: profileLabel })} title={t('MikroTikHotspotTab.aria.editProfile', { name: profileLabel })}
                               onClick={() => openEditProfile(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -611,8 +642,8 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || asBool(row.default)}
-                              aria-label={t('MikroTikHotspotTab.aria.deleteProfile', { name: profileLabel })}
+                              disabled={!id || flagOn(row.default)}
+                              aria-label={t('MikroTikHotspotTab.aria.deleteProfile', { name: profileLabel })} title={t('MikroTikHotspotTab.aria.deleteProfile', { name: profileLabel })}
                               onClick={() => setDeleteTarget({ kind: 'profile', row })}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -695,7 +726,7 @@ export function MikroTikHotspotTab({
       </Card>
 
       {/* Server form dialog */}
-      <Dialog open={serverFormOpen} onOpenChange={setServerFormOpen}>
+      <Dialog open={serverFormOpen} onOpenChange={(o) => { if (!(createServerMut.isPending || updateServerMut.isPending)) setServerFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -705,12 +736,14 @@ export function MikroTikHotspotTab({
             </DialogTitle>
             <DialogDescription>
               {t('MikroTikHotspotTab.serverDialog.description')}
+              {!editingServer && <> {t('MikroTikHotspotTab.serverDialog.startsOff')}</>}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitServer(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-hs-name">{t('MikroTikHotspotTab.fields.name')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hs-name"
                 value={serverForm.name}
                 onChange={(e) => setServerForm((f) => ({ ...f, name: e.target.value }))}
@@ -720,7 +753,7 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hs-iface">{t('MikroTikHotspotTab.fields.interface')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hs-iface"
                 value={serverForm.iface}
                 onChange={(e) => setServerForm((f) => ({ ...f, iface: e.target.value }))}
@@ -729,7 +762,7 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hs-pool">{t('MikroTikHotspotTab.fields.addressPool')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hs-pool"
                 value={serverForm.pool}
                 onChange={(e) => setServerForm((f) => ({ ...f, pool: e.target.value }))}
@@ -738,28 +771,20 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hs-profile">{t('MikroTikHotspotTab.fields.profile')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hs-profile"
                 value={serverForm.profile}
                 onChange={(e) => setServerForm((f) => ({ ...f, profile: e.target.value }))}
                 placeholder="default"
               />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="mtk-hs-comment">{t('MikroTikHotspotTab.fields.comment')}</Label>
-              <Input
-                id="mtk-hs-comment"
-                value={serverForm.comment}
-                onChange={(e) => setServerForm((f) => ({ ...f, comment: e.target.value }))}
-              />
-            </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setServerFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setServerFormOpen(false)}>
               {t('MikroTikHotspotTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitServer}
+              type="submit"
               disabled={
                 createServerMut.isPending ||
                 updateServerMut.isPending ||
@@ -775,11 +800,12 @@ export function MikroTikHotspotTab({
                 : t('MikroTikHotspotTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Profile form dialog */}
-      <Dialog open={profileFormOpen} onOpenChange={setProfileFormOpen}>
+      <Dialog open={profileFormOpen} onOpenChange={(o) => { if (!(createProfileMut.isPending || updateProfileMut.isPending)) setProfileFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -791,10 +817,11 @@ export function MikroTikHotspotTab({
               {t('MikroTikHotspotTab.profileDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitProfile(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-hp-name">{t('MikroTikHotspotTab.fields.name')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hp-name"
                 value={profileForm.name}
                 onChange={(e) => setProfileForm((f) => ({ ...f, name: e.target.value }))}
@@ -815,7 +842,7 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hp-session">{t('MikroTikHotspotTab.fields.sessionTimeout')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hp-session"
                 value={profileForm.sessionTimeout}
                 onChange={(e) =>
@@ -826,7 +853,7 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hp-idle">{t('MikroTikHotspotTab.fields.idleTimeout')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hp-idle"
                 value={profileForm.idleTimeout}
                 onChange={(e) =>
@@ -837,7 +864,7 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hp-shared">{t('MikroTikHotspotTab.fields.sharedUsers')}</Label>
-              <Input
+              <Input inputMode="numeric" verbatim
                 id="mtk-hp-shared"
                 value={profileForm.sharedUsers}
                 onChange={(e) =>
@@ -848,11 +875,11 @@ export function MikroTikHotspotTab({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setProfileFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setProfileFormOpen(false)}>
               {t('MikroTikHotspotTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitProfile}
+              type="submit"
               disabled={
                 createProfileMut.isPending ||
                 updateProfileMut.isPending ||
@@ -867,6 +894,7 @@ export function MikroTikHotspotTab({
                 : t('MikroTikHotspotTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

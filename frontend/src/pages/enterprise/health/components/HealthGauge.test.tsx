@@ -7,8 +7,8 @@ describe('HealthGauge measured values', () => {
   it.each([null, undefined, Number.NaN, Infinity])('shows N/A for an unavailable value %s', (score) => {
     const { container } = render(<HealthGauge score={score} />);
     expect(screen.getByText('N/A')).toBeInTheDocument();
-    expect(container.querySelector('.stroke-green-500')).toBeNull();
-    expect(container.querySelector('.stroke-red-500')).toBeNull();
+    expect(container.querySelector('.stroke-success')).toBeNull();
+    expect(container.querySelector('.stroke-destructive')).toBeNull();
     expect(container.innerHTML).not.toContain('stroke-dashoffset="NaN"');
   });
 
@@ -16,6 +16,6 @@ describe('HealthGauge measured values', () => {
     const { container } = render(<HealthGauge score={0} />);
     expect(screen.getByText('0')).toBeInTheDocument();
     expect(screen.queryByText('N/A')).toBeNull();
-    expect(container.querySelector('.stroke-red-500')).not.toBeNull();
+    expect(container.querySelector('.stroke-destructive')).not.toBeNull();
   });
 });

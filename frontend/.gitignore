@@ -82,3 +82,6 @@ Thumbs.db
 
 # Misc
 *.log
+
+# Local throwaway probes (scripts/_name.mjs): never committed
+scripts/_*.mjs

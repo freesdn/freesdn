@@ -11,6 +11,9 @@ import { api } from './client';
 import type { PendingChangeResponse } from './gatewayCommon';
 import type { components } from './generated/openapi';
 
+/** A Proxmox VE 9 HA rule: node affinity (nodes with priorities) or resource affinity (keep together or apart). */
+export type HypervisorHARule = components['schemas']['HARuleResponse'];
+
 export type HypervisorOperationReceipt = components['schemas']['VMActionResponse'];
 export type HypervisorPowerReceipt = HypervisorOperationReceipt;
 import type {
@@ -73,9 +76,13 @@ export interface CertificateReview {
 
 export type ClusterOperationIntent = components['schemas']['ClusterOperationRequest'];
 export type ClusterOperationReceipt = components['schemas']['ClusterOperationResponse'];
-export type ClusterOperationAction = 'node.reboot' | 'node.shutdown' | 'ha.resource.create' | 'ha.resource.delete' | 'ha.group.create' | 'ha.group.delete';
+export type ClusterOperationAction = 'node.reboot' | 'node.shutdown' | 'ha.resource.create' | 'ha.resource.delete' | 'ha.group.create' | 'ha.group.delete'
+  | 'ha.rule.create' | 'ha.rule.update' | 'ha.rule.delete';
+/** A Proxmox VE 9 HA rule as the API takes it, without the review fields the dialog adds. */
+export type HARuleOptions = Omit<components['schemas']['HARuleRequest'], 'request_id' | 'expected_digest' | 'force' | 'confirmed'>;
 export type ClusterOperationSpec =
-  | { action: 'node.reboot' | 'node.shutdown' | 'ha.resource.delete' | 'ha.group.delete'; target: string }
+  | { action: 'node.reboot' | 'node.shutdown' | 'ha.resource.delete' | 'ha.group.delete' | 'ha.rule.delete'; target: string }
+  | { action: 'ha.rule.create' | 'ha.rule.update'; target: string; options: HARuleOptions }
   | { action: 'ha.resource.create'; target: string; options: { sid: string; group: string; state: 'started'; max_restart: number; max_relocate: number; comment: string } }
   | { action: 'ha.group.create'; target: string; options: { group: string; nodes: string; nofailback: boolean; restricted: boolean; comment: string } };
 export interface ClusterOperationReview {
@@ -87,6 +94,8 @@ export interface ClusterOperationReview {
     guests: { vmid: number; type: string; node: string; status: string; name: string; template: number }[];
     resources: Record<string, unknown>[];
     groups: Record<string, unknown>[];
+    /** Only in a review of an HA rule change. */
+    rules?: Record<string, unknown>[];
   };
 }
 
@@ -456,6 +465,10 @@ export const hypervisorApi = {
   getHAGroups: (controllerId: string) =>
     api.get<HypervisorHAGroup[]>(`/hypervisor/controllers/${enc(controllerId)}/ha/groups`),
 
+  /** Proxmox VE 9 HA rules. VE 9 replaced groups with rules: each read answers 502 on the other generation. */
+  getHARules: (controllerId: string) =>
+    api.get<HypervisorHARule[]>(`/hypervisor/controllers/${enc(controllerId)}/ha/rules`),
+
   createHAResource: (controllerId: string, data: components['schemas']['HAResourceCreateRequest']) =>
     api.post<ClusterOperationReceipt>(`/hypervisor/controllers/${enc(controllerId)}/ha/resources`, data),
 
@@ -467,6 +480,17 @@ export const hypervisorApi = {
 
   deleteHAGroup: (controllerId: string, group: string, data: ClusterOperationIntent) =>
     api.delete<ClusterOperationReceipt>(`/hypervisor/controllers/${enc(controllerId)}/ha/groups/${enc(group)}`, { data }),
+
+  createHARule: (controllerId: string, data: components['schemas']['HARuleRequest']) =>
+    api.post<ClusterOperationReceipt>(`/hypervisor/controllers/${enc(controllerId)}/ha/rules`, data),
+
+  /** Replaces the whole rule; `data.rule` must equal `rule`, and the type cannot change. */
+  updateHARule: (controllerId: string, rule: string, data: components['schemas']['HARuleRequest']) =>
+    api.put<ClusterOperationReceipt>(`/hypervisor/controllers/${enc(controllerId)}/ha/rules/${enc(rule)}`, data),
+
+  /** The rule's resources stay under HA. */
+  deleteHARule: (controllerId: string, rule: string, data: ClusterOperationIntent) =>
+    api.delete<ClusterOperationReceipt>(`/hypervisor/controllers/${enc(controllerId)}/ha/rules/${enc(rule)}`, { data }),
 
   // ── Resource Pools ──────────────────────────────────────────────────
   getPools: (controllerId: string) =>
@@ -716,8 +740,29 @@ export const hypervisorApi = {
       { params: { operation: 'create' } },
     ),
 
-  getPrunePreview: (cid: string, node: string, storage: string, vmid?: number) =>
-    api.get(`/hypervisor/controllers/${enc(cid)}/nodes/${enc(node)}/storage/${enc(storage)}/prune-preview`, { params: vmid ? { vmid } : undefined }),
+  // The keep values are the ones the prune will stage (cce63f946): left out, Proxmox previews the storage's own
+  // retention, which is not what a prune with typed values deletes.
+  getPrunePreview: (
+    cid: string,
+    node: string,
+    storage: string,
+    vmid?: number,
+    keep?: {
+      keep_last?: number;
+      keep_hourly?: number;
+      keep_daily?: number;
+      keep_weekly?: number;
+      keep_monthly?: number;
+      keep_yearly?: number;
+    },
+  ) => {
+    const params: Record<string, number> = {};
+    if (vmid) params.vmid = vmid;
+    for (const [k, v] of Object.entries(keep ?? {})) if (v !== undefined && v > 0) params[k] = v;
+    return api.get(`/hypervisor/controllers/${enc(cid)}/nodes/${enc(node)}/storage/${enc(storage)}/prune-preview`, {
+      params: Object.keys(params).length ? params : undefined,
+    });
+  },
 
   stageBackupPrune: (
     cid: string,

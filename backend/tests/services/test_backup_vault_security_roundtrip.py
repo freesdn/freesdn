@@ -31,7 +31,6 @@ from app.db.session import create_test_engine, get_session
 from app.main import app
 from app.models.api_keys import APIKey
 from app.models.core import Organization, TokenRevocation, User, UserSession
-from app.models.security_audit import AuditLogRecord
 from app.models.sso import SSOProtocol, SSOProvider, SSOProviderStatus
 from app.modules.backup.models import Backup, BackupStatus, StorageLocation
 from app.services.backup import BackupEncryption, BackupService, LocalStorageBackend
@@ -74,7 +73,6 @@ async def owned_vault_database(monkeypatch, engine):
                 await db.rollback()
     finally:
         async with AsyncSession(engine) as cleanup:
-            await cleanup.execute(delete(AuditLogRecord).where(AuditLogRecord.organization_id.in_(org_ids)))
             await cleanup.execute(delete(UserSession).where(UserSession.user_id.in_(user_ids)))
             await cleanup.execute(delete(APIKey).where(APIKey.user_id.in_(user_ids)))
             await cleanup.execute(delete(User).where(User.id.in_(user_ids)))

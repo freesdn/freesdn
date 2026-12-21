@@ -25,6 +25,7 @@ from app.core.dependencies import CurrentUser, get_current_active_user, is_unsco
 from app.core.http_client import build_async_client
 from app.core.query import MAX_PAGE
 from app.core.security_utils import escape_like
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.marketplace import MarketplacePlugin, MarketplacePluginVersion, PluginReview
 from app.models.plugins import InstalledPlugin
@@ -481,7 +482,7 @@ async def _download_and_verify(plugin: MarketplacePlugin) -> bytes:
     except HTTPException:
         raise
     except ValueError as ssrf_exc:
-        raise HTTPException(status_code=400, detail=f"Unsafe download URL: {ssrf_exc}")
+        raise HTTPException(status_code=400, detail=reply_text(f"Unsafe download URL: {ssrf_exc}"))
 
     actual_hash = hashlib.sha256(raw).hexdigest()
     if actual_hash != plugin.checksum_sha256:
@@ -596,7 +597,9 @@ async def install_from_marketplace(
         # This endpoint already requires an UNSCOPED SUPER ADMIN, so there is no
         # audience here that should not see a plugin diagnostic.
         logger.error("Marketplace plugin install failed for %s: %s", slug, exc, exc_info=True)
-        raise HTTPException(status_code=400, detail=f"Plugin installation failed: {exc}") from exc
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"Plugin installation failed: {exc}")
+        ) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -723,7 +726,9 @@ async def upgrade_from_marketplace(
         # tampered archive, an unpinned dependency -- and every one is
         # actionable by the unscoped super admin this endpoint already requires.
         logger.error("Marketplace plugin upgrade failed for %s: %s", slug, exc, exc_info=True)
-        raise HTTPException(status_code=400, detail=f"Plugin upgrade failed: {exc}") from exc
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"Plugin upgrade failed: {exc}")
+        ) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -878,7 +883,7 @@ async def _fetch_registry_catalog(url: str) -> dict[str, Any]:
         else:
             resolved = _resolve_and_validate(parsed.hostname)
     except ValueError as ssrf_err:
-        raise HTTPException(status_code=400, detail=f"SSRF blocked: {ssrf_err}")
+        raise HTTPException(status_code=400, detail=reply_text(f"SSRF blocked: {ssrf_err}"))
 
     port = parsed.port
     is_ipv6 = ":" in resolved
@@ -932,7 +937,7 @@ async def _fetch_registry_catalog(url: str) -> dict[str, Any]:
     except (UnicodeDecodeError, _json.JSONDecodeError) as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Registry returned invalid JSON: {exc}",
+            detail=reply_text(f"Registry returned invalid JSON: {exc}"),
         )
 
 

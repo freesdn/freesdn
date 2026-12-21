@@ -56,6 +56,36 @@ logger = logging.getLogger("app.modules.collector.run")
 # restart. A change to the merged listen profile triggers a receiver reload.
 _POLL_INTERVAL_SECONDS = 30.0
 
+# Where the dedicated runner publishes its receivers' state for the API's
+# /collector/status. The API process does not listen itself in this deployment, so
+# its own manager always said "stopped" while this process received (lab,
+# 2026-12-10). Three polls of headroom: a dead runner reads as unknown, not running.
+STATUS_KEY = "collector:runner:status"
+STATUS_TTL_SECONDS = int(_POLL_INTERVAL_SECONDS * 3)
+
+
+async def _publish_status(manager: Any) -> None:
+    """Best-effort: the receivers keep running if Valkey is briefly away."""
+    import json
+    import time
+
+    from app.core.redis_client import get_async_redis
+
+    payload = json.dumps(
+        {
+            "services": manager.status(),
+            "events": manager.event_stats(),
+            "published_at": time.time(),
+        },
+        default=str,
+    )
+    valkey = get_async_redis(decode_responses=True)
+    try:
+        await valkey.set(STATUS_KEY, payload, ex=STATUS_TTL_SECONDS)
+    finally:
+        await valkey.aclose()
+
+
 # Liveness marker touched each poll; the compose healthcheck checks its mtime.
 _HEARTBEAT = Path(os.getenv("COLLECTOR_HEARTBEAT_FILE", "/tmp/collector.alive"))
 
@@ -63,9 +93,13 @@ _HEARTBEAT = Path(os.getenv("COLLECTOR_HEARTBEAT_FILE", "/tmp/collector.alive"))
 async def _load_merged_config(db: Any) -> SimpleNamespace | None:
     """Merge every eligible org's ``CollectorConfig`` into one listen profile.
 
-    Only orgs that are active AND have the ``collector`` module enabled are
-    considered. Returns ``None`` when no eligible org has any receiver enabled
-    (the process then idles, still polling, until one is turned on).
+    Only orgs that are active and have not disabled the ``collector`` module are
+    considered: the same rule as the module's routes and the poll gate, where only
+    an explicit ``is_enabled=False`` row disables a module. This required an
+    explicit enabled row, which a normal install never has, so the collector
+    settings saved and nothing was ever received (lab, 2026-12-10). Returns
+    ``None`` when no eligible org has any receiver enabled (the process then
+    idles, still polling, until one is turned on).
 
     Receivers listen on ONE port per protocol globally (first enabled org wins
     the port); packets are attributed to the right org downstream by source-IP
@@ -89,18 +123,18 @@ async def _load_merged_config(db: Any) -> SimpleNamespace | None:
             )
         ).all()
     }
-    collector_orgs = {
+    disabled_orgs = {
         row[0]
         for row in (
             await db.execute(
                 select(OrganizationModule.organization_id).where(
                     OrganizationModule.module_id == "collector",
-                    OrganizationModule.is_enabled.is_(True),
+                    OrganizationModule.is_enabled.is_(False),
                 )
             )
         ).all()
     }
-    eligible = active_orgs & collector_orgs
+    eligible = active_orgs - disabled_orgs
     if not eligible:
         return None
 
@@ -270,6 +304,10 @@ async def _run() -> None:
             touch_private(_HEARTBEAT)
         except OSError:  # pragma: no cover — heartbeat is best-effort
             pass
+        try:
+            await _publish_status(manager)
+        except Exception:
+            logger.warning("collector.run: could not publish receiver status")
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=_POLL_INTERVAL_SECONDS)

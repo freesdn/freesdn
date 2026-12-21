@@ -17,10 +17,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.tasks.base import FreeSDNTask
 
 logger = logging.getLogger(__name__)
+
+#: Set once this process has said that enabled catalog schedules are not run.
+_SKIP_SAID: list[bool] = []
 
 
 @celery_app.task(
@@ -45,7 +49,7 @@ def run_firmware_upgrade(self, job_id: str) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("Firmware upgrade job %s failed: %s", job_id, e)
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": reply_text(str(e))}
 
     return asyncio.run(_run())
 
@@ -71,7 +75,33 @@ def check_scheduled_upgrades(self) -> dict[str, Any]:
         async with AsyncSessionLocal() as session:
             now = datetime.now(UTC)
 
-            from app.services.firmware import PersistentFirmwareService
+            from app.services.firmware import (
+                CATALOG_EXECUTION_AVAILABLE,
+                PersistentFirmwareService,
+            )
+
+            if not CATALOG_EXECUTION_AVAILABLE:
+                # A catalog schedule's job fails without reaching a device while no
+                # executor is connected, so none is run, and the schedule routes refuse
+                # to turn one on (SORT B44). One saved before stays for an operator to
+                # read, turn off or delete.
+                from sqlalchemy import func
+
+                enabled = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(FirmwareSchedule)
+                        .where(FirmwareSchedule.is_enabled.is_(True))
+                    )
+                ).scalar_one()
+                if enabled and not _SKIP_SAID:
+                    _SKIP_SAID.append(True)
+                    logger.warning(
+                        "Firmware: %d enabled catalog schedule(s) are not run: no "
+                        "verified firmware deployment driver is connected",
+                        enabled,
+                    )
+                return {"checked": 0, "triggered": 0, "skipped": int(enabled)}
 
             # Backfill any enabled schedule that has no next_run_at.
             #
@@ -163,6 +193,6 @@ def refresh_device_firmware_status(self) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("Firmware status refresh failed: %s", e)
-                return {"error": str(e)}
+                return {"error": reply_text(str(e))}
 
     return asyncio.run(_run())

@@ -14,6 +14,7 @@ the killed holder is a real process that receives SIGKILL.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -23,7 +24,7 @@ import time
 
 import pytest
 
-from app.core import device_slot
+from app.core import device_slot, transaction_keepalive
 from app.core.device_slot import SHARED, DeviceSlots
 
 KEY = "host:192.0.2.120"
@@ -168,3 +169,28 @@ def test_a_forked_child_holds_none_of_its_parents_leases():
         os.close(read)
         os.waitpid(pid, 0)
         slots.release(lease)
+
+
+async def test_a_write_keeps_its_turn_through_a_long_transfer_and_not_after():
+    """Release gate 20 (G20-1): a request's turn ends at a deadline fixed when it is taken
+    (three minutes), so another poll or write took the device midway through a long ISO
+    upload. ``keep_alive`` moves the deadline on while the transfer runs."""
+    writer, other = DeviceSlots(heartbeat=2.0), DeviceSlots(heartbeat=2.0)
+    lease = writer.try_acquire(KEY, "ISO upload", ttl=2.5)
+    assert lease is not None and lease.guarded
+    transaction_keepalive.track_turn(lease)
+    try:
+        async with transaction_keepalive.keep_alive(every=0.5):
+            await asyncio.sleep(4.0)  # well past the 2.5 s it was taken for
+            assert not _taken(other, "health poll")
+    finally:
+        transaction_keepalive.untrack_turn(lease)
+    # The transfer is over and the turn was never released: it lapses on its own.
+    assert _wait_for(lambda: _taken(other, "health poll"), 4.0)
+
+
+def test_prolong_never_shortens_a_lease():
+    lease = device_slot.SlotLease(key=KEY, token="t", mode="exclusive", holder="h", guarded=False)
+    lease.deadline = time.time() + 100
+    device_slot.prolong(lease, 1)
+    assert lease.deadline > time.time() + 90

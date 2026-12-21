@@ -29,6 +29,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import Site
 from app.models.devices import Device
@@ -304,7 +305,7 @@ async def rollback_config_version(
     except FullConfigPushUnsupported as e:
         # Not a device failure: no adapter can apply a whole configuration
         # yet. The reason is the operator's answer; nothing was sent.
-        raise HTTPException(501, detail=str(e)) from None
+        raise HTTPException(501, detail=reply_text(str(e))) from None
     except RuntimeError as e:
         logger.error("Rollback failed for device %s version %s: %s", device_id, version_id, e)
         raise HTTPException(502, detail="Rollback failed: unable to push config to device")

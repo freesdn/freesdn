@@ -17,7 +17,10 @@
 
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { statusText } from '@/lib/statusText';
+import { clampOffset, clampPage } from '@/lib/paging';
+import { mergedGroupMembers } from './groupMembers';
+import { useLocation, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
@@ -31,7 +34,6 @@ import {
   XCircle,
   AlertCircle,
   Activity,
-  Search,
   Grid3X3,
   List,
   Plus,
@@ -58,10 +60,12 @@ import {
   Gauge,
   RefreshCw,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { SearchBar } from '@/components/ui/search-bar';
 import { Input } from '@/components/ui/input';
 import { DataTable, DataTableColumn } from '@/components/ui/data-table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -107,12 +111,20 @@ import { CameraLiveViewModal, AddDeviceDialog } from '@/components/cameras';
 import { CameraWall, type WallLayout } from '@/components/cameras/wall';
 import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { EmptyState } from '@/components/ui/empty-state';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { EmptyState, ErrorState, SearchEmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { SectionBoundary } from '@/components/SectionBoundary';
 import { useToast } from '@/hooks/use-toast';
+import { formatDateTime } from '@/lib/formatLocale';
+import { pressable, PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDecimal, formatMeasure } from '@/lib/number';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -254,7 +266,8 @@ function templateToRecordingSchedule(schedule: Record<string, unknown> | undefin
 // Status Badge
 // ---------------------------------------------------------------------------
 
-function StatusBadge({ status }: { status: CameraDevice['status'] }) {
+/** onMedia: over a snapshot or the dark scrim the badge's tint has nothing light behind it, so it sits on the card. */
+function StatusBadge({ status, onMedia = false }: { status: CameraDevice['status']; onMedia?: boolean }) {
   const { t } = useTranslation('cameras');
   const config: Record<string, { icon: typeof CheckCircle; label: string; className: string }> = {
     online: { icon: CheckCircle, label: t('CamerasPage.status.online'), className: 'bg-success/10 text-success border-success/20' },
@@ -265,7 +278,7 @@ function StatusBadge({ status }: { status: CameraDevice['status'] }) {
   };
   const { icon: Icon, label, className } = config[status] || config.unknown;
   return (
-    <Badge variant="outline" className={cn('gap-1', className)}>
+    <Badge variant="outline" className={cn('gap-1', className, onMedia && 'bg-card')}>
       <Icon className="h-3 w-3" />
       {label}
     </Badge>
@@ -387,16 +400,22 @@ function CameraCard({
   const healthColor = !isOnline
     ? 'bg-muted-foreground'
     : healthData
-      ? (healthData.frame_rate && healthData.frame_rate >= 10 ? 'bg-emerald-400' : 'bg-amber-400')
-      : 'bg-emerald-400'; // online but no health data yet = assume OK
+      ? (healthData.frame_rate && healthData.frame_rate >= 10 ? 'bg-success' : 'bg-warning')
+      : 'bg-success'; // online but no health data yet = assume OK
 
   return (
     <Card
       className={cn(
         'overflow-hidden group cursor-pointer transition-all',
+        PRESSABLE_FOCUS,
         selected && 'ring-2 ring-primary',
       )}
-      onClick={() => (selectionMode ? onSelect?.(String(camera.id), !selected) : onOpenDetail(camera))}
+      {...(selectionMode
+        ? {
+            onClick: () => onSelect?.(String(camera.id), !selected),
+            ...pressable(() => onSelect?.(String(camera.id), !selected), { role: null }),
+          }
+        : opensPage(`/cameras/${camera.id}`, () => onOpenDetail(camera), { role: null }))}
     >
       <div className="relative aspect-video bg-muted">
         <SnapshotThumbnail cameraId={String(camera.id)} status={camera.status} paused={snapshotPaused} />
@@ -404,7 +423,7 @@ function CameraCard({
 
         {selectionMode && (
           <div className="absolute top-2 left-2 z-10">
-            <Checkbox
+            <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: camera.name })}
               checked={selected}
               onCheckedChange={(v) => onSelect?.(String(camera.id), !!v)}
               onClick={(e) => e.stopPropagation()}
@@ -414,19 +433,21 @@ function CameraCard({
         )}
 
         {camera.is_recording && (
-          <div className="absolute top-2 right-2 z-10 flex items-center gap-1 bg-red-600/90 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+          <div className="absolute top-2 right-2 z-10 flex items-center gap-1 bg-destructive/90 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
             <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
             REC
           </div>
         )}
 
-        <div className="absolute bottom-0 left-0 right-0 p-2 flex items-center justify-between">
-          <span className="text-white text-sm font-medium truncate max-w-[60%]">{camera.name}</span>
-          <StatusBadge status={camera.status} />
+        {/* A scrim behind the name and status: white text sat straight on the snapshot, and on the light placeholder of
+            a camera with no snapshot it was unreadable (1.2:1). */}
+        <div className="absolute bottom-0 left-0 right-0 p-2 pt-6 flex items-center justify-between bg-gradient-to-t from-black/75 via-black/45 to-transparent">
+          <span title={camera.name} className="text-white text-sm font-medium truncate max-w-[60%]">{camera.name}</span>
+          <StatusBadge status={camera.status} onMedia />
         </div>
 
         {isOnline && !selectionMode && (
-          <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 z-10">
+          <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity bg-black/40 z-10">
             <Button
               variant="secondary"
               size="sm"
@@ -446,7 +467,7 @@ function CameraCard({
             <span className={cn('h-2 w-2 rounded-full shrink-0', healthColor)} title={
               !isOnline ? t('CamerasPage.status.offline') : healthData?.frame_rate ? t('CamerasPage.card.healthTitle', { fps: healthData.frame_rate, kbps: healthData.bitrate_kbps ?? '?' }) : t('CamerasPage.status.online')
             } />
-            <span className="text-xs text-muted-foreground truncate">
+            <span title={camera.location || camera.ip_address || '-'} className="text-xs text-muted-foreground truncate">
               {camera.location || camera.ip_address || '-'}
             </span>
           </div>
@@ -525,8 +546,8 @@ function GroupDialog({
   // Filter cameras for the checklist
   const filteredCameras = useMemo(() => {
     let list = cameras;
-    if (search) {
-      const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (q) {
       list = list.filter((c) =>
         c.name.toLowerCase().includes(q) ||
         c.ip_address?.toLowerCase().includes(q) ||
@@ -569,7 +590,9 @@ function GroupDialog({
     // invalidates queries -- so both branches resolving to void is both the
     // smaller change and the more honest signature.
     mutationFn: async () => {
-      const body = { name, description: description || undefined, color, camera_ids: [...selectedIds] };
+      // On an edit an emptied description is sent empty, which the server stores as cleared; leaving it out kept the
+      // old description while the dialog closed as saved.
+      const body = { name, description: existingGroup ? description.trim() : description.trim() || undefined, color, camera_ids: [...selectedIds] };
       if (existingGroup) {
         await camerasApi.updateGroup(existingGroup.id, body);
       } else {
@@ -581,28 +604,30 @@ function GroupDialog({
       if (existingGroup) qc.invalidateQueries({ queryKey: ['camera-group-detail', existingGroup.id] });
       onOpenChange(false);
     },
-    onError: () => {
-      toast({ title: existingGroup ? t('CamerasPage.toasts.updateGroupFailed') : t('CamerasPage.toasts.createGroupFailed'), variant: 'destructive' as any });
+    onError: (err) => {
+      toast({ title: existingGroup ? t('CamerasPage.toasts.updateGroupFailed') : t('CamerasPage.toasts.createGroupFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any });
     },
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!createMut.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{existingGroup ? t('CamerasPage.groupDialog.editTitle') : t('CamerasPage.groupDialog.createTitle')}</DialogTitle>
+          <DialogDescription>{t('CamerasPage.groupDialog.description')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMut.mutate(); }}>
         <div className="space-y-4 py-2">
           {/* Name */}
           <div className="space-y-2">
             <Label>{t('CamerasPage.groupDialog.nameLabel')}</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('CamerasPage.groupDialog.namePlaceholder')} />
+            <Input aria-label={t('CamerasPage.groupDialog.nameLabel')} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('CamerasPage.groupDialog.namePlaceholder')} />
           </div>
 
           {/* Description */}
           <div className="space-y-2">
             <Label>{t('CamerasPage.groupDialog.descriptionLabel')} <span className="text-muted-foreground text-xs">{t('CamerasPage.groupDialog.optional')}</span></Label>
-            <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('CamerasPage.groupDialog.descriptionPlaceholder')} />
+            <Input aria-label={t('CamerasPage.groupDialog.descriptionLabel')} value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('CamerasPage.groupDialog.descriptionPlaceholder')} />
           </div>
 
           {/* Color picker */}
@@ -632,18 +657,17 @@ function GroupDialog({
 
             {/* Search + Filters */}
             <div className="flex gap-2">
-              <div className="relative flex-1">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  className="pl-7 h-8 text-sm"
-                  placeholder={t('CamerasPage.searchPlaceholder')}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
+              <SearchBar
+                size="sm"
+                className="flex-1"
+                value={search}
+                onChange={setSearch}
+                placeholder={t('CamerasPage.searchPlaceholder')}
+                resultCount={filteredCameras.length}
+              />
               {nvrOptions.length > 0 && (
                 <Select value={filterNvr} onValueChange={setFilterNvr}>
-                  <SelectTrigger className="w-[140px] h-8 text-xs">
+                  <SelectTrigger aria-label={t('common:filterLabels.nvr')} className="w-[140px] h-8 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.allNvrs')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -656,7 +680,7 @@ function GroupDialog({
                 </Select>
               )}
               <Select value={filterStatus} onValueChange={setFilterStatus}>
-                <SelectTrigger className="w-[110px] h-8 text-xs">
+                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[110px] h-8 text-xs">
                   <SelectValue placeholder={t('CamerasPage.filters.all')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -681,7 +705,7 @@ function GroupDialog({
                 {allFilteredSelected ? t('CamerasPage.groupDialog.deselectAll') : t('CamerasPage.groupDialog.selectAll', { count: filteredCameras.length })}
               </label>
               {selectedIds.size > 0 && (
-                <button
+                <button type="button"
                   className="text-xs text-destructive hover:underline"
                   onClick={() => setSelectedIds(new Set())}
                 >
@@ -709,7 +733,7 @@ function GroupDialog({
                         selectedIds.has(String(cam.id)) ? 'bg-primary/10' : 'hover:bg-muted/50'
                       )}
                     >
-                      <Checkbox
+                      <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: cam.name })}
                         checked={selectedIds.has(String(cam.id))}
                         onCheckedChange={(v) => {
                           const next = new Set(selectedIds);
@@ -718,8 +742,8 @@ function GroupDialog({
                         }}
                       />
                       <div className="flex-1 min-w-0">
-                        <span className="text-sm truncate block">{cam.name}</span>
-                        <span className="text-xs text-muted-foreground truncate block">
+                        <span title={cam.name} className="text-sm truncate block">{cam.name}</span>
+                        <span title={[cam.nvr?.name, cam.location, cam.ip_address].filter(Boolean).join(' · ')} className="text-xs text-muted-foreground truncate block">
                           {[cam.nvr?.name, cam.location, cam.ip_address].filter(Boolean).join(' · ')}
                         </span>
                       </div>
@@ -732,11 +756,12 @@ function GroupDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('CamerasPage.actions.cancel')}</Button>
-          <Button onClick={() => createMut.mutate()} disabled={!name.trim() || createMut.isPending}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('CamerasPage.actions.cancel')}</Button>
+          <Button type="submit" disabled={!name.trim() || createMut.isPending}>
             {createMut.isPending ? t('CamerasPage.actions.saving') : existingGroup ? t('CamerasPage.actions.update') : t('CamerasPage.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -762,6 +787,15 @@ function SaveViewDialog({
   const { toast } = useToast();
   const [name, setName] = useState('');
   const [shared, setShared] = useState(false);
+  // Stays mounted: reopening showed the last saved view's name, so a second save made a duplicate.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setName('');
+      setShared(false);
+    }
+  }
 
   const saveMut = useMutation({
     mutationFn: () =>
@@ -775,36 +809,38 @@ function SaveViewDialog({
       qc.invalidateQueries({ queryKey: ['camera-views'] });
       onOpenChange(false);
     },
-    onError: () => {
-      toast({ title: t('CamerasPage.toasts.saveViewFailed'), variant: 'destructive' as any });
+    onError: (err) => {
+      toast({ title: t('CamerasPage.toasts.saveViewFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any });
     },
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!saveMut.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle>{t('CamerasPage.saveViewDialog.title')}</DialogTitle>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); saveMut.mutate(); }}>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
             <Label>{t('CamerasPage.saveViewDialog.nameLabel')}</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('CamerasPage.saveViewDialog.namePlaceholder')} />
+            <Input aria-label={t('CamerasPage.saveViewDialog.nameLabel')} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('CamerasPage.saveViewDialog.namePlaceholder')} />
           </div>
           <div className="flex items-center justify-between">
             <Label>{t('CamerasPage.saveViewDialog.shareLabel')}</Label>
-            <Switch checked={shared} onCheckedChange={setShared} />
+            <Switch aria-label={t('CamerasPage.saveViewDialog.shareLabel')} checked={shared} onCheckedChange={setShared} />
           </div>
-          <p className="text-xs text-muted-foreground">
+          <DialogDescription className="text-xs">
             {t('CamerasPage.saveViewDialog.summary', { layout, count: liveCameraIds.length })}
-          </p>
+          </DialogDescription>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('CamerasPage.actions.cancel')}</Button>
-          <Button onClick={() => saveMut.mutate()} disabled={!name.trim() || saveMut.isPending}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('CamerasPage.actions.cancel')}</Button>
+          <Button type="submit" disabled={!name.trim() || saveMut.isPending}>
             {saveMut.isPending ? t('CamerasPage.actions.saving') : t('CamerasPage.actions.saveView')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -849,8 +885,8 @@ function CreateTemplateDialog({
         </DialogHeader>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
-            <Label>{t('CamerasPage.templates.nameLabel')} <span className="text-red-500">*</span></Label>
-            <Input
+            <Label>{t('CamerasPage.templates.nameLabel')} <span className="text-destructive">*</span></Label>
+            <Input aria-required="true" aria-label={t('CamerasPage.templates.nameLabel')}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('CamerasPage.templates.namePlaceholder')}
@@ -860,7 +896,7 @@ function CreateTemplateDialog({
           </div>
           <div className="space-y-2">
             <Label>{t('CamerasPage.templates.descriptionLabel')} <span className="text-muted-foreground text-xs">{t('CamerasPage.groupDialog.optional')}</span></Label>
-            <Input
+            <Input aria-label={t('CamerasPage.templates.descriptionLabel')}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t('CamerasPage.templates.descriptionPlaceholder')}
@@ -889,13 +925,18 @@ function CameraSidebar({
   cameras,
   onCreateGroup,
   onDeleteGroup,
+  groupsRead,
+  className,
 }: {
+  className?: string;
   filters: Filters;
   onFiltersChange: (f: Filters) => void;
   groups: CameraGroup[];
   cameras: CameraDevice[];
   onCreateGroup: () => void;
   onDeleteGroup: (group: CameraGroup) => void;
+  /** The groups read failed: say so, with a retry, instead of listing no groups. */
+  groupsRead?: { error: unknown; retry: () => void };
 }) {
   const { t } = useTranslation('cameras');
   const vendors = useMemo(
@@ -927,10 +968,11 @@ function CameraSidebar({
   ].filter(Boolean).length;
 
   return (
-    <aside className="w-60 flex-shrink-0 space-y-1 overflow-y-auto max-h-[calc(100vh-120px)] pr-1 hidden lg:block">
+    <aside className={cn('w-60 flex-shrink-0 space-y-1 overflow-y-auto pr-1', className ?? 'max-h-[calc(100vh-120px)] hidden lg:block')}>
       {/* Groups */}
       <div className="rounded-lg border bg-card">
         <button
+          aria-expanded={groupsExpanded}
           onClick={() => setGroupsExpanded(!groupsExpanded)}
           className="flex items-center justify-between w-full p-3 text-sm font-medium hover:bg-muted/50 rounded-t-lg"
         >
@@ -950,6 +992,7 @@ function CameraSidebar({
               <Badge variant="secondary" className="text-[10px] px-1.5">{cameras.length}</Badge>
             </button>
 
+            {groupsRead && <ErrorState variant="compact" error={groupsRead.error} onRetry={groupsRead.retry} />}
             {groups.map((g) => (
               <div
                 key={g.id}
@@ -968,15 +1011,15 @@ function CameraSidebar({
               >
                 <span className="flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: g.color }} />
-                  <span className="truncate">{g.name}</span>
+                  <span title={g.name} className="truncate">{g.name}</span>
                 </span>
                 <div className="flex items-center gap-1">
                   <Badge variant="secondary" className="text-[10px] px-1.5">{g.camera_count}</Badge>
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-5 w-5 opacity-0 group-hover/g:opacity-100"
-                    aria-label={t('CamerasPage.sidebar.deleteGroupAria', { name: g.name })}
+                    className="h-5 w-5 opacity-0 group-hover/g:opacity-100 focus-visible:opacity-100 pointer-coarse:h-6 pointer-coarse:w-6 pointer-coarse:opacity-100"
+                    aria-label={t('CamerasPage.sidebar.deleteGroupAria', { name: g.name })} title={t('CamerasPage.sidebar.deleteGroupAria', { name: g.name })}
                     onClick={(e) => { e.stopPropagation(); onDeleteGroup(g); }}
                   >
                     <Trash2 className="h-3 w-3 text-muted-foreground" />
@@ -995,6 +1038,7 @@ function CameraSidebar({
       {/* Filters */}
       <div className="rounded-lg border bg-card">
         <button
+          aria-expanded={filtersExpanded}
           onClick={() => setFiltersExpanded(!filtersExpanded)}
           className="flex items-center justify-between w-full p-3 text-sm font-medium hover:bg-muted/50 rounded-t-lg"
         >
@@ -1012,7 +1056,7 @@ function CameraSidebar({
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">{t('CamerasPage.filters.statusLabel')}</Label>
               <Select value={filters.status} onValueChange={(v) => onFiltersChange({ ...filters, status: v })}>
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger aria-label={t('CamerasPage.filters.statusLabel')} className="h-8 text-xs">
                   <SelectValue placeholder={t('CamerasPage.filters.all')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -1030,13 +1074,13 @@ function CameraSidebar({
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">{t('CamerasPage.filters.vendorLabel')}</Label>
                 <Select value={filters.vendor} onValueChange={(v) => onFiltersChange({ ...filters, vendor: v })}>
-                  <SelectTrigger className="h-8 text-xs">
+                  <SelectTrigger aria-label={t('CamerasPage.filters.vendorLabel')} className="h-8 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.all')} />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">{t('CamerasPage.filters.allVendors')}</SelectItem>
                     {vendors.map((v) => (
-                      <SelectItem key={v} value={v}>{v}</SelectItem>
+                      <SelectItem key={v} value={v}>{vendorLabel(v)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -1047,7 +1091,7 @@ function CameraSidebar({
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">{t('CamerasPage.filters.floorLabel')}</Label>
                 <Select value={filters.floor} onValueChange={(v) => onFiltersChange({ ...filters, floor: v })}>
-                  <SelectTrigger className="h-8 text-xs">
+                  <SelectTrigger aria-label={t('CamerasPage.filters.floorLabel')} className="h-8 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.all')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1064,7 +1108,7 @@ function CameraSidebar({
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">{t('CamerasPage.filters.zoneLabel')}</Label>
                 <Select value={filters.zone} onValueChange={(v) => onFiltersChange({ ...filters, zone: v })}>
-                  <SelectTrigger className="h-8 text-xs">
+                  <SelectTrigger aria-label={t('CamerasPage.filters.zoneLabel')} className="h-8 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.all')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1168,6 +1212,7 @@ export default function CamerasPage() {
   const [streamingPaused, setStreamingPaused] = useState(false);
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showGroupDialog, setShowGroupDialog] = useState(false);
+  const [showFilterSheet, setShowFilterSheet] = useState(false);
   const [showSaveView, setShowSaveView] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -1273,11 +1318,11 @@ export default function CamerasPage() {
           offset: listOffset,
         })
       ).data,
-    refetchInterval: 30_000,   // auto-refresh status every 30s
+    refetchInterval: pollUntilFinal(30_000),   // auto-refresh status every 30s
     staleTime: 10_000,          // avoid unnecessary refetches within 10s
   });
 
-  const { data: groupsData } = useQuery({
+  const { data: groupsData, isError: groupsError, error: groupsLoadError, refetch: refetchGroups } = useQuery({
     queryKey: ['camera-groups', { siteId: selectedSiteId }],
     queryFn: async () => (await camerasApi.listGroups()).data,
   });
@@ -1288,7 +1333,7 @@ export default function CamerasPage() {
   });
 
   // Fetch group members for filtering when a group is selected
-  const { data: activeGroupData } = useQuery({
+  const { data: activeGroupData, isError: groupReadError, error: groupReadLoadError, refetch: refetchGroup } = useQuery({
     queryKey: ['camera-group-detail', filters.groupId],
     queryFn: () => filters.groupId ? camerasApi.getGroup(filters.groupId) : null,
     enabled: !!filters.groupId,
@@ -1297,6 +1342,13 @@ export default function CamerasPage() {
   const cameras: CameraDevice[] = useMemo(() => camerasData?.items ?? [], [camerasData?.items]);
   // Server-reported total under the active search/status/site filters (for paging).
   const totalCameras: number = camerasData?.total ?? cameras.length;
+  // Deleting the last cameras of the last server page left an empty page past the end (lib/paging.ts).
+  useEffect(() => {
+    if (camerasData && listOffset > 0) {
+      const back = clampOffset(listOffset, PAGE_SIZE, totalCameras);
+      if (back !== listOffset) setListOffset(back);
+    }
+  }, [camerasData, listOffset, totalCameras]);
   const groups: CameraGroup[] = groupsData?.items || [];
   const views: CameraView[] = viewsData?.items || [];
 
@@ -1307,16 +1359,16 @@ export default function CamerasPage() {
       queryClient.invalidateQueries({ queryKey: ['camera-groups'] });
       if (filters.groupId) setFilters((f) => ({ ...f, groupId: null }));
     },
-    onError: () => {
-      toast({ title: t('CamerasPage.toasts.deleteGroupFailed'), variant: 'destructive' as any, duration: 5000 });
+    onError: (err) => {
+      toast({ title: t('CamerasPage.toasts.deleteGroupFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any, duration: 5000 });
     },
   });
 
   const deleteViewMut = useMutation({
     mutationFn: (id: string) => camerasApi.deleteView(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['camera-views'] }),
-    onError: () => {
-      toast({ title: t('CamerasPage.toasts.deleteViewFailed'), variant: 'destructive' as any, duration: 5000 });
+    onError: (err) => {
+      toast({ title: t('CamerasPage.toasts.deleteViewFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any, duration: 5000 });
     },
   });
 
@@ -1338,14 +1390,30 @@ export default function CamerasPage() {
     refetchInterval: viewMode === 'events' ? 15_000 : false,
   });
 
+  // Acknowledging the last events of the last page under "Unacknowledged" left an empty page past the end.
+  useEffect(() => {
+    if (!eventsData || eventFilters.offset === 0) return;
+    const back = clampOffset(eventFilters.offset, eventFilters.limit, eventsData.total ?? 0);
+    if (back !== eventFilters.offset) setEventFilters((f) => ({ ...f, offset: back }));
+  }, [eventsData, eventFilters.offset, eventFilters.limit]);
+
   const { data: unackCountData } = useQuery({
     queryKey: ['camera-events-unack-count'],
     queryFn: async () => (await camerasApi.getUnacknowledgedCount()).data,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
   const unacknowledgedCount = unackCountData?.count ?? 0;
 
   const [selectedEventIds, setSelectedEventIds] = useState<Set<string>>(new Set());
+  // Acknowledge takes the ticked events on the page shown and not yet acknowledged. Until 2026-12-08 it took every
+  // ticked id: events ticked under another type or status filter, or on another page, were acknowledged unseen and
+  // counted in "Acknowledge N".
+  const selectedShownEventIds = useMemo(
+    () => (eventsData?.items ?? [])
+      .filter((e: { id: string; is_acknowledged?: boolean }) => selectedEventIds.has(e.id) && !e.is_acknowledged)
+      .map((e: { id: string }) => e.id),
+    [eventsData, selectedEventIds],
+  );
 
   const ackEventMut = useMutation({
     mutationFn: (eventId: string) => camerasApi.acknowledgeEvent(eventId),
@@ -1353,7 +1421,7 @@ export default function CamerasPage() {
       queryClient.invalidateQueries({ queryKey: ['camera-events'] });
       queryClient.invalidateQueries({ queryKey: ['camera-events-unack-count'] });
     },
-    onError: () => toast({ title: t('CamerasPage.toasts.ackEventFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CamerasPage.toasts.ackEventFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   const bulkAckMut = useMutation({
@@ -1364,7 +1432,7 @@ export default function CamerasPage() {
       setSelectedEventIds(new Set());
       toast({ title: t('CamerasPage.toasts.eventsAcknowledged', { count: ids.length }) });
     },
-    onError: () => toast({ title: t('CamerasPage.toasts.ackEventsFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CamerasPage.toasts.ackEventsFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   // ----------- Fleet health query -----------
@@ -1397,7 +1465,7 @@ export default function CamerasPage() {
       return map;
     },
     enabled: cameras.length > 0,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
     staleTime: 30_000,
   });
 
@@ -1411,7 +1479,7 @@ export default function CamerasPage() {
   const deleteTemplateMut = useMutation({
     mutationFn: (id: string) => camerasApi.deleteRecordingTemplate(id),
     onSuccess: () => { refetchTemplates(); toast({ title: t('CamerasPage.toasts.templateDeleted') }); },
-    onError: () => toast({ title: t('CamerasPage.toasts.deleteTemplateFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CamerasPage.toasts.deleteTemplateFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   const createTemplateMut = useMutation({
@@ -1426,7 +1494,7 @@ export default function CamerasPage() {
       setShowCreateTemplate(false);
       toast({ title: t('CamerasPage.toasts.templateCreated', { name: vars.name }) });
     },
-    onError: () => toast({ title: t('CamerasPage.toasts.createTemplateFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CamerasPage.toasts.createTemplateFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   // ----------- Bulk camera mutations -----------
@@ -1446,14 +1514,15 @@ export default function CamerasPage() {
         toast({ title: t('CamerasPage.toasts.camerasDeletedPartial', { succeeded: total - failed, total, failed }), variant: 'destructive' as any });
       }
     },
-    onError: () => toast({ title: t('CamerasPage.toasts.deleteCamerasFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CamerasPage.toasts.deleteCamerasFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   const bulkGroupAssignMut = useMutation({
     mutationFn: async ({ groupId, cameraIds }: { groupId: string; cameraIds: string[] }) => {
       const group = await camerasApi.getGroup(groupId);
-      const existing: string[] = group.data?.cameras?.map((c: any) => c.camera_id) || [];
-      const merged = [...new Set([...existing, ...cameraIds])];
+      // The update replaces the member list (groupMembers.ts): without the group's members, write nothing.
+      const merged = mergedGroupMembers(group.data, cameraIds);
+      if (!merged) throw new Error(t('CamerasPage.toasts.groupMembersUnknown'));
       await camerasApi.updateGroup(groupId, { camera_ids: merged });
     },
     onSuccess: () => {
@@ -1461,7 +1530,7 @@ export default function CamerasPage() {
       setSelectedIds(new Set());
       toast({ title: t('CamerasPage.toasts.camerasAddedToGroup') });
     },
-    onError: () => toast({ title: t('CamerasPage.toasts.assignGroupFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CamerasPage.toasts.assignGroupFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   // Stats · `total` uses the server count (whole fleet); the status breakdowns are
@@ -1471,7 +1540,6 @@ export default function CamerasPage() {
     total: totalCameras,
     online: cameras.filter((c) => c.status === 'online').length,
     offline: cameras.filter((c) => c.status === 'offline').length,
-    recording: cameras.filter((c) => c.status === 'recording' || c.is_recording).length,
     error: cameras.filter((c) => c.status === 'error').length,
   }), [cameras, totalCameras]);
 
@@ -1517,9 +1585,14 @@ export default function CamerasPage() {
 
   // Filtering · includes group membership check
   const groupCameraIds = useMemo(() => {
-    if (!filters.groupId || !activeGroupData?.data?.cameras) return null;
+    if (!filters.groupId) return null;
+    // Until the group's members are read, no camera is known to be in it: a pending or failed read showed every
+    // camera under the group's name (until 2026-12-08).
+    if (!activeGroupData?.data?.cameras) return new Set<string>();
     return new Set(activeGroupData.data.cameras.map((c: { camera_id: string }) => c.camera_id));
   }, [filters.groupId, activeGroupData]);
+
+  const groupMembersUnknown = !!filters.groupId && !activeGroupData?.data?.cameras;
 
   const filteredCameras = useMemo(() => {
     let result = cameras;
@@ -1557,23 +1630,46 @@ export default function CamerasPage() {
     return result;
   }, [cameras, filters, groupCameraIds]);
 
+  // Cameras are loaded but the sidebar filters hide them all: "no cameras configured" would be false
+  // (review 2026-12-19). Clearing keeps the search, as the sidebar's own button does.
+  const filtersHideAll = cameras.length > 0 && filteredCameras.length === 0;
+  const filtersEmptyState = (
+    <EmptyState
+      icon={Camera}
+      title={t('CamerasPage.empty.noMatchTitle')}
+      action={{ label: t('CamerasPage.filters.clearFilters'), onClick: () => setFilters((f) => ({ ...DEFAULT_FILTERS, search: f.search })) }}
+    />
+  );
+
   // The list table follows the page's selection, so a bulk-bar "clear" unticks
   // its rows and a selection made on the dashboard shows up ticked in the list.
   const selectedListRows = useMemo(
     () => filteredCameras.filter((c) => selectedIds.has(String(c.id))),
     [filteredCameras, selectedIds],
   );
+  // What a bulk action acts on, and counts: the selected cameras the search and filters leave showing. Until
+  // 2026-12-08 the bulk actions took every selected id, so a camera picked on the grid and then hidden by a search was
+  // deleted, grouped or put on the wall with the rest ("Delete 3 cameras" with one in view).
+  const selectedShownIds = useMemo(() => selectedListRows.map((c) => String(c.id)), [selectedListRows]);
 
   // Grid pagination · 24 cameras per *grid* page to cap simultaneous snapshot
   // polling. This sub-pages WITHIN the current server page (up to PAGE_SIZE=100);
   // when the user pages past the loaded set, the server `offset` advances to fetch
   // the next slice of the fleet (see grid pager below).
   const CAMERAS_PER_PAGE = 24;
-  const [gridPage, setGridPage] = useState(0);
+  const [gridPage, setGridPage] = useRememberedState<number>('gridPage', 0);
 
   // Reset the grid sub-page whenever the loaded server page or client refinements
   // change (new offset, new filter result, etc.).
-  useEffect(() => { setGridPage(0); }, [filters, listOffset]);
+  // Not on mount: a grid page remembered for Back or reload must hold.
+  const firstGridRun = useRef(true);
+  useEffect(() => {
+    if (firstGridRun.current) {
+      firstGridRun.current = false;
+      return;
+    }
+    setGridPage(0);
+  }, [filters, listOffset, setGridPage]);
 
   const paginatedCameras = useMemo(() => {
     const start = gridPage * CAMERAS_PER_PAGE;
@@ -1581,6 +1677,11 @@ export default function CamerasPage() {
   }, [filteredCameras, gridPage]);
 
   const gridPageCount = Math.ceil(filteredCameras.length / CAMERAS_PER_PAGE);
+  // The grid page is remembered across visits, and deleting or filtering away the last cameras of the last grid page
+  // left it past the end: an empty grid with cameras on the earlier pages.
+  useEffect(() => {
+    if (!isLoading && gridPage !== clampPage(gridPage, gridPageCount)) setGridPage(clampPage(gridPage, gridPageCount));
+  }, [isLoading, gridPage, gridPageCount, setGridPage]);
 
   // Server-page navigation (shared by grid + list). `total` is the server count
   // under the active search/status/site filters; client-only refinements (vendor,
@@ -1636,12 +1737,12 @@ export default function CamerasPage() {
   }, []);
 
   const handleAddToLive = useCallback(() => {
-    setWallCameraIds([...selectedIds]);
+    setWallCameraIds(selectedShownIds);
     setSelectedIds(new Set());
     setSelectionMode(false);
     setViewMode('live');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setState is stable
-  }, [selectedIds]);
+  }, [selectedShownIds]);
 
   /** Open camera live view modal (from wall enlarge button) */
   const handleWallLiveView = useCallback((cameraId: string) => {
@@ -1670,7 +1771,7 @@ export default function CamerasPage() {
           </div>
           <div>
             <div className="font-medium">{camera.name}</div>
-            <div className="text-xs text-muted-foreground">{camera.model || camera.vendor || t('CamerasPage.unknown')}</div>
+            <div className="text-xs text-muted-foreground">{camera.model || vendorLabel(camera.vendor) || t('CamerasPage.unknown')}</div>
           </div>
         </div>
       ),
@@ -1701,7 +1802,7 @@ export default function CamerasPage() {
         <div className="flex gap-1">
           {camera.has_ptz && <Badge variant="outline" className="text-[10px]">PTZ</Badge>}
           {camera.has_audio && <Badge variant="outline" className="text-[10px]">{t('CamerasPage.features.audio')}</Badge>}
-          {camera.is_recording && <Badge variant="outline" className="text-[10px] text-red-500">REC</Badge>}
+          {camera.is_recording && <Badge variant="outline" className="text-[10px] text-destructive">REC</Badge>}
         </div>
       ),
     },
@@ -1712,7 +1813,7 @@ export default function CamerasPage() {
       cell: (camera) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8">
+            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -1764,22 +1865,23 @@ export default function CamerasPage() {
       <PageHeader
         icon={Camera}
         title={t('CamerasPage.title')}
-        description={t('CamerasPage.headerDescription', { total: stats.total, online: stats.online })}
+        description={t('CamerasPage.headerDescription', isLoading || (isError && !camerasData) ? { total: '-', online: '-' } : { count: stats.total, total: stats.total, online: stats.online })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => navigate('/cameras/display?fill=true&mode=live')} className="gap-1.5">
+            <Button asChild variant="outline" size="sm" className="gap-1.5"><Link to="/cameras/display?fill=true&mode=live">
               <Monitor className="h-4 w-4" /> {t('CamerasPage.actions.displayWall')}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => navigate('/cameras/playback')} className="gap-1.5">
+            </Link></Button>
+            <Button asChild variant="outline" size="sm" className="gap-1.5"><Link to="/cameras/playback">
               <Layers className="h-4 w-4" /> {t('CamerasPage.actions.multiPlayback')}
-            </Button>
+            </Link></Button>
             <Button variant="outline" size="sm" onClick={handlePlayAll} className="gap-1.5">
               <Play className="h-4 w-4" /> {t('CamerasPage.actions.liveWall')}
             </Button>
             {!isListTab && (
               <Button
+                aria-pressed={selectionMode}
                 variant={selectionMode ? 'secondary' : 'outline'}
                 size="sm"
                 onClick={() => { setSelectionMode(!selectionMode); setSelectedIds(new Set()); }}
@@ -1798,6 +1900,7 @@ export default function CamerasPage() {
       <StatsGrid
         columns={4}
         isLoading={isLoading}
+        unavailable={isError && !camerasData}
         stats={[
           {
             title: t('CamerasPage.stats.totalCameras'),
@@ -1815,17 +1918,18 @@ export default function CamerasPage() {
           },
           {
             title: t('CamerasPage.stats.recording'),
-            value: stats.recording,
+            // Not tracked yet: no sync sets a camera's recording state, so a count would always read 0.
+            value: '-',
             icon: Activity,
             variant: 'info',
-            description: t('CamerasPage.stats.activelyRecording'),
+            description: t('CamerasPage.stats.recordingNotTracked'),
           },
           {
             title: t('CamerasPage.stats.issues'),
             value: stats.offline + stats.error,
             icon: AlertCircle,
             variant: 'destructive',
-            description: t('CamerasPage.stats.issuesDescription', { offline: stats.offline, errors: stats.error }),
+            description: t('CamerasPage.stats.issuesDescription', { count: stats.error, offline: stats.offline, errors: stats.error }),
           },
         ]}
       />
@@ -1841,7 +1945,7 @@ export default function CamerasPage() {
             <List className="h-4 w-4" />
             {t('CamerasPage.tabs.list')}
             <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-              {clientRefinementActive ? filteredCameras.length : totalCameras}
+              {isError && !camerasData ? '-' : clientRefinementActive ? filteredCameras.length : totalCameras}
             </span>
           </TabsTrigger>
         </TabsList>
@@ -1850,19 +1954,18 @@ export default function CamerasPage() {
       </Tabs>
 
       {/* Toolbar */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={t('CamerasPage.searchPlaceholder')}
-            value={filters.search}
-            onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-            className="pl-9 h-9"
-          />
-        </div>
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <SearchBar
+          className="w-full min-w-0 sm:w-auto sm:max-w-sm"
+          value={filters.search}
+          onChange={(v) => setFilters((f) => ({ ...f, search: v }))}
+          placeholder={t('CamerasPage.searchPlaceholder')}
+          resultCount={clientRefinementActive ? filteredCameras.length : totalCameras}
+          resultsPending={isLoading || filters.search !== debouncedSearch}
+        />
 
         <Select value={filters.status} onValueChange={(v) => setFilters((f) => ({ ...f, status: v }))}>
-          <SelectTrigger className="w-[130px] h-9 text-xs lg:hidden">
+          <SelectTrigger aria-label={t('CamerasPage.filters.statusLabel')} className="w-[130px] h-9 text-xs lg:hidden">
             <SelectValue placeholder={t('CamerasPage.filters.statusLabel')} />
           </SelectTrigger>
           <SelectContent>
@@ -1875,27 +1978,33 @@ export default function CamerasPage() {
           </SelectContent>
         </Select>
 
+        {viewMode !== 'events' && viewMode !== 'health' && (
+          <Button variant="outline" size="sm" className="h-9 gap-1.5 lg:hidden" onClick={() => setShowFilterSheet(true)}>
+            <Filter className="h-4 w-4" /> {t('CamerasPage.sidebar.filters')}
+          </Button>
+        )}
+
         <div className="flex-1" />
 
         {/* Saved views */}
         {views.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-1.5 hidden sm:flex">
-                <Layers className="h-4 w-4" /> {t('CamerasPage.actions.views')}
+              <Button variant="outline" size="sm" className="gap-1.5" aria-label={t('CamerasPage.actions.views')}>
+                <Layers className="h-4 w-4" /> <span className="hidden sm:inline">{t('CamerasPage.actions.views')}</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
               {views.map((v) => (
                 <DropdownMenuItem key={v.id} onClick={() => handleLoadView(v)} className="justify-between">
-                  <span className="truncate">{v.name}</span>
+                  <span title={v.name} className="truncate">{v.name}</span>
                   <div className="flex items-center gap-1">
                     <Badge variant="secondary" className="text-[10px] px-1">{v.layout}</Badge>
                     <Button
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5"
-                      aria-label={t('CamerasPage.actions.deleteViewAria', { name: v.name })}
+                      aria-label={t('CamerasPage.actions.deleteViewAria', { name: v.name })} title={t('CamerasPage.actions.deleteViewAria', { name: v.name })}
                       onClick={(e) => { e.stopPropagation(); setDeleteViewTarget(v); }}
                     >
                       <X className="h-3 w-3" />
@@ -1917,14 +2026,14 @@ export default function CamerasPage() {
         {/* View mode toggle · only on Dashboard tab; List moved to top-level tab */}
         {!isListTab && (
           <div className="flex items-center gap-0.5 border rounded-lg p-0.5">
-            <Button variant={viewMode === 'grid' ? 'secondary' : 'ghost'} size="icon" className="h-8 w-8" onClick={() => setViewMode('grid')} title={t('CamerasPage.viewModes.grid')}>
+            <Button aria-pressed={viewMode === 'grid'} variant={viewMode === 'grid' ? 'secondary' : 'ghost'} size="icon" className="h-8 w-8" onClick={() => setViewMode('grid')} aria-label={t('CamerasPage.viewModes.grid')} title={t('CamerasPage.viewModes.grid')}>
               <Grid3X3 className="h-4 w-4" />
             </Button>
-            <Button variant={viewMode === 'live' ? 'secondary' : 'ghost'} size="icon" className="h-8 w-8" onClick={() => setViewMode('live')} title={t('CamerasPage.viewModes.liveWall')}>
+            <Button aria-pressed={viewMode === 'live'} variant={viewMode === 'live' ? 'secondary' : 'ghost'} size="icon" className="h-8 w-8" onClick={() => setViewMode('live')} aria-label={t('CamerasPage.viewModes.liveWall')} title={t('CamerasPage.viewModes.liveWall')}>
               <LayoutGrid className="h-4 w-4" />
             </Button>
             <div className="w-px h-5 bg-border mx-0.5" />
-            <Button variant={viewMode === 'events' ? 'secondary' : 'ghost'} size="sm" className="h-8 px-2 text-xs gap-1.5 relative" onClick={() => setViewMode('events')} title={t('CamerasPage.viewModes.events')}>
+            <Button aria-pressed={viewMode === 'events'} variant={viewMode === 'events' ? 'secondary' : 'ghost'} size="sm" className="h-8 px-2 text-xs gap-1.5 relative" onClick={() => setViewMode('events')} title={t('CamerasPage.viewModes.events')}>
               <Bell className="h-4 w-4" />
               <span className="hidden sm:inline">{t('CamerasPage.viewModes.events')}</span>
               {unacknowledgedCount > 0 && (
@@ -1933,7 +2042,7 @@ export default function CamerasPage() {
                 </span>
               )}
             </Button>
-            <Button variant={viewMode === 'health' ? 'secondary' : 'ghost'} size="sm" className="h-8 px-2 text-xs gap-1.5" onClick={() => setViewMode('health')} title={t('CamerasPage.viewModes.fleetHealth')}>
+            <Button aria-pressed={viewMode === 'health'} variant={viewMode === 'health' ? 'secondary' : 'ghost'} size="sm" className="h-8 px-2 text-xs gap-1.5" onClick={() => setViewMode('health')} title={t('CamerasPage.viewModes.fleetHealth')}>
               <HeartPulse className="h-4 w-4" />
               <span className="hidden sm:inline">{t('CamerasPage.viewModes.health')}</span>
             </Button>
@@ -1950,10 +2059,28 @@ export default function CamerasPage() {
             onFiltersChange={setFilters}
             groups={groups}
             cameras={cameras}
+            groupsRead={groupsError ? { error: groupsLoadError, retry: () => void refetchGroups() } : undefined}
             onCreateGroup={() => setShowGroupDialog(true)}
             onDeleteGroup={(group) => setDeleteGroupTarget(group)}
           />
         )}
+        <Sheet open={showFilterSheet} onOpenChange={setShowFilterSheet}>
+          <SheetContent side="left" aria-describedby={undefined} className="w-[300px] overflow-y-auto p-4 lg:hidden">
+            <SheetHeader className="mb-3">
+              <SheetTitle>{t('CamerasPage.sidebar.filters')}</SheetTitle>
+            </SheetHeader>
+            <CameraSidebar
+              className="w-full"
+              filters={filters}
+              onFiltersChange={setFilters}
+              groups={groups}
+              cameras={cameras}
+              groupsRead={groupsError ? { error: groupsLoadError, retry: () => void refetchGroups() } : undefined}
+              onCreateGroup={() => { setShowFilterSheet(false); setShowGroupDialog(true); }}
+              onDeleteGroup={(group) => { setShowFilterSheet(false); setDeleteGroupTarget(group); }}
+            />
+          </SheetContent>
+        </Sheet>
 
         {/* Content */}
         <div className="flex-1 min-w-0">
@@ -1971,6 +2098,11 @@ export default function CamerasPage() {
             </div>
           )}
 
+          {/* The selected group's members could not be read */}
+          {filters.groupId && groupReadError && (
+            <ErrorState variant="compact" error={groupReadLoadError} onRetry={() => void refetchGroup()} className="mb-4" />
+          )}
+
           {/* Error banner */}
           {isError && (
             <Card className="border-destructive/50 bg-destructive/5 mb-4">
@@ -1979,7 +2111,7 @@ export default function CamerasPage() {
                 <div>
                   <p className="font-medium text-destructive">{t('CamerasPage.error.loadCamerasTitle')}</p>
                   <p className="text-sm text-muted-foreground">
-                    {(camerasError as Error)?.message || t('CamerasPage.error.unexpected')}
+                    {getApiErrorMessage(camerasError, t('CamerasPage.error.unexpected'))}
                   </p>
                 </div>
                 <Button variant="outline" size="sm" className="ml-auto" onClick={() => refetch()}>
@@ -2005,13 +2137,19 @@ export default function CamerasPage() {
                     healthData={cameraHealthMap?.[String(camera.id)]}
                   />
                 ))}
-                {filteredCameras.length === 0 && !isLoading && (
+                {filteredCameras.length === 0 && !isLoading && !isError && !groupMembersUnknown && (
                   <div className="col-span-full">
-                    <EmptyState
-                      icon={Camera}
-                      title={t('CamerasPage.empty.noCamerasTitle')}
-                      description={t('CamerasPage.empty.noCamerasDescription')}
-                    />
+                    {filters.search.trim() ? (
+                      <SearchEmptyState query={filters.search} onClear={() => setFilters((f) => ({ ...f, search: '' }))} />
+                    ) : filtersHideAll ? (
+                      filtersEmptyState
+                    ) : (
+                      <EmptyState
+                        icon={Camera}
+                        title={t('CamerasPage.empty.noCamerasTitle')}
+                        description={t('CamerasPage.empty.noCamerasDescription')}
+                      />
+                    )}
                   </div>
                 )}
               </div>
@@ -2073,8 +2211,11 @@ export default function CamerasPage() {
                   the current page's live SnapshotThumbnails mount. The server-page
                   bar below walks `offset` so the whole fleet is reachable (the list
                   is no longer truncated to the first 50/100 cameras). */}
-              <DataTable
-                data={filteredCameras}
+              {/* The banner above says the read failed; an empty table under it would say there are none. */}
+              {/* Only when nothing was ever read: a failed refresh keeps the loaded list (and a filter's own empty
+                  state) under the banner (review 2026-12-19). */}
+              {!(isError && !camerasData) && <DataTable
+                data={filteredCameras} searchQuery={filters.search}
                 columns={columns}
                 isLoading={isLoading}
                 selectable={selectionMode}
@@ -2084,8 +2225,9 @@ export default function CamerasPage() {
                 paginated
                 defaultPageSize={25}
                 itemName={t('CamerasPage.itemNameCameras')}
+                emptyState={filtersHideAll && !filters.search.trim() ? filtersEmptyState : undefined}
                 getRowId={(row) => String(row.id)}
-              />
+              />}
 
               {/* Server-page navigation, reachability across the full fleet */}
               {(hasPrevServerPage || hasNextServerPage) && (
@@ -2135,7 +2277,7 @@ export default function CamerasPage() {
               {/* Event filters */}
               <div className="flex items-center gap-3 flex-wrap">
                 <Select value={eventFilters.event_type} onValueChange={(v) => setEventFilters((f) => ({ ...f, event_type: v, offset: 0 }))}>
-                  <SelectTrigger className="w-[160px] h-9 text-xs">
+                  <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-[160px] h-9 text-xs">
                     <SelectValue placeholder={t('CamerasPage.events.eventTypePlaceholder')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -2151,7 +2293,7 @@ export default function CamerasPage() {
                 </Select>
 
                 <Select value={eventFilters.acknowledged} onValueChange={(v) => setEventFilters((f) => ({ ...f, acknowledged: v, offset: 0 }))}>
-                  <SelectTrigger className="w-[160px] h-9 text-xs">
+                  <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[160px] h-9 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.statusLabel')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -2163,15 +2305,15 @@ export default function CamerasPage() {
 
                 <div className="flex-1" />
 
-                {selectedEventIds.size > 0 && (
+                {selectedShownEventIds.length > 0 && (
                   <Button
                     size="sm"
-                    onClick={() => bulkAckMut.mutate([...selectedEventIds])}
+                    onClick={() => bulkAckMut.mutate(selectedShownEventIds)}
                     disabled={bulkAckMut.isPending}
                     className="gap-1.5"
                   >
-                    <CheckCheck className="h-4 w-4" />
-                    {t('CamerasPage.events.acknowledgeN', { count: selectedEventIds.size })}
+                    {bulkAckMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCheck className="h-4 w-4" />}
+                    {t('CamerasPage.events.acknowledgeN', { count: selectedShownEventIds.length })}
                   </Button>
                 )}
 
@@ -2198,7 +2340,7 @@ export default function CamerasPage() {
                     </div>
                   )}
                   {eventsError && (
-                    <div className="flex items-center gap-2 p-4 text-sm text-red-500 bg-red-500/10 rounded-md m-4">
+                    <div className="flex items-center gap-2 p-4 text-sm text-destructive bg-destructive/10 rounded-md m-4">
                       <AlertTriangle className="h-4 w-4 shrink-0" />
                       {t('CamerasPage.events.loadFailed')} <Button size="sm" variant="outline" className="ml-2 h-7 text-xs" onClick={() => refetchEvents()}>{t('CamerasPage.actions.retry')}</Button>
                     </div>
@@ -2215,19 +2357,19 @@ export default function CamerasPage() {
                   {(eventsData?.items ?? []).map((event: any) => {
                     const cam = cameras.find((c) => String(c.id) === String(event.camera_id));
                     const eventTypeLabels: Record<string, { label: string; color: string }> = {
-                      motion: { label: t('CamerasPage.events.types.motion'), color: 'bg-blue-500/10 text-blue-500' },
-                      line_cross: { label: t('CamerasPage.events.types.lineCross'), color: 'bg-purple-500/10 text-purple-500' },
-                      intrusion: { label: t('CamerasPage.events.types.intrusion'), color: 'bg-red-500/10 text-red-500' },
-                      tamper: { label: t('CamerasPage.events.types.tamper'), color: 'bg-amber-500/10 text-amber-500' },
-                      video_loss: { label: t('CamerasPage.events.types.videoLoss'), color: 'bg-red-500/10 text-red-500' },
-                      face_detect: { label: t('CamerasPage.events.types.face'), color: 'bg-cyan-500/10 text-cyan-500' },
-                      audio_detect: { label: t('CamerasPage.features.audio'), color: 'bg-teal-500/10 text-teal-500' },
+                      motion: { label: t('CamerasPage.events.types.motion'), color: 'bg-info/10 text-info' },
+                      line_cross: { label: t('CamerasPage.events.types.lineCross'), color: 'bg-purple-500/10 text-purple-700 dark:text-purple-400' },
+                      intrusion: { label: t('CamerasPage.events.types.intrusion'), color: 'bg-destructive/10 text-destructive' },
+                      tamper: { label: t('CamerasPage.events.types.tamper'), color: 'bg-warning/10 text-warning' },
+                      video_loss: { label: t('CamerasPage.events.types.videoLoss'), color: 'bg-destructive/10 text-destructive' },
+                      face_detect: { label: t('CamerasPage.events.types.face'), color: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400' },
+                      audio_detect: { label: t('CamerasPage.features.audio'), color: 'bg-teal-500/10 text-teal-700 dark:text-teal-400' },
                     };
                     const typeInfo = eventTypeLabels[event.event_type] || { label: event.event_type, color: 'bg-muted-foreground/10 text-muted-foreground' };
 
                     return (
                       <div key={event.id} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/30 transition-colors">
-                        <Checkbox
+                        <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: `${typeInfo.label}, ${cam?.name || t('CamerasPage.unknownCamera')}` })}
                           checked={selectedEventIds.has(event.id)}
                           disabled={event.is_acknowledged}
                           onCheckedChange={(v) => {
@@ -2243,18 +2385,18 @@ export default function CamerasPage() {
                             <Badge variant="secondary" className={cn('text-[10px]', typeInfo.color)}>
                               {typeInfo.label}
                             </Badge>
-                            <span className="text-sm font-medium truncate">{cam?.name || t('CamerasPage.unknownCamera')}</span>
+                            <span title={cam?.name || t('CamerasPage.unknownCamera')} className="text-sm font-medium truncate">{cam?.name || t('CamerasPage.unknownCamera')}</span>
                           </div>
                           {event.description && (
-                            <p className="text-xs text-muted-foreground mt-0.5 truncate">{event.description}</p>
+                            <p title={event.description} className="text-xs text-muted-foreground mt-0.5 truncate">{event.description}</p>
                           )}
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
                           <span className="text-xs text-muted-foreground">
-                            {event.timestamp ? new Date(event.timestamp).toLocaleString() : '—'}
+                            {event.timestamp ? formatDateTime(new Date(event.timestamp)) : '-'}
                           </span>
                           {event.is_acknowledged ? (
-                            <Badge variant="outline" className="text-[10px] gap-1 text-emerald-500 border-emerald-500/30">
+                            <Badge variant="outline" className="text-[10px] gap-1 text-success border-success/30">
                               <CheckCircle className="h-3 w-3" /> {t('CamerasPage.events.ack')}
                             </Badge>
                           ) : (
@@ -2265,7 +2407,7 @@ export default function CamerasPage() {
                               onClick={() => ackEventMut.mutate(event.id)}
                               disabled={ackEventMut.isPending}
                             >
-                              {t('CamerasPage.events.acknowledge')}
+                              {ackEventMut.isPending && ackEventMut.variables === event.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{t('CamerasPage.events.acknowledge')}
                             </Button>
                           )}
                         </div>
@@ -2318,7 +2460,7 @@ export default function CamerasPage() {
                 </div>
               )}
               {healthError && (
-                <div className="flex items-center gap-2 p-4 text-sm text-red-500 bg-red-500/10 rounded-md">
+                <div className="flex items-center gap-2 p-4 text-sm text-destructive bg-destructive/10 rounded-md">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   {t('CamerasPage.health.loadFailed')}
                 </div>
@@ -2327,8 +2469,8 @@ export default function CamerasPage() {
               <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
                 <Card>
                   <CardContent noOffset className="p-3 flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-blue-500/10">
-                      <Camera className="h-5 w-5 text-blue-500" />
+                    <div className="p-2 rounded-lg bg-info/10">
+                      <Camera className="h-5 w-5 text-info" />
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.health.total')}</p>
@@ -2338,8 +2480,8 @@ export default function CamerasPage() {
                 </Card>
                 <Card>
                   <CardContent noOffset className="p-3 flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-emerald-500/10">
-                      <Wifi className="h-5 w-5 text-emerald-500" />
+                    <div className="p-2 rounded-lg bg-success/10">
+                      <Wifi className="h-5 w-5 text-success" />
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.status.online')}</p>
@@ -2349,8 +2491,8 @@ export default function CamerasPage() {
                 </Card>
                 <Card>
                   <CardContent noOffset className="p-3 flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-red-500/10">
-                      <WifiOff className="h-5 w-5 text-red-500" />
+                    <div className="p-2 rounded-lg bg-destructive/10">
+                      <WifiOff className="h-5 w-5 text-destructive" />
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.status.offline')}</p>
@@ -2360,8 +2502,8 @@ export default function CamerasPage() {
                 </Card>
                 <Card>
                   <CardContent noOffset className="p-3 flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-purple-500/10">
-                      <Gauge className="h-5 w-5 text-purple-500" />
+                    <div className="p-2 rounded-lg bg-primary/10">
+                      <Gauge className="h-5 w-5 text-primary" />
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.health.avgBitrate')}</p>
@@ -2371,12 +2513,12 @@ export default function CamerasPage() {
                 </Card>
                 <Card>
                   <CardContent noOffset className="p-3 flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-amber-500/10">
-                      <Activity className="h-5 w-5 text-amber-500" />
+                    <div className="p-2 rounded-lg bg-warning/10">
+                      <Activity className="h-5 w-5 text-warning" />
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.health.totalBandwidth')}</p>
-                      <p className="text-xl font-bold">{fleetHealthData?.total_bandwidth_mbps ? `${fleetHealthData.total_bandwidth_mbps.toFixed(1)}` : '-'}<span className="text-xs font-normal ml-0.5">Mbps</span></p>
+                      <p className="text-xl font-bold">{fleetHealthData?.total_bandwidth_mbps ? formatDecimal(fleetHealthData.total_bandwidth_mbps, 1) : '-'}<span className="text-xs font-normal ml-0.5">Mbps</span></p>
                     </div>
                   </CardContent>
                 </Card>
@@ -2388,8 +2530,8 @@ export default function CamerasPage() {
                   <div className="px-4 py-3 border-b flex items-center justify-between">
                     <h3 className="text-sm font-semibold">{t('CamerasPage.health.perCameraTitle')}</h3>
                     <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-400" /> {t('CamerasPage.health.healthy')}</span>
-                      <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> {t('CamerasPage.health.degraded')}</span>
+                      <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success" /> {t('CamerasPage.health.healthy')}</span>
+                      <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-warning" /> {t('CamerasPage.health.degraded')}</span>
                       <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-muted-foreground" /> {t('CamerasPage.status.offline')}</span>
                     </div>
                   </div>
@@ -2397,20 +2539,20 @@ export default function CamerasPage() {
                     {filteredCameras.map((cam) => {
                       const h = cameraHealthMap?.[String(cam.id)];
                       const isOn = cam.status === 'online' || cam.status === 'recording';
-                      const dotColor = !isOn ? 'bg-muted-foreground' : h?.frame_rate && h.frame_rate >= 10 ? 'bg-emerald-400' : 'bg-amber-400';
+                      const dotColor = !isOn ? 'bg-muted-foreground' : h?.frame_rate && h.frame_rate >= 10 ? 'bg-success' : 'bg-warning';
 
                       return (
                         <div key={cam.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted/30 text-sm">
                           <span className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
-                          <span className="font-medium truncate min-w-[180px]">{cam.name}</span>
-                          <span className="text-xs text-muted-foreground w-24">{cam.status}</span>
+                          <span title={cam.name} className="font-medium truncate min-w-[180px]">{cam.name}</span>
+                          <span className="text-xs text-muted-foreground w-24">{statusText(t, cam.status)}</span>
                           <span className="text-xs font-mono w-20 text-right">
                             {h?.frame_rate != null ? `${h.frame_rate} fps` : '-'}
                           </span>
                           <span className="text-xs font-mono w-24 text-right">
-                            {h?.bitrate_kbps != null ? `${h.bitrate_kbps} kbps` : '-'}
+                            {formatMeasure(h?.bitrate_kbps, 'kbps', 0)}
                           </span>
-                          <span className="text-xs text-muted-foreground truncate flex-1">
+                          <span title={cam.location || cam.ip_address || ''} className="text-xs text-muted-foreground truncate flex-1">
                             {cam.location || cam.ip_address || ''}
                           </span>
                         </div>
@@ -2453,13 +2595,13 @@ export default function CamerasPage() {
                         </div>
                         <div className="flex items-center gap-2">
                           {tpl.is_builtin && <Badge variant="secondary" className="text-[10px]">{t('CamerasPage.templates.builtIn')}</Badge>}
-                          {selectionMode && selectedIds.size > 0 && (
+                          {selectionMode && selectedShownIds.length > 0 && (
                             <Button
                               size="sm"
                               variant="outline"
                               className="h-7 text-xs gap-1"
                               onClick={async () => {
-                                const ids = [...selectedIds];
+                                const ids = selectedShownIds;
                                 const body = templateToRecordingSchedule(tpl.schedule);
                                 const results = await Promise.allSettled(
                                   ids.map((camId) => camerasApi.setRecordingSchedule(camId, body as any)),
@@ -2473,7 +2615,7 @@ export default function CamerasPage() {
                                 }
                               }}
                             >
-                              {t('CamerasPage.templates.applyToSelected', { count: selectedIds.size })}
+                              {t('CamerasPage.templates.applyToSelected', { count: selectedShownIds.length })}
                             </Button>
                           )}
                           {!tpl.is_builtin && (
@@ -2481,7 +2623,7 @@ export default function CamerasPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7"
-                              aria-label={t('CamerasPage.templates.deleteTemplateAria', { name: tpl.name })}
+                              aria-label={t('CamerasPage.templates.deleteTemplateAria', { name: tpl.name })} title={t('CamerasPage.templates.deleteTemplateAria', { name: tpl.name })}
                               onClick={() => setDeleteTemplateTarget({ id: tpl.id, name: tpl.name })}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -2501,7 +2643,7 @@ export default function CamerasPage() {
 
       {/* Canonical bulk actions bar (fixed pill, bottom-center) */}
       <BulkActionsBar
-        selectedCount={selectedIds.size}
+        selectedCount={selectedShownIds.length}
         onClear={() => setSelectedIds(new Set())}
         itemName={t('CamerasPage.itemNameCamera')}
         actions={[
@@ -2534,9 +2676,9 @@ export default function CamerasPage() {
               <DropdownMenuItem disabled>{t('CamerasPage.bulk.noGroups')}</DropdownMenuItem>
             )}
             {groups.map((g) => (
-              <DropdownMenuItem
+              <DropdownMenuItem disabled={bulkGroupAssignMut.isPending}
                 key={g.id}
-                onClick={() => bulkGroupAssignMut.mutate({ groupId: g.id, cameraIds: [...selectedIds] })}
+                onClick={() => bulkGroupAssignMut.mutate({ groupId: g.id, cameraIds: selectedShownIds })}
               >
                 {g.name}
               </DropdownMenuItem>
@@ -2669,7 +2811,7 @@ export default function CamerasPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t('CamerasPage.deleteDialog.bulkTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t('CamerasPage.deleteDialog.bulkDescription', { count: selectedIds.size })}
+              {t('CamerasPage.deleteDialog.bulkDescription', { count: selectedShownIds.length })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -2678,7 +2820,7 @@ export default function CamerasPage() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               disabled={bulkDeleteMut.isPending}
               onClick={() => {
-                bulkDeleteMut.mutate([...selectedIds]);
+                bulkDeleteMut.mutate(selectedShownIds);
                 setBulkDeleteOpen(false);
               }}
             >

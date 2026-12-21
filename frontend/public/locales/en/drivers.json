@@ -10,17 +10,18 @@
     "columns": {
       "driver": "Driver",
       "version": "Version",
-      "deviceTypes": "Device Types",
+      "maturity": "Maturity",
+      "deviceTypes": "Device types",
       "capabilities": "Capabilities"
     },
     "actions": {
       "export": "Export",
-      "viewDetails": "View Details",
+      "viewDetails": "View details",
       "actionsFor": "Actions for {{name}}"
     },
     "stats": {
       "totalDrivers": {
-        "title": "Total Drivers",
+        "title": "Total drivers",
         "description": "Available drivers"
       },
       "vendors": {
@@ -28,7 +29,7 @@
         "description": "Supported manufacturers"
       },
       "deviceTypes": {
-        "title": "Device Types",
+        "title": "Device types",
         "description": "Supported categories"
       },
       "capabilities": {
@@ -45,7 +46,7 @@
     "deviceTypes": {
       "switches": "Switches",
       "routers": "Routers",
-      "accessPoints": "Access Points",
+      "accessPoints": "Access points",
       "cameras": "Cameras",
       "nvrs": "NVRs"
     },
@@ -67,9 +68,9 @@
       "driverId": "Driver ID",
       "version": "Version",
       "vendor": "Vendor",
-      "supportedDeviceTypes": "Supported Device Types",
+      "supportedDeviceTypes": "Supported device types",
       "descriptionHeading": "Description",
-      "viewDocumentation": "View Documentation"
+      "viewDocumentation": "View documentation"
     },
     "capabilities": {
       "empty": "No specific capabilities documented for this driver."

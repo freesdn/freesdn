@@ -52,8 +52,8 @@ it('tests a phone at the address discovery last saw it at', async () => {
   renderWithProviders(<PhoneDetailPage />, { initialPath: `/voip/phones/${PHONE_ID}/network`, routePath: '/voip/phones/:id/:tab' });
   await user.click(await screen.findByRole('button', { name: 'Test there' }));
   expect(screen.getByLabelText('Address (optional)')).toHaveValue('198.51.100.44');
-  await user.click(screen.getByRole('button', { name: /Test Connection/ }));
-  await screen.findByText(/Connected & Authenticated/);
+  await user.click(screen.getByRole('button', { name: /Test connection/ }));
+  await screen.findByText(/Connected & authenticated/);
   const test = posts.find((p) => p.url === `/voip/phones/${PHONE_ID}/test-connection`);
   expect(test?.body.ip_address).toBe('198.51.100.44');
 });
@@ -61,8 +61,8 @@ it('tests a phone at the address discovery last saw it at', async () => {
 it('tests the recorded address when the field is left empty', async () => {
   const user = userEvent.setup();
   renderWithProviders(<PhoneDetailPage />, { initialPath: `/voip/phones/${PHONE_ID}/network`, routePath: '/voip/phones/:id/:tab' });
-  await user.click(await screen.findByRole('button', { name: /Test Connection/ }));
-  await screen.findByText(/Connected & Authenticated/);
+  await user.click(await screen.findByRole('button', { name: /Test connection/ }));
+  await screen.findByText(/Connected & authenticated/);
   const test = posts.find((p) => p.url === `/voip/phones/${PHONE_ID}/test-connection`);
   expect(test?.body).not.toHaveProperty('ip_address');
 });

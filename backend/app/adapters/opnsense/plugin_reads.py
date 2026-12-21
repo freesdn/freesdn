@@ -7,6 +7,8 @@ Only explicitly selected public fields leave these parsers.
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from app.adapters.mesh_status import netbird_mesh, tailnet_status
+
 
 def object_at(value: Any, *keys: str) -> dict[str, Any]:
     for key in keys:
@@ -108,7 +110,10 @@ def public_url(value: Any) -> str:
     return urlunsplit((url.scheme, host, url.path, "", ""))
 
 
-def tailscale(settings_raw: Any, status_raw: Any) -> dict[str, Any]:
+def tailscale(settings_raw: Any, status_raw: Any, tailnet_raw: Any = None) -> dict[str, Any]:
+    """``tailnet_raw`` is the plugin's ``tailscale status --json`` (``status/status``):
+    None when FreeSDN could not read it, ``{"backend_state": "NotRunning"}`` when the
+    plugin says tailscaled does not answer."""
     settings = object_at(settings_raw, "settings")
     flags = {
         "enabled": "enabled",
@@ -124,7 +129,43 @@ def tailscale(settings_raw: Any, status_raw: Any) -> dict[str, Any]:
         login_timeout=text(settings.get("loginTimeout")),
         use_exit_node=selected_options(settings.get("useExitNode"), labels=True),
     )
-    return {"settings": result, "running": service_running(status_raw)}
+    # None = unknown (not read, or not the CLI's JSON); never invented as "stopped"
+    tailnet = tailnet_status(tailnet_raw)
+    if (
+        tailnet is None
+        and isinstance(tailnet_raw, dict)
+        and isinstance(tailnet_raw.get("error"), str)
+    ):
+        tailnet = {"backend_state": "NotRunning"}
+    return {"settings": result, "running": service_running(status_raw), "tailnet": tailnet}
+
+
+def netbird(settings_raw: Any, status_raw: Any, mesh_raw: Any = None) -> dict[str, Any]:
+    """os-netbird: its settings, the service, and ``netbird status --json``
+    (``status/status``). The plugin answers ``[]`` while the daemon is down or not
+    logged in, so ``mesh`` is None then, and when FreeSDN could not read it. The setup
+    key (``authentication/get``) is never read."""
+    settings = object_at(settings_raw, "settings")
+    general, routing = object_at(settings, "general"), object_at(settings, "routing")
+    port = text(general.get("wireguardPort"))
+    if port and (not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535):
+        raise ValueError("Invalid NetBird WireGuard port")
+    result = {
+        "enabled": flag(general.get("enable")),
+        "wireguard_port": port,
+        "access_lan": flag(routing.get("accessLan")),
+        "accept_client_routes": flag(routing.get("acceptClientRoutes")),
+        "accept_server_routes": flag(routing.get("acceptServerRoutes")),
+        "ssh_enabled": flag(object_at(settings, "ssh").get("enable")),
+        "dns_enabled": flag(object_at(settings, "dns").get("enable")),
+        "block_inbound": flag(object_at(settings, "firewall").get("blockInboundConnection")),
+        "quantum_resistance": flag(object_at(settings, "postquantum").get("enableRosenpass")),
+    }
+    return {
+        "settings": result,
+        "running": service_running(status_raw),
+        "mesh": netbird_mesh(mesh_raw),
+    }
 
 
 def proxy(settings_raw: Any, status_raw: Any) -> dict[str, Any]:
@@ -221,7 +262,16 @@ def monit(services_raw: Any, tests_raw: Any, alerts_raw: Any, status_raw: Any) -
 def netflow(settings_raw: Any, status_raw: Any) -> dict[str, Any]:
     settings = object_at(settings_raw, "netflow")
     capture, collect = object_at(settings, "capture"), object_at(settings, "collect")
-    targets = text(capture.get("targets"))
+    # 26.x answers the collector list (an IPPortField list) as options, each
+    # chosen collector selected and "" selected when none is set; older
+    # versions answered a comma list. An empty option list is malformed.
+    raw_targets = capture.get("targets")
+    if isinstance(raw_targets, dict):
+        if not raw_targets:
+            raise ValueError("Invalid NetFlow targets")
+        targets = ",".join(key for key in selected_options(raw_targets) if key)
+    else:
+        targets = text(raw_targets)
     interfaces = selected_options(capture.get("interfaces"))
     egress = selected_options(capture.get("egress_only"))
     version = selected_options(capture.get("version"))

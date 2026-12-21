@@ -11,9 +11,13 @@ import { Card, CardContent } from '../ui/card';
 import { Network, Eye, EyeOff, Loader2, AlertCircle, Shield } from 'lucide-react';
 import { isDemoMode } from '@/demo/mode';
 import SSOLoginButtons from './SSOLoginButtons';
+import { returnPathAfterLogin } from '@/lib/returnPath';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export function LoginPage() {
   const { t } = useTranslation('common');
+  // The page names itself in the browser tab and history (it sits outside MainLayout).
+  useDocumentTitle(t('LoginPageComponent.login.heading'));
   const navigate = useNavigate();
   const location = useLocation();
   const { login, verifyMfa, isLoading, error, mfaPending, mfaToken, clearError, isAuthenticated, _isHydrated, _isAuthInitialized } = useAuthStore();
@@ -29,9 +33,8 @@ export function LoginPage() {
   // provider is configured (or in demo mode), so this stays invisible then.
   const [ssoError, setSsoError] = useState<string | null>(null);
   
-  // Get redirect path from location state
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const from = (location.state as any)?.from?.pathname || '/';
+  // The page to return to, with its tab, filters and site (see lib/returnPath).
+  const from = returnPathAfterLogin(location.state, location.search);
 
   // Check if setup is needed · redirect to /setup on fresh install
   useEffect(() => {
@@ -124,7 +127,7 @@ export function LoginPage() {
                 </div>
                 
                 <div className="text-center space-y-2">
-                  <h2 className="text-xl font-semibold">{t('LoginPageComponent.mfa.heading')}</h2>
+                  <h1 className="text-xl font-semibold">{t('LoginPageComponent.mfa.heading')}</h1>
                   <p className="text-sm text-muted-foreground">
                     {t('LoginPageComponent.mfa.instructions')}
                   </p>
@@ -139,8 +142,9 @@ export function LoginPage() {
                 
                 <div className="space-y-2">
                   <Label htmlFor="mfaCode">{t('LoginPageComponent.mfa.codeLabel')}</Label>
-                  <Input
+                  <Input verbatim
                     id="mfaCode"
+                    autoComplete="one-time-code"
                     type="text"
                     inputMode="numeric"
                     pattern="[0-9]*"
@@ -206,7 +210,7 @@ export function LoginPage() {
           <CardContent noOffset>
             <form onSubmit={handleLogin} className="space-y-6">
               <div className="space-y-2 text-center">
-                <h2 className="text-2xl font-semibold tracking-tight">{t('LoginPageComponent.login.heading')}</h2>
+                <h1 className="text-2xl font-semibold tracking-tight">{t('LoginPageComponent.login.heading')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('LoginPageComponent.login.subtitle')}
                 </p>
@@ -245,7 +249,7 @@ export function LoginPage() {
                     </Link>
                   </div>
                   <div className="relative">
-                    <Input
+                    <Input className="pr-10"
                       id="password"
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••"
@@ -256,8 +260,9 @@ export function LoginPage() {
                     />
                     <button
                       type="button"
+                      aria-pressed={showPassword}
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label={showPassword ? t('LoginPageComponent.login.hidePassword') : t('LoginPageComponent.login.showPassword')}
                     >
                       {showPassword ? (

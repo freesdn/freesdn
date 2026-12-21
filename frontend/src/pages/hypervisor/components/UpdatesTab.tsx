@@ -19,6 +19,7 @@ import { RefreshCw, Download, Package } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import type { HypervisorNode } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface UpdatesTabProps {
   controllerId: string;
@@ -51,7 +52,8 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
   });
 
   const isLoading = nodeQueryResults.some((q) => q.isLoading);
-  const hasError = nodeQueryResults.some((q) => q.isError);
+  const failedRead = nodeQueryResults.find((q) => q.isError);
+  const hasError = !!failedRead;
 
   // Flatten all updates with node info
   const allUpdates: (AptUpdate & { _node: string })[] = [];
@@ -71,8 +73,8 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
       toast({ title: t('UpdatesTab.toast.refreshed.title'), description: t('UpdatesTab.toast.refreshed.description', { node }) });
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'apt', 'updates', controllerId, node] });
     },
-    onError: (_err, node) => {
-      toast({ title: t('UpdatesTab.toast.refreshFailed.title'), description: t('UpdatesTab.toast.refreshFailed.description', { node }), variant: 'destructive' });
+    onError: (err, node) => {
+      toast({ title: t('UpdatesTab.toast.refreshFailed.title'), description: getApiErrorMessage(err, t('UpdatesTab.toast.refreshFailed.description', { node })), variant: 'destructive' });
     },
     onSettled: () => setRefreshingNode(null),
   });
@@ -87,7 +89,7 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
   }
 
   if (hasError) {
-    return <ErrorState message={t('UpdatesTab.error.fetch')} />;
+    return <ErrorState message={getApiErrorMessage(failedRead?.error, t('UpdatesTab.error.fetch'))} onRetry={() => nodeQueryResults.forEach((q) => { if (q.isError) void q.refetch(); })} />;
   }
 
   return (
@@ -110,7 +112,7 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
             </div>
             <div className="text-center">
               <p className="text-2xl font-bold">{nodesWithUpdates.size}</p>
-              <p className="text-xs text-muted-foreground">{t('UpdatesTab.summary.ofNodes', { total: nodes.length })}</p>
+              <p className="text-xs text-muted-foreground">{t('UpdatesTab.summary.ofNodes', { count: nodes.length, total: nodes.length })}</p>
             </div>
           </div>
         </CardContent>

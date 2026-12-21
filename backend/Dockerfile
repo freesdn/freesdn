@@ -6,7 +6,7 @@
 # Stage 1: Base Python image with Poetry
 # ============================================
 # Tailscale source and its patched module graph are checksum-locked separately.
-FROM golang:1.27.4-alpine3.24 AS tailscale-builder
+FROM golang:1.27.5-alpine3.24 AS tailscale-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY tailscale-build/go.mod tailscale-build/go.sum ./
@@ -17,6 +17,8 @@ RUN go build -mod=readonly -trimpath \
 
 # Optional private-access image. No Python, media stack or app credentials.
 FROM alpine:3.24 AS tailscale-access
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates iptables ip6tables iproute2
 COPY --from=tailscale-builder /out/ /usr/local/bin/
 COPY tailscale-build/LICENSE tailscale-build/NOTICE /usr/share/licenses/tailscale/
@@ -37,6 +39,8 @@ ENTRYPOINT ["/usr/local/bin/freesdn-tailscale-access"]
 # gives LocalAPI write access to a client running as its own uid, which is how
 # the api and the workers run `tailscale up` over the shared socket volume.
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tailscale-runtime
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache \
     && addgroup -S -g 1001 tailscale \
     && adduser -S -D -H -h /tmp -s /sbin/nologin -u 1001 -G tailscale tailscale \
@@ -53,7 +57,7 @@ ENV HOME=/tmp
 USER 1001:1001
 ENTRYPOINT ["/usr/local/bin/freesdn-tailscale"]
 
-FROM golang:1.27.4-alpine3.24 AS netbird-builder
+FROM golang:1.27.5-alpine3.24 AS netbird-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY netbird-build/go.mod netbird-build/go.sum ./
@@ -85,6 +89,8 @@ FROM python:3.14.10-alpine3.24 AS python-base
 COPY python-security/ /usr/local/share/freesdn/python-security/
 RUN python -B /usr/local/share/freesdn/python-security/apply_backports.py \
     && python -B /usr/local/share/freesdn/python-security/apply_backports.py --verify
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache
 
 ENV PYTHONUNBUFFERED=1 \
@@ -283,4 +289,4 @@ ENTRYPOINT ["/app/docker-entrypoint.sh"]
 # CMD is not used - the entrypoint exec's gunicorn directly.
 # If you override ENTRYPOINT, this CMD provides a safe fallback that honours
 # the FORWARDED_ALLOW_IPS env var (default 127.0.0.1, NEVER "*").
-CMD ["sh", "-c", "if [ \"${FORWARDED_ALLOW_IPS}\" = '*' ]; then echo '[cmd] FATAL: FORWARDED_ALLOW_IPS=* is forbidden (X-Forwarded-For spoofing).' >&2; exit 1; fi; exec gunicorn app.main:app -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000 --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --no-control-socket --access-logfile -"]
+CMD ["sh", "-c", "if [ \"${FORWARDED_ALLOW_IPS}\" = '*' ]; then echo '[cmd] FATAL: FORWARDED_ALLOW_IPS=* is forbidden (X-Forwarded-For spoofing).' >&2; exit 1; fi; exec gunicorn app.main:app -k app.server_worker.UvicornWorker -b 0.0.0.0:8000 --graceful-timeout \"${GUNICORN_GRACEFUL_TIMEOUT:-62}\" --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --no-control-socket --access-logfile -"]

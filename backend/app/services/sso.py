@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -30,6 +31,7 @@ from app.core.security_utils import (
     safe_http_request,
     validate_target_host,
 )
+from app.core.url_secrets import reply_text
 from app.core.user_lifecycle import try_lock_user_lifecycle, try_share_user_lifecycle
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 from app.models.core import User, UserRole
@@ -140,6 +142,25 @@ class SSOAuthError(SSOError):
     """Remote IdP denied authentication."""
 
 
+#: Columns that only present a provider. Every other column decides which identities
+#: it trusts and what they become: a sign-in started before a change to one of them is
+#: refused, and only a caller above every account bound to the provider may change one
+#: (S8, ``endpoints/sso.py``).
+PRESENTATION_COLUMNS = frozenset(
+    {
+        "name",
+        "slug",
+        "description",
+        "icon_url",
+        "display_order",
+        "created_at",
+        "updated_at",
+        "created_by",
+        "updated_by",
+    }
+)
+
+
 class SSOProviderInUseError(SSOError):
     """Provider retirement would orphan a remaining account binding."""
 
@@ -151,6 +172,87 @@ class SSONotSupportedError(SSOError):
 # ---------------------------------------------------------------------------
 # Service
 # ---------------------------------------------------------------------------
+
+
+_LDAP_DEFAULT_PORTS = {"ldap": 389, "ldaps": 636}
+# The endpoints of an OIDC discovery document the login sends a code, a client secret
+# or a token to, or takes keys from.
+_OIDC_ENDPOINT_KEYS = ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri")
+
+
+def _plain_http_endpoints(document: Any, discovery_url: str) -> list[str]:
+    """The endpoints of a discovery document fetched over HTTPS that are not HTTPS
+    themselves: the code, the client secret or the token would travel in clear
+    (security review 2026-12-12). An identity provider served over plain http (a lab)
+    keeps its own scheme."""
+    if not isinstance(document, dict) or not discovery_url.lower().startswith("https://"):
+        return []
+    return [
+        key
+        for key in _OIDC_ENDPOINT_KEYS
+        if isinstance(document.get(key), str) and not document[key].lower().startswith("https://")
+    ]
+
+
+async def _ldap_server(provider: Any) -> Any:
+    """The ldap3 ``Server`` for a provider's ``ldap_url``, its host checked and pinned.
+
+    The host was checked with one DNS answer and ldap3 connected with another, and a
+    bare host (``ldap.example``, no ``ldap://``) skipped the check, since ``urlparse``
+    finds no host in it (security review 2026-12-12). Now the host, bare or not, is
+    resolved once, every address checked (``validate_target_host``: no loopback,
+    link-local or metadata; a LAN directory is fine), and ldap3 connects to the first
+    one. With TLS the certificate is still checked against the name (``valid_names``,
+    and the name is sent as SNI). Raises ``SSOConfigError`` when refused.
+    """
+    import ssl
+    from urllib.parse import urlsplit
+
+    from ldap3 import ALL, Server, Tls
+
+    from app.core.http_client import checked_addresses
+
+    url = (provider.ldap_url or "").strip()
+    parts = urlsplit(url if "://" in url else f"ldap://{url}")
+    scheme = parts.scheme.lower()
+    if scheme not in _LDAP_DEFAULT_PORTS:
+        raise SSOConfigError("LDAP URL must start with ldap:// or ldaps://")
+    try:
+        port = parts.port or _LDAP_DEFAULT_PORTS[scheme]
+    except ValueError:
+        raise SSOConfigError("LDAP URL has an invalid port") from None
+    host = parts.hostname
+    if not host:
+        raise SSOConfigError("LDAP URL has no host")
+    try:
+        validate_target_host(host)
+        addresses = await checked_addresses(host, port)
+        for address in addresses:
+            validate_target_host(address)
+    except (ValueError, OSError) as e:
+        raise SSOConfigError(f"LDAP host blocked (SSRF): {e}") from None
+
+    tls_config = None
+    if provider.ldap_use_tls:
+        # The CA PEM goes in directly (ca_certs_data): a temporary file was left behind
+        # on every login. The certificate is checked against the name, not the address.
+        tls_config = Tls(
+            validate=ssl.CERT_REQUIRED,
+            ca_certs_data=provider.ldap_tls_ca_cert or None,
+            valid_names=[host],
+            sni=host,
+        )
+    return Server(
+        addresses[0],
+        port=port,
+        use_ssl=scheme == "ldaps",
+        tls=tls_config,
+        get_info=ALL,
+    )
+
+
+#: Redirects the SAML reachability test follows, as a browser's sign-in would.
+_SAML_PROBE_REDIRECTS = 5
 
 
 class SSOService:
@@ -333,7 +435,9 @@ class SSOService:
         discovery_url = self._effective_discovery_url(provider)
         if discovery_url:
             endpoints = await self._oidc_discover(
-                discovery_url, allow_hosts=self._trusted_idp_hosts(provider)
+                discovery_url,
+                allow_hosts=self._trusted_idp_hosts(provider),
+                expected_issuer=self._expected_issuer(provider, discovery_url),
             )
             authorization_endpoint = endpoints.get("authorization_endpoint")
         if not authorization_endpoint and provider.oidc_issuer:
@@ -396,7 +500,9 @@ class SSOService:
         discovery_url = self._effective_discovery_url(provider)
         if discovery_url:
             endpoints = await self._oidc_discover(
-                discovery_url, allow_hosts=self._trusted_idp_hosts(provider)
+                discovery_url,
+                allow_hosts=self._trusted_idp_hosts(provider),
+                expected_issuer=self._expected_issuer(provider, discovery_url),
             )
             token_endpoint = endpoints.get("token_endpoint")
             userinfo_endpoint = endpoints.get("userinfo_endpoint")
@@ -448,7 +554,9 @@ class SSOService:
                 token_resp.status_code,
                 error_code,
             )
-            raise SSOAuthError(f"Token exchange failed: HTTP {token_resp.status_code}{error_code}")
+            raise SSOAuthError(
+                f"Token exchange failed with HTTP {token_resp.status_code}{error_code}"
+            )
 
         token_data = token_resp.json()
         id_token = token_data.get("id_token")
@@ -472,12 +580,16 @@ class SSOService:
 
                 # Try to get JWKS from discovery for signature verification
                 jwks_uri = None
+                discovered_issuer = None
                 discovery_url = self._effective_discovery_url(provider)
                 if discovery_url:
                     endpoints = await self._oidc_discover(
-                        discovery_url, allow_hosts=self._trusted_idp_hosts(provider)
+                        discovery_url,
+                        allow_hosts=self._trusted_idp_hosts(provider),
+                        expected_issuer=self._expected_issuer(provider, discovery_url),
                     )
                     jwks_uri = endpoints.get("jwks_uri")
+                    discovered_issuer = endpoints.get("issuer")
 
                 if not jwks_uri:
                     raise ValueError(
@@ -524,8 +636,10 @@ class SSOService:
                     "audience": provider.oidc_client_id,
                     "options": {"require": required_claims},
                 }
-                if provider.oidc_issuer:
-                    decode_kwargs["issuer"] = provider.oidc_issuer
+                # The configured issuer, else the one the discovery document named
+                # (used only when it matched its own URL): the token's iss is checked.
+                if provider.oidc_issuer or discovered_issuer:
+                    decode_kwargs["issuer"] = provider.oidc_issuer or discovered_issuer
 
                 id_token_claims = pyjwt.decode(
                     id_token,
@@ -533,10 +647,15 @@ class SSOService:
                     **decode_kwargs,
                 )
             except Exception as e:
-                logger.error("OIDC id_token signature verification failed: %s", e)
+                logger.error("OIDC id_token verification failed: %s", e)
+                # The same answer for a bad signature, a wrong issuer or audience
+                # (client ID), an expired token or a missing claim: it used to say
+                # "signature" for all of them, which sent an operator with a
+                # mistyped client ID to the JWKS. The server log names which.
                 raise SSOAuthError(
-                    "Failed to verify OIDC id_token signature. "
-                    "Ensure the IdP's JWKS endpoint is reachable and the token is valid."
+                    "The identity provider's id_token failed verification (signature, "
+                    "issuer, audience, expiry or a required claim). Check the provider's "
+                    "issuer and client ID; the server log names the reason."
                 )
 
             # nonce replay defense — bind the id_token's nonce
@@ -645,17 +764,68 @@ class SSOService:
                     hosts.add(host)
         return frozenset(hosts)
 
+    @staticmethod
+    def _expected_issuer(provider: SSOProvider, discovery_url: str) -> str | None:
+        """The issuer a discovery document must name: the configured one, else the
+        one its own URL implies (``<issuer>/.well-known/openid-configuration``);
+        None when neither is known, and then the document is not used."""
+        if provider.oidc_issuer:
+            return str(provider.oidc_issuer)
+        suffix = "/.well-known/openid-configuration"
+        if discovery_url.endswith(suffix):
+            return discovery_url[: -len(suffix)]
+        return None
+
+    @staticmethod
+    def _issuer_matches(document: dict[str, Any], expected_issuer: str | None) -> bool:
+        named = document.get("issuer")
+        return (
+            expected_issuer is not None
+            and isinstance(named, str)
+            and named.rstrip("/") == expected_issuer.rstrip("/")
+        )
+
     async def _oidc_discover(
-        self, discovery_url: str, *, allow_hosts: frozenset[str] = frozenset()
+        self,
+        discovery_url: str,
+        *,
+        allow_hosts: frozenset[str] = frozenset(),
+        expected_issuer: str | None = None,
     ) -> dict[str, Any]:
-        """Fetch OIDC discovery document."""
+        """Fetch the OIDC discovery document, used only when it names the expected
+        issuer (OpenID Connect Discovery 1.0, section 4.3).
+
+        Its endpoints were used without that check: a discovery URL serving another
+        party's document sent the login's code and client secret to that party's
+        token endpoint, and the id_token was checked against its keys (security
+        review 2026-12-12). A document naming another issuer gives no endpoints, and
+        the login falls back to the configured issuer's own paths (with no keys to
+        check a token, it refuses).
+        """
         try:
             # DNS-rebinding-safe discovery fetch
             resp = await safe_http_request(
                 "GET", discovery_url, timeout=10.0, allow_hosts=allow_hosts
             )
             if resp.status_code == 200:
-                return dict(resp.json())
+                document = dict(resp.json())
+                if not self._issuer_matches(document, expected_issuer):
+                    logger.warning(
+                        "OIDC discovery at %s names another issuer; its endpoints are not used",
+                        discovery_url,
+                    )
+                    return {}
+                # A document fetched over HTTPS that sends the code and client secret
+                # to a plain-http endpoint is not used either (same review); an
+                # identity provider served over http (a lab) keeps its own scheme.
+                if _plain_http_endpoints(document, discovery_url):
+                    logger.warning(
+                        "OIDC discovery at %s names a plain-http endpoint; its endpoints "
+                        "are not used",
+                        discovery_url,
+                    )
+                    return {}
+                return document
         except ValueError as e:
             logger.warning("OIDC discovery URL blocked (SSRF): %s", e)
         except Exception as e:
@@ -817,50 +987,18 @@ class SSOService:
         if not provider.ldap_url or not provider.ldap_base_dn:
             raise SSOConfigError("LDAP URL or base DN not configured")
 
-        # SSRF validation for LDAP host
-        from urllib.parse import urlparse as _urlparse
-
-        _ldap_host = _urlparse(provider.ldap_url).hostname
-        if _ldap_host:
-            try:
-                validate_target_host(_ldap_host)
-            except ValueError as e:
-                raise SSOConfigError(f"LDAP host blocked (SSRF): {e}")
-
         try:
-            import ssl
-
             import ldap3
             from ldap3 import (
-                ALL,
                 AUTO_BIND_NO_TLS,
                 AUTO_BIND_TLS_BEFORE_BIND,
                 Connection,
-                Server,
-                Tls,
             )
         except ImportError:
             raise SSOConfigError("ldap3 package is not installed. Run: pip install ldap3")
 
-        # Connect to LDAP
-        tls_config = None
-        if provider.ldap_use_tls:
-            tls_config = Tls(validate=ssl.CERT_REQUIRED)
-            if provider.ldap_tls_ca_cert:
-                # Pass the CA PEM directly via ca_certs_data. The old path wrote it
-                # to a NamedTemporaryFile(delete=False) that ldap3 read by path but
-                # nothing ever unlinked — leaking one .pem per LDAP auth/test.
-                tls_config = Tls(
-                    validate=ssl.CERT_REQUIRED,
-                    ca_certs_data=provider.ldap_tls_ca_cert,
-                )
-
-        server = Server(
-            provider.ldap_url,
-            use_ssl=provider.ldap_url.startswith("ldaps://"),
-            tls=tls_config,
-            get_info=ALL,
-        )
+        # Connect to LDAP: the host checked and pinned (see _ldap_server)
+        server = await _ldap_server(provider)
         # when TLS is requested over a plaintext ldap:// URL, do
         # StartTLS BEFORE sending any credential (fail closed if it can't
         # negotiate). ldaps:// is already TLS via use_ssl above; plain ldap://
@@ -1010,21 +1148,10 @@ class SSOService:
         Configuration dictionaries must be copied, not retained by reference.
         Never log this snapshot: it contains encrypted provider credentials.
         """
-        presentation = {
-            "name",
-            "slug",
-            "description",
-            "icon_url",
-            "display_order",
-            "created_at",
-            "updated_at",
-            "created_by",
-            "updated_by",
-        }
         return {
             column.key: deepcopy(getattr(provider, column.key))
             for column in SSOProvider.__table__.columns
-            if column.key not in presentation
+            if column.key not in PRESENTATION_COLUMNS
         }
 
     @staticmethod
@@ -1493,7 +1620,7 @@ class SSOService:
                     success=False, message=f"Unknown protocol: {provider.protocol}"
                 )
         except Exception as e:
-            return SSOTestConnectionResponse(success=False, message=str(e))
+            return SSOTestConnectionResponse(success=False, message=reply_text(e))
 
     async def _test_oidc(self, provider: SSOProvider) -> SSOTestConnectionResponse:
         url = self._effective_discovery_url(provider)
@@ -1510,9 +1637,31 @@ class SSOService:
                 "GET", url, timeout=10.0, allow_hosts=self._trusted_idp_hosts(provider)
             )
         except ValueError as e:
-            return SSOTestConnectionResponse(success=False, message=f"OIDC URL blocked (SSRF): {e}")
+            return SSOTestConnectionResponse(
+                success=False, message=f"OIDC URL blocked (SSRF): {reply_text(e)}"
+            )
         if resp.status_code == 200:
             data = resp.json()
+            expected = self._expected_issuer(provider, url)
+            if not self._issuer_matches(data, expected):
+                return SSOTestConnectionResponse(
+                    success=False,
+                    message=(
+                        "OIDC discovery names another issuer than the configured one; "
+                        "its endpoints are not used"
+                    ),
+                    details={"issuer": data.get("issuer"), "expected_issuer": expected},
+                )
+            plain = _plain_http_endpoints(data, url)
+            if plain:
+                return SSOTestConnectionResponse(
+                    success=False,
+                    message=(
+                        "OIDC discovery was fetched over HTTPS but names plain-http "
+                        "endpoints; its endpoints are not used"
+                    ),
+                    details={"plain_http_endpoints": plain},
+                )
             return SSOTestConnectionResponse(
                 success=True,
                 message="OIDC discovery successful",
@@ -1529,67 +1678,83 @@ class SSOService:
     async def _test_saml(self, provider: SSOProvider) -> SSOTestConnectionResponse:
         if not provider.saml_sso_url:
             return SSOTestConnectionResponse(success=False, message="No SAML SSO URL configured")
-        try:
-            # DNS-rebinding-safe HEAD probe (allow_hosts mirrors the
-            # login flow so an internal SAML IdP reports reachable).
-            resp = await safe_http_request(
-                "HEAD",
-                provider.saml_sso_url,
-                timeout=10.0,
-                allow_hosts=self._trusted_idp_hosts(provider),
+        # A redirect is followed as the browser's sign-in would follow it, one hop at a
+        # time, each through the same check (DNS-rebinding-safe, allow_hosts mirroring
+        # the login flow so an internal SAML IdP reports reachable). The answer was the
+        # redirect itself: "reachable" for whatever it pointed to, never asked
+        # (security review, S13, Low).
+        url = provider.saml_sso_url
+        hops = 0
+        while True:
+            try:
+                resp = await safe_http_request(
+                    "HEAD",
+                    url,
+                    timeout=10.0,
+                    allow_hosts=self._trusted_idp_hosts(provider),
+                )
+            except ValueError as e:
+                where = "SAML URL" if hops == 0 else "A redirect of the SAML URL"
+                return SSOTestConnectionResponse(
+                    success=False, message=f"{where} blocked (SSRF): {reply_text(e)}"
+                )
+            location = resp.headers.get("location") if 300 <= resp.status_code < 400 else None
+            if not location:
+                break
+            if hops >= _SAML_PROBE_REDIRECTS:
+                return SSOTestConnectionResponse(
+                    success=False,
+                    message=f"SAML endpoint redirects more than {_SAML_PROBE_REDIRECTS} times",
+                    details={"sso_url": provider.saml_sso_url},
+                )
+            try:
+                url = str(httpx.URL(url).join(location))
+            except httpx.InvalidURL:
+                return SSOTestConnectionResponse(
+                    success=False,
+                    message="SAML endpoint redirects to an address that cannot be read",
+                    details={"sso_url": provider.saml_sso_url},
+                )
+            hops += 1
+        # Where the redirects led, by host only: an address can carry a query with
+        # anything in it.
+        led = f" (redirected to {httpx.URL(url).host})" if hops else ""
+        if 300 <= resp.status_code < 400:
+            # A redirect that names no address leads nowhere a browser can follow: the
+            # sign-in would stop there (12-17 evening logic review, Medium).
+            return SSOTestConnectionResponse(
+                success=False,
+                message=f"SAML endpoint redirects ({resp.status_code}) without an address{led}",
+                details={"sso_url": provider.saml_sso_url},
             )
-        except ValueError as e:
-            return SSOTestConnectionResponse(success=False, message=f"SAML URL blocked (SSRF): {e}")
         reachable = resp.status_code < 500
         return SSOTestConnectionResponse(
             success=reachable,
-            message="SAML endpoint reachable"
+            message=f"SAML endpoint reachable{led}"
             if reachable
-            else f"SAML endpoint returned {resp.status_code}",
+            else f"SAML endpoint returned {resp.status_code}{led}",
             details={"sso_url": provider.saml_sso_url},
         )
 
     async def _test_ldap(self, provider: SSOProvider) -> SSOTestConnectionResponse:
         if not provider.ldap_url:
             return SSOTestConnectionResponse(success=False, message="No LDAP URL configured")
-        # SSRF validation for LDAP host
-        from urllib.parse import urlparse as _urlparse
-
-        _ldap_host = _urlparse(provider.ldap_url).hostname
-        if _ldap_host:
-            try:
-                validate_target_host(_ldap_host)
-            except ValueError as e:
-                return SSOTestConnectionResponse(
-                    success=False, message=f"LDAP host blocked (SSRF): {e}"
-                )
         try:
-            import ssl
-
             from ldap3 import (
-                ALL,
                 AUTO_BIND_NO_TLS,
                 AUTO_BIND_TLS_BEFORE_BIND,
                 Connection,
-                Server,
-                Tls,
             )
         except ImportError:
             return SSOTestConnectionResponse(
                 success=False,
                 message="ldap3 package not installed",
             )
-
-        tls_config = None
-        if provider.ldap_use_tls:
-            tls_config = Tls(validate=ssl.CERT_REQUIRED)
-
-        server = Server(
-            provider.ldap_url,
-            use_ssl=provider.ldap_url.startswith("ldaps://"),
-            tls=tls_config,
-            get_info=ALL,
-        )
+        try:
+            # The same checked, pinned server a login uses (its CA included).
+            server = await _ldap_server(provider)
+        except SSOConfigError as e:
+            return SSOTestConnectionResponse(success=False, message=reply_text(e))
         # when TLS is requested over a plaintext ldap:// URL, do
         # StartTLS BEFORE sending any credential (fail closed if it can't
         # negotiate). ldaps:// is already TLS via use_ssl above; plain ldap://
@@ -1619,5 +1784,5 @@ class SSOService:
         except Exception as e:
             return SSOTestConnectionResponse(
                 success=False,
-                message=f"LDAP bind failed: {e}",
+                message=f"LDAP bind failed: {reply_text(e)}",
             )

@@ -21,7 +21,7 @@ Endpoints:
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -31,8 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_db
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db.session import get_logdb_session
-from app.services.vpn_orchestration import TunnelTeardownError, VPNOrchestrationService
+from app.services.vpn_orchestration import (
+    TunnelRefused,
+    TunnelTeardownError,
+    VPNOrchestrationService,
+    pushed_identities,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -176,12 +182,25 @@ class SiteToSiteTunnelResponse(BaseModel):
     error_message: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    #: How the health task judges the tunnel: ``handshake`` (its gateways' WireGuard
+    #: handshake reads), ``ping`` (its health check address), or ``not_checked``, never
+    #: healthy and never failed, with why in ``health_check_reason`` (SORT row 102).
+    health_check: Literal["handshake", "ping", "not_checked"] = "not_checked"
+    health_check_reason: str | None = None
 
     class Config:
         from_attributes = True
 
     def model_post_init(self, __context: Any) -> None:
-        """Recursively strip sensitive keys from config JSONB before returning."""
+        """Recursively strip sensitive keys from config JSONB before returning, and
+        FreeSDN's own record of where each side was pushed (not the tunnel's config)."""
+        from app.services.vpn_orchestration import PUSHED_TO
+        from app.services.vpn_tunnel_handshakes import tunnel_health_check
+
+        # Read from the config as stored, before anything is hidden from it.
+        self.health_check, self.health_check_reason = tunnel_health_check(self)
+        self.config_a = {k: v for k, v in self.config_a.items() if k != PUSHED_TO}
+        self.config_b = {k: v for k, v in self.config_b.items() if k != PUSHED_TO}
         self.config_a = _redact_sensitive(self.config_a)
         self.config_b = _redact_sensitive(self.config_b)
 
@@ -310,10 +329,16 @@ async def create_tunnel(
             gateway_b_device_id=body.gateway_b_device_id,
             created_by=user.id,
         )
+    except TunnelRefused as exc:
+        raise HTTPException(status_code=400, detail=reply_text(str(exc)))
     except ValueError as exc:
         logger.error("VPN tunnel creation failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="VPN tunnel creation failed")
     await db.commit()
+    # The push changed the tunnel's status after its insert, and the database sets
+    # updated_at on an update: read it back, or the answer was a 500 for every tunnel
+    # created with a gateway (the tunnel was stored all the same).
+    await db.refresh(tunnel)
     return SiteToSiteTunnelResponse.model_validate(tunnel)
 
 
@@ -338,10 +363,14 @@ async def create_mesh(
             body.site_ids,
             created_by=user.id,
         )
+    except TunnelRefused as exc:
+        raise HTTPException(status_code=400, detail=reply_text(str(exc)))
     except ValueError as exc:
         logger.error("VPN mesh creation failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="VPN mesh creation failed")
     await db.commit()
+    for t in tunnels:  # as create_tunnel: updated_at is set by the database
+        await db.refresh(t)
     return [SiteToSiteTunnelResponse.model_validate(t) for t in tunnels]
 
 
@@ -372,12 +401,16 @@ async def teardown_tunnel(
     from app.models.vpn import SiteToSiteTunnel
 
     org_id = _org_id(user)
+    # The tunnel's row is held until this request ends: a reprovision of the same
+    # tunnel waits, and then finds it gone (tunnel_action).
     _t = (
         await db.execute(
-            select(SiteToSiteTunnel).where(
+            select(SiteToSiteTunnel)
+            .where(
                 SiteToSiteTunnel.id == tunnel_id,
                 SiteToSiteTunnel.organization_id == org_id,
             )
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if not _t:
@@ -397,9 +430,11 @@ async def teardown_tunnel(
                 "success": False,
                 "record_kept": True,
                 "reason": (
-                    f"The tunnel was not removed from every gateway, so FreeSDN kept it: "
-                    f"{exc}. To remove only FreeSDN's record, delete again with "
-                    "local_only=true."
+                    reply_text(
+                        f"The tunnel was not removed from every gateway, so FreeSDN kept it: "
+                        f"{exc}. To remove only FreeSDN's record, delete again with "
+                        "local_only=true."
+                    )
                 ),
             },
         )
@@ -463,11 +498,18 @@ async def tunnel_action(
     from app.models.vpn import SiteToSiteTunnel
 
     org_id = _org_id(user)
+    # A push and a teardown of one tunnel are two change groups, each taking its
+    # gateways' turns write by write, so nothing kept one from running between the
+    # other's sides: a teardown removed side A, a reprovision put it back, the
+    # teardown removed side B and the record, and A stayed configured. The tunnel's
+    # row is held from here until this request ends; the other waits for it.
     result = await db.execute(
-        select(SiteToSiteTunnel).where(
+        select(SiteToSiteTunnel)
+        .where(
             SiteToSiteTunnel.id == tunnel_id,
             SiteToSiteTunnel.organization_id == org_id,
         )
+        .with_for_update()
     )
     tunnel = result.scalar_one_or_none()
     if not tunnel:
@@ -489,7 +531,7 @@ async def tunnel_action(
             # client knows the push did not complete.
             logger.error("VPN tunnel %s push failed: %s", tunnel_id, exc, exc_info=True)
             tunnel.status = "error"
-            tunnel.error_message = str(exc)[:500]
+            tunnel.error_message = reply_text(str(exc))[:500]
             return False
 
     # "active" means the config reached both gateways and FreeSDN has no
@@ -498,8 +540,9 @@ async def tunnel_action(
     # either gateway. Disable only changes FreeSDN's record (nothing removes the
     # config from the gateways), so its message says so instead of claiming the
     # traffic stopped.
+    provisioned = await VPNOrchestrationService(db).provisioned(tunnel)
     if action == "enable":
-        if tunnel.provisioned_at is None:
+        if not provisioned:
             success = await _push()
             message = (
                 "Tunnel pushed to its gateways and enabled"
@@ -523,15 +566,28 @@ async def tunnel_action(
                 "failed. Enable does not change that: check the link between the sites."
             )
     elif action == "disable":
-        never_pushed = tunnel.provisioned_at is None
+        # Not provisioned, yet pushed somewhere: a push or a teardown that stopped
+        # partway (either may leave one side on its gateway).
+        partly = not provisioned and bool(
+            pushed_identities(tunnel.config_a)
+            or pushed_identities(tunnel.config_b)
+            or await VPNOrchestrationService(db)._ledger_destinations(tunnel)
+        )
         tunnel.status = "disabled"
         success = True
-        message = (
-            "Tunnel marked disabled. Nothing had been pushed to its gateways."
-            if never_pushed
-            else "Tunnel marked disabled and no longer health-checked. Its configuration "
-            "is still on the gateways, so traffic keeps flowing until you tear it down."
-        )
+        if provisioned:
+            message = (
+                "Tunnel marked disabled and no longer health-checked. Its configuration "
+                "is still on the gateways, so traffic keeps flowing until you tear it down."
+            )
+        elif partly:
+            message = (
+                "Tunnel marked disabled and no longer health-checked. Its last push or "
+                "removal did not complete, so part of it may still be on the gateways: "
+                "tear it down to remove it, or enable it to push both sides again."
+            )
+        else:
+            message = "Tunnel marked disabled. Nothing had been pushed to its gateways."
     else:  # reprovision
         success = await _push()
         message = "Tunnel reprovisioned" if success else "Tunnel reprovision failed"

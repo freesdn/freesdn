@@ -6,11 +6,13 @@
  * Consistent empty state UI for lists, tables, and pages
  */
 
-import { AlertTriangle, LucideIcon, Package, Search, Plus, RefreshCw } from 'lucide-react';
+import { AlertTriangle, LucideIcon, Package, Search, Plus, RefreshCw, X } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useTranslation } from 'react-i18next';
 import { Button } from './button';
 import { cn } from '@/lib/utils';
+import { relativeTime } from '@/lib/relativeTime';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 interface EmptyStateProps {
   icon?: LucideIcon;
@@ -33,6 +35,35 @@ interface EmptyStateProps {
   role?: string;
 }
 
+/**
+ * What a list shows when its search left nothing. A page's first-use empty state ("No events have been recorded
+ * yet", "Add your first ...") read as if there were no data at all, so a search that matches nothing shows this
+ * instead, with a button that clears the search.
+ */
+export function SearchEmptyState({
+  query,
+  onClear,
+  variant = 'default',
+  className,
+}: {
+  query: string;
+  onClear?: () => void;
+  variant?: EmptyStateProps['variant'];
+  className?: string;
+}) {
+  const { t } = useTranslation('common');
+  return (
+    <EmptyState
+      icon={Search}
+      title={t('SearchBar.noMatchTitle')}
+      description={t('SearchBar.noMatchDescription', { query: query.trim() })}
+      action={onClear ? { label: t('SearchBar.clear'), onClick: onClear, icon: X } : undefined}
+      variant={variant}
+      className={className}
+    />
+  );
+}
+
 export function EmptyState({
   icon: Icon = Package,
   title,
@@ -50,7 +81,7 @@ export function EmptyState({
 
   if (variant === 'compact') {
     return (
-      <div className={cn('flex items-center justify-center py-8 text-center', className)} role={role}>
+      <div className={cn('flex items-center justify-center py-8 text-center', className)} role={role} data-empty-state={tone}>
         <div className="space-y-2 max-w-sm">
           <div className={cn('mx-auto flex h-12 w-12 items-center justify-center rounded-full', iconWrap)}>
             <Icon className={cn('h-6 w-6', iconColor)} aria-hidden="true" />
@@ -75,11 +106,11 @@ export function EmptyState({
       <div className={cn(
         'flex flex-col items-center justify-center rounded-lg border border-dashed p-8 text-center',
         className
-      )} role={role}>
+      )} role={role} data-empty-state={tone}>
         <div className={cn('flex h-14 w-14 items-center justify-center rounded-full', iconWrap)}>
           <Icon className={cn('h-6 w-6', iconColor)} aria-hidden="true" />
         </div>
-        <h3 className="mt-4 text-lg font-semibold">{title}</h3>
+        <h2 className="mt-4 text-lg font-semibold">{title}</h2>
         {description && (
           <p className="mt-2 text-sm text-muted-foreground max-w-sm">{description}</p>
         )}
@@ -104,11 +135,11 @@ export function EmptyState({
 
   // Default variant
   return (
-    <div className={cn('flex flex-col items-center justify-center px-4 py-12 sm:py-16 text-center', className)} role={role}>
+    <div className={cn('flex flex-col items-center justify-center px-4 py-12 sm:py-16 text-center', className)} role={role} data-empty-state={tone}>
       <div className={cn('flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full', iconWrap)}>
         <Icon className={cn('h-8 w-8 sm:h-10 sm:w-10', iconColor)} aria-hidden="true" />
       </div>
-      <h3 className="mt-6 text-xl font-semibold">{title}</h3>
+      <h2 className="mt-6 text-xl font-semibold">{title}</h2>
       {description && (
         <p className="mt-2 text-muted-foreground max-w-md">{description}</p>
       )}
@@ -148,7 +179,8 @@ export function NoResultsState({
         ? t('EmptyState.noResults.descriptionWithQuery', { query: searchQuery })
         : t('EmptyState.noResults.description')
       }
-      action={onClear ? { label: t('EmptyState.noResults.clear'), onClick: onClear } : undefined}
+      // With no search text, what hides every row is a filter, and the button clears filters.
+      action={onClear ? { label: t(searchQuery ? 'EmptyState.noResults.clear' : 'EmptyState.noResults.clearFilters'), onClick: onClear } : undefined}
     />
   );
 }
@@ -238,5 +270,32 @@ export function InlineErrorBanner({
         </Button>
       )}
     </div>
+  );
+}
+
+/**
+ * A record that loaded once and whose refresh then failed stays on screen. Without a word it reads as current: a
+ * gateway "Online" and "last seen" that the server could no longer confirm. Say that the refresh failed and how old
+ * the shown read is.
+ */
+export function StaleReadBanner({
+  show,
+  updatedAt,
+  onRetry,
+  className,
+}: {
+  show: boolean;
+  updatedAt: number;
+  onRetry?: () => void;
+  className?: string;
+}) {
+  const { t } = useTranslation('common');
+  // The age keeps counting while the page stays open.
+  useMinuteTick();
+  if (!show) return null;
+  return (
+    <InlineErrorBanner onRetry={onRetry} className={className}>
+      {t('EmptyState.staleRead', { when: relativeTime(updatedAt) ?? '-' })}
+    </InlineErrorBanner>
   );
 }

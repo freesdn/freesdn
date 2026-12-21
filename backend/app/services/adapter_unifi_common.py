@@ -85,12 +85,55 @@ def enforce_unifi_site_grant(ctrl: Any, site_slug: str | None) -> None:
     assert_site_access_for_request(site_id, detail="site not found")
 
 
+# A field counts as missing when it is absent or empty.
+_EMPTY: tuple[Any, ...] = (None, "", [], {})
+
+
 class GatewayUniFiServiceBase(GatewayServiceBase):
     """Generic reads + uniform create/update/delete applier for UniFi domains."""
 
     SUPPORTED_CONTROLLER_TYPE = "unifi"
     FEATURE_PREFIX: str = "unifi."
     APPLY_MAP: dict[tuple[str, str], str] = {}
+    # Creates the controller refuses, or stores broken, without these fields (lab UniFi
+    # Network 11.1.61, 2026-12-15). Refused when staged, not at apply.
+    CREATE_NEEDS: dict[str, tuple[str, ...]] = {}
+    # Creates the controller refuses when the object carries only a name (same lab pass).
+    CREATE_NEEDS_MORE_THAN_A_NAME: frozenset[str] = frozenset()
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if operation != "create":
+            return payload, target_id
+        body = self._body(payload)
+        missing = [f for f in self.CREATE_NEEDS.get(feature, ()) if body.get(f) in _EMPTY]
+        if missing:
+            raise HTTPException(
+                422,
+                detail=(
+                    f"{feature} needs {', '.join(missing)}: the controller refuses the "
+                    "create without them or stores an entry that cannot work; nothing was "
+                    "staged"
+                ),
+            )
+        if feature in self.CREATE_NEEDS_MORE_THAN_A_NAME and not set(body) - {"name"}:
+            raise HTTPException(
+                422,
+                detail=(
+                    f"{feature} needs the object's settings, not only a name: the "
+                    "controller refuses a create that carries only a name; nothing was staged"
+                ),
+            )
+        return payload, target_id
 
     async def _read_collection(
         self,

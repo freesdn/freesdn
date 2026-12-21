@@ -53,7 +53,8 @@ export const STATIC_TABBED_ROUTES = [
   '/roles/:tab',
   '/agents/downloads',
   '/agents/releases',
-  '/agents/:id',
+  '/agents/:id/:tab?',
+  '/fabric/:tab?',
   '/marketplace/:slug',
 ];
 

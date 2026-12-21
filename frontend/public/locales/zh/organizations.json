@@ -3,7 +3,6 @@
     "info": {
       "title": "组织信息",
       "slug": "Slug",
-      "plan": "套餐",
       "status": "状态",
       "email": "电子邮件",
       "phone": "电话",
@@ -62,21 +61,12 @@
   "OrganizationsPage": {
     "columns": {
       "organization": "组织",
-      "status": "状态",
-      "plan": "套餐"
+      "status": "状态"
     },
-    "placeholders": {
-      "selectPlan": "选择套餐"
-    },
+    "placeholders": {},
     "filters": {
-      "allPlans": "所有套餐",
       "allStatuses": "所有状态",
       "clearFilters": "清除筛选"
-    },
-    "planOptions": {
-      "free": "免费版",
-      "pro": "专业版",
-      "enterprise": "企业版"
     },
     "statusOptions": {
       "active": "活跃",

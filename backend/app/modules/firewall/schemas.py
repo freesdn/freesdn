@@ -11,10 +11,12 @@ import ipaddress
 import re
 import socket
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.modules.firewall.gateway_credentials import pfsense_credential_problem
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Host Validation Utilities
@@ -159,6 +161,25 @@ def _validate_settings_size(v: dict[str, Any] | None) -> dict[str, Any] | None:
     return v
 
 
+def _check_pfsense_credentials(model: Any) -> None:
+    """Refuse a pfSense credential set the REST API v2 cannot use (422).
+
+    pfSense takes an API key alone (``X-API-Key``) or a local user's username
+    and password (HTTP Basic); see ``app.modules.firewall.gateway_credentials``.
+    Other vendors keep their existing requirements.
+    """
+    if model.vendor != "pfsense":
+        return
+    problem = pfsense_credential_problem(
+        api_key=model.api_key,
+        api_secret=model.api_secret,
+        username=model.username,
+        password=model.password,
+    )
+    if problem:
+        raise ValueError(problem)
+
+
 def _validate_network_address(v: str | None) -> str | None:
     """Validate a firewall network/address field is safe.
 
@@ -181,6 +202,24 @@ def _validate_network_address(v: str | None) -> str | None:
     return v
 
 
+_ADDRESS_LIST_MAX = 64
+
+
+def _validate_address_list(v: str | None) -> str | None:
+    """A list of addresses in one field (a WireGuard tunnel's addresses, a peer's
+    allowed IPs): ``10.9.0.3/32, 10.9.1.0/24``. Each item is checked as one address;
+    the list comes back joined by commas alone, the form OPNsense, pfREST (split
+    into rows), OpenWrt and RouterOS all take. The single-address check refused any
+    list (no comma or space in its allowlist), so a peer with two allowed IPs could
+    not be added or edited."""
+    if v is None:
+        return v
+    items = v.replace(",", " ").split()
+    if len(items) > _ADDRESS_LIST_MAX:
+        raise ValueError(f"too many addresses (max {_ADDRESS_LIST_MAX})")
+    return ",".join(_validate_network_address(item) or "" for item in items)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Gateway Connection
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -198,10 +237,10 @@ class GatewayConnectionCreate(BaseModel):
     site_id: UUID | None = None
 
     # Credentials
-    api_key: str | None = Field(default=None, min_length=1)  # opnsense / pfsense
-    api_secret: str | None = Field(default=None, min_length=1)  # opnsense / pfsense
-    username: str | None = Field(default=None, min_length=1)  # mikrotik / openwrt
-    password: str | None = Field(default=None, min_length=1)  # mikrotik / openwrt
+    api_key: str | None = Field(default=None, min_length=1)  # opnsense / pfsense (key alone)
+    api_secret: str | None = Field(default=None, min_length=1)  # opnsense only
+    username: str | None = Field(default=None, min_length=1)  # mikrotik / openwrt / pfsense
+    password: str | None = Field(default=None, min_length=1)  # mikrotik / openwrt / pfsense
 
     # Sync
     sync_enabled: bool = True
@@ -224,6 +263,11 @@ class GatewayConnectionCreate(BaseModel):
     @classmethod
     def _v_settings(cls, v: dict[str, Any]) -> dict[str, Any]:
         return _validate_settings_size(v) or {}
+
+    @model_validator(mode="after")
+    def _v_pfsense_credentials(self) -> Self:
+        _check_pfsense_credentials(self)
+        return self
 
 
 class GatewayPreflightRequest(BaseModel):
@@ -318,7 +362,6 @@ class GatewayConnectionResponse(BaseModel):
     detected_version: str | None
     detected_hostname: str | None
     detected_model: str | None
-    capabilities: list[str]
 
     settings: dict[str, Any]
 
@@ -359,6 +402,11 @@ class GatewayTestRequest(BaseModel):
     def validate_host(cls, v: str) -> str:
         return _validate_host_ssrf(v)
 
+    @model_validator(mode="after")
+    def _v_pfsense_credentials(self) -> Self:
+        _check_pfsense_credentials(self)
+        return self
+
 
 class GatewayTestOverride(BaseModel):
     """Optional overrides for testing an ALREADY-SAVED gateway against its
@@ -383,7 +431,6 @@ class GatewayTestResponse(BaseModel):
     hostname: str | None = None
     version: str | None = None
     model: str | None = None
-    capabilities: list[str] = Field(default_factory=list)
     latency_ms: int | None = None
 
 
@@ -396,6 +443,20 @@ class GatewaySyncRequest(BaseModel):
     """Trigger a manual sync."""
 
     full_sync: bool = False  # if True, re-pull everything
+
+
+class GatewaySyncResponse(BaseModel):
+    """A finished manual sync: FreeSDN read the gateway's status. A failed sync is a
+    502 with the reason, not this model."""
+
+    status: Literal["success"]
+    duration_ms: int
+    # A full rule sync into FreeSDN's own models is not offered yet: a caller who
+    # asked for one is told it did not happen.
+    full_sync_requested: bool
+    full_sync_performed: bool
+    hostname: str | None = None
+    version: str | None = None
 
 
 class GatewaySyncLogResponse(BaseModel):
@@ -527,6 +588,10 @@ class GatewayRulePushRequest(GatewayWriteRequest):
     log: bool = False
     interface: str | None = None  # pfSense / OPNsense interface name
     chain: str | None = None  # MikroTik chain (input/forward/output)
+    # OPNsense only: the rule's place in the order, lowest first. Left out,
+    # OPNsense puts a new rule after every existing one, where a block rule
+    # does nothing for traffic an earlier rule already passes.
+    sequence: int | None = Field(default=None, ge=1, le=999999)
 
     @field_validator("source_address", "dest_address")
     @classmethod
@@ -534,12 +599,59 @@ class GatewayRulePushRequest(GatewayWriteRequest):
         return _validate_network_address(v)
 
 
+class GatewayRuleUpdateRequest(GatewayWriteRequest):
+    """Edit a firewall rule on the gateway: only the fields the request names change.
+
+    The edit route used the push body, so every edit had to name an action, and the
+    edit dialog could not change a description or a port without restating it. Every
+    field is optional now. The service sends the vendor keys of the fields named here
+    and nothing else (``GatewayService._translate_rule_to_vendor``), so a field
+    left out, the action included, keeps the rule's value on the firewall. A null
+    source or destination address or port clears that match (any); a null anywhere
+    else changes nothing. An edit that names nothing is refused.
+    """
+
+    action: str | None = Field(default=None, pattern=r"^(allow|deny|reject|pass|block)$")
+    protocol: str | None = None
+    source_address: str | None = None
+    source_port: str | None = None
+    dest_address: str | None = None
+    dest_port: str | None = None
+    description: str | None = None
+    enabled: bool | None = None
+    log: bool | None = None
+    interface: str | None = None  # pfSense / OPNsense interface name
+    chain: str | None = None  # MikroTik chain (input/forward/output)
+    sequence: int | None = Field(default=None, ge=1, le=999999)  # OPNsense only
+    opened: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The row as the page read it from the gateway's list, sent back unchanged. "
+            "The edit is then written only if the firewall still holds that row as it "
+            "was: a change made on the firewall since (traffic counters aside) answers "
+            "409 and nothing is written. Left out, the edit is written as before."
+        ),
+    )
+
+    @field_validator("source_address", "dest_address")
+    @classmethod
+    def validate_addresses(cls, v: str | None) -> str | None:
+        return _validate_network_address(v)
+
+    @model_validator(mode="after")
+    def names_something(self) -> Self:
+        if not self.model_fields_set - {"opened"}:
+            raise ValueError("The edit names nothing to change")
+        return self
+
+
 class GatewayRulePushResponse(BaseModel):
     """Result of pushing a rule."""
 
     success: bool
     message: str
-    vendor_rule_id: str | None = None  # UUID for OPNsense, int for pfSense, *id for MikroTik
+    # UUID for OPNsense, the rule tracker for pfSense, *id for MikroTik
+    vendor_rule_id: str | None = None
     applied: bool = False  # whether changes were auto-applied
 
 
@@ -1022,6 +1134,20 @@ class PortForwardRequest(GatewayWriteRequest):
         return _validate_network_address(v)
 
 
+class PortForwardUpdateRequest(PortForwardRequest):
+    """Update a port forward rule: the whole form, and the row as read."""
+
+    opened: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The row as the page read it from the gateway's list, sent back unchanged. "
+            "The edit is then written only if the firewall still holds that row as it "
+            "was: a change made on the firewall since (traffic counters aside) answers "
+            "409 and nothing is written. Left out, the edit is written as before."
+        ),
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Gateway Live — Source NAT
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1044,6 +1170,20 @@ class SourceNATRuleRequest(GatewayWriteRequest):
     @classmethod
     def validate_addresses(cls, v: str | None) -> str | None:
         return _validate_network_address(v)
+
+
+class SourceNATRuleUpdateRequest(SourceNATRuleRequest):
+    """Update a source NAT rule: the fields to change, and the row as read."""
+
+    opened: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The row as the page read it from the gateway's list, sent back unchanged. "
+            "The edit is then written only if the firewall still holds that row as it "
+            "was: a change made on the firewall since (traffic counters aside) answers "
+            "409 and nothing is written. Left out, the edit is written as before."
+        ),
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1099,7 +1239,7 @@ class WireGuardServerRequest(GatewayWriteRequest):
     @field_validator("tunnel_address")
     @classmethod
     def validate_tunnel_address(cls, v: str | None) -> str | None:
-        return _validate_network_address(v)
+        return _validate_address_list(v)
 
 
 class WireGuardPeerRequest(GatewayWriteRequest):
@@ -1113,10 +1253,19 @@ class WireGuardPeerRequest(GatewayWriteRequest):
     keepalive: int | None = None
     preshared_key: str | None = None
     enabled: bool = True
+    # The WireGuard server the peer belongs to: its id in the WireGuard table
+    # (OPNsense server uuid, OpenWrt interface). OPNsense left a peer without it
+    # attached to no server; OpenWrt put it on ``wg0`` whether or not it existed.
+    server: str | None = Field(default=None, max_length=255, pattern=r"^[A-Za-z0-9_.:-]*$")
 
-    @field_validator("tunnel_address", "endpoint_address")
+    @field_validator("tunnel_address")
     @classmethod
-    def validate_addresses(cls, v: str | None) -> str | None:
+    def validate_tunnel_address(cls, v: str | None) -> str | None:
+        return _validate_address_list(v)
+
+    @field_validator("endpoint_address")
+    @classmethod
+    def validate_endpoint_address(cls, v: str | None) -> str | None:
         return _validate_network_address(v)
 
 
@@ -1143,6 +1292,14 @@ class OpenVPNInstanceRequest(GatewayWriteRequest):
     port: int | None = Field(default=None, ge=1, le=65535)
     dev_type: str = "tun"
     enabled: bool = True
+    # A server's tunnel network (IPv4 CIDR, e.g. 10.8.0.0/24). OPNsense requires one.
+    tunnel_network: str | None = Field(default=None, max_length=64)
+    # The firewall's certificate by its reference id (the certificates list's
+    # ``refid``). OPNsense requires one signed by a CA in its trust store for a
+    # server, and a certificate or a CA for a client.
+    certificate: str | None = Field(default=None, max_length=64)
+    # A client's server address.
+    remote: str | None = Field(default=None, max_length=255)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1191,6 +1348,15 @@ class StaticRouteRequest(GatewayWriteRequest):
     gateway: str = Field(..., min_length=1)
     description: str | None = None
     enabled: bool = True
+    interface: str | None = Field(
+        default=None,
+        max_length=32,
+        pattern=r"^[A-Za-z0-9_]+$",
+        description=(
+            "OpenWrt: the logical interface the route uses (lan, wan, ...); lan when "
+            "left out. Other gateways route by their gateway and ignore it."
+        ),
+    )
 
     @field_validator("network", "gateway")
     @classmethod
@@ -1292,6 +1458,10 @@ class GatewayShaperPipesResponse(BaseModel):
     count: int = 0
 
 
+# The slowest traffic shaper pipe FreeSDN makes (see ShaperPipeRequest).
+SHAPER_PIPE_FLOOR_KBIT = 64
+
+
 class ShaperPipeRequest(GatewayWriteRequest):
     """Create/update a traffic shaper pipe."""
 
@@ -1301,6 +1471,27 @@ class ShaperPipeRequest(GatewayWriteRequest):
     mask: str = "none"
     delay_ms: int | None = None
     enabled: bool = True
+    # OpenWrt SQM shapes one interface per pipe (an OPNsense pipe has none).
+    interface: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9_.@-]*$")
+
+    @model_validator(mode="after")
+    def _v_not_below_the_floor(self) -> Self:
+        """A pipe under ``SHAPER_PIPE_FLOOR_KBIT`` is refused.
+
+        On a pipe that slow FreeSDN's own connections to the firewall stall, and
+        so does the way back: in the lab (OPNsense 26.7, 2026-12-06) a 1 Kbit/s
+        pipe on FreeSDN's traffic let the lockout guard put the old configuration
+        back but not reload the shaper, so the firewall stayed out of reach. The
+        unit defaults to Kbit, so ``bandwidth=1`` meant as 1 Mbit/s is exactly this.
+        """
+        kbit = self.bandwidth * {"Kbit": 1, "Mbit": 1000, "Gbit": 1_000_000}[self.bandwidth_metric]
+        if kbit < SHAPER_PIPE_FLOOR_KBIT:
+            raise ValueError(
+                f"A pipe below {SHAPER_PIPE_FLOOR_KBIT} Kbit/s is refused: traffic that slow "
+                "can cut FreeSDN off from the firewall with no way back. Check the unit "
+                "(Kbit, Mbit or Gbit)."
+            )
+        return self
 
 
 class GatewayShaperQueuesResponse(BaseModel):
@@ -1661,6 +1852,8 @@ class GatewayConnectionsResponse(BaseModel):
     vendor: str
     connections: list[dict[str, Any]] = Field(default_factory=list)
     count: int = 0
+    #: Only the first rows were read (pfSense: 1,000); ``count`` is every state.
+    truncated: bool = False
 
 
 class GatewayPFInfoResponse(BaseModel):

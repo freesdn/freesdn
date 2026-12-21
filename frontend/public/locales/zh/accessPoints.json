@@ -13,9 +13,9 @@
       "ch": "信道",
       "cancel": "取消",
       "save": "保存",
-      "saving": "保存中...",
+      "saving": "保存中…",
       "apply": "应用",
-      "applying": "应用中..."
+      "applying": "应用中…"
     },
     "toast": {
       "errorTitle": "错误",
@@ -54,7 +54,7 @@
       "allStatusesPlaceholder": "所有状态",
       "allStatuses": "所有状态",
       "clearFilters": "清除筛选",
-      "loading": "正在加载接入点...",
+      "loading": "正在加载接入点…",
       "emptyTitle": "未找到接入点",
       "emptyDescription": "运行发现以查找网络中的接入点。",
       "itemName": "接入点",
@@ -154,7 +154,7 @@
     "clients": {
       "title": "已连接客户端",
       "description": "当前连接到此接入点的设备",
-      "loading": "正在加载客户端...",
+      "loading": "正在加载客户端…",
       "emptyTitle": "当前无已连接客户端",
       "emptyDescription": "当前连接到此接入点的设备将显示在此处。",
       "colName": "名称",
@@ -241,7 +241,7 @@
       "dot11kDescription": "为客户端提供 AP 邻居报告，以加快漫游决策",
       "dot11vTitle": "802.11v（BSS 切换管理）",
       "dot11vDescription": "允许 AP 向客户端推荐更优的 AP，以实现负载均衡和漫游",
-      "applyingChanges": "正在应用更改..."
+      "applyingChanges": "正在应用更改…"
     },
     "renameDialog": {
       "title": "重命名接入点",

@@ -9,6 +9,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
@@ -65,7 +66,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   agentsApi,
-  sitesApiV2,
+  sitePickerQuery,
   type AgentSummary,
   type Site,
 } from '@/lib/api';
@@ -74,8 +75,11 @@ import { FleetActivityPanel } from '@/components/agent/FleetActivityPanel';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { CopyButton } from '@/components/ui/copy-button';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 const AGENT_STATUS_VARIANT: Record<string, StatusVariant> = {
   online: 'connected',
@@ -177,7 +181,7 @@ function RegisterAgentDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium text-muted-foreground">{t('AgentsPage.register.fields.agentId')}</label>
                 <div className="flex gap-2">
-                  <Input value={registrationResult.agent_id} readOnly className="font-mono text-sm" />
+                  <Input aria-label={t('AgentsPage.register.fields.agentId')} value={registrationResult.agent_id} readOnly className="font-mono text-sm" />
                   <CopyButton
                     value={registrationResult.agent_id}
                     variant="outline"
@@ -191,13 +195,14 @@ function RegisterAgentDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium text-muted-foreground">{t('AgentsPage.register.fields.agentKey')}</label>
                 <div className="flex gap-2">
-                  <Input
+                  <Input aria-label={t('AgentsPage.register.fields.agentKey')}
                     type={showApiKey ? 'text' : 'password'}
+                    autoComplete="new-password"
                     value={registrationResult.agent_key}
                     readOnly
                     className="font-mono text-sm"
                   />
-                  <Button variant="outline" size="icon" onClick={() => setShowApiKey(!showApiKey)}>
+                  <Button aria-label={showApiKey ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showApiKey} variant="outline" size="icon" onClick={() => setShowApiKey(!showApiKey)}>
                     {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </Button>
                   <CopyButton
@@ -213,7 +218,7 @@ function RegisterAgentDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium text-muted-foreground">{t('AgentsPage.register.fields.websocketUrl')}</label>
                 <div className="flex gap-2">
-                  <Input value={registrationResult.websocket_url} readOnly className="font-mono text-sm" />
+                  <Input aria-label={t('AgentsPage.register.fields.websocketUrl')} value={registrationResult.websocket_url} readOnly className="font-mono text-sm" />
                   <CopyButton
                     value={registrationResult.websocket_url}
                     variant="outline"
@@ -360,8 +365,8 @@ export default function AgentsPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const [registerDialogOpen, setRegisterDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
+  const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
   const [selectedAgents, setSelectedAgents] = useState<AgentSummary[]>([]);
 
   // Fetch agents
@@ -406,13 +411,9 @@ export default function AgentsPage() {
   });
 
   // Sites for registration
-  const { data: sitesData } = useQuery({
-    queryKey: ['sites'],
-    queryFn: async () => {
-      const response = await sitesApiV2.list();
-      return response.data;
-    },
-  });
+  // The shared site-list query: one key, one fetch, one page size (the bare ['sites'] key was
+  // fetched at 20 here and at 100 on the VPN page, so the first page to load decided for all).
+  const { data: sitesData } = useQuery(sitePickerQuery);
   const sites = sitesData?.items || [];
 
   // Mutations
@@ -479,15 +480,7 @@ export default function AgentsPage() {
       a.last_heartbeat ?? '',
     ]);
     const csv = [headers, ...rows].map((r) => r.map(escape).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `agents-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadCsv(`agents-${localDate()}.csv`, csv);
   };
 
   // Columns
@@ -514,7 +507,7 @@ export default function AgentsPage() {
               >
                 {agent.name}
               </Link>
-              <div className="text-xs text-muted-foreground font-mono truncate">
+              <div className="text-xs text-muted-foreground font-mono truncate" title={agent.id}>
                 {agent.id.slice(0, 8)}…
               </div>
             </div>
@@ -543,7 +536,7 @@ export default function AgentsPage() {
           <StatusBadge variant={AGENT_STATUS_VARIANT[agent.status] ?? 'unknown'}>
             {AGENT_STATUS_VARIANT[agent.status]
               ? t(`AgentsPage.status.${agent.status}`)
-              : agent.status}
+              : statusText(t, agent.status)}
           </StatusBadge>
           {!agent.is_approved && (
             <StatusBadge variant="warning" hideIcon size="sm">
@@ -575,7 +568,7 @@ export default function AgentsPage() {
       accessorFn: (a) => a.last_heartbeat ?? '',
       cell: (agent) => (
         <span className="text-xs text-muted-foreground">
-          {agent.last_heartbeat ? new Date(agent.last_heartbeat).toLocaleString() : t('AgentsPage.never')}
+          {agent.last_heartbeat ? formatDateTime(new Date(agent.last_heartbeat)) : t('AgentsPage.never')}
         </span>
       ),
     },
@@ -593,7 +586,7 @@ export default function AgentsPage() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {!agent.is_approved && (
-                <DropdownMenuItem onClick={() => approveMutation.mutate(agent.id)}>
+                <DropdownMenuItem disabled={approveMutation.isPending} onClick={() => approveMutation.mutate(agent.id)}>
                   <ShieldCheck className="h-4 w-4 mr-2" />
                   {t('AgentsPage.actions.approveAgent')}
                 </DropdownMenuItem>
@@ -640,7 +633,7 @@ export default function AgentsPage() {
           icon={Server}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('AgentsPage.errors.loadFailed')}
+          message={getApiErrorMessage(error, t('AgentsPage.errors.loadFailed'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -738,7 +731,7 @@ export default function AgentsPage() {
           {
             title: t('AgentsPage.fleet.lastRun.title'),
             value: fleet?.last_run_at
-              ? new Date(fleet.last_run_at).toLocaleString([], {
+              ? new Date(fleet.last_run_at).toLocaleString(formatLocale(), {
                   month: 'short',
                   day: 'numeric',
                   hour: '2-digit',
@@ -756,12 +749,13 @@ export default function AgentsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={agents.length}
           onChange={setSearchQuery}
           placeholder={t('AgentsPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('AgentsPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -774,7 +768,7 @@ export default function AgentsPage() {
           </SelectContent>
         </Select>
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('AgentsPage.toolbar.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -794,7 +788,7 @@ export default function AgentsPage() {
 
       {/* Table */}
       <DataTable
-        data={agents}
+        data={agents} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable

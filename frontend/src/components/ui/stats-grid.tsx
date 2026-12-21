@@ -10,9 +10,12 @@
 import { motion } from 'framer-motion';
 import { LucideIcon } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { Card, CardContent } from './card';
 import { Skeleton } from './skeleton';
 import { cn } from '../../lib/utils';
+import { formatLocale } from '@/lib/formatLocale';
+import { formatPercent } from '@/lib/number';
 
 // ============================================================================
 // Types
@@ -31,6 +34,8 @@ interface StatItem {
   variant?: StatVariant;
   /** Additional description */
   description?: string;
+  /** This card's read failed with nothing cached: "-" and "Could not be read" (see StatsGrid `unavailable`). */
+  unavailable?: boolean;
   /** Trend indicator */
   trend?: {
     value: number;
@@ -54,6 +59,11 @@ interface StatsGridProps {
   columns?: StatsColumns;
   /** Loading state */
   isLoading?: boolean;
+  /**
+   * The read behind the cards failed and nothing earlier is cached: each card shows "-" and says it could not be
+   * read. Counts computed from an empty list would say 0, which the server never said.
+   */
+  unavailable?: boolean;
   /** Animation delay */
   delay?: number;
   /** Additional className */
@@ -130,12 +140,14 @@ interface StatCardProps extends StatItem {
   delay: number;
 }
 
-/** Values longer than this (characters) use the smaller value size. */
+/** Values longer than these (characters) step down a size, then another. */
 const LONG_VALUE = 8;
+const VERY_LONG_VALUE = 14;
 
 function StatCard({ title, value, icon: Icon, variant = 'primary', description, trend, linkTo, onClick, index, delay }: StatCardProps) {
   const isClickable = !!(linkTo || onClick);
-  const valueText = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  // Numbers get the locale's grouping (24,305, not 24305) on every page.
+  const valueText = typeof value === 'number' ? value.toLocaleString(formatLocale()) : typeof value === 'string' ? value : '';
 
   // Inner card body · the canonical icon-LEFT + value-stack-RIGHT layout.
   // items-center vertically centers the icon block against the text stack
@@ -148,11 +160,13 @@ function StatCard({ title, value, icon: Icon, variant = 'primary', description, 
         isClickable && 'transition-all hover:shadow-md hover:border-primary/30 cursor-pointer',
       )}
     >
-      <CardContent noOffset className="p-4 sm:p-5">
-        {/* Below sm the icon sits above the value: beside it, a half-width
-            card left about 86 px for the value and cut "203.0.113.10" or
-            "18d 4h 12m" short, with no tooltip to read on a phone. */}
-        <div className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:gap-4" data-testid="stat-card-body">
+      <CardContent noOffset className="@container p-4 sm:p-5">
+        {/* In a narrow card the icon sits above the value: beside it, a
+            half-width card on a phone left about 86 px for the value, and a
+            quarter-width card at 1024 with the sidebar open left 66 px, cutting
+            "203.0.113.10", "18d 4h 12m" and even "Online" short. The switch
+            follows the card's own width (container query), not the screen's. */}
+        <div className="flex flex-col items-start gap-2.5 @[13rem]:flex-row @[13rem]:items-center @[13rem]:gap-4" data-testid="stat-card-body">
           <div
             className={cn(
               'flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-lg flex-shrink-0',
@@ -161,19 +175,25 @@ function StatCard({ title, value, icon: Icon, variant = 'primary', description, 
           >
             <Icon className="h-5 w-5 sm:h-[1.4rem] sm:w-[1.4rem]" />
           </div>
-          <div className="min-w-0 w-full sm:w-auto sm:flex-1">
+          <div className="min-w-0 w-full @[13rem]:w-auto @[13rem]:flex-1">
             <div className="flex items-baseline gap-2">
               <p
                 className={cn(
-                  'leading-none font-bold tracking-tight tabular-nums text-foreground truncate',
+                  'min-w-0 font-bold tracking-tight tabular-nums text-foreground',
                   // An address or a "288 / 520" ratio did not fit a quarter-
                   // width card at the full size and was cut to "203.0.113...";
-                  // long values step down a size.
-                  valueText.length > LONG_VALUE ? 'text-xl sm:text-2xl' : 'text-2xl sm:text-[1.7rem]',
+                  // long values step down a size. A very long one (a stored
+                  // version, "2.7.2-RELEASE (stored)") wraps to a second line
+                  // rather than losing its marker to an ellipsis.
+                  valueText.length > VERY_LONG_VALUE
+                    ? 'leading-tight line-clamp-2 break-words text-base @[13rem]:text-xl'
+                    : valueText.length > LONG_VALUE
+                      ? 'leading-none truncate text-lg @[13rem]:text-2xl'
+                      : 'leading-none truncate text-2xl @[13rem]:text-[1.7rem]',
                 )}
                 title={valueText || undefined}
               >
-                {value}
+                {typeof value === 'number' ? valueText : value}
               </p>
               {trend && (
                 <span
@@ -182,7 +202,7 @@ function StatCard({ title, value, icon: Icon, variant = 'primary', description, 
                     trend.direction === 'up' ? 'text-success' : 'text-destructive',
                   )}
                 >
-                  {trend.direction === 'up' ? '↑' : '↓'} {Math.abs(trend.value)}%
+                  {trend.direction === 'up' ? '↑' : '↓'} {formatPercent(Math.abs(trend.value))}
                 </span>
               )}
             </div>
@@ -190,7 +210,7 @@ function StatCard({ title, value, icon: Icon, variant = 'primary', description, 
                 wide and one line cut "Total Controllers" to "Total Controll...". */}
             <p className="text-xs sm:text-sm text-muted-foreground mt-1 line-clamp-2 break-words" title={typeof title === 'string' ? title : undefined}>{title}</p>
             {description && (
-              <p className="text-[11px] sm:text-xs text-muted-foreground/70 mt-0.5 line-clamp-2 break-words" title={typeof description === 'string' ? description : undefined}>
+              <p className="text-[11px] sm:text-xs text-muted-foreground mt-0.5 line-clamp-2 break-words" title={typeof description === 'string' ? description : undefined}>
                 {description}
               </p>
             )}
@@ -236,9 +256,11 @@ export function StatsGrid({
   stats,
   columns = 4,
   isLoading = false,
+  unavailable = false,
   delay = 0.1,
   className,
 }: StatsGridProps) {
+  const { t } = useTranslation('common');
   if (isLoading) {
     return <StatsSkeleton columns={columns} className={className} />;
   }
@@ -246,7 +268,13 @@ export function StatsGrid({
   return (
     <div className={cn('grid gap-3 sm:gap-4', GRID_COLS[columns] ?? GRID_COLS[4], className)}>
       {stats.map((stat, index) => (
-        <StatCard key={stat.title} {...stat} index={index} delay={delay} />
+        <StatCard
+          key={stat.title}
+          {...stat}
+          {...(unavailable || stat.unavailable ? { value: '-', description: t('StatsGrid.unavailable'), trend: undefined } : {})}
+          index={index}
+          delay={delay}
+        />
       ))}
     </div>
   );

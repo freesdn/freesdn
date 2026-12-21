@@ -54,7 +54,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
+import { Label, RequiredMark } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -78,7 +80,10 @@ import {
   type MikroTikSnmpTrapTarget,
   type MikroTikSnmpV3User,
 } from '@/lib/api';
+import { Checkbox } from '@/components/ui/checkbox';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikSnmpTabProps {
   controllerId: string;
   isActive: boolean;
@@ -168,20 +173,41 @@ export function MikroTikSnmpTab({
     queryKey: TRAPS_KEY(controllerId),
     queryFn: () => mikrotikApi.getSnmpTrapTargets(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
+
+  // The dialog edits what the router has: it reads /snmp when it opens and fills the form from it. Until 2026-12-08
+  // it opened blank, so a save turned SNMP off unless "Enable" was ticked again, and an emptied contact or location
+  // was left out, keeping the old value while the dialog said it was saved.
+  const settingsQuery = useQuery({
+    queryKey: SETTINGS_KEY(controllerId),
+    queryFn: () => mikrotikApi.getSnmpSettings(controllerId),
+    enabled: !!controllerId && settingsDialogOpen,
+  });
+  const currentSettings = settingsQuery.data?.data?.item;
 
   const v3UsersQuery = useQuery({
     queryKey: V3_USERS_KEY(controllerId),
     queryFn: () => mikrotikApi.getSnmpV3Users(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   // Backend returns a bare trap-target array (not an {items} envelope).
   const traps = trapsQuery.data?.data ?? [];
   // Backend returns a bare SNMPv3-user array (not an {items} envelope).
   const v3Users = v3UsersQuery.data?.data ?? [];
+
+  useEffect(() => {
+    if (!settingsDialogOpen || !currentSettings) return;
+    const text = (key: string) => (typeof currentSettings[key] === 'string' ? (currentSettings[key] as string) : '');
+    setSettingsForm({
+      enabled: flagOn(currentSettings.enabled),
+      trapCommunity: text('trap-community'),
+      contact: text('contact'),
+      location: text('location'),
+    });
+  }, [settingsDialogOpen, currentSettings]);
 
   // Reset the trap form whenever the dialog opens.
   useEffect(() => {
@@ -311,14 +337,19 @@ export function MikroTikSnmpTab({
   });
 
   function submitSettings() {
+    if (!currentSettings) return;
+    const was = (key: string) => (typeof currentSettings[key] === 'string' ? (currentSettings[key] as string) : '');
     const payload: Record<string, unknown> = {
       enabled: settingsForm.enabled ? 'yes' : 'no',
     };
-    if (settingsForm.trapCommunity.trim()) {
-      payload['trap-community'] = settingsForm.trapCommunity.trim();
+    // The trap community names a community, so an empty box leaves it as it is.
+    const community = settingsForm.trapCommunity.trim();
+    if (community && community !== was('trap-community')) payload['trap-community'] = community;
+    // An emptied contact or location is sent empty, which clears it on the router (recorded on RouterOS 7.25).
+    for (const key of ['contact', 'location'] as const) {
+      const value = settingsForm[key].trim();
+      if (value !== was(key)) payload[key] = value;
     }
-    if (settingsForm.contact.trim()) payload.contact = settingsForm.contact.trim();
-    if (settingsForm.location.trim()) payload.location = settingsForm.location.trim();
     settingsMut.mutate(payload);
   }
 
@@ -583,13 +614,24 @@ export function MikroTikSnmpTab({
               {t('MikroTikSnmpTab.settingsDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitSettings(); }}>
+          {settingsQuery.isError ? (
+            <ErrorState
+              message={getApiErrorMessage(settingsQuery.error, t('MikroTikSnmpTab.settingsDialog.loadError'))}
+              onRetry={() => settingsQuery.refetch()}
+            />
+          ) : !currentSettings ? (
+            <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              {t('MikroTikSnmpTab.settingsDialog.loading')}
+            </div>
+          ) : (
           <div className="space-y-3">
             <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={settingsForm.enabled}
-                onChange={(e) =>
-                  setSettingsForm((f) => ({ ...f, enabled: e.target.checked }))
+                onCheckedChange={(v) =>
+                  setSettingsForm((f) => ({ ...f, enabled: v === true }))
                 }
               />
               {t('MikroTikSnmpTab.settingsDialog.enable')}
@@ -598,7 +640,7 @@ export function MikroTikSnmpTab({
               <Label htmlFor="mtk-snmp-trap-community">
                 {t('MikroTikSnmpTab.settingsDialog.trapCommunity')}
               </Label>
-              <Input
+              <Input verbatim
                 id="mtk-snmp-trap-community"
                 value={settingsForm.trapCommunity}
                 onChange={(e) =>
@@ -633,20 +675,22 @@ export function MikroTikSnmpTab({
               />
             </div>
           </div>
+          )}
           <DialogFooter>
-            <Button
+            <Button type="button"
               variant="outline"
               onClick={() => setSettingsDialogOpen(false)}
             >
               {t('MikroTikSnmpTab.actions.cancel')}
             </Button>
-            <Button onClick={submitSettings} disabled={settingsMut.isPending}>
+            <Button type="submit" disabled={settingsMut.isPending || !currentSettings}>
               {settingsMut.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
               )}
               {t('MikroTikSnmpTab.actions.stageUpdate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -664,10 +708,11 @@ export function MikroTikSnmpTab({
               {t('MikroTikSnmpTab.trapDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitTrap(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
-              <Label htmlFor="mtk-trap-host">{t('MikroTikSnmpTab.trapDialog.host')}</Label>
-              <Input
+              <Label htmlFor="mtk-trap-host">{t('MikroTikSnmpTab.trapDialog.host')}<RequiredMark /></Label>
+              <CheckedInput required check="address"
                 id="mtk-trap-host"
                 value={trapForm.host}
                 onChange={(e) =>
@@ -678,12 +723,12 @@ export function MikroTikSnmpTab({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setTrapDialogOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setTrapDialogOpen(false)}>
               {t('MikroTikSnmpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitTrap}
-              disabled={!trapForm.host.trim() || trapSaveMut.isPending}
+              type="submit"
+              disabled={!trapForm.host.trim() || netProblem('address', trapForm.host) || trapSaveMut.isPending}
             >
               {trapSaveMut.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -691,6 +736,7 @@ export function MikroTikSnmpTab({
               {t('MikroTikSnmpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -763,10 +809,11 @@ export function MikroTikSnmpTab({
               {t('MikroTikSnmpTab.v3Dialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitV3User(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
-              <Label htmlFor="mtk-v3-name">{t('MikroTikSnmpTab.v3Dialog.name')}</Label>
-              <Input
+              <Label htmlFor="mtk-v3-name">{t('MikroTikSnmpTab.v3Dialog.name')}<RequiredMark /></Label>
+              <Input required verbatim
                 id="mtk-v3-name"
                 value={v3UserForm.name}
                 onChange={(e) =>
@@ -860,7 +907,7 @@ export function MikroTikSnmpTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-v3-addresses">{t('MikroTikSnmpTab.v3Dialog.allowedAddresses')}</Label>
-              <Input
+              <CheckedInput check="addressList"
                 id="mtk-v3-addresses"
                 value={v3UserForm.addresses}
                 onChange={(e) =>
@@ -886,7 +933,7 @@ export function MikroTikSnmpTab({
             </div>
           </div>
           <DialogFooter>
-            <Button
+            <Button type="button"
               variant="outline"
               onClick={() => {
                 setV3UserDialogOpen(false);
@@ -896,8 +943,8 @@ export function MikroTikSnmpTab({
               {t('MikroTikSnmpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitV3User}
-              disabled={!v3UserForm.name.trim() || v3SaveMut.isPending}
+              type="submit"
+              disabled={!v3UserForm.name.trim() || netProblem('addressList', v3UserForm.addresses) || v3SaveMut.isPending}
             >
               {v3SaveMut.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -907,6 +954,7 @@ export function MikroTikSnmpTab({
                 : t('MikroTikSnmpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

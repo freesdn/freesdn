@@ -93,6 +93,7 @@ class GatewayMikrotikPppService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik PPP / PPPoE config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 

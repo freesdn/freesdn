@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { recorderClockWindow } from '@/lib/recorderClockNote';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Download,
@@ -16,7 +17,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatBytes } from '@/lib/bytes';
+import { toLocalInput } from '@/lib/localInput';
+import { NativeSelect } from '@/components/ui/native-select';
+import { Checkbox } from '@/components/ui/checkbox';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const DURATIONS = [
   { v: 30, label: '30s' },
   { v: 60, label: '1m' },
@@ -25,15 +32,6 @@ const DURATIONS = [
   { v: 1800, label: '30m' },
   { v: 3600, label: '1h' },
 ];
-
-/** Format an epoch-ms instant for a <input type="datetime-local"> (local clock). */
-function toLocalInput(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(
-    d.getMinutes(),
-  )}`;
-}
 
 /**
  * Batch evidence export for the multi-playback grid: place the SAME recorded
@@ -63,10 +61,10 @@ export function EvidenceExportPanel({
     if (open && !startInput && playheadMs) setStartInput(toLocalInput(playheadMs));
   }, [open, playheadMs, startInput]);
 
-  const { data: holds } = useQuery({
+  const { data: holds, isError: holdsFailed, error: holdsError } = useQuery({
     queryKey: ['evidence', 'all'],
     queryFn: () => evidenceApi.list().then((r) => r.data.items),
-    refetchInterval: 10_000,
+    refetchInterval: pollUntilFinal(10_000),
     enabled: open,
   });
   const gridHolds = (holds ?? []).filter((h) => cameraIds.includes(h.camera_id));
@@ -130,7 +128,7 @@ export function EvidenceExportPanel({
               <label className="text-[11px] font-medium text-muted-foreground">
                 {t('MultiPlaybackPage.evidence.start')}
               </label>
-              <Input
+              <Input aria-label={t('MultiPlaybackPage.evidence.start')}
                 type="datetime-local"
                 value={startInput}
                 onChange={(e) => setStartInput(e.target.value)}
@@ -141,24 +139,22 @@ export function EvidenceExportPanel({
               <label className="text-[11px] font-medium text-muted-foreground">
                 {t('MultiPlaybackPage.evidence.duration')}
               </label>
-              <select
+              <NativeSelect aria-label={t('MultiPlaybackPage.evidence.duration')}
                 value={durationSec}
                 onChange={(e) => setDurationSec(Number(e.target.value))}
-                className="h-8 rounded-md border bg-background px-2 text-xs"
+                className="h-8 px-2 text-xs"
               >
                 {DURATIONS.map((d) => (
                   <option key={d.v} value={d.v}>
                     {d.label}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
             <label className="flex items-center gap-1.5 pb-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={watermark}
-                onChange={(e) => setWatermark(e.target.checked)}
-                className="h-3.5 w-3.5 accent-primary"
+                onCheckedChange={(v) => setWatermark(v === true)}
               />
               {t('MultiPlaybackPage.evidence.watermark')}
             </label>
@@ -180,7 +176,12 @@ export function EvidenceExportPanel({
             {t('MultiPlaybackPage.evidence.hint')}
           </p>
 
-          {/* Holds for the cameras in this grid */}
+          {/* Holds for the cameras in this grid. A failed list is not "no holds": a hold may exist and not show. */}
+          {holdsFailed && !holds && (
+            <p role="alert" className="text-xs text-destructive">
+              {t('MultiPlaybackPage.evidence.holdsUnavailable', { reason: getApiErrorMessage(holdsError, '') })}
+            </p>
+          )}
           {gridHolds.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -188,22 +189,20 @@ export function EvidenceExportPanel({
                   {t('MultiPlaybackPage.evidence.holdsTitle')}
                 </span>
                 {readyIds.length > 1 && (
-                  <a href={evidenceApi.bundleUrl(readyIds)}>
-                    <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs">
+                  <Button asChild size="sm" variant="outline" className="h-7 gap-1.5 text-xs"><a href={evidenceApi.bundleUrl(readyIds)}>
                       <FileArchive className="h-3.5 w-3.5" />
                       {t('MultiPlaybackPage.evidence.downloadBundle', { count: readyIds.length })}
-                    </Button>
-                  </a>
+                    </a></Button>
                 )}
               </div>
               <div className="divide-y rounded-md border">
                 {gridHolds.map((h: EvidenceArchive) => (
                   <div key={h.id} className="flex items-center justify-between gap-2 px-3 py-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium">{h.camera_name}</div>
+                      <div title={h.camera_name ?? undefined} className="truncate text-xs font-medium">{h.camera_name}</div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         {h.status === 'ready' ? (
-                          <span className="inline-flex items-center gap-1 text-green-600">
+                          <span className="inline-flex items-center gap-1 text-success">
                             <ShieldCheck className="h-3 w-3" />
                             {t('CameraDetailPage.recordings.evidence.statusReady')}
                           </span>
@@ -218,8 +217,11 @@ export function EvidenceExportPanel({
                             {t('CameraDetailPage.recordings.evidence.statusArchiving')}
                           </span>
                         )}
-                        {h.file_size ? <span>· {(h.file_size / 1024 / 1024).toFixed(1)} MB</span> : null}
+                        {h.file_size ? <span>· {formatBytes(h.file_size)}</span> : null}
                       </div>
+                      {recorderClockWindow(h.recorder_clock, t) && (
+                        <div className="text-[11px] text-muted-foreground">{recorderClockWindow(h.recorder_clock, t)}</div>
+                      )}
                       {h.sha256 && (
                         <div className="truncate font-mono text-[10px] text-muted-foreground" title={h.sha256}>
                           SHA-256 {h.sha256}
@@ -228,23 +230,24 @@ export function EvidenceExportPanel({
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {h.status === 'ready' && (
-                        <a
-                          href={evidenceApi.downloadUrl(h.id)}
-                          title={t('CameraDetailPage.recordings.evidence.download')}
-                        >
-                          <Button variant="ghost" size="icon" className="h-7 w-7">
+                        <Button asChild variant="ghost" size="icon" className="h-7 w-7">
+                          <a
+                            href={evidenceApi.downloadUrl(h.id)}
+                            title={t('CameraDetailPage.recordings.evidence.download')}
+                            aria-label={t('CameraDetailPage.recordings.evidence.download')}
+                          >
                             <Download className="h-3.5 w-3.5" />
-                          </Button>
-                        </a>
+                          </a>
+                        </Button>
                       )}
                       <Button
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-destructive"
-                        title={t('CameraDetailPage.recordings.evidence.release')}
+                        aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
                         disabled={deleteMut.isPending}
                         onClick={async () => {
-                          const timeWindow = `${new Date(h.start_time).toLocaleString()} → ${new Date(h.end_time).toLocaleTimeString()}`;
+                          const timeWindow = `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}`;
                           const ok = await confirm({
                             title: t('CameraDetailPage.recordings.evidence.confirmReleaseTitle'),
                             description: t('CameraDetailPage.recordings.evidence.confirmReleaseBody'),

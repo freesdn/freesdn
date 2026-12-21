@@ -24,6 +24,10 @@ class _Api:
         self.deleted: list[str] = []
         self.isc: list[str] = []
 
+    async def dhcp_servers_26(self) -> dict[str, bool]:
+        # Kea's own switch is on (its API answering is not enough any more).
+        return {"kea_on": True, "dnsmasq_on": False}
+
     async def get_kea_dhcpv4_subnets(self) -> dict[str, Any]:
         return {"rows": self.rows}
 

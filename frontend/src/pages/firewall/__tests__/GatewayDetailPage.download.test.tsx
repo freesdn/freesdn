@@ -18,7 +18,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   const getById = vi.fn(async (id: string) => ({ data: {
     id, name: 'Owned gateway', vendor: 'opnsense', host: 'gateway.example.test',
-    port: 443, is_online: true, capabilities: [], settings: {},
+    port: 443, is_online: true, settings: {},
   } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   return {
@@ -66,7 +66,7 @@ async function show(tab = 'system') {
 }
 
 async function button() {
-  return screen.findByRole('button', { name: 'Download Config' });
+  return screen.findByRole('button', { name: 'Download config' });
 }
 
 function readBlob(blob: Blob): Promise<Uint8Array> {

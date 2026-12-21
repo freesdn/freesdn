@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 
 from app.db.base import LogBase
 from app.db.session import CelerySessionLocal, get_logdb_celery_factory
@@ -212,3 +212,207 @@ def test_the_health_score_reads_what_the_collector_stored(estate):
     assert health is not None
     assert "CPU over 90%" in health["health_issues"], health
     assert health["cpu_usage"] == 95.0
+
+
+def test_the_health_list_answers_what_each_device_answers_alone(estate):
+    """The list reads every device's readings in one grouped query (baseline review B38);
+    on the real database it answers, device by device, what each device's own read
+    answers: the AP's CPU, the switch's, and no current figure for the stale ones."""
+    analytics_tasks.collect_device_metrics.run()
+
+    async def _both():
+        async with CelerySessionLocal() as db, get_logdb_celery_factory()() as logdb:
+            listed = await PersistentAnalyticsService.get_devices_health(
+                db, logdb, site_id=estate["site"], organization_id=estate["org"], limit=200
+            )
+            alone = {
+                str(device_id): await PersistentAnalyticsService.get_device_health(
+                    db, logdb, device_id
+                )
+                for device_id in (estate[k] for k in ("ap", "switch", "stale", "offline"))
+            }
+            return listed, alone
+
+    listed, alone = asyncio.run(_both())
+    assert {h["device_id"]: h for h in listed} == alone
+    assert alone[str(estate["ap"])]["cpu_usage"] == 95.0
+    assert alone[str(estate["ap"])]["memory_usage"] == 40.0
+    assert alone[str(estate["switch"])]["cpu_usage"] == 12.0
+    assert alone[str(estate["stale"])]["cpu_usage"] is None
+
+
+# ── a reading is recorded once, at the time the controller reported it (G05-2) ──
+
+
+def _set_seen(device_id, last_seen, cpu) -> None:
+    async def _set() -> None:
+        async with CelerySessionLocal() as db:
+            device = await db.get(Device, device_id)
+            device.last_seen = last_seen
+            device.cpu_usage_percent = cpu
+            # The controller measured it when it reported the device.
+            device.cpu_measured_at = last_seen
+            await db.commit()
+
+    asyncio.run(_set())
+
+
+def _cpu_readings(device_id) -> list[tuple[datetime, float]]:
+    rows = _landed([device_id])
+    return sorted((r.time, r.value) for r in rows if r.metric_name == "device.cpu_usage")
+
+
+def test_a_reading_is_stamped_when_reported_and_recorded_once(estate):
+    """The switch's controller reported it ten minutes ago and not since: each run
+    recorded that reading afresh, stamped with the run's time, for up to fifteen
+    minutes."""
+    seen = datetime.now(UTC) - timedelta(minutes=10)
+    _set_seen(estate["switch"], seen, 12.0)
+
+    analytics_tasks.collect_device_metrics.run()
+    analytics_tasks.collect_device_metrics.run()
+
+    assert _cpu_readings(estate["switch"]) == [(seen, 12.0)]
+
+
+def test_a_device_reported_again_gets_its_new_reading(estate):
+    first = datetime.now(UTC) - timedelta(minutes=2)
+    _set_seen(estate["switch"], first, 12.0)
+    analytics_tasks.collect_device_metrics.run()
+
+    again = datetime.now(UTC)
+    _set_seen(estate["switch"], again, 30.0)
+    analytics_tasks.collect_device_metrics.run()
+
+    assert _cpu_readings(estate["switch"]) == [(first, 12.0), (again, 30.0)]
+
+
+def test_a_reading_written_after_its_time_keeps_its_value(estate):
+    """A sync commits the device's last_seen before its readings: a run between the two
+    recorded the old value at the new time, and the reading that followed was left out
+    as the same one."""
+    seen = datetime.now(UTC) - timedelta(minutes=1)
+    _set_seen(estate["switch"], seen, 12.0)
+    analytics_tasks.collect_device_metrics.run()
+
+    _set_seen(estate["switch"], seen, 41.0)
+    analytics_tasks.collect_device_metrics.run()
+
+    assert _cpu_readings(estate["switch"]) == [(seen, 41.0)]
+
+
+def test_a_collection_while_another_runs_records_nothing(estate):
+    """Two collections at once (an overlapping beat, a redelivered task): the one that
+    read a reading before a sync corrected it could write it after the other recorded
+    the corrected one. One runs at a time; the other records nothing,
+    and the next run collects."""
+    seen = datetime.now(UTC) - timedelta(minutes=1)
+    _set_seen(estate["switch"], seen, 12.0)
+
+    async def _while_another_runs() -> dict:
+        async with CelerySessionLocal() as other:
+            await other.execute(
+                text("SELECT pg_advisory_xact_lock(:k)"),
+                {"k": analytics_tasks._COLLECT_LOCK_KEY},
+            )
+            try:
+                return await asyncio.to_thread(analytics_tasks.collect_device_metrics.run)
+            finally:
+                await other.rollback()
+
+    skipped = asyncio.run(_while_another_runs())
+
+    assert skipped["skipped"] is True and skipped["collected"] == 0
+    assert _landed([estate["switch"]]) == []
+    analytics_tasks.collect_device_metrics.run()
+    assert _cpu_readings(estate["switch"]) == [(seen, 12.0)]
+
+
+# ── a status refresh records no reading again (baseline review B14) ──
+
+
+def _status_refresh(device_id, seen) -> None:
+    """What a status-only reply writes (app/tasks/sync.py): last seen and the uptime it
+    reports; no CPU, memory or temperature."""
+
+    async def _set() -> None:
+        async with CelerySessionLocal() as db:
+            device = await db.get(Device, device_id)
+            device.last_seen = seen
+            device.uptime_seconds = (device.uptime_seconds or 0) + 60
+            await db.commit()
+
+    asyncio.run(_set())
+
+
+def _age(device_id, by: timedelta) -> None:
+    """The device's reading, and all that was recorded of it, taken ``by`` earlier."""
+
+    async def _move() -> None:
+        async with get_logdb_celery_factory()() as logdb:
+            await logdb.execute(
+                update(MetricDataPoint)
+                .where(MetricDataPoint.device_id == device_id)
+                .values(time=MetricDataPoint.time - by)
+            )
+            await logdb.commit()
+        async with CelerySessionLocal() as db:
+            device = await db.get(Device, device_id)
+            device.last_seen -= by
+            device.cpu_measured_at -= by
+            await db.commit()
+
+    asyncio.run(_move())
+
+
+def _health_of(device_id) -> dict:
+    async def _health():
+        async with CelerySessionLocal() as db, get_logdb_celery_factory()() as logdb:
+            return await PersistentAnalyticsService.get_device_health(db, logdb, device_id)
+
+    return asyncio.run(_health())
+
+
+def test_a_figure_written_records_when_it_was_measured():
+    device = Device(name="probe", last_seen=datetime.now(UTC) - timedelta(hours=1))
+    assert device.cpu_measured_at is None
+    before = datetime.now(UTC)
+    device.cpu_usage_percent = 40.0
+    device.uptime_seconds = 10
+    assert device.cpu_measured_at >= before and device.uptime_measured_at >= before
+    device.last_seen = datetime.now(UTC)
+    assert device.memory_measured_at is None and device.temperature_measured_at is None
+
+
+def test_status_refreshes_keep_a_reading_at_its_own_time(estate):
+    """One high CPU reading, then status-only replies: each moved last_seen, and the
+    collector recorded the old figure again at the new time, so one spike lived on for
+    as long as the device answered."""
+    measured = datetime.now(UTC) - timedelta(minutes=5)
+    _set_seen(estate["switch"], measured, 97.0)
+    analytics_tasks.collect_device_metrics.run()
+    for minute in range(1, 5):
+        _status_refresh(estate["switch"], measured + timedelta(minutes=minute))
+        analytics_tasks.collect_device_metrics.run()
+
+    assert _cpu_readings(estate["switch"]) == [(measured, 97.0)]
+
+
+def test_an_hour_of_status_replies_leaves_the_reading_stale(estate):
+    """One high CPU reading, then an hour of status-only replies: the reading keeps its
+    time, nothing records it again, and the health reply shows no current CPU figure and
+    dates itself by its readings (it said the time it was asked)."""
+    measured = datetime.now(UTC) - timedelta(minutes=1)
+    _set_seen(estate["switch"], measured, 97.0)
+    analytics_tasks.collect_device_metrics.run()
+    _age(estate["switch"], timedelta(hours=1))
+    _status_refresh(estate["switch"], datetime.now(UTC))
+    analytics_tasks.collect_device_metrics.run()
+
+    assert _cpu_readings(estate["switch"]) == [(measured - timedelta(hours=1), 97.0)]
+    health = _health_of(estate["switch"])
+    assert health["cpu_usage"] is None, health
+    assert "CPU over 90%" not in health["health_issues"]
+    uptime = [r.time for r in _landed([estate["switch"]]) if r.metric_name == "device.uptime"]
+    assert len(uptime) == 1, "the refresh measured the uptime"
+    assert datetime.fromisoformat(health["last_updated"]) == uptime[0]

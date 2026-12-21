@@ -22,7 +22,7 @@ from app.models.sla import SLAReport, SLAReportDelivery, SLAReportSchedule
 from app.services import sla_reports
 from app.services.sla_report_delivery import enqueue_notices, process_one
 from app.services.sla_reports import SLAReportGenerator
-from report_smtp_peer import start_peer
+from report_smtp_peer import RELAY_HOST, start_peer
 from sqlalchemy import select
 
 STATE = Path("/tmp/report-recovery-state.json")
@@ -45,7 +45,7 @@ async def seed():
         )
         provider = NotificationProviderRecord(
             organization_id=org.id,
-            name="Private loopback TLS fixture",
+            name="Private TLS fixture",
             channel="email",
             provider_type="smtp",
             is_enabled=True,
@@ -53,7 +53,7 @@ async def seed():
             rate_limit_per_hour=0,
             rate_limit_per_day=0,
             config={
-                "host": "localhost",
+                "host": RELAY_HOST,
                 "port": 1587,
                 "use_tls": True,
                 "from_email": "sender@example.test",
@@ -192,7 +192,7 @@ async def main():
                     "passed": True,
                     "mode": mode,
                     "smtp_accepted": len(peer.messages),
-                    "transport": "real loopback SMTP with verified STARTTLS",
+                    "transport": "real in-container SMTP with verified STARTTLS",
                 }
             )
         )

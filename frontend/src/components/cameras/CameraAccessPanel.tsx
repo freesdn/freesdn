@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
@@ -41,6 +41,8 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface CameraAccessPanelProps {
   cameraId: string;
@@ -48,9 +50,9 @@ interface CameraAccessPanelProps {
 }
 
 const ACCESS_LEVELS = {
-  viewer: { labelKey: 'levels.viewer.label', color: 'bg-blue-500/10 text-blue-500', descKey: 'levels.viewer.desc' },
-  operator: { labelKey: 'levels.operator.label', color: 'bg-amber-500/10 text-amber-500', descKey: 'levels.operator.desc' },
-  full: { labelKey: 'levels.full.label', color: 'bg-emerald-500/10 text-emerald-500', descKey: 'levels.full.desc' },
+  viewer: { labelKey: 'levels.viewer.label', color: 'bg-info/10 text-info', descKey: 'levels.viewer.desc' },
+  operator: { labelKey: 'levels.operator.label', color: 'bg-warning/10 text-warning', descKey: 'levels.operator.desc' },
+  full: { labelKey: 'levels.full.label', color: 'bg-success/10 text-success', descKey: 'levels.full.desc' },
 } as const;
 
 export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelProps) {
@@ -75,7 +77,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
       toast({ title: t('CameraAccessPanel.toasts.revoked') });
       queryClient.invalidateQueries({ queryKey: ['camera-access-grants', cameraId] });
     },
-    onError: () => toast({ title: t('CameraAccessPanel.toasts.revokeFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CameraAccessPanel.toasts.revokeFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   // Update mutation
@@ -85,7 +87,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['camera-access-grants', cameraId] });
     },
-    onError: () => toast({ title: t('CameraAccessPanel.toasts.updateFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CameraAccessPanel.toasts.updateFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   return (
@@ -93,10 +95,10 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-sm font-semibold flex items-center gap-2">
+          <h2 className="text-sm font-semibold flex items-center gap-2">
             <Shield className="h-4 w-4" />
             {t('CameraAccessPanel.title')}
-          </h3>
+          </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
             {t('CameraAccessPanel.description', { camera: cameraName || t('CameraAccessPanel.thisCamera') })}
           </p>
@@ -126,7 +128,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
         </div>
       )}
       {isError && (
-        <div className="flex items-center gap-2 p-3 text-sm text-red-500 bg-red-500/10 rounded-md">
+        <div className="flex items-center gap-2 p-3 text-sm text-destructive bg-destructive/10 rounded-md">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           {t('CameraAccessPanel.loadError')}
           <Button size="sm" variant="outline" className="ml-2 h-7 text-xs" onClick={() => refetch()}>{t('CameraAccessPanel.actions.retry')}</Button>
@@ -207,13 +209,13 @@ function GrantRow({
   const isExpired = grant.expires_at && new Date(grant.expires_at) < new Date();
 
   return (
-    <div className={cn('flex items-center gap-3 px-4 py-3', isExpired && 'opacity-50')}>
+    <div className={cn('flex items-center gap-3 px-4 py-3', isExpired && 'text-muted-foreground')}>
       {/* User info */}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium truncate">{grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser')}</span>
+          <span title={grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser')} className="text-sm font-medium truncate">{grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser')}</span>
           {grant.user_email && grant.user_name && (
-            <span className="text-xs text-muted-foreground truncate">{grant.user_email}</span>
+            <span title={grant.user_email} className="text-xs text-muted-foreground truncate">{grant.user_email}</span>
           )}
         </div>
         <div className="flex items-center gap-2 mt-1">
@@ -234,7 +236,7 @@ function GrantRow({
           {grant.expires_at && !isExpired && (
             <span className="text-[10px] text-muted-foreground flex items-center gap-0.5">
               <Clock className="h-3 w-3" />
-              {t('CameraAccessPanel.expiresOn', { date: new Date(grant.expires_at).toLocaleDateString() })}
+              {t('CameraAccessPanel.expiresOn', { date: formatDateTime(new Date(grant.expires_at), 'date') })}
             </span>
           )}
         </div>
@@ -252,7 +254,7 @@ function GrantRow({
           onUpdate({ access_level: v, ...presets[v as keyof typeof presets] });
         }}
       >
-        <SelectTrigger className="w-[110px] h-8 text-xs">
+        <SelectTrigger aria-label={t('common:accessLevel')} className="w-[110px] h-8 text-xs">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -266,10 +268,10 @@ function GrantRow({
       <Button
         size="icon"
         variant="ghost"
-        className="h-8 w-8 text-muted-foreground hover:text-red-500"
+        className="h-8 w-8 text-muted-foreground hover:text-destructive"
         onClick={onDelete}
         disabled={isPending}
-        title={t('CameraAccessPanel.actions.revokeAccess')}
+        aria-label={t('CameraAccessPanel.actions.revokeAccess')} title={t('CameraAccessPanel.actions.revokeAccess')}
       >
         <Trash2 className="h-4 w-4" />
       </Button>
@@ -290,7 +292,9 @@ function AddGrantForm({
   const { toast } = useToast();
   const [userId, setUserId] = useState('');
   const [accessLevel, setAccessLevel] = useState('viewer');
-  const [expiresIn, setExpiresIn] = useState('');
+  // Days until the grant expires; empty means it does not expire. Until 2026-12-08 a typed 0, -1 or 400 was
+  // dropped without a word and the grant was created with no expiry at all.
+  const [expiresDays, setExpiresDays] = useState<number | null>(null);
   const queryClient = useQueryClient();
 
   // Fetch org users for the dropdown
@@ -315,13 +319,10 @@ function AddGrantForm({
         access_level: accessLevel,
         ...presets[accessLevel as keyof typeof presets],
       };
-      if (expiresIn) {
-        const days = parseInt(expiresIn, 10);
-        if (!isNaN(days) && days >= 1) {
-          const d = new Date();
-          d.setDate(d.getDate() + days);
-          data.expires_at = d.toISOString();
-        }
+      if (expiresDays != null) {
+        const d = new Date();
+        d.setDate(d.getDate() + expiresDays);
+        data.expires_at = d.toISOString();
       }
       return cameraAccessApi.createGrant(data);
     },
@@ -330,7 +331,7 @@ function AddGrantForm({
       queryClient.invalidateQueries({ queryKey: ['camera-access-grants', cameraId] });
       onSuccess();
     },
-    onError: () => toast({ title: t('CameraAccessPanel.toasts.grantFailed'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CameraAccessPanel.toasts.grantFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
   return (
@@ -341,7 +342,7 @@ function AddGrantForm({
           <div>
             <Label className="text-xs">{t('CameraAccessPanel.form.userLabel')}</Label>
             <Select value={userId} onValueChange={setUserId}>
-              <SelectTrigger className="h-9 text-xs mt-1">
+              <SelectTrigger aria-label={t('CameraAccessPanel.form.userLabel')} className="h-9 text-xs mt-1">
                 <SelectValue placeholder={t('CameraAccessPanel.form.userPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -358,7 +359,7 @@ function AddGrantForm({
           <div>
             <Label className="text-xs">{t('CameraAccessPanel.form.accessLevelLabel')}</Label>
             <Select value={accessLevel} onValueChange={setAccessLevel}>
-              <SelectTrigger className="h-9 text-xs mt-1">
+              <SelectTrigger aria-label={t('CameraAccessPanel.form.accessLevelLabel')} className="h-9 text-xs mt-1">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -372,13 +373,13 @@ function AddGrantForm({
           {/* Expiry */}
           <div>
             <Label className="text-xs">{t('CameraAccessPanel.form.expiresLabel')}</Label>
-            <Input
-              type="number"
-              min="1"
-              max="365"
+            <IntegerInput aria-label={t('CameraAccessPanel.form.expiresLabel')}
+              min={1}
+              max={365}
               placeholder={t('CameraAccessPanel.form.expiresPlaceholder')}
-              value={expiresIn}
-              onChange={(e) => setExpiresIn(e.target.value)}
+              value={expiresDays}
+              onValueChange={setExpiresDays}
+              onClear={() => setExpiresDays(null)}
               className="h-9 text-xs mt-1"
             />
           </div>

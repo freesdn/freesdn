@@ -11,7 +11,7 @@ type Kind = typeof kinds[number];
 const firmware = () => ({ current_version: 'owned-live-version', latest_version: null, update_available: null });
 const health = () => ({ name: 'owned-live-gateway', status: 'online', status_text: 'En ligne', loss_pct: 0, delay_ms: 0, stddev_ms: 0, default_gateway: true });
 const envelope = (kind: Kind) => ({ gateway_id: ID, vendor: 'opnsense', ...(kind === 'firmware' ? { firmware: firmware() } : { gateways: [health()], count: 1 }) });
-const panel = (kind: Kind) => screen.getByText(kind === 'firmware' ? 'Firmware & Sync' : 'WAN Gateway Health').closest('[class*="rounded-lg"]') as HTMLElement;
+const panel = (kind: Kind) => screen.getByText(kind === 'firmware' ? 'Firmware & sync' : 'WAN gateway health').closest('[class*="rounded-lg"]') as HTMLElement;
 const field = (label: string) => within(panel('firmware')).getByText(label, { selector: 'dt' }).nextElementSibling;
 const marker = (kind: Kind) => kind === 'firmware' ? 'owned-live-version' : 'owned-live-gateway';
 
@@ -19,7 +19,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   const getById = vi.fn(async (id: string) => ({ data: {
     id, name: 'Owned health gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443,
-    is_online: true, capabilities: [], settings: {}, sync_enabled: true, sync_status: 'owned-sync',
+    is_online: true, settings: {}, sync_enabled: true, sync_status: 'owned-sync',
     detected_version: 'owned-stored-version',
   } }));
   const getDeviceSummary = vi.fn().mockResolvedValue({ data: { gateway_id: '12345678-1234-4123-8123-123456789abc', vendor: 'opnsense', summary: {
@@ -70,7 +70,7 @@ it.each(kinds)('hides stale %s data during refresh and after failure', async kin
   await act(async () => { reject(new Error('owned-private-health-error')); await pending; });
   expect(await within(panel(kind)).findByText(/Gateway status is unavailable/)).toBeInTheDocument();
   expect(within(panel(kind)).queryByText(marker(kind))).not.toBeInTheDocument();
-  expect(within(panel('firmware')).getByText('owned-sync')).toBeInTheDocument();
+  expect(within(panel('firmware')).getByText('Owned sync')).toBeInTheDocument();
 });
 it.each(kinds)('shows initial %s loading without definitive state', async kind => {
   state[kind].mockReturnValue(new Promise(() => {}));
@@ -90,7 +90,7 @@ it.each(kinds.flatMap(kind => ['missing', 'null', 'wrong-id', 'wrong-shape'].map
 it.each([[null, 'Unknown'], [false, 'No'], [true, 'Yes (?)']] as const)('preserves firmware availability %s', async (available, expected) => {
   state.firmware.mockResolvedValue({ data: { ...envelope('firmware'), firmware: { ...firmware(), update_available: available } } });
   await show('firmware');
-  expect(field('Update Available')).toHaveTextContent(expected);
+  expect(field('Update available')).toHaveTextContent(expected);
 });
 it('shows the stored version, marked as stored, when the live firmware read fails', async () => {
   state.firmware.mockRejectedValue(new Error('owned-private-health-error'));
@@ -100,7 +100,7 @@ it('shows the stored version, marked as stored, when the live firmware read fail
 });
 it('does not invent a latest firmware version from the current version', async () => {
   await show('firmware');
-  expect(field('Latest Version')).toHaveTextContent('Unknown');
+  expect(field('Latest version')).toHaveTextContent('Unknown');
 });
 it.each(['delay_ms', 'loss_pct', 'stddev_ms'])('renders measured zero %s', async fieldName => {
   await show('health');

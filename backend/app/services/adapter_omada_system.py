@@ -104,6 +104,9 @@ _SENSITIVE_KEYS = {
     "psk",
     "snmp_community",
     "community",
+    # Omada 6.3's SNMP form names (setting/snmp, lab 6.3.0.111, 2026-12-15).
+    "communitystring",
+    "privacypassword",
     "authpassword",
     "auth_password",
     "privpassword",
@@ -149,6 +152,9 @@ class GatewaySystemService(GatewayServiceBase):
     """Live reads + staged writes for system / site / monitoring config."""
 
     SUPPORTED_CONTROLLER_TYPE = "omada"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def get_controller_config(
         self,

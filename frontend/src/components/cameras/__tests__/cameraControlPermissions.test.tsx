@@ -19,6 +19,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
+import { useUIStore } from '@/stores';
 import PTZToursPanel from '../PTZToursPanel';
 import { CameraLiveViewModal } from '../CameraLiveViewModal';
 
@@ -105,6 +106,53 @@ async function tourCard() {
 }
 
 describe('PTZ tours panel', () => {
+  it('a start answered 200 with success false reads as refused, not done (2026-12-08)', async () => {
+    routes[`POST /cameras/${CAMERA_ID}/ptz/tours/1/start`] = () => [200, { success: false, status_code: 403 }];
+    useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
+    renderWithClient(<PTZToursPanel cameraId={CAMERA_ID} isOnline />);
+    const { start } = await tourCard();
+    fireEvent.click(start);
+    expect(await screen.findByRole('alert')).toHaveTextContent('The camera answered but did not accept the request (HTTP 403).');
+    expect(screen.queryByText(/accepted the start/)).not.toBeInTheDocument();
+  });
+
+  it('a start the camera accepted says so, and not that the tour runs', async () => {
+    routes[`POST /cameras/${CAMERA_ID}/ptz/tours/1/start`] = () => [200, { success: true, status_code: 200 }];
+    useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
+    renderWithClient(<PTZToursPanel cameraId={CAMERA_ID} isOnline />);
+    const { start } = await tourCard();
+    fireEvent.click(start);
+    expect(await screen.findByRole('status')).toHaveTextContent('The camera accepted the start. It does not report whether the tour is running.');
+  });
+
+  it('holds start and stop while a tour command is in flight', async () => {
+    useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
+    renderWithClient(<PTZToursPanel cameraId={CAMERA_ID} isOnline />);
+    const { start, stop } = await tourCard();
+    const answer = api.defaults.adapter;
+    let release: () => void = () => {};
+    api.defaults.adapter = (config) =>
+      config.method === 'post'
+        ? new Promise((resolve) => {
+            release = () => resolve({ config, data: { success: true, status_code: 200 }, status: 200, statusText: '200', headers: {} } as AxiosResponse);
+          })
+        : (answer as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>)(config);
+    fireEvent.click(start);
+    await waitFor(() => expect(stop).toBeDisabled());
+    expect(start).toBeDisabled();
+    await act(async () => release());
+    await waitFor(() => expect(stop).toBeEnabled());
+  });
+
+  it('a start the camera refused shows the reason on the card (2026-12-08)', async () => {
+    routes[`POST /cameras/${CAMERA_ID}/ptz/tours/1/start`] = () => [409, { detail: 'The camera is in manual PTZ control.' }];
+    useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
+    renderWithClient(<PTZToursPanel cameraId={CAMERA_ID} isOnline />);
+    const { start } = await tourCard();
+    fireEvent.click(start);
+    expect(await screen.findByRole('alert')).toHaveTextContent('The camera is in manual PTZ control.');
+  });
+
   it('lets an operator run a tour but not edit or delete it, and says why', async () => {
     useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
     renderWithClient(<PTZToursPanel cameraId={CAMERA_ID} isOnline />);
@@ -180,5 +228,37 @@ describe('Live view PTZ side panel', () => {
     expect(screen.getByRole('button', { name: 'Pan up' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Zoom in' })).toBeDisabled();
     expect(requests).not.toContain(`GET /cameras/${CAMERA_ID}/ptz/presets`);
+  });
+});
+
+describe('read-only mode (owner 2026-12-12 / 12-18): live control refused, Stop allowed', () => {
+  afterEach(() => useUIStore.setState({ readOnlyMode: false }));
+
+  it('blocks starting a patrol and says why, but Stop tour stays usable', async () => {
+    useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
+    useUIStore.setState({ readOnlyMode: true });
+    renderWithClient(<PTZToursPanel cameraId={CAMERA_ID} isOnline />);
+    const { start, stop } = await tourCard();
+    expect(start).toBeDisabled();
+    expect(stop).toBeEnabled();
+    await act(async () => {
+      fireEvent.focus(start.parentElement as HTMLElement);
+    });
+    expect((await screen.findAllByText(/Read-only mode is on: starting a patrol is refused/)).length).toBeGreaterThan(0);
+  });
+
+  it('blocks the live view pad and presets and says why', async () => {
+    useAuthStore.setState({ user: user('operator'), isAuthenticated: true });
+    useUIStore.setState({ readOnlyMode: true });
+    renderWithClient(
+      <CameraLiveViewModal
+        camera={{ id: CAMERA_ID, name: 'Dock', status: 'online', vendor: 'hikvision', has_ptz: true, has_audio: false }}
+        open
+        onOpenChange={() => {}}
+      />,
+    );
+    expect(await screen.findByRole('button', { name: 'Loading dock' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pan up' })).toBeDisabled();
+    expect(screen.getByText(/Read-only mode is on: moving the camera/)).toBeTruthy();
   });
 });

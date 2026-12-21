@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import {
@@ -19,9 +19,9 @@ import {
   Users,
   CheckCircle,
   Settings,
-  Crown,
   Download,
   Eye,
+  MapPin,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,7 +32,6 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
-import { Badge } from '@/components/ui/badge';
 import { FormDialog } from '@/components/ui/form-dialog';
 import {
   FormControl,
@@ -60,8 +59,10 @@ import { PageHeader, PageToolbar } from '@/components/layout';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { api } from '@/lib/api';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 // Types
 interface Organization {
@@ -69,20 +70,12 @@ interface Organization {
   name: string;
   slug: string;
   description: string | null;
-  plan: 'free' | 'pro' | 'enterprise';
   status: 'active' | 'suspended';
   user_count: number;
   site_count: number;
-  device_limit: number;
   owner_email: string;
   created_at: string;
 }
-
-const PLAN_LIMITS: Record<Organization['plan'], number> = {
-  free: 10,
-  pro: 100,
-  enterprise: 1000,
-};
 
 const STATUS_VARIANT: Record<Organization['status'], StatusVariant> = {
   active: 'success',
@@ -98,7 +91,6 @@ const orgSchema = z.object({
     .min(1, 'Slug is required')
     .regex(/^[a-z0-9-]+$/, 'Lowercase letters, numbers, and hyphens only'),
   owner_email: z.string().trim().email('Valid email required'),
-  plan: z.enum(['free', 'pro', 'enterprise']),
   description: z.string(),
 });
 type OrgFormValues = z.infer<typeof orgSchema>;
@@ -113,7 +105,6 @@ function AddOrgDialog({
   onAdd: (org: Partial<Organization>) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const { t: tOrg } = useTranslation('organizations');
 
   return (
     <FormDialog<OrgFormValues>
@@ -122,7 +113,7 @@ function AddOrgDialog({
       title={t('organizations.dialogs.createTitle')}
       description={t('organizations.dialogs.createDescription')}
       schema={orgSchema}
-      defaultValues={{ name: '', slug: '', owner_email: '', plan: 'free', description: '' }}
+      defaultValues={{ name: '', slug: '', owner_email: '', description: '' }}
       submitLabel={t('organizations.actions.createOrganization')}
       cancelLabel={t('common:cancel')}
       contentClassName="sm:max-w-[500px]"
@@ -163,6 +154,7 @@ function AddOrgDialog({
                   <FormLabel>{t('organizations.fields.name')} *</FormLabel>
                   <FormControl>
                     <Input
+                      aria-required="true"
                       placeholder={t('organizations.placeholders.name')}
                       {...field}
                       onChange={(e) => handleNameChange(e.target.value)}
@@ -200,33 +192,12 @@ function AddOrgDialog({
                   <FormLabel>{t('organizations.fields.ownerEmail')} *</FormLabel>
                   <FormControl>
                     <Input
+                      aria-required="true"
                       type="email"
                       placeholder={t('organizations.placeholders.ownerEmail')}
                       {...field}
                     />
                   </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="plan"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('organizations.fields.plan')}</FormLabel>
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <FormControl>
-                      <SelectTrigger>
-                        <SelectValue placeholder={tOrg('OrganizationsPage.placeholders.selectPlan')} />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectItem value="free">{t('organizations.planOptions.free')}</SelectItem>
-                      <SelectItem value="pro">{t('organizations.planOptions.pro')}</SelectItem>
-                      <SelectItem value="enterprise">{t('organizations.planOptions.enterprise')}</SelectItem>
-                    </SelectContent>
-                  </Select>
                   <FormMessage />
                 </FormItem>
               )}
@@ -258,7 +229,6 @@ function AddOrgDialog({
 const editOrgSchema = z.object({
   name: z.string().trim().min(1, 'Name is required'),
   owner_email: z.string().trim().email('Valid email required').or(z.literal('')),
-  plan: z.enum(['free', 'pro', 'enterprise']),
   description: z.string(),
 });
 type EditOrgFormValues = z.infer<typeof editOrgSchema>;
@@ -287,7 +257,6 @@ function EditOrgDialog({
       defaultValues={{
         name: org.name,
         owner_email: org.owner_email === '-' ? '' : org.owner_email,
-        plan: org.plan,
         description: org.description ?? '',
       }}
       submitLabel={t('common:save')}
@@ -307,7 +276,7 @@ function EditOrgDialog({
               <FormItem>
                 <FormLabel>{t('organizations.fields.name')} *</FormLabel>
                 <FormControl>
-                  <Input placeholder={t('organizations.placeholders.name')} {...field} />
+                  <Input aria-required="true" placeholder={t('organizations.placeholders.name')} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -326,28 +295,6 @@ function EditOrgDialog({
                     {...field}
                   />
                 </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-          <FormField
-            control={form.control}
-            name="plan"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('organizations.fields.plan')}</FormLabel>
-                <Select value={field.value} onValueChange={field.onChange}>
-                  <FormControl>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                  </FormControl>
-                  <SelectContent>
-                    <SelectItem value="free">{t('organizations.planOptions.free')}</SelectItem>
-                    <SelectItem value="pro">{t('organizations.planOptions.pro')}</SelectItem>
-                    <SelectItem value="enterprise">{t('organizations.planOptions.enterprise')}</SelectItem>
-                  </SelectContent>
-                </Select>
                 <FormMessage />
               </FormItem>
             )}
@@ -378,8 +325,7 @@ export function OrganizationsPage() {
   const confirm = useConfirm();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
-  const [planFilter, setPlanFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -389,18 +335,14 @@ export function OrganizationsPage() {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mapOrganization = (org: any): Organization => {
-    const plan: Organization['plan'] =
-      org.settings?.plan === 'pro' || org.settings?.plan === 'enterprise' ? org.settings.plan : 'free';
     return {
       id: org.id,
       name: org.name,
       slug: org.slug,
       description: org.description ?? null,
-      plan,
       status: org.is_active ? 'active' : 'suspended',
       user_count: org.user_count ?? 0,
       site_count: org.site_count ?? 0,
-      device_limit: org.settings?.device_limit ?? PLAN_LIMITS[plan],
       owner_email: org.contact_email ?? '-',
       created_at: org.created_at,
     };
@@ -414,7 +356,7 @@ export function OrganizationsPage() {
       const items = Array.isArray(response.data.items) ? response.data.items : [];
       setOrgs(items.map(mapOrganization));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('organizations.errors.loadGeneric'));
+      setError(getApiErrorMessage(err, t('organizations.errors.loadGeneric')));
       setOrgs([]);
     } finally {
       setIsLoading(false);
@@ -435,7 +377,6 @@ export function OrganizationsPage() {
         org.owner_email.toLowerCase().includes(q);
       if (!matches) return false;
     }
-    if (planFilter !== 'all' && org.plan !== planFilter) return false;
     if (statusFilter !== 'all' && org.status !== statusFilter) return false;
     return true;
   });
@@ -445,13 +386,12 @@ export function OrganizationsPage() {
     total: orgs.length,
     active: orgs.filter((o) => o.status === 'active').length,
     totalUsers: orgs.reduce((sum, o) => sum + o.user_count, 0),
-    enterprise: orgs.filter((o) => o.plan === 'enterprise').length,
+    totalSites: orgs.reduce((sum, o) => sum + o.site_count, 0),
   };
 
-  const hasActiveFilters = searchQuery !== '' || planFilter !== 'all' || statusFilter !== 'all';
+  const hasActiveFilters = searchQuery !== '' || statusFilter !== 'all';
   const handleClearFilters = () => {
     setSearchQuery('');
-    setPlanFilter('all');
     setStatusFilter('all');
   };
 
@@ -462,7 +402,6 @@ export function OrganizationsPage() {
       slug: orgData.slug || '',
       description: orgData.description || null,
       contact_email: orgData.owner_email || null,
-      settings: { plan: orgData.plan || 'free' },
     });
     await loadOrganizations();
     toast({ title: t('common:success'), description: t('organizations.actions.createOrganization') });
@@ -478,7 +417,6 @@ export function OrganizationsPage() {
       name: values.name,
       description: values.description || null,
       contact_email: values.owner_email || null,
-      settings: { plan: values.plan },
     });
     await loadOrganizations();
     toast({ title: t('common:success'), description: t('organizations.actions.editOrganization') });
@@ -539,27 +477,19 @@ export function OrganizationsPage() {
   // Client-side CSV export from already-loaded rows.
   const exportToCsv = (rows: Organization[]) => {
     if (rows.length === 0) return;
-    const headers = ['name', 'slug', 'plan', 'status', 'user_count', 'site_count', 'owner_email', 'created_at'];
+    const headers = ['name', 'slug', 'status', 'user_count', 'site_count', 'owner_email', 'created_at'];
     // Route through the shared guarded escaper: it adds the spreadsheet
     // formula-injection neutralisation this local copy lacked.
     const escape = (v: unknown) => escapeCell(v);
     const csv = [
       headers.join(','),
       ...rows.map((o) =>
-        [o.name, o.slug, o.plan, o.status, o.user_count, o.site_count, o.owner_email, o.created_at]
+        [o.name, o.slug, o.status, o.user_count, o.site_count, o.owner_email, o.created_at]
           .map(escape)
           .join(','),
       ),
     ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `organizations-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`organizations-${localDate()}.csv`, csv);
   };
 
   // Columns
@@ -569,20 +499,20 @@ export function OrganizationsPage() {
       header: tOrg('OrganizationsPage.columns.organization'),
       accessorKey: 'name',
       cell: (org) => (
-        <button
+        <Link to={`/organizations/${org.id}`}
           className="flex items-center gap-3 text-left min-w-0"
-          onClick={() => navigate(`/organizations/${org.id}`)}
+
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 flex-shrink-0">
             <Building2 className="h-4 w-4 text-primary" />
           </div>
           <div className="min-w-0">
-            <div className="font-medium hover:text-primary hover:underline truncate">
+            <div title={org.name} className="font-medium hover:text-primary hover:underline truncate">
               {org.name}
             </div>
-            <div className="text-xs text-muted-foreground font-mono truncate">{org.slug}</div>
+            <div title={org.slug} className="text-xs text-muted-foreground font-mono truncate">{org.slug}</div>
           </div>
-        </button>
+        </Link>
       ),
     },
     {
@@ -593,17 +523,6 @@ export function OrganizationsPage() {
         <StatusBadge variant={STATUS_VARIANT[org.status]}>
           {t(`organizations.statuses.${org.status}`)}
         </StatusBadge>
-      ),
-    },
-    {
-      id: 'plan',
-      header: tOrg('OrganizationsPage.columns.plan'),
-      accessorKey: 'plan',
-      cell: (org) => (
-        <Badge variant="outline" className="gap-1 text-xs">
-          {org.plan === 'enterprise' && <Crown className="h-3 w-3" />}
-          {t(`organizations.plans.${org.plan}`)}
-        </Badge>
       ),
     },
     {
@@ -626,19 +545,11 @@ export function OrganizationsPage() {
       ),
     },
     {
-      id: 'device_limit',
-      header: t('organizations.metrics.deviceLimit'),
-      accessorKey: 'device_limit',
-      cell: (org) => (
-        <span className="text-sm tabular-nums text-muted-foreground">{org.device_limit}</span>
-      ),
-    },
-    {
       id: 'owner',
       header: t('organizations.owner'),
       accessorKey: 'owner_email',
       cell: (org) => (
-        <span className="text-sm text-muted-foreground truncate max-w-[200px] inline-block">
+        <span title={org.owner_email} className="text-sm text-muted-foreground truncate max-w-[200px] inline-block">
           {org.owner_email}
         </span>
       ),
@@ -743,10 +654,10 @@ export function OrganizationsPage() {
             variant: 'info',
           },
           {
-            title: t('organizations.metrics.enterprise'),
-            value: stats.enterprise,
-            icon: Crown,
-            variant: 'success',
+            title: t('organizations.metrics.totalSites'),
+            value: stats.totalSites,
+            icon: MapPin,
+            variant: 'default',
           },
         ]}
       />
@@ -755,23 +666,13 @@ export function OrganizationsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={filteredOrgs.length}
           onChange={setSearchQuery}
           placeholder={t('organizations.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
-        <Select value={planFilter} onValueChange={setPlanFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
-            <SelectValue placeholder={tOrg('OrganizationsPage.filters.allPlans')} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{tOrg('OrganizationsPage.filters.allPlans')}</SelectItem>
-            <SelectItem value="free">{tOrg('OrganizationsPage.planOptions.free')}</SelectItem>
-            <SelectItem value="pro">{tOrg('OrganizationsPage.planOptions.pro')}</SelectItem>
-            <SelectItem value="enterprise">{tOrg('OrganizationsPage.planOptions.enterprise')}</SelectItem>
-          </SelectContent>
-        </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={tOrg('OrganizationsPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -789,7 +690,7 @@ export function OrganizationsPage() {
 
       {/* Table */}
       <DataTable
-        data={filteredOrgs}
+        data={filteredOrgs} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -798,6 +699,7 @@ export function OrganizationsPage() {
         itemName={tOrg('OrganizationsPage.itemNamePlural')}
         getRowId={(o) => o.id}
         onRowClick={(o) => navigate(`/organizations/${o.id}`)}
+        rowHref={(o) => `/organizations/${o.id}`}
       />
 
       {/* Bulk actions */}

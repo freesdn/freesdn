@@ -5,18 +5,22 @@
 import asyncio
 import hashlib
 import io
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import HTTPException, UploadFile
+from sqlalchemy import text
 
+from app.core import transaction_keepalive
 from app.core.config import settings
 from app.modules.hypervisor.schemas import StorageOperationRequest, StorageReviewRequest
 from app.services import hypervisor_storage_operations as storage
 from app.services import hypervisor_upload_blobs as blobs
 from app.services import proxmox_task_tracking as tracking
+from app.services.adapter_staging import AdapterStagingService
 from tests.adapters.test_proxmox_write_outcomes import connected
 from tests.services.test_hypervisor_power import power as power
 from tests.services.test_hypervisor_power import rows
@@ -246,13 +250,20 @@ async def test_no_false_completion(system, action, fault):
         "permission",
         "inactive",
         "reference",
+        "content_types",
+        "nodes",
     ],
 )
 async def test_stale_review_or_unavailable_state_refuses_dispatch(system, fault):
     c = system
+    c.state.config["nodes"] = "pve1,pve2"
     body = await reviewed(c)
     if fault == "path":
         c.state.config["path"] = "/elsewhere"
+    if fault == "content_types":
+        c.state.config["content"] = "iso,backup"
+    if fault == "nodes":
+        c.state.config["nodes"] = "pve1,pve2,pve3"
     if fault == "protected":
         c.state.content[0]["protected"] = 1
     if fault == "size":
@@ -678,3 +689,99 @@ async def test_storage_grant_revoked_after_claim_is_checked_before_dispatch(
     receipt = await submit(c, body)
     assert receipt.status == "failed" and not c.state.writes
     assert len(await rows(c)) == 1
+
+
+@pytest.mark.parametrize("action", storage.ACTIONS)
+async def test_storage_listed_in_another_order_is_the_same_storage(system, action):
+    """Proxmox lists a storage's content types and nodes in a different order on each read
+    (lab PVE 9.3.1: "vztmpl,import,backup,iso", then "import,iso,backup,vztmpl"). Each
+    reviewed deletion of a backup on the lab's `local` was refused as changed since its
+    review (2026-12-08); the readback would have left the change unverified too."""
+    c = system
+    c.state.config["nodes"] = "pve1,pve2"
+    body = await reviewed(c, action)
+    c.state.config["content"] = "backup,vztmpl,iso"
+    c.state.config["nodes"] = "pve2,pve1"
+    receipt = await submit(c, body)
+    assert receipt.status == "applied" and len(c.state.writes) == 1
+    c.state.config["content"] = "vztmpl,backup,iso"
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+# Tracked High G20-1 (release gate 20): an apply sending a large file holds its
+# transactions and stays ``applying`` for minutes.
+
+# Only the transactions this test began: a connection another test of the same CI part
+# left idle in a transaction is in the same database (CI 0c8da6f57: one idle 928 s).
+_IDLE_IN_TRANSACTION = text(
+    "SELECT count(*), max(extract(epoch FROM now() - state_change)) FROM pg_stat_activity "
+    "WHERE datname = current_database() AND state = 'idle in transaction' "
+    "AND pid <> pg_backend_pid() AND xact_start >= :since"
+)
+
+
+async def test_a_long_upload_keeps_its_transactions_from_sitting_idle(system, monkeypatch):
+    """PgBouncer closes a client idle inside a transaction for five minutes; the time it
+    counts is the time since the transaction's last query (``state_change``)."""
+    c = system
+    monkeypatch.setattr(transaction_keepalive, "KEEPALIVE_SECONDS", 0.2)
+    body = await reviewed(c, "upload")
+    async with c.sessions() as db:
+        since = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
+    c.state.mode = "wait"
+    sent = asyncio.create_task(submit(c, body))
+    try:
+        await asyncio.wait_for(c.state.entered.wait(), 10)
+        await asyncio.sleep(1.5)
+        async with c.sessions() as db:
+            held, idle = (await db.execute(_IDLE_IN_TRANSACTION, {"since": since})).one()
+    finally:
+        c.state.release.set()
+        await sent
+    assert held >= 1
+    assert idle < 1.0
+
+
+async def test_a_long_upload_is_not_taken_over_by_the_stale_apply_sweep(system):
+    c = system
+    body = await reviewed(c, "upload")
+    c.state.mode = "wait"
+    sent = asyncio.create_task(submit(c, body))
+    try:
+        await asyncio.wait_for(c.state.entered.wait(), 10)
+        (row,) = await rows(c)
+        async with c.sessions() as db:
+            stale = await db.get(type(row), row.id)
+            stale.updated_at = datetime.now(UTC) - timedelta(minutes=10)
+            await asyncio.wait_for(db.commit(), 10)
+            moved = await asyncio.wait_for(AdapterStagingService(db)._recover_stale_applying(), 10)
+    finally:
+        c.state.release.set()
+        receipt = await sent
+    assert moved == 0
+    assert receipt.status != "reconciliation_required"
+    assert (await rows(c))[0].status != "reconciliation_required"
+
+
+@pytest.mark.parametrize(
+    "action,minutes,moved",
+    [("upload", 10, 0), ("upload", 3 * 60, 1), ("delete", 10, 1)],
+)
+async def test_a_stopped_apply_is_reconciled_after_its_own_time(system, action, minutes, moved):
+    """A stopped upload is still taken over, later; anything else after five minutes."""
+    c = system
+    body = await reviewed(c, action)
+    c.state.mode = "wait"
+    task = asyncio.create_task(submit(c, body))
+    await asyncio.wait_for(c.state.entered.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (row,) = await rows(c)
+    assert row.status == "applying"
+    async with c.sessions() as db:
+        stale = await db.get(type(row), row.id)
+        stale.updated_at = datetime.now(UTC) - timedelta(minutes=minutes)
+        await db.commit()
+        assert await AdapterStagingService(db)._recover_stale_applying() == moved

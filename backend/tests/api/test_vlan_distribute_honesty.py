@@ -25,6 +25,22 @@ from app.adapters.base import AdapterResult
 from app.api.v1.endpoints import network as ep
 
 
+@pytest.fixture(autouse=True)
+def _no_other_record_holds_the_vlan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This file's session is a stand-in: whether another record already changes a VLAN
+    a create made (and the lock it is checked under) is tested on PostgreSQL in
+    ``tests/api/test_vlan_manage_step.py``."""
+
+    async def _none(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    async def _no_lock(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ep, "_vlan_writer_elsewhere", _none)
+    monkeypatch.setattr(ep.vlan_records, "lock_controller", _no_lock)
+
+
 class _Adapter:
     def __init__(self, result: AdapterResult) -> None:
         self.result = result

@@ -71,6 +71,9 @@ def dispatch_session(monkeypatch):
     monkeypatch.setattr(NotificationService, "load_providers_from_db", load)
     retry = MagicMock(return_value=True)
     monkeypatch.setattr(notification_retry, "schedule_retry", retry)
+    # Each retry is recorded with its delivery first (G11-1); a mocked session holds no
+    # rows to record it on.
+    monkeypatch.setattr(notification_retry, "record_retry_intent", AsyncMock(return_value=True))
     return SimpleNamespace(db=db, records=records, sends=sends, state=state, retry=retry)
 
 

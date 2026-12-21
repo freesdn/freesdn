@@ -252,6 +252,9 @@ export const notificationApi = {
   deleteProvider: (providerId: string) =>
     api.delete(`/notifications/providers/${providerId}`),
 
+  confirmProviderOwner: (providerId: string) =>
+    api.post<NotificationProvider>(`/notifications/providers/${providerId}/confirm-owner`),
+
   verifyProvider: (providerId: string) =>
     api.post<TestProviderResult>(`/notifications/providers/${providerId}/verify`),
 

@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { slaApi } from '@/lib/api';
+import { formatDecimal } from '@/lib/number';
 
 interface SLAComplianceCardProps {
   siteId?: string;
@@ -30,15 +31,15 @@ export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
   const hasPolicies = activePolicies > 0;
   const complianceColor = !hasPolicies
     ? 'text-muted-foreground'
-    : compliance >= 95 ? 'text-green-500'
-    : compliance >= 80 ? 'text-amber-500'
-    : 'text-red-500';
+    : compliance >= 95 ? 'text-success'
+    : compliance >= 80 ? 'text-warning'
+    : 'text-destructive';
 
   const complianceBg = !hasPolicies
     ? 'bg-muted/30'
-    : compliance >= 95 ? 'bg-green-500/10'
-    : compliance >= 80 ? 'bg-amber-500/10'
-    : 'bg-red-500/10';
+    : compliance >= 95 ? 'bg-success/10'
+    : compliance >= 80 ? 'bg-warning/10'
+    : 'bg-destructive/10';
 
   return (
     <Card>
@@ -62,7 +63,7 @@ export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
           <div className="space-y-4">
             <div className={cn('rounded-xl p-4 text-center', complianceBg)}>
               <span className={cn('text-4xl font-bold tabular-nums', complianceColor)}>
-                {hasPolicies ? `${compliance.toFixed(1)}%` : t('SLAComplianceCard.notAvailable')}
+                {hasPolicies ? `${formatDecimal(compliance, 1)}%` : t('SLAComplianceCard.notAvailable')}
               </span>
               <p className="text-xs text-muted-foreground mt-1">
                 {hasPolicies ? t('SLAComplianceCard.overallCompliance') : t('SLAComplianceCard.noPolicies')}
@@ -75,7 +76,7 @@ export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
                 <div className="text-xs text-muted-foreground">{t('SLAComplianceCard.activePolicies')}</div>
               </div>
               <div className="rounded-lg border p-3 text-center">
-                <div className={cn('text-xl font-semibold', (data?.active_breaches ?? 0) > 0 ? 'text-red-500' : 'text-green-500')}>
+                <div className={cn('text-xl font-semibold', (data?.active_breaches ?? 0) > 0 ? 'text-destructive' : 'text-success')}>
                   {data?.active_breaches ?? 0}
                 </div>
                 <div className="text-xs text-muted-foreground">{t('SLAComplianceCard.activeBreaches')}</div>

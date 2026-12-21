@@ -6,13 +6,13 @@
       "urlInvalid": "Must be a valid URL"
     },
     "create": {
-      "title": "Create Webhook",
-      "submit": "Create Webhook"
+      "title": "Create webhook",
+      "submit": "Create webhook"
     },
     "fields": {
       "name": {
         "label": "Name",
-        "placeholder": "My Webhook"
+        "placeholder": "My webhook"
       },
       "url": {
         "label": "URL"
@@ -22,7 +22,7 @@
         "placeholder": "HMAC signing secret"
       },
       "eventTypes": {
-        "label": "Event Types",
+        "label": "Event types",
         "add": "Add",
         "description": "Leave empty to receive every event except progress updates. device.* matches every device event."
       },
@@ -30,7 +30,7 @@
       "verifySsl": "Verify SSL"
     },
     "deliveries": {
-      "title": "Delivery History",
+      "title": "Delivery history",
       "empty": "No deliveries yet",
       "attempt": "Attempt {{n}}",
       "response": "Response: {{code}}"
@@ -52,7 +52,7 @@
       "events": "Events",
       "successful": "Successful",
       "failures": "Failures",
-      "lastTriggered": "Last Triggered",
+      "lastTriggered": "Last triggered",
       "active": "Active"
     },
     "status": {
@@ -67,8 +67,8 @@
     "never": "Never",
     "actions": {
       "menuLabel": "Actions for {{name}}",
-      "test": "Test Webhook",
-      "viewDeliveries": "View Deliveries",
+      "test": "Test webhook",
+      "viewDeliveries": "View deliveries",
       "deleteConfirm": "Are you sure you want to delete this webhook?",
       "delete": "Delete",
       "deleteTitle": "Delete webhook \"{{name}}\"?",
@@ -79,14 +79,14 @@
       "title": "Webhooks",
       "description": "Manage outbound webhook subscriptions for FreeSDN events.",
       "export": "Export",
-      "addWebhook": "Add Webhook"
+      "addWebhook": "Add webhook"
     },
     "errorState": {
       "message": "Failed to load webhooks"
     },
     "stats": {
       "total": {
-        "title": "Total Webhooks",
+        "title": "Total webhooks",
         "description": "Configured endpoints"
       },
       "enabled": {
@@ -96,7 +96,7 @@
       },
       "failing": {
         "title": "Failing",
-        "description": "Have recent failures"
+        "description": "Latest delivery failed"
       },
       "deliveries": {
         "title": "Deliveries",
@@ -114,17 +114,17 @@
     "bulk": {
       "test": {
         "label": "Test",
-        "title": "Bulk Test",
+        "title": "Bulk test",
         "description": "Bulk test: not yet implemented."
       },
       "disable": {
         "label": "Disable",
-        "title": "Bulk Disable",
+        "title": "Bulk disable",
         "description": "Bulk disable: not yet implemented."
       },
       "delete": {
         "label": "Delete",
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "description": "Please delete webhooks individually for safety.",
         "confirmTitle_one": "Delete {{count}} webhook?",
         "confirmTitle_other": "Delete {{count}} webhooks?",

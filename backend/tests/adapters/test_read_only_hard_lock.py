@@ -17,8 +17,9 @@ read_only_refuses_write``):
   staged apply (``apply_window``); ``force=True`` does not lift it;
 * read-only OFF: unchanged;
 * non-mutating POSTs (MikroTik and pfSense ping/traceroute/DNS) are reads;
-* live operator controls that change no stored configuration (camera PTZ
-  moves, FreePBX call control) keep working with ``force=True``, as before.
+* live device actions (camera PTZ moves and presets, patrols, two-way audio,
+  FreePBX call control and queue members) are refused too, with ``force=True``
+  or not (owner, 2026-12-12; they used to pass with force).
 
 No device is contacted: HTTP layers are mocked, and refusals fire before any
 connection is attempted.
@@ -100,7 +101,10 @@ def _pfsense() -> Any:
     )
     client._client = AsyncMock()
     client._client.is_closed = False
-    client._client.request = AsyncMock(return_value=_ok_response({"data": "ok"}))
+    # pfREST's envelope: a write needs its acknowledgement (code, status).
+    client._client.request = AsyncMock(
+        return_value=_ok_response({"code": 200, "status": "ok", "data": "ok"})
+    )
     return client
 
 
@@ -210,6 +214,48 @@ class TestDiagnosticPostsAreReads:
             await client._request("POST", path, data={"host": "192.0.2.9"})
         client._client.request.assert_awaited_once()
 
+    @pytest.mark.parametrize(
+        "path", ["/diagnostics/ping", "/diagnostics/traceroute", "/diagnostics/dns_lookup"]
+    )
+    async def test_a_pfsense_diagnostic_answer_is_taken_as_a_read(self, path: str) -> None:
+        """The client puts /api/v2 in front of the path before it reads the answer; a
+        diagnostic POST is still a read there: its answer needs no write acknowledgement,
+        and a 5xx to it is a failed read, not a change that may have been made."""
+        from app.adapters.pfsense.client import PfSenseAPIError, PfSenseUnreadableWriteError
+
+        client = _pfsense()
+        client._client.request = AsyncMock(
+            return_value=_ok_response({"data": {"output": "1 packets received"}})
+        )
+        answer = await client._request("POST", path, data={"host": "192.0.2.9"})
+        assert answer == {"output": "1 packets received"}
+
+        failed = _ok_response({"code": 500, "status": "server error", "message": "busy"})
+        failed.status_code = 500
+        client._client.request = AsyncMock(return_value=failed)
+        with pytest.raises(PfSenseAPIError) as raised:
+            await client._request("POST", path, data={"host": "192.0.2.9"})
+        assert not isinstance(raised.value, PfSenseUnreadableWriteError)
+
+        in_body = _ok_response({"code": 500, "status": "server error", "message": "busy"})
+        client._client.request = AsyncMock(return_value=in_body)
+        with pytest.raises(PfSenseAPIError) as raised:
+            await client._request("POST", path, data={"host": "192.0.2.9"})
+        assert not isinstance(raised.value, PfSenseUnreadableWriteError)
+
+        not_json = _ok_response(None)
+        not_json.text = "<html>Warning: something</html>"
+        not_json.json.side_effect = ValueError("not JSON")
+        client._client.request = AsyncMock(return_value=not_json)
+        with pytest.raises(PfSenseAPIError) as raised:
+            await client._request("POST", path, data={"host": "192.0.2.9"})
+        assert not isinstance(raised.value, PfSenseUnreadableWriteError)
+        # The same answer to a real write may hide a change that was made.
+        client._client.request = AsyncMock(return_value=not_json)
+        with patch("app.adapters.pfsense.client._is_adapter_read_only", lambda: False):
+            with pytest.raises(PfSenseUnreadableWriteError):
+                await client._request("POST", "/firewall/alias", data={"name": "x"})
+
     async def test_mikrotik_lookalike_path_is_still_a_write(self) -> None:
         """Only the exact diagnostic paths are exempt."""
         client = _mikrotik()
@@ -246,13 +292,22 @@ class TestCameraGates:
         assert FORCE_HINT in str(exc.value)
 
     @pytest.mark.parametrize(
-        "action", ["PTZ control", "goto preset", "start patrol", "send audio data"]
+        "action",
+        [
+            "PTZ control",
+            "goto preset",
+            "start patrol",
+            "open two-way audio",
+            "close two-way audio",
+            "send audio data",
+        ],
     )
-    def test_hikvision_live_controls_allowed_with_force(self, action: str) -> None:
-        from app.adapters.hikvision.adapter import _enforce_read_only
+    def test_hikvision_live_controls_refused_with_force(self, action: str) -> None:
+        from app.adapters.hikvision.adapter import AdapterReadOnlyError, _enforce_read_only
 
         with patch("app.adapters.hikvision.adapter._is_adapter_read_only", lambda: True):
-            _enforce_read_only(force=True, action=action)
+            with pytest.raises(AdapterReadOnlyError):
+                _enforce_read_only(force=True, action=action)
 
     def test_hikvision_live_controls_still_need_force(self) -> None:
         from app.adapters.hikvision.adapter import AdapterReadOnlyError, _enforce_read_only
@@ -281,35 +336,16 @@ class TestCameraGates:
                 _enforce_read_only(force=True, action=action)
 
     @pytest.mark.parametrize("action", ["PTZ control", "goto preset"])
-    def test_onvif_live_controls_allowed_with_force(self, action: str) -> None:
-        from app.adapters.onvif.adapter import _enforce_read_only
+    def test_onvif_live_controls_refused_with_force(self, action: str) -> None:
+        from app.adapters.onvif.adapter import AdapterReadOnlyError, _enforce_read_only
 
         with patch("app.adapters.onvif.adapter._is_adapter_read_only", lambda: True):
-            _enforce_read_only(force=True, action=action)
-
-    def test_every_hikvision_operational_action_is_a_real_action(self) -> None:
-        """The exemption list must name actions the adapter actually gates,
-        or a typo would silently lock (or unlock) the wrong thing."""
-        import inspect
-
-        import app.adapters.hikvision.adapter as hik
-
-        src = inspect.getsource(hik)
-        for action in hik._OPERATIONAL_ACTIONS:
-            assert f'action="{action}"' in src, action
-
-    def test_every_onvif_operational_action_is_a_real_action(self) -> None:
-        import inspect
-
-        import app.adapters.onvif.adapter as onvif
-
-        src = inspect.getsource(onvif)
-        for action in onvif._OPERATIONAL_ACTIONS:
-            assert f'action="{action}"' in src, action
+            with pytest.raises(AdapterReadOnlyError):
+                _enforce_read_only(force=True, action=action)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# VoIP: FreePBX config locked (call control keeps its exception), Grandstream
+# VoIP: FreePBX config and call control locked, Grandstream
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -335,11 +371,22 @@ class TestVoipGates:
         assert FORCE_HINT in str(exc.value)
 
     @pytest.mark.parametrize(
-        "op", ["AMI Originate", "AMI Hangup", "AMI Redirect", "queue pause member"]
+        "op",
+        [
+            "AMI Originate",
+            "AMI Hangup",
+            "AMI Redirect",
+            "queue add member",
+            "queue remove member",
+            "queue pause member",
+        ],
     )
-    def test_freepbx_call_control_keeps_its_exception(self, op: str) -> None:
+    def test_freepbx_call_control_refused_with_force(self, op: str) -> None:
+        from app.adapters.freepbx.adapter import FreePBXReadOnlyError
+
         adapter = _bare("app.adapters.freepbx.adapter", "FreePBXAdapter")
-        adapter._check_write_allowed(force=True, op=op)
+        with pytest.raises(FreePBXReadOnlyError):
+            adapter._check_write_allowed(force=True, op=op)
 
     def test_freepbx_call_control_still_needs_force(self) -> None:
         from app.adapters.freepbx.adapter import FreePBXReadOnlyError
@@ -352,15 +399,6 @@ class TestVoipGates:
         adapter = _bare("app.adapters.freepbx.adapter", "FreePBXAdapter")
         with apply_window():
             adapter._check_write_allowed(force=True, op="create extension")
-
-    def test_every_freepbx_operational_op_is_a_real_op(self) -> None:
-        import inspect
-
-        import app.adapters.freepbx.adapter as fpbx
-
-        src = inspect.getsource(fpbx)
-        for op in fpbx.FreePBXAdapter._OPERATIONAL_OPS:
-            assert f'self._check_write_allowed(force, "{op}")' in src, op
 
     @pytest.mark.parametrize(
         "op", ["reboot_phone", "factory_reset", "provision_phone", "bulk_reboot"]

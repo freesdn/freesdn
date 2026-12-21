@@ -35,6 +35,8 @@ import { useToast } from '@/hooks/use-toast';
 import { agentsApi } from '@/lib/api/agents';
 import type { AgentTask } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatPercent } from '@/lib/number';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 
@@ -139,7 +141,7 @@ export function AdHocScansPanel({ agentId }: Props) {
                   <TableCell>
                     {task.status === 'completed' ? (
                       <span title={t('AdHocScansPanel.status.completed')}>
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        <CheckCircle2 className="h-4 w-4 text-success" />
                       </span>
                     ) : task.status === 'failed' ? (
                       <span
@@ -174,9 +176,9 @@ export function AdHocScansPanel({ agentId }: Props) {
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {task.started_at ? (
-                      <span title={new Date(task.started_at).toLocaleString()}>
+                      <span title={formatDateTime(new Date(task.started_at))}>
                         <Clock className="h-3 w-3 inline mr-1" />
-                        {new Date(task.started_at).toLocaleTimeString()}
+                        {formatDateTime(new Date(task.started_at), 'time')}
                       </span>
                     ) : (
                       '-'
@@ -192,7 +194,7 @@ export function AdHocScansPanel({ agentId }: Props) {
                       </div>
                     ) : (
                       <span className="text-xs text-muted-foreground">
-                        {task.progress || 0}%
+                        {formatPercent(task.progress || 0)}
                       </span>
                     )}
                   </TableCell>

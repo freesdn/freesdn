@@ -28,6 +28,8 @@ import { useNavigate } from 'react-router-dom';
 
 export interface ShortcutDef {
   key: string;
+  /** Translation id under common:ShortcutsCheatsheet.actions (cheatsheet only). */
+  id?: string;
   description: string;
   group: string;
   action: () => void;
@@ -146,25 +148,25 @@ export function useGlobalShortcuts({
 export function getShortcutList(): ShortcutDef[] {
   const noop = () => {};
   return [
-    { key: '⌘K / Ctrl K',    description: 'Open command palette',     group: 'General', action: noop },
-    { key: '?',              description: 'Show keyboard shortcuts',  group: 'General', action: noop },
-    { key: '/',              description: 'Focus sidebar search',     group: 'General', action: noop },
+    { key: '⌘K / Ctrl K',    id: 'commandPalette', description: 'Open command palette',     group: 'General', action: noop },
+    { key: '?',              id: 'showShortcuts', description: 'Show keyboard shortcuts',  group: 'General', action: noop },
+    { key: '/',              id: 'sidebarSearch', description: 'Focus sidebar search',     group: 'General', action: noop },
 
-    { key: 'g h',  description: 'Go to Dashboard',     group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g d',  description: 'Go to Devices',       group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g n',  description: 'Go to Network',       group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g c',  description: 'Go to Cameras',       group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g v',  description: 'Go to VoIP',          group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g f',  description: 'Go to Firewall',      group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g a',  description: 'Go to Alerts',        group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g i',  description: 'Go to Incidents',     group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g l',  description: 'Go to Logs',          group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g y',  description: 'Go to Topology',      group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g b',  description: 'Go to Backups',       group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g s',  description: 'Go to Sites',         group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g u',  description: 'Go to Users',         group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g p',  description: 'Go to Plugins',       group: 'Navigation', action: noop, gPrefix: true },
-    { key: 'g r',  description: 'Go to Reconciliation', group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g h',  id: 'goToDashboard', description: 'Go to Dashboard',     group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g d',  id: 'goToDevices', description: 'Go to Devices',       group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g n',  id: 'goToNetwork', description: 'Go to Network',       group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g c',  id: 'goToCameras', description: 'Go to Cameras',       group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g v',  id: 'goToVoIP', description: 'Go to VoIP',          group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g f',  id: 'goToFirewall', description: 'Go to Firewall',      group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g a',  id: 'goToAlerts', description: 'Go to Alerts',        group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g i',  id: 'goToIncidents', description: 'Go to Incidents',     group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g l',  id: 'goToLogs', description: 'Go to Logs',          group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g y',  id: 'goToTopology', description: 'Go to Topology',      group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g b',  id: 'goToBackups', description: 'Go to Backups',       group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g s',  id: 'goToSites', description: 'Go to Sites',         group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g u',  id: 'goToUsers', description: 'Go to Users',         group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g p',  id: 'goToPlugins', description: 'Go to Plugins',       group: 'Navigation', action: noop, gPrefix: true },
+    { key: 'g r',  id: 'goToReconciliation', description: 'Go to Reconciliation', group: 'Navigation', action: noop, gPrefix: true },
   ];
 }
 

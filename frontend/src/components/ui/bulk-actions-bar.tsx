@@ -36,7 +36,10 @@ interface BulkActionsBarProps {
   actions?: BulkAction[];
   /** Action buttons (legacy children API) */
   children?: ReactNode;
-  /** Item name for pluralization (e.g., "user", "device") */
+  /**
+   * Not shown. The count reads "3 selected" in every language: the bar used to append an English "s" to the
+   * caller's translated noun ("3 policys", "已选择 3 个设备s"). Kept so existing callers still type-check.
+   */
   itemName?: string;
   /** Additional className */
   className?: string;
@@ -53,14 +56,12 @@ export function BulkActionsBar({
   onClear,
   actions,
   children,
-  itemName = 'item',
   className,
   totalCount,
   onSelectAll,
   isAllPageSelected,
 }: BulkActionsBarProps) {
   const { t } = useTranslation('common');
-  const pluralizedItem = selectedCount === 1 ? itemName : `${itemName}s`;
   const isAllSelected = totalCount !== undefined && selectedCount === totalCount;
   const showSelectAllLink = isAllPageSelected && totalCount && selectedCount < totalCount && onSelectAll;
 
@@ -89,7 +90,7 @@ export function BulkActionsBar({
         <div className="flex items-center gap-2 pl-3">
           <CheckSquare className="h-4 w-4" />
           <span className="text-sm font-medium">
-            {t('BulkActionsBar.selectedCount', { count: selectedCount, item: pluralizedItem })}
+            {t('BulkActionsBar.selectedCount', { count: selectedCount })}
           </span>
           {showSelectAllLink && (
             <>
@@ -99,12 +100,12 @@ export function BulkActionsBar({
                 onClick={onSelectAll}
                 className={cn('rounded-sm text-sm font-medium underline-offset-2 hover:underline', PILL_FOCUS)}
               >
-                {t('BulkActionsBar.selectAll', { count: totalCount, item: itemName })}
+                {t('BulkActionsBar.selectAll', { count: totalCount })}
               </button>
             </>
           )}
           {isAllSelected && totalCount && totalCount > selectedCount && (
-            <span className="text-sm opacity-70">{t('BulkActionsBar.all')}</span>
+            <span className="text-sm text-muted-foreground">{t('BulkActionsBar.all')}</span>
           )}
         </div>
 

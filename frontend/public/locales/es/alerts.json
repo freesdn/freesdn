@@ -21,7 +21,7 @@
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
     },
     "search": {
-      "placeholder": "Buscar alertas por título, descripción o fuente..."
+      "placeholder": "Buscar alertas por título, descripción o fuente…"
     },
     "filters": {
       "severityPlaceholder": "Severidad",
@@ -43,10 +43,10 @@
       "suppress1h": "Silenciar (1 h)"
     },
     "tabs": {
-      "all": "Todas ({{count}})",
-      "rules": "Alertas de reglas ({{count}})",
-      "incidents": "Incidentes ({{count}})",
-      "security": "Seguridad ({{count}})"
+      "all": "Todas",
+      "rules": "Alertas de reglas",
+      "incidents": "Incidentes",
+      "security": "Seguridad"
     },
     "columns": {
       "severity": "Severidad",
@@ -71,7 +71,8 @@
     "engineCard": {
       "title": "Motor de reglas de alerta",
       "description": "Configura reglas, canales de notificación (correo, Slack, SMS, Webhook) y umbrales de severidad",
-      "activeRules": "{{count}} reglas activas"
+      "activeRules": "{{count}} reglas activas",
+      "activeRules_one": "{{count}} regla activa"
     },
     "detail": {
       "status": "Estado",
@@ -87,7 +88,7 @@
       "title": "Silenciar alerta",
       "durationLabel": "Duración (minutos)",
       "reasonLabel": "Motivo (opcional)",
-      "reasonPlaceholder": "Ventana de mantenimiento...",
+      "reasonPlaceholder": "Ventana de mantenimiento…",
       "cancel": "Cancelar",
       "confirm": "Confirmar silenciamiento"
     },
@@ -148,7 +149,8 @@
       "unknownIp": "IP desconocida"
     },
     "incidentRow": {
-      "fallbackDescription": "Incidente con {{count}} eventos correlacionados"
+      "fallbackDescription": "Incidente con {{count}} eventos correlacionados",
+      "fallbackDescription_one": "Incidente con {{count}} evento correlacionado"
     },
     "severity": {
       "critical": "Crítica",

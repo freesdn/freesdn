@@ -152,6 +152,43 @@ class Settings(BaseSettings):
     # Computed database URL
     DATABASE_URL: PostgresDsn | None = None
 
+    # Durable automation runs record their leases, steps and results on connections
+    # of their own (app/db/session.py ``run_engine``): RUN_DB_RESERVED of them are
+    # opened once and held, so a database that refuses new connections, or pools that
+    # actions' handlers hold, cannot starve a run's bookkeeping. RUN_DB_NAME: behind
+    # PgBouncer, the database alias with a server pool of its own (``freesdn_runs`` in
+    # docker/pgbouncer/pgbouncer.ini); empty when the app connects to PostgreSQL
+    # directly (the held connections are then the reservation).
+    RUN_DB_NAME: str = ""
+    RUN_DB_RESERVED: int = 2
+    RUN_DB_MAX_OVERFLOW: int = 20
+    # RESULT_DB_NAME: behind PgBouncer, the alias each finished action's result is
+    # kept through (``freesdn_results``): a server pool of its own, which run
+    # transactions waiting on a locked row cannot all hold (G03-6). Empty: the run
+    # path's own database (RUN_DB_NAME, or DATABASE_URL's).
+    RESULT_DB_NAME: str = ""
+
+    @property
+    def run_database_url(self) -> str:
+        """DATABASE_URL, on the RUN_DB_NAME database alias when one is set."""
+        url = str(self.DATABASE_URL)
+        if not self.RUN_DB_NAME:
+            return url
+        from sqlalchemy.engine import make_url
+
+        return make_url(url).set(database=self.RUN_DB_NAME).render_as_string(hide_password=False)
+
+    @property
+    def result_database_url(self) -> str:
+        """DATABASE_URL on the RESULT_DB_NAME alias when one is set, else the run
+        path's (``run_database_url``)."""
+        if not self.RESULT_DB_NAME:
+            return self.run_database_url
+        from sqlalchemy.engine import make_url
+
+        url = make_url(str(self.DATABASE_URL)).set(database=self.RESULT_DB_NAME)
+        return url.render_as_string(hide_password=False)
+
     # ===========================================
     # LogDB (TimescaleDB) Settings
     # ===========================================
@@ -203,6 +240,22 @@ class Settings(BaseSettings):
                 "LOGDB_URL not set — time-series features will be unavailable. "
                 "Set LOGDB_URL for full functionality.",
                 stacklevel=2,
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_debug_is_development_only(self) -> "Settings":
+        """Refuse ``DEBUG`` in production and staging.
+
+        ``DEBUG`` echoes every SQL statement with its parameters into the log (password
+        hashes, sealed device credentials, tokens); it once also returned a password
+        reset link to whoever asked (gate S1). Nothing ties it to development
+        otherwise, so a deployment that sets it by mistake refuses to start.
+        """
+        if self.DEBUG and self.ENVIRONMENT in ("production", "staging"):
+            raise ValueError(
+                f"DEBUG=true is for development only and ENVIRONMENT is "
+                f"{self.ENVIRONMENT!r}: remove DEBUG (or set it to false) and start again."
             )
         return self
 
@@ -470,6 +523,9 @@ class Settings(BaseSettings):
     # go2rtc restream sidecar (live MSE/WebRTC). The backend registers streams
     # via this API and proxies MSE to the browser; go2rtc is not exposed publicly.
     GO2RTC_URL: str = "http://go2rtc:1984"
+    # go2rtc's own RTSP server on the same host: FFmpeg and ffprobe read a camera
+    # there, so the camera's login is never on their command line.
+    GO2RTC_RTSP_PORT: int = 8554
 
     # ===========================================
     # WebPush (browser push notifications for camera alerts)
@@ -846,6 +902,11 @@ class Settings(BaseSettings):
     # High-trust plugin distribution defaults. Direct URL installs and
     # runtime dependency installation stay opt-in even for admins.
     PLUGIN_ENABLE_DIRECT_URL_INSTALLS: bool = False
+    # ZIP uploads (install and upgrade): on by default, the standard path for private
+    # plugins. An uploaded plugin carries no publisher signature, so each install
+    # answers with a warning; false leaves only the signed marketplace (owner,
+    # 2026-12-17 night).
+    PLUGIN_ENABLE_UPLOADS: bool = True
     PLUGIN_ALLOW_RUNTIME_PYTHON_DEPS: bool = False
 
     # ===========================================

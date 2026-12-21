@@ -39,10 +39,16 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 // Resource kind ↔ URL segment ↔ singular feature noun.
 type TrafficKind = 'rules' | 'routes' | 'qos';
+/**
+ * The controller refuses a traffic rule or route made from a name alone (a route needs its matching target; a rule
+ * create answers 501 on Network 11), and staging refuses them too (422). Those are made on the UniFi console.
+ */
+const CREATABLE: ReadonlySet<TrafficKind> = new Set<TrafficKind>(['qos']);
 
 const FEATURE_NOUN: Record<TrafficKind, string> = {
   rules: 'rule',
@@ -124,7 +130,7 @@ export function UniFiTrafficTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchTraffic(controllerId, site, resource),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -184,7 +190,7 @@ export function UniFiTrafficTab({
             {t('UniFiTrafficTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -206,7 +212,7 @@ export function UniFiTrafficTab({
             value={resource}
             onValueChange={(v) => setResource(v as TrafficKind)}
           >
-            <SelectTrigger className="w-40 text-sm">
+            <SelectTrigger aria-label={t('UniFiTrafficTab.fields.resource')} className="w-40 text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -227,6 +233,14 @@ export function UniFiTrafficTab({
             (name only); operators flesh out the remaining fields in the
             drawer payload preview / via a follow-up update once the
             adapter exposes richer create schemas. */}
+        {!CREATABLE.has(resource) && (
+          <p role="note" className="text-xs text-muted-foreground">
+            {t('UniFiTrafficTab.form.createOnConsole', {
+              resource: t(`UniFiTrafficTab.resourcesSingular.${resource}`),
+            })}
+          </p>
+        )}
+        {CREATABLE.has(resource) && (
         <div className="border border-border rounded-lg p-3 space-y-3">
           <Label className="text-sm font-medium">
             {t('UniFiTrafficTab.form.create', {
@@ -258,12 +272,12 @@ export function UniFiTrafficTab({
             </Button>
           </div>
         </div>
+        )}
 
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiTrafficTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiTrafficTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiTrafficTab.unknownError'))}
           </div>
         )}
 
@@ -274,7 +288,7 @@ export function UniFiTrafficTab({
           </div>
         ) : entries.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
-            {t('UniFiTrafficTab.empty')}
+            {t(CREATABLE.has(resource) ? 'UniFiTrafficTab.empty' : 'UniFiTrafficTab.emptyNoCreate')}
           </div>
         ) : (
           <ul className="space-y-2">
@@ -298,7 +312,7 @@ export function UniFiTrafficTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
+                    <Button aria-label={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

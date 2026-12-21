@@ -22,8 +22,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.exceptions import AdapterError
+from app.core.adapter_result import raise_for_adapter_result
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.dependencies import (
+    removes_a_record,
     require_permissions,
 )
 from app.core.site_access import assert_can_access_site
@@ -921,17 +924,28 @@ async def locate_ap(
     """Flash LEDs to physically locate the AP."""
     device = await _get_ap(session, ap_id, _user)
     adapter = await _get_adapter_for_device(device)
+    # A locate is a write to the controller: its gate acts on read-only mode as it is
+    # now, Postgres included, in every process (RO-1),
+    # with the switch held until the request ends, so read-only mode turned on after
+    # the check waits for the locate (RO-2, SORT row 73).
+    from app.core.controller_reach import hold_switch_for_live_action
+    from app.core.runtime_flags import refresh_adapter_read_only
+
+    await hold_switch_for_live_action()
+    await refresh_adapter_read_only()
 
     try:
         async with adapter:
             result = await adapter.locate_device(device.mac_address, duration)
+    except AdapterError:
+        raise  # read-only mode's refusal is 403, as on /devices/{id}/locate
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
 
     if not result.success:
         logger.error("AP locate failed: %s", result.message)
-        raise HTTPException(502, detail="Locate failed")
+        raise_for_adapter_result(result)
     return {"success": True, "duration": duration}
 
 
@@ -972,7 +986,7 @@ async def adopt_ap(
     return {"success": True, "message": f"Adoption initiated for {device.name}"}
 
 
-@router.post("/{ap_id}/forget")
+@router.post("/{ap_id}/forget", dependencies=[Depends(removes_a_record)])
 async def forget_ap(
     ap_id: str,
     confirmed: bool = Query(

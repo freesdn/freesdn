@@ -152,7 +152,7 @@ async def test_only_verified_terminal_result_is_completion(
         ("sync_enabled", False),
         ("deleted_at", datetime(2026, 1, 1, tzinfo=UTC)),
         ("controller_type", "unifi"),
-        ("site_id", None),
+        ("controller_moved", None),
         ("site_inactive", False),
         ("organization_id", None),
     ],
@@ -167,8 +167,15 @@ async def test_scope_or_controller_changes_prevent_network_access(
         if field == "site_inactive":
             site = await session.get(Site, row.site_id)
             site.is_active = False
-        elif field == "site_id":
-            row.site_id = None
+        elif field == "controller_moved":
+            # Reassigned to another site of the same organization after staging.
+            moved = Site(
+                id=uuid4(), organization_id=row.organization_id, name="Moved", slug=str(uuid4())
+            )
+            session.add(moved)
+            await session.flush()
+            ctrl = await session.get(Controller, controller_id)
+            ctrl.site_id = moved.id
         elif field == "organization_id":
             other = Organization(id=uuid4(), name="Other tenant", slug=str(uuid4()))
             session.add(other)
@@ -192,6 +199,53 @@ async def test_scope_or_controller_changes_prevent_network_access(
             async with sessions() as session:
                 await session.execute(delete(Organization).where(Organization.id == other_id))
                 await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_change_staged_without_a_site_is_observed(records, monkeypatch):
+    # The /gateway-proxmox-* routes stage with site_id=None ("Proxmox is cluster-scoped").
+    # Their tasks stayed "unknown" for good (lab VE 9.3, 2026-12-07).
+    sessions, cid, _ = records
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.site_id = None
+        await session.commit()
+    await accept(sessions, cid)
+    adapter, builder = observer(monkeypatch, "stopped", "OK")
+    assert await tracking.poll_due_tasks() == {"polled": 1}
+    builder.assert_awaited_once()
+    adapter.get_task_status.assert_awaited_once_with("pve1", UPID)
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert row.provider_task["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_a_change_without_a_site_from_another_tenant_is_not_observed(records, monkeypatch):
+    sessions, cid, _ = records
+    async with sessions() as session:
+        other = Organization(id=uuid4(), name="Other tenant", slug=str(uuid4()))
+        session.add(other)
+        await session.flush()
+        row = await session.get(AdapterPendingChange, cid)
+        row.site_id = None
+        await session.commit()
+    await accept(sessions, cid)
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.organization_id = other.id
+        await session.commit()
+    _, builder = observer(monkeypatch)
+    try:
+        await tracking.poll_due_tasks()
+        builder.assert_not_awaited()
+        async with sessions() as session:
+            row = await session.get(AdapterPendingChange, cid)
+            assert row.provider_task["detail"] == "target_unavailable_or_scope_changed"
+    finally:
+        async with sessions() as session:
+            await session.execute(delete(Organization).where(Organization.id == other.id))
+            await session.commit()
 
 
 @pytest.mark.asyncio
@@ -413,6 +467,38 @@ async def test_old_unresolved_task_remains_visible_in_bounded_listing(records):
         assert visible[0].id == cid
 
 
+async def test_an_old_pending_row_stays_in_a_bounded_listing(records):
+    """The Pending Changes drawer lists every status, newest first, up to its limit
+    (500); a pending row older than that many newer rows was not shown, and its Apply
+    all applied only the pending rows it was shown (KNOWN-ISSUES-26.12.0)."""
+    sessions, cid, controller_id = records
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.created_at = datetime.now(UTC) - timedelta(days=2)
+        for status in ("applied", "failed", "discarded"):
+            session.add(
+                AdapterPendingChange(
+                    organization_id=row.organization_id,
+                    site_id=row.site_id,
+                    controller_id=controller_id,
+                    feature="proxmox.vm.config",
+                    operation="update",
+                    payload={},
+                    status=status,
+                )
+            )
+        await session.commit()
+        visible = await AdapterStagingService(session).list_pending(
+            organization_id=row.organization_id,
+            controller_id=controller_id,
+            status_filter=None,
+            limit=2,
+        )
+        assert [v.id for v in visible][0] == cid and visible[0].status == "pending"
+        # History keeps its newest-first order behind it.
+        assert visible[1].status != "pending"
+
+
 @pytest.mark.asyncio
 async def test_real_socket_disconnect_after_server_acceptance_never_replays(records):
     sessions, cid, _ = records
@@ -460,3 +546,260 @@ async def test_real_socket_disconnect_after_server_acceptance_never_replays(reco
         await client._http.aclose()
         server.close()
         await server.wait_closed()
+
+
+# A migrate's task succeeding is not the guest moving: an HA resource's task only queues the
+# request and Proxmox's HA manager may refuse it (lab VE 9.3, 2026-12-07).
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guests,age_s,status,detail",
+    [
+        ([{"vmid": 101, "node": "pve2", "hastate": "started"}], 120, "succeeded", None),
+        (
+            [{"vmid": 101, "node": "pve1", "hastate": "started"}],
+            120,
+            "failed",
+            "guest_not_on_target_node",
+        ),
+        ([{"vmid": 101, "node": "pve1"}], 120, "failed", "guest_not_on_target_node"),
+        (
+            [{"vmid": 101, "node": "pve1", "hastate": "migrate"}],
+            120,
+            "running",
+            "migration_in_progress",
+        ),
+        (
+            [{"vmid": 101, "node": "pve1", "hastate": "started"}],
+            5,
+            "running",
+            "migration_in_progress",
+        ),
+        ([{"vmid": 102, "node": "pve2"}], 120, "unknown", "guest_location_not_verified"),
+        (None, 120, "unknown", "guest_location_not_verified"),
+    ],
+)
+async def test_a_migrate_succeeds_only_with_the_guest_on_the_target_node(
+    records, monkeypatch, guests, age_s, status, detail
+):
+    sessions, cid, _ = records
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.feature = "proxmox.vm.migrate"
+        row.payload = {"node": "pve1", "vmid": 101, "target": "pve2", "online": False}
+        await session.commit()
+    await accept(sessions, cid)
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.applied_at = datetime.now(UTC) - timedelta(seconds=age_s)
+        await session.commit()
+    adapter, _ = observer(monkeypatch, "stopped", "OK")
+    adapter.get_cluster_resources.return_value = (
+        AdapterResult.ok(guests) if guests is not None else AdapterResult.fail("unavailable")
+    )
+    await tracking.poll_due_tasks()
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert row.status == "applied"  # dispatch history never rewritten
+        assert row.provider_task["status"] == status
+        assert row.provider_task["detail"] == detail
+        assert (row.provider_task_next_poll_at is None) == (status in tracking._TERMINAL)
+    adapter.get_cluster_resources.assert_awaited_once_with("vm")
+
+
+async def _staged_migrate(sessions, cid, feature="proxmox.vm.migrate"):
+    payload = {"node": "pve1", "target": "pve2", "online": False}
+    if feature == "proxmox.vm.migrate":
+        payload["vmid"] = 101
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.feature = feature
+        row.payload = payload
+        # A container migration names its guest by the row's target only.
+        row.target_id = "101"
+        await session.commit()
+    await accept(sessions, cid)
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.applied_at = datetime.now(UTC) - timedelta(seconds=120)
+        await session.commit()
+
+
+async def _due_now(sessions, cid):
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.provider_task_next_poll_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+
+
+_ON_TARGET = [{"vmid": 101, "node": "pve2", "hastate": "started"}]
+
+
+@pytest.mark.parametrize(
+    "feature,exitstatus,failure,finished",
+    [
+        ("proxmox.vm.migrate", "OK", "raises", ("succeeded", None)),
+        ("proxmox.vm.migrate", "OK", "times_out", ("succeeded", None)),
+        ("proxmox.vm.migrate", "WARNINGS: 2", "raises", ("warnings", "provider_warnings")),
+        ("proxmox.container.migrate", "OK", "raises", ("succeeded", None)),
+    ],
+)
+async def test_a_migrate_whose_location_read_fails_stays_observed(
+    records, monkeypatch, feature, exitstatus, failure, finished
+):
+    """The task ends, then the guest-location read raises or runs out of time: the row is
+    not finished; a later poll sees the guest on the target and finishes it (keeping the
+    provider's warnings), and nothing is sent to Proxmox again."""
+    sessions, cid, _ = records
+    await _staged_migrate(sessions, cid, feature)
+    first, _ = observer(monkeypatch, "stopped", exitstatus)
+    real_timeout = asyncio.timeout
+    if failure == "raises":
+        first.get_cluster_resources.side_effect = RuntimeError("owned read failure")
+    else:
+        monkeypatch.setattr(
+            tracking.asyncio, "timeout", lambda s: real_timeout(0.2 if s == 10 else s)
+        )
+
+        async def slow(_kind):
+            await asyncio.sleep(1)
+            # Only the time limit can stop this answer from finishing the row.
+            return AdapterResult.ok(_ON_TARGET)
+
+        first.get_cluster_resources.side_effect = slow
+    await tracking.poll_due_tasks()
+    first.get_cluster_resources.assert_awaited_once_with("vm")
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert row.provider_task["status"] == "unknown"
+        assert row.provider_task["detail"] == "observation_unavailable"
+        assert "finished_at" not in row.provider_task
+        assert row.provider_task_next_poll_at is not None
+
+    monkeypatch.setattr(tracking.asyncio, "timeout", real_timeout)
+    second, _ = observer(monkeypatch, "stopped", exitstatus)  # a new adapter for the next poll
+    second.get_cluster_resources.return_value = AdapterResult.ok(_ON_TARGET)
+    await _due_now(sessions, cid)
+    await tracking.poll_due_tasks()
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert row.status == "applied"
+        assert (row.provider_task["status"], row.provider_task["detail"]) == finished
+        assert row.provider_task_next_poll_at is None
+    for adapter in (first, second):
+        called = {name for name, *_ in adapter.mock_calls}
+        assert called <= {"get_task_status", "get_cluster_resources", "disconnect"}, called
+
+
+async def test_a_migrate_with_provider_warnings_keeps_them_once_the_guest_moved(
+    records, monkeypatch
+):
+    sessions, cid, _ = records
+    await _staged_migrate(sessions, cid)
+    adapter, _ = observer(monkeypatch, "stopped", "WARNINGS: 2")
+    adapter.get_cluster_resources.return_value = AdapterResult.ok(_ON_TARGET)
+    await tracking.poll_due_tasks()
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert (row.provider_task["status"], row.provider_task["detail"]) == (
+            "warnings",
+            "provider_warnings",
+        )
+        assert row.provider_task_next_poll_at is None
+
+
+@pytest.mark.parametrize(
+    ("guests", "finished"),
+    [
+        # The row's guest (102) stayed; the payload's (101) is on the target already.
+        (
+            [{"vmid": 101, "node": "pve2"}, {"vmid": 102, "node": "pve1"}],
+            ("failed", "guest_not_on_target_node"),
+        ),
+        ([{"vmid": 101, "node": "pve1"}, {"vmid": 102, "node": "pve2"}], ("succeeded", None)),
+    ],
+)
+async def test_a_migrate_is_verified_on_the_guest_the_applier_moved(
+    records, monkeypatch, guests, finished
+):
+    """A request whose row names guest 102 and whose payload names 101: both appliers move
+    102 (the row's target first), and the observer read 101's location (gate 02
+    follow-up)."""
+    sessions, cid, _ = records
+    await _staged_migrate(sessions, cid)
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.target_id = "102"
+        await session.commit()
+    adapter, _ = observer(monkeypatch, "stopped", "OK")
+    adapter.get_cluster_resources.return_value = AdapterResult.ok(guests)
+    await tracking.poll_due_tasks()
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert (row.provider_task["status"], row.provider_task["detail"]) == finished
+
+
+@pytest.mark.parametrize("node", [None, ""])
+async def test_a_guest_listed_without_its_node_is_not_a_failed_migration(
+    records, monkeypatch, node
+):
+    """Past the HA settling time, a row for the guest that does not say where it is was
+    read as "not on the target": a terminal failure from an unreadable location."""
+    sessions, cid, _ = records
+    await _staged_migrate(sessions, cid)
+    adapter, _ = observer(monkeypatch, "stopped", "OK")
+    adapter.get_cluster_resources.return_value = AdapterResult.ok(
+        [{"vmid": 101, "node": node, "hastate": "started"}]
+    )
+    await tracking.poll_due_tasks()
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert (row.provider_task["status"], row.provider_task["detail"]) == (
+            "unknown",
+            "guest_location_not_verified",
+        )
+        assert row.provider_task_next_poll_at is not None
+
+
+@pytest.mark.asyncio
+async def test_other_tasks_do_not_read_guest_locations(records, monkeypatch):
+    sessions, cid, _ = records
+    await accept(sessions, cid)
+    adapter, _ = observer(monkeypatch, "stopped", "OK")
+    await tracking.poll_due_tasks()
+    adapter.get_cluster_resources.assert_not_awaited()
+
+
+async def test_an_unverified_migration_can_be_resolved_by_the_operator(records, monkeypatch):
+    """A migration whose guest stayed unverified past the observation window keeps
+    blocking reviewed changes to that guest (rightly, while its outcome is unknown); the
+    operator's resolution, a forced discard of an unknown outcome, refused it, so the
+    guest stayed blocked for good (gate 02 follow-up)."""
+    sessions, cid, _ = records
+    await _staged_migrate(sessions, cid)
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        row.applied_at = datetime.now(UTC) - timedelta(days=8)
+        await session.commit()
+    adapter, _ = observer(monkeypatch, "stopped", "OK")
+    adapter.get_cluster_resources.return_value = AdapterResult.ok([])  # the guest not listed
+    await tracking.poll_due_tasks()
+    async with sessions() as session:
+        row = await session.get(AdapterPendingChange, cid)
+        assert row.provider_task["status"] == "unknown"
+        assert row.provider_task["detail"] == "manual_verification_required"
+        assert row.provider_task_next_poll_at is None
+        org = row.organization_id
+
+    async with sessions() as session:
+        with pytest.raises(HTTPException) as refused:
+            await AdapterStagingService(session).discard(cid, organization_id=org)
+        assert refused.value.status_code == 409
+    async with sessions() as session:
+        resolved = await AdapterStagingService(session).discard(
+            cid, organization_id=org, force=True
+        )
+        assert resolved.status == "discarded"
+        assert resolved.provider_task["status"] == "unknown"  # never made a success
+        assert resolved.provider_task["detail"] == "operator_resolved_unknown_outcome"

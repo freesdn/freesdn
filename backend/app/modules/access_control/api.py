@@ -22,6 +22,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
+from app.core.site_access import assert_can_access_site, reachable_site_ids
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.access_control.schemas import (
     AccessCredentialListResponse,
@@ -66,9 +68,7 @@ def _get_service(session: AsyncSession, user: CurrentUser) -> AccessControlServi
     return AccessControlService(
         db=session,
         organization_id=_org_id(user),
-        accessible_site_ids=(
-            user.accessible_site_ids if getattr(user, "is_site_limited", False) else None
-        ),
+        accessible_site_ids=reachable_site_ids(user),
     )
 
 
@@ -204,8 +204,8 @@ async def lock_door(
         # outside their UserSiteAccess grant. get_door is org-scoped; this adds
         # the per-user site-containment check the broadcast/REST model enforces.
         door = await service.get_door(door_id)
-        if current_user.is_site_limited and not current_user.can_access_site(door.site_id):
-            raise HTTPException(status_code=404, detail="Door not found")
+        # A grant that only reads opens and locks nothing (S3).
+        assert_can_access_site(current_user, door.site_id, detail="Door not found")
         # Pass actor_id so the audit event records who issued the command.
         return await service.lock_door(door_id, actor_id=current_user.id)
     except DoorNotFoundError:
@@ -222,7 +222,7 @@ async def lock_door(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:300]
-        raise HTTPException(status_code=502, detail=safe)
+        raise HTTPException(status_code=502, detail=reply_text(safe))
 
 
 @router.post("/doors/{door_id}/unlock")
@@ -243,8 +243,8 @@ async def unlock_door(
     try:
         # per-user site containment for physical door control.
         door = await service.get_door(door_id)
-        if current_user.is_site_limited and not current_user.can_access_site(door.site_id):
-            raise HTTPException(status_code=404, detail="Door not found")
+        # A grant that only reads opens and locks nothing (S3).
+        assert_can_access_site(current_user, door.site_id, detail="Door not found")
         return await service.unlock_door(door_id, duration, actor_id=current_user.id)
     except DoorNotFoundError:
         raise HTTPException(status_code=404, detail="Door not found")
@@ -257,7 +257,7 @@ async def unlock_door(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:300]
-        raise HTTPException(status_code=502, detail=safe)
+        raise HTTPException(status_code=502, detail=reply_text(safe))
 
 
 # =============================================================================

@@ -20,7 +20,7 @@ const toneToCss: Record<SegmentTone, string> = {
 export interface StackedSegment {
   label: string;
   value: number;
-  /** Raw CSS color (e.g. '#22c55e', 'hsl(...)' ) · backward-compat path */
+  /** A CSS colour from the theme (e.g. 'hsl(var(--chart-2))') · backward-compat path; prefer `tone`. */
   color?: string;
   /** Semantic tone · preferred. Resolves to the matching CSS token. */
   tone?: SegmentTone;
@@ -31,6 +31,11 @@ interface StackedResourceBarProps {
   total: number;
   label: string;
   formatValue?: (v: number) => string;
+}
+
+/** A segment's colour, the same for its bar and its legend dot: the tone's token, else the given colour. */
+export function segmentColour(seg: StackedSegment): string {
+  return seg.tone ? toneToCss[seg.tone] : seg.color ?? toneToCss.primary;
 }
 
 export function StackedResourceBar({
@@ -55,10 +60,7 @@ export function StackedResourceBar({
         {segments.map((seg, i) => {
           const pct = (seg.value / total) * 100;
           if (pct <= 0) return null;
-          // Prefer semantic tone; fall back to raw color for back-compat.
-          const bg = seg.tone
-            ? toneToCss[seg.tone]
-            : seg.color ?? toneToCss.primary;
+          const bg = segmentColour(seg);
           return (
             <div
               key={i}
@@ -75,7 +77,9 @@ export function StackedResourceBar({
             <span key={i} className="flex items-center gap-1">
               <span
                 className="h-2 w-2 rounded-full inline-block"
-                style={{ backgroundColor: seg.color }}
+                // Until 2026-12-08 the dot read `color` only: the Hypervisor node card passes a tone, so every dot
+                // in its "Memory by guest" legend was blank.
+                style={{ backgroundColor: segmentColour(seg) }}
               />
               {seg.label}
             </span>

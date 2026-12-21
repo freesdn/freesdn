@@ -11,7 +11,8 @@ in a Valkey key: a flush, a lost volume or a Valkey error could turn an
 operator's "read-only" back into the environment default, which the shipped
 compose file sets to read-write.
 
-``version`` goes up by one on every write. Caches carry it, so a cache refill
+``version`` goes up on every write (the read-only switch numbers a save from the
+clock in milliseconds, above every version it knows). Caches carry it, so a cache refill
 from an older read can never overwrite a newer value (see
 ``app.core.runtime_flags``).
 """

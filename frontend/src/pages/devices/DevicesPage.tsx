@@ -8,9 +8,9 @@
  * design-system primitives · no bespoke status/type/icon/progress maps.
  */
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
@@ -79,9 +79,14 @@ import { MetricBar, MetricBreakdown } from '@/components/ui/metric-bar';
 import { LastUpdated } from '@/components/ui/last-updated';
 import { ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
-import { TypeBadge } from '@/components/ui/type-badge';
+import { TypeBadge, typeLabel, vendorLabel } from '@/components/ui/type-badge';
 import { devicesApi, deviceControlApi, getApiErrorMessage } from '@/lib/api';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatSpan } from '@/lib/duration';
+import { keyLabel } from '@/lib/statusText';
+import { formatPercent } from '@/lib/number';
+import { localDate } from '@/lib/localInput';
 
 
 /* ============================================================
@@ -194,12 +199,7 @@ const STATUS_OPTIONS: Array<{ value: string; labelKey: string }> = [
 
 function formatUptime(seconds: number | null): string {
   if (!seconds) return '-';
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return formatSpan(seconds);
 }
 
 function formatLastSeen(ts: string | null, t: (key: string, opts?: Record<string, unknown>) => string): string {
@@ -212,7 +212,7 @@ function formatLastSeen(ts: string | null, t: (key: string, opts?: Record<string
   if (hrs < 24) return t('DevicesPage.lastSeen.hoursAgo', { n: hrs });
   const days = Math.floor(diff / 86_400_000);
   if (days < 30) return t('DevicesPage.lastSeen.daysAgo', { n: days });
-  return new Date(ts).toLocaleDateString();
+  return formatDateTime(new Date(ts), 'date');
 }
 
 
@@ -258,6 +258,18 @@ export default function DevicesPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const selectSite = useSiteStore((s) => s.selectSite);
+  // "Devices at this site" links from a site page arrive as /devices?site=<id>. The list follows the header's
+  // site selection, so the parameter selects that site (visible in the header) and leaves the address.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const siteParam = searchParams.get('site');
+  useEffect(() => {
+    if (!siteParam) return;
+    selectSite(siteParam);
+    const next = new URLSearchParams(searchParams);
+    next.delete('site');
+    setSearchParams(next, { replace: true });
+  }, [siteParam, searchParams, selectSite, setSearchParams]);
 
   // ── URL-driven tab state ──
   // /devices         → 'dashboard' (default)
@@ -332,7 +344,7 @@ export default function DevicesPage() {
     ids.forEach((id) => rebootMutation.mutate(id));
     toast({
       title: t('DevicesPage.toasts.rebootInitiated.title'),
-      description: t('DevicesPage.toasts.rebootInitiated.description', { n: ids.length }),
+      description: t('DevicesPage.toasts.rebootInitiated.description', { count: ids.length }),
     });
     setSelectedDevices([]);
   }, [rebootTargets, rebootMutation, toast, t]);
@@ -351,8 +363,8 @@ export default function DevicesPage() {
     // The result used to reuse the filter bar's "Showing X of Y" string.
     toast({
       title: failed > 0
-        ? t('DevicesPage.bulkDelete.partialTitle', { failed, total: results.length })
-        : t('DevicesPage.bulkDelete.doneTitle', { n: ok }),
+        ? t('DevicesPage.bulkDelete.partialTitle', { count: results.length, failed, total: results.length })
+        : t('DevicesPage.bulkDelete.doneTitle', { count: ok, n: ok }),
       description: t('DevicesPage.bulkDelete.resyncNote'),
       variant: failed > 0 ? 'destructive' : undefined,
     });
@@ -360,10 +372,11 @@ export default function DevicesPage() {
   }, [selectedDevices, queryClient, toast, t]);
 
   // ---- Derived ----
+  // One entry per vendor whatever its case (SORT E90); the filter matches without case too.
   const manufacturers = useMemo(() => {
-    const set = new Set<string>();
-    devices.forEach((d) => { if (d.manufacturer) set.add(d.manufacturer); });
-    return [...set].sort();
+    const byKey = new Map<string, string>();
+    devices.forEach((d) => { if (d.manufacturer && !byKey.has(d.manufacturer.toLowerCase())) byKey.set(d.manufacturer.toLowerCase(), d.manufacturer); });
+    return [...byKey.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   }, [devices]);
 
   const typesPresent = useMemo(() => {
@@ -422,6 +435,7 @@ export default function DevicesPage() {
 
   const breakdowns = useMemo(() => {
     const vendorCounts: Record<string, number> = {};
+    const vendorLabels: Record<string, string> = {};
     const unknownVendor = t('DevicesPage.unknownVendor');
     // by-type prefers the org/site-wide aggregate (correct past the 500 cap);
     // by-vendor has no aggregate, so it stays derived from the device list.
@@ -429,8 +443,12 @@ export default function DevicesPage() {
     const typeTotal = aggStats?.total_devices ?? devices.length;
     for (const d of devices) {
       if (!aggStats) typeCounts[d.device_type] = (typeCounts[d.device_type] || 0) + 1;
-      const m = d.manufacturer || unknownVendor;
-      vendorCounts[m] = (vendorCounts[m] || 0) + 1;
+      // One group per vendor whatever its case (the lab had "OPNsense" and "opnsense" as two, SORT E90), shown
+      // by its display name.
+      const m = d.manufacturer ? vendorLabel(d.manufacturer) : unknownVendor;
+      const key = m.toLowerCase();
+      vendorLabels[key] ??= m;
+      vendorCounts[key] = (vendorCounts[key] || 0) + 1;
     }
     const types = Object.entries(typeCounts)
       .sort(([, a], [, b]) => b - a)
@@ -442,7 +460,7 @@ export default function DevicesPage() {
     const vendors = Object.entries(vendorCounts)
       .sort(([, a], [, b]) => b - a)
       .slice(0, 8)
-      .map(([label, value]) => ({ label, value, total: devices.length }));
+      .map(([key, value]) => ({ label: vendorLabels[key], value, total: devices.length }));
     return { types, vendors };
   }, [devices, aggStats, t]);
 
@@ -464,7 +482,7 @@ export default function DevicesPage() {
         }
         if (filters.type !== 'all' && d.device_type !== filters.type) return false;
         if (filters.status !== 'all' && d.status !== filters.status) return false;
-        if (filters.manufacturer !== 'all' && d.manufacturer !== filters.manufacturer) return false;
+        if (filters.manufacturer !== 'all' && d.manufacturer?.toLowerCase() !== filters.manufacturer.toLowerCase()) return false;
         if (filters.managed === 'managed' && !d.is_managed) return false;
         if (filters.managed === 'unmanaged' && d.is_managed) return false;
         return true;
@@ -510,22 +528,14 @@ export default function DevicesPage() {
     const escape = (v: string | number | null): string => escapeCell(v);
     const header = cols.map(([h]) => h).join(',');
     const body = rows.map((d) => cols.map(([, fn]) => escape(fn(d))).join(',')).join('\n');
-    const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `devices-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`devices-${localDate()}.csv`, `${header}\n${body}`);
   }, []);
 
   const handleBulkExport = useCallback(() => {
     exportCsv(selectedDevices);
     toast({
       title: t('DevicesPage.toasts.exportQueued.title'),
-      description: t('DevicesPage.toasts.exportQueued.description', { n: selectedDevices.length }),
+      description: t('DevicesPage.toasts.exportQueued.description', { count: selectedDevices.length }),
     });
     setSelectedDevices([]);
   }, [exportCsv, selectedDevices, toast, t]);
@@ -541,12 +551,12 @@ export default function DevicesPage() {
         <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="inline-flex">
+              <span tabIndex={0} className="inline-flex">
                 <StatusBadge variant={toStatusVariant(d.status)} size="sm" />
               </span>
             </TooltipTrigger>
             <TooltipContent side="right">
-              <p className="text-xs capitalize">{d.status.replace(/_/g, ' ')}</p>
+              <p className="text-xs">{keyLabel(d.status)}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -566,7 +576,7 @@ export default function DevicesPage() {
           />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-medium truncate">{d.name}</span>
+              <span title={d.name} className="font-medium truncate">{d.name}</span>
               {!d.is_managed && (
                 <StatusBadge variant="warning" size="sm" hideIcon>
                   {t('DevicesPage.badges.unmanaged')}
@@ -576,7 +586,7 @@ export default function DevicesPage() {
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               {d.ip_address && <span className="font-mono">{d.ip_address}</span>}
               {d.ip_address && d.mac_address && (
-                <span className="text-muted-foreground/60">·</span>
+                <span className="text-muted-foreground" aria-hidden="true">·</span>
               )}
               <span className="font-mono uppercase">{d.mac_address}</span>
             </div>
@@ -601,7 +611,7 @@ export default function DevicesPage() {
       accessorFn: (d) => d.manufacturer ?? '',
       cell: (d) =>
         d.manufacturer ? (
-          <TypeBadge type={d.manufacturer.toLowerCase()} label={d.manufacturer} size="sm" />
+          <TypeBadge type={d.manufacturer.toLowerCase()} label={typeLabel(d.manufacturer)} size="sm" />
         ) : (
           <span className="text-sm text-muted-foreground">-</span>
         ),
@@ -617,7 +627,7 @@ export default function DevicesPage() {
           </span>
           {d.firmware_version && (
             <span className="text-[11px] font-mono text-muted-foreground truncate block">
-              v{d.firmware_version}
+              {d.firmware_version}
             </span>
           )}
         </div>
@@ -669,13 +679,13 @@ export default function DevicesPage() {
         <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="text-xs text-muted-foreground whitespace-nowrap cursor-default">
+              <span tabIndex={d.last_seen ? 0 : undefined} className="text-xs text-muted-foreground whitespace-nowrap cursor-default">
                 {formatLastSeen(d.last_seen, t)}
               </span>
             </TooltipTrigger>
             {d.last_seen && (
               <TooltipContent>
-                <p className="text-xs font-mono">{new Date(d.last_seen).toLocaleString()}</p>
+                <p className="text-xs font-mono">{formatDateTime(new Date(d.last_seen))}</p>
               </TooltipContent>
             )}
           </Tooltip>
@@ -745,7 +755,7 @@ export default function DevicesPage() {
       <PageHeader
         icon={HardDrive}
         title={t('DevicesPage.title')}
-        description={t('DevicesPage.description', { n: devices.length })}
+        description={isLoading ? t('DevicesPage.descriptionShort') : t('DevicesPage.description', { count: devices.length, n: devices.length })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
         actions={
@@ -768,9 +778,11 @@ export default function DevicesPage() {
           <TabsTrigger value="dashboard">{t('DevicesPage.tabs.dashboard')}</TabsTrigger>
           <TabsTrigger value="list">
             {t('DevicesPage.tabs.devices')}
-            <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-              {devices.length}
-            </span>
+            {!isLoading && (
+              <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                {devices.length}
+              </span>
+            )}
           </TabsTrigger>
         </TabsList>
 
@@ -869,7 +881,7 @@ export default function DevicesPage() {
                         <span className="flex items-center gap-2 text-muted-foreground">
                           <Cpu className="h-3.5 w-3.5" /> {t('DevicesPage.metrics.avgCpu')}
                         </span>
-                        <span className="font-medium tabular-nums">{stats.avgCpu}%</span>
+                        <span className="font-medium tabular-nums">{formatPercent(stats.avgCpu)}</span>
                       </div>
                       <MetricBar value={stats.avgCpu} hideValue variant="thin" />
                     </div>
@@ -880,7 +892,7 @@ export default function DevicesPage() {
                         <span className="flex items-center gap-2 text-muted-foreground">
                           <MemoryStick className="h-3.5 w-3.5" /> {t('DevicesPage.metrics.avgMemory')}
                         </span>
-                        <span className="font-medium tabular-nums">{stats.avgMem}%</span>
+                        <span className="font-medium tabular-nums">{formatPercent(stats.avgMem)}</span>
                       </div>
                       <MetricBar value={stats.avgMem} hideValue variant="thin" />
                     </div>
@@ -929,6 +941,7 @@ export default function DevicesPage() {
           value={filters.search}
           onChange={(v) => setFilters({ ...filters, search: v })}
           placeholder={t('DevicesPage.filters.searchPlaceholder')}
+          resultCount={filteredDevices.length}
         />
         <Select
           value={filters.type}
@@ -974,7 +987,7 @@ export default function DevicesPage() {
               <SelectItem value="all">{t('DevicesPage.filters.allVendors')}</SelectItem>
               {manufacturers.map((m) => (
                 <SelectItem key={m} value={m}>
-                  {m}
+                  {vendorLabel(m)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -1004,20 +1017,22 @@ export default function DevicesPage() {
             {t('DevicesPage.filters.clear')}
           </Button>
         )}
+        {!isLoading && (
         <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
           <Filter className="h-3.5 w-3.5" />
           {filteredDevices.length === devices.length
-            ? t('DevicesPage.filters.countAll', { n: devices.length })
+            ? t('DevicesPage.filters.countAll', { count: devices.length, n: devices.length })
             : t('DevicesPage.filters.countFiltered', {
                 shown: filteredDevices.length,
                 total: devices.length,
               })}
         </span>
+        )}
       </PageToolbar>
 
       {/* Data table · DataTable self-wraps in Card per design language */}
       <DataTable
-        data={filteredDevices}
+        data={filteredDevices} searchQuery={filters.search}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -1027,6 +1042,7 @@ export default function DevicesPage() {
         columnVisibilityKey="devices"
         searchable={false}
         onRowClick={handleRowClick}
+        rowHref={(d) => `/devices/${d.id}`}
         itemName={t('DevicesPage.itemNamePlural')}
         paginated
         defaultPageSize={25}
@@ -1060,7 +1076,7 @@ export default function DevicesPage() {
               {/* The multi-device case used to show the post-action toast
                   ("Rebooting N device(s).") as if it were the question. */}
               {rebootTargets.length > 1
-                ? t('DevicesPage.bulkReboot.confirm', { n: rebootTargets.length })
+                ? t('DevicesPage.bulkReboot.confirm', { count: rebootTargets.length, n: rebootTargets.length })
                 : t('actions.rebootConfirm')}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -1075,10 +1091,10 @@ export default function DevicesPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('DevicesPage.bulkDelete.confirmTitle', { n: selectedDevices.length })}
+              {t('DevicesPage.bulkDelete.confirmTitle', { count: selectedDevices.length, n: selectedDevices.length })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('DevicesPage.bulkDelete.confirmDescription', { n: selectedDevices.length })}
+              {t('DevicesPage.bulkDelete.confirmDescription', { count: selectedDevices.length, n: selectedDevices.length })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

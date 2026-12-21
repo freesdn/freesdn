@@ -152,6 +152,41 @@ class TestDefaults:
         assert s.ENABLE_PROFILING is False
 
 
+class TestDebugIsDevelopmentOnly:
+    """Gate S1: DEBUG echoes SQL with its parameters and once handed out reset links."""
+
+    LOGDB = "postgresql+asyncpg://test:test@localhost:5432/logdb_test"
+
+    @pytest.mark.parametrize("environment", ["production", "staging"])
+    def test_refused_outside_development(self, monkeypatch, environment):
+        monkeypatch.delenv("DEBUG", raising=False)
+        with pytest.raises(ValidationError, match="DEBUG=true is for development only"):
+            _make_settings(
+                DEBUG=True,
+                ENVIRONMENT=environment,
+                LOGDB_URL=self.LOGDB,
+                REDIS_PASSWORD="strong-redis-password-1234",
+            )
+
+    @pytest.mark.parametrize("environment", ["production", "staging"])
+    def test_off_is_accepted_outside_development(self, monkeypatch, environment):
+        monkeypatch.delenv("DEBUG", raising=False)
+        s = _make_settings(
+            DEBUG=False,
+            ENVIRONMENT=environment,
+            LOGDB_URL=self.LOGDB,
+            REDIS_PASSWORD="strong-redis-password-1234",
+        )
+        assert s.DEBUG is False
+
+    def test_accepted_in_development(self, monkeypatch):
+        monkeypatch.delenv("DEBUG", raising=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            s = _make_settings(DEBUG=True)
+        assert s.DEBUG is True
+
+
 # ── DATABASE_URL builder ────────────────────────────────────────────────────
 
 
@@ -209,7 +244,11 @@ class TestRedisUrl:
 class TestSecretKeyValidator:
     def test_rejects_empty_in_production(self):
         with pytest.raises(ValidationError, match="SECRET_KEY"):
-            _make_settings(SECRET_KEY="", ENVIRONMENT="production", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test")
+            _make_settings(
+                SECRET_KEY="",
+                ENVIRONMENT="production",
+                LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+            )
 
     def test_rejects_insecure_default_in_production(self):
         with pytest.raises(ValidationError, match="SECRET_KEY"):
@@ -221,11 +260,19 @@ class TestSecretKeyValidator:
 
     def test_rejects_changeme_in_staging(self):
         with pytest.raises(ValidationError, match="SECRET_KEY"):
-            _make_settings(SECRET_KEY="changeme", ENVIRONMENT="staging", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test")
+            _make_settings(
+                SECRET_KEY="changeme",
+                ENVIRONMENT="staging",
+                LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+            )
 
     def test_rejects_short_key_in_production(self):
         with pytest.raises(ValidationError, match="SECRET_KEY"):
-            _make_settings(SECRET_KEY="short", ENVIRONMENT="production", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test")
+            _make_settings(
+                SECRET_KEY="short",
+                ENVIRONMENT="production",
+                LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+            )
 
     def test_auto_generates_in_development(self):
         with warnings.catch_warnings():
@@ -245,7 +292,12 @@ class TestSecretKeyValidator:
             assert s.SECRET_KEY == "x" * 20
 
     def test_accepts_strong_key(self):
-        s = _make_settings(SECRET_KEY="a" * 64, ENVIRONMENT="production", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test", REDIS_PASSWORD="test-redis-pw")
+        s = _make_settings(
+            SECRET_KEY="a" * 64,
+            ENVIRONMENT="production",
+            LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+            REDIS_PASSWORD="test-redis-pw",
+        )
         assert s.SECRET_KEY == "a" * 64
 
 
@@ -255,7 +307,11 @@ class TestSecretKeyValidator:
 class TestEncryptionSaltValidator:
     def test_rejects_empty_in_production(self):
         with pytest.raises(ValidationError, match="ENCRYPTION_SALT"):
-            _make_settings(ENCRYPTION_SALT="", ENVIRONMENT="production", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test")
+            _make_settings(
+                ENCRYPTION_SALT="",
+                ENVIRONMENT="production",
+                LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+            )
 
     def test_rejects_default_salt_in_production(self):
         with pytest.raises(ValidationError, match="ENCRYPTION_SALT"):
@@ -282,12 +338,20 @@ class TestEncryptionSaltValidator:
 class TestPostgresPasswordValidator:
     def test_rejects_empty_in_production(self):
         with pytest.raises(ValidationError, match="POSTGRES_PASSWORD"):
-            _make_settings(POSTGRES_PASSWORD="", ENVIRONMENT="production", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test")
+            _make_settings(
+                POSTGRES_PASSWORD="",
+                ENVIRONMENT="production",
+                LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+            )
 
     def test_rejects_insecure_in_production(self):
         for pwd in ("freesdn_dev", "postgres", "password", "changeme"):
             with pytest.raises(ValidationError, match="POSTGRES_PASSWORD"):
-                _make_settings(POSTGRES_PASSWORD=pwd, ENVIRONMENT="production", LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test")
+                _make_settings(
+                    POSTGRES_PASSWORD=pwd,
+                    ENVIRONMENT="production",
+                    LOGDB_URL="postgresql+asyncpg://test:test@localhost:5432/logdb_test",
+                )
 
     def test_auto_generates_in_development(self):
         with warnings.catch_warnings():

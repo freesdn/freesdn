@@ -4,7 +4,7 @@
   "appearance": "Appearance",
   "modules": "Modules",
   "security": "Security",
-  "sso": "Single Sign-On",
+  "sso": "Single sign-on",
   "notifications": "Notifications",
   "api": "API",
   "backup": "Backup",
@@ -12,24 +12,24 @@
   "theme": "Theme",
   "language": "Language",
   "timezone": "Timezone",
-  "darkMode": "Dark Mode",
-  "lightMode": "Light Mode",
-  "systemTheme": "System Theme",
-  "accentColor": "Accent Color",
-  "enableModule": "Enable Module",
-  "disableModule": "Disable Module",
-  "moduleEnabled": "Module Enabled",
-  "moduleDisabled": "Module Disabled",
-  "ssoProvider": "SSO Provider",
+  "darkMode": "Dark mode",
+  "lightMode": "Light mode",
+  "systemTheme": "System theme",
+  "accentColor": "Accent color",
+  "enableModule": "Enable module",
+  "disableModule": "Disable module",
+  "moduleEnabled": "Module enabled",
+  "moduleDisabled": "Module disabled",
+  "ssoProvider": "SSO provider",
   "saml": "SAML",
   "oidc": "OpenID Connect",
   "ldap": "LDAP",
   "clientId": "Client ID",
-  "clientSecret": "Client Secret",
+  "clientSecret": "Client secret",
   "issuerUrl": "Issuer URL",
   "callbackUrl": "Callback URL",
-  "saveChanges": "Save Changes",
-  "resetDefaults": "Reset to Defaults",
+  "saveChanges": "Save changes",
+  "resetDefaults": "Reset to defaults",
   "version": "Version",
   "license": "License",
   "subtitle": "Manage your FreeSDN configuration and preferences.",
@@ -50,18 +50,18 @@
   "generalPage": {
     "description": "Configure basic site settings and regional preferences.",
     "siteInformation": {
-      "title": "Site Information",
+      "title": "Site information",
       "description": "Basic information about your FreeSDN instance",
-      "nameLabel": "Site Name",
-      "namePlaceholder": "My Network Dashboard",
+      "nameLabel": "Site name",
+      "namePlaceholder": "My network dashboard",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "A brief description of this installation"
     },
     "regional": {
-      "title": "Regional Settings",
+      "title": "Regional settings",
       "description": "Configure timezone and date formats",
       "timezone": "Timezone",
-      "dateFormat": "Date Format",
+      "dateFormat": "Date format",
       "language": "Language"
     }
   },
@@ -69,7 +69,7 @@
     "nav": {
       "categories": {
         "organization": "Organization",
-        "securityAccess": "Security & Access",
+        "securityAccess": "Security & access",
         "integrations": "Integrations",
         "system": "System"
       },
@@ -78,22 +78,22 @@
         "appearance": "Appearance",
         "security": "Security",
         "access": "Read-only / Write access",
-        "sso": "SSO Providers",
-        "apiKeys": "API Keys",
-        "oauth2Apps": "OAuth2 Apps",
-        "ai": "AI Providers",
+        "sso": "SSO providers",
+        "apiKeys": "API keys",
+        "oauth2Apps": "OAuth2 apps",
+        "ai": "AI providers",
         "notifications": "Notifications",
         "modules": "Modules",
-        "system": "System Info",
+        "system": "System info",
         "about": "About"
       }
     },
     "timezones": {
       "utc": "UTC",
-      "easternUs": "Eastern Time (US)",
-      "centralUs": "Central Time (US)",
-      "mountainUs": "Mountain Time (US)",
-      "pacificUs": "Pacific Time (US)",
+      "easternUs": "Eastern time (US)",
+      "centralUs": "Central time (US)",
+      "mountainUs": "Mountain time (US)",
+      "pacificUs": "Pacific time (US)",
       "london": "London (GMT)",
       "paris": "Paris (CET)",
       "tokyo": "Tokyo (JST)",
@@ -105,26 +105,26 @@
       "selectLanguagePlaceholder": "Select language"
     },
     "security": {
-      "saveChanges": "Save Changes",
+      "saveChanges": "Save changes",
       "session": {
-        "title": "Session Security",
+        "title": "Session security",
         "description": "Configure session and timeout settings",
-        "timeoutLabel": "Session Timeout (minutes)",
-        "maxAttemptsLabel": "Max Login Attempts"
+        "timeoutLabel": "Session timeout (minutes)",
+        "maxAttemptsLabel": "Max login attempts"
       },
       "auth": {
         "title": "Authentication",
         "description": "Multi-factor and password policies",
-        "requireMfaLabel": "Require Multi-Factor Authentication",
+        "requireMfaLabel": "Require multi-factor authentication",
         "requireMfaDescription": "Enforce MFA for all users",
-        "minPasswordLabel": "Minimum Password Length",
-        "requireSpecialLabel": "Require Special Characters",
+        "minPasswordLabel": "Minimum password length",
+        "requireSpecialLabel": "Require special characters",
         "requireSpecialDescription": "Passwords must contain special characters"
       },
       "access": {
-        "title": "Access Control",
+        "title": "Access control",
         "description": "IP restrictions and API security",
-        "ipWhitelistLabel": "IP Whitelist",
+        "ipWhitelistLabel": "IP whitelist",
         "ipWhitelistPlaceholder": "One IP or CIDR per line (leave empty to allow all)",
         "ipWhitelistHelp": "Restrict access to specific IP addresses. Leave empty for no restrictions."
       }
@@ -204,22 +204,34 @@
         }
       },
       "accent": {
-        "title": "Accent Color",
-        "description": "Customize the primary color used across buttons, links, selections, and the sidebar throughout the app"
+        "title": "Accent color",
+        "description": "Customize the primary color used across buttons, links, selections, and the sidebar throughout the app",
+        "presets": {
+          "blue": "Enterprise blue",
+          "indigo": "Indigo",
+          "violet": "Violet",
+          "emerald": "Emerald",
+          "teal": "Teal",
+          "amber": "Amber",
+          "rose": "Rose",
+          "orange": "Orange",
+          "cyan": "Cyan",
+          "slate": "Slate"
+        }
       },
       "preview": {
-        "title": "Live Preview",
-        "primaryButton": "Primary Button",
+        "title": "Live preview",
+        "primaryButton": "Primary button",
         "outline": "Outline",
         "secondary": "Secondary",
-        "activeBadge": "Active Badge",
-        "outlineBadge": "Outline Badge",
+        "activeBadge": "Active badge",
+        "outlineBadge": "Outline badge",
         "primaryText": "Primary text"
       },
       "display": {
-        "title": "Display Options",
+        "title": "Display options",
         "description": "Customize interface motion and effects",
-        "animationsLabel": "Enable Animations",
+        "animationsLabel": "Enable animations",
         "animationsDescription": "Smooth transitions and motion effects throughout the interface"
       },
       "autoSaveNote": "Changes are applied and saved automatically"
@@ -234,20 +246,23 @@
         "title": "Platform",
         "version": "Version",
         "license": "License",
-        "about": "About & Trademarks",
+        "about": "About & trademarks",
         "aboutLink": "View"
       },
       "database": {
         "title": "Database",
-        "postgresVersion": "PostgreSQL Version",
-        "connectionPool": "Connection Pool",
-        "connectionPoolValue": "20 + 30 overflow",
+        "postgresVersion": "PostgreSQL version",
+        "connectionPool": "Connection pool",
+        "connectionPoolValue": "{{size}} + {{overflow}} overflow per process",
         "schemas": "Schemas",
-        "enabled": "Enabled"
+        "enabled": "Enabled",
+        "logdbNotInstalled": "Not installed",
+        "logdbNotAnswering": "Not answering"
       },
       "cacheQueue": {
-        "title": "Cache & Queue",
-        "celeryWorkers": "Celery Workers",
+        "cache": "Cache",
+        "title": "Cache & queue",
+        "celeryWorkers": "Celery workers",
         "workersActive": "{{workers}} active",
         "noWorkers": "No workers",
         "celeryBeat": "Celery Beat",
@@ -256,22 +271,21 @@
       "runtime": {
         "title": "Runtime",
         "uptime": "Uptime",
-        "apiRoutes": "API Routes",
-        "modulesLoaded": "Modules Loaded",
+        "modulesLoaded": "Modules loaded",
         "adapters": "Adapters"
       },
       "maintenance": {
         "title": "Maintenance",
-        "backupDatabase": "Backup Database",
-        "clearCache": "Clear Cache"
+        "backupDatabase": "Backup database",
+        "clearCache": "Clear cache"
       }
     },
     "content": {
       "general": {
-        "title": "General Settings"
+        "title": "General settings"
       },
       "appearance": {
-        "title": "Appearance Settings",
+        "title": "Appearance settings",
         "description": "Customize the look and feel of FreeSDN."
       },
       "access": {
@@ -279,19 +293,19 @@
         "description": "Switch the platform between safe monitor-only (read-only) and full management (read-write)."
       },
       "security": {
-        "title": "Security Settings",
+        "title": "Security settings",
         "description": "Configure authentication and access control."
       },
       "ai": {
-        "title": "AI Providers",
+        "title": "AI providers",
         "description": "Configure LLM providers (OpenAI, Anthropic, Ollama) for the AI assistant."
       },
       "notifications": {
-        "title": "Notification Settings",
+        "title": "Notification settings",
         "description": "Manage notification preferences, severity thresholds, quiet hours, category subscriptions, digest batching, and delivery providers."
       },
       "modules": {
-        "title": "Module Management",
+        "title": "Module management",
         "description": "Enable, disable, and configure FreeSDN modules. Modules add new functionality like cameras, VoIP, firewall management, and more.",
         "enablementBoundary": "Module selection controls navigation and lifecycle hooks. It does not block API access or cancel every background job. Use permissions, site grants and explicit scheduler controls for those purposes."
       }
@@ -304,10 +318,10 @@
     },
     "providers": {
       "openai": {
-        "description": "GPT-4o and GPT-4 series models via OpenAI API"
+        "description": "GPT models via the OpenAI API"
       },
       "anthropic": {
-        "description": "Claude 3 series models via Anthropic API"
+        "description": "Claude models via the Anthropic API"
       },
       "ollama": {
         "description": "Locally-hosted open-source models via Ollama"
@@ -319,12 +333,12 @@
       "keySet": "Key set"
     },
     "fields": {
-      "apiKey": "API Key",
-      "apiKeyPlaceholder": "Enter API key...",
+      "apiKey": "API key",
+      "apiKeyPlaceholder": "Enter API key…",
       "apiKeyHint": "Leave blank to keep existing key",
       "baseUrl": "Base URL",
-      "defaultModel": "Default Model",
-      "defaultModelPlaceholder": "Select default model..."
+      "defaultModel": "Default model",
+      "defaultModelPlaceholder": "Select default model…"
     },
     "test": {
       "success": "Connection successful",
@@ -333,9 +347,10 @@
     },
     "actions": {
       "save": "Save",
-      "testConnection": "Test Connection",
+      "testConnection": "Test connection",
       "configureApiKeyFirst": "Configure API key first",
-      "update": "Update"
+      "update": "Update",
+      "openProviderDocs": "Open the {{name}} key page in a new tab"
     },
     "errors": {
       "saveFailed": "Failed to save configuration",
@@ -350,25 +365,25 @@
         "description": "No LLM access"
       },
       "localOnly": {
-        "label": "Local Only",
+        "label": "Local only",
         "description": "Ollama only · data stays on-premise"
       },
       "cloudApproved": {
-        "label": "Cloud Approved",
+        "label": "Cloud approved",
         "description": "OpenAI + Anthropic + Ollama"
       }
     },
     "governance": {
-      "title": "LLM Governance",
+      "title": "LLM governance",
       "description": "Control which LLM providers are allowed and set token budgets",
       "noProviderHint": "Configure at least one AI provider above before setting governance policy.",
-      "orgPolicy": "Organization Policy",
-      "monthlyBudget": "Monthly Token Budget",
-      "tokenUsage": "Token Usage",
+      "orgPolicy": "Organization policy",
+      "monthlyBudget": "Monthly token budget",
+      "tokenUsage": "Token usage",
       "usageSummary": "{{percent}}% used · {{remaining}} tokens remaining"
     },
     "callLog": {
-      "title": "Recent LLM Calls",
+      "title": "Recent LLM calls",
       "description": "Privacy-preserving audit log · field names only, no content",
       "columns": {
         "time": "Time",
@@ -392,23 +407,24 @@
     },
     "models": {
       "live": "{{count}} models listed by your API key",
+      "live_one": "{{count}} model listed by your API key",
       "fallbackHint": "Built-in list - add an API key, or check connectivity, to load the models your key allows",
       "refresh": "Refresh",
-      "loading": "Loading models..."
+      "loading": "Loading models…"
     }
   },
   "APIKeysTab": {
     "header": {
-      "title": "API Keys",
+      "title": "API keys",
       "description": "Manage API keys for programmatic access to FreeSDN from scripts and integrations.",
-      "newKey": "New API Key"
+      "newKey": "New API key"
     },
     "loadError": "Some data failed to load. Results may be incomplete.",
     "loading": "Loading API keys…",
     "empty": {
       "title": "No API keys yet",
       "description": "Create your first API key to enable programmatic access. The full key is shown only once at creation time, so be sure to copy it.",
-      "action": "Create API Key"
+      "action": "Create API key"
     },
     "badge": {
       "revoked": "Revoked",
@@ -423,7 +439,7 @@
     "expiresOn": "Expires {{date}}",
     "expiredOn": "Expired {{date}}",
     "created": {
-      "title": "API Key Created",
+      "title": "API key created",
       "description": "Copy your API key now.",
       "notShownAgain": "It will not be shown again.",
       "storeSecurely": "Store this key securely. Anyone with this key can access the API with your permissions.",
@@ -433,9 +449,9 @@
       "copyFailed": "The key could not be copied to the clipboard. Select it in the field above and copy it by hand (Ctrl+C or Cmd+C) before you close this dialog. It cannot be shown again."
     },
     "create": {
-      "title": "Create API Key",
+      "title": "Create API key",
       "description": "Create a new API key for programmatic access to FreeSDN.",
-      "submit": "Create Key",
+      "submit": "Create key",
       "nameLabel": "Name *",
       "namePlaceholder": "e.g. CI/CD Pipeline, Monitoring Bot",
       "descriptionLabel": "Description",
@@ -446,26 +462,26 @@
       "expiresPlaceholder": "Leave empty for no expiration"
     },
     "scopes": {
-      "deviceRead": "Device · Read",
-      "deviceWrite": "Device · Write",
-      "networkRead": "Network · Read",
-      "networkWrite": "Network · Write",
-      "camerasRead": "Cameras · Read",
-      "camerasWrite": "Cameras · Write",
-      "backupRead": "Backup · Read",
-      "backupWrite": "Backup · Write",
-      "automationRead": "Automation · Read",
-      "automationWrite": "Automation · Write"
+      "deviceRead": "Device · read",
+      "deviceWrite": "Device · write",
+      "networkRead": "Network · read",
+      "networkWrite": "Network · write",
+      "camerasRead": "Cameras · read",
+      "camerasWrite": "Cameras · write",
+      "backupRead": "Backup · read",
+      "backupWrite": "Backup · write",
+      "automationRead": "Automation · read",
+      "automationWrite": "Automation · write"
     },
     "validation": {
       "nameRequired": "Name is required",
       "expiresRange": "Must be 1-365 days, or empty for no expiration"
     },
     "revoke": {
-      "title": "Revoke API Key",
+      "title": "Revoke API key",
       "description": "This key will stop working immediately. Any integrations using it will break.",
       "cancel": "Cancel",
-      "confirm": "Revoke Key",
+      "confirm": "Revoke key",
       "revoking": "Revoking…"
     },
     "toast": {
@@ -479,9 +495,9 @@
     "section": {
       "noneConfigured": "None configured"
     },
-    "backToModules": "Back to Modules",
+    "backToModules": "Back to modules",
     "notFound": {
-      "title": "Module Not Found",
+      "title": "Module not found",
       "description": "The module \"{{moduleId}}\" could not be found."
     },
     "breadcrumb": {
@@ -505,10 +521,10 @@
       "disable": "Disable",
       "enable": "Enable",
       "dismiss": "Dismiss",
-      "viewDocs": "View Docs",
+      "viewDocs": "View docs",
       "cancel": "Cancel",
-      "disableModule": "Disable Module",
-      "enableModule": "Enable Module",
+      "disableModule": "Disable module",
+      "enableModule": "Enable module",
       "comingSoonTooltip": "This module is a preview and cannot be enabled yet."
     },
     "errors": {
@@ -517,7 +533,7 @@
     },
     "banners": {
       "missingDeps": {
-        "title": "Missing Dependencies",
+        "title": "Missing dependencies",
         "body": "This module requires:"
       },
       "requiredBy": {
@@ -534,19 +550,19 @@
       "overview": "Overview",
       "capabilities": "Capabilities",
       "permissions": "Permissions",
-      "deviceTypes": "Device Types",
+      "deviceTypes": "Device types",
       "navigation": "Navigation",
       "dependencies": "Dependencies"
     },
     "sections": {
-      "moduleInfo": "Module Information",
-      "statusActivation": "Status & Activation",
-      "dashboardWidgets": "Dashboard Widgets",
+      "moduleInfo": "Module information",
+      "statusActivation": "Status & activation",
+      "dashboardWidgets": "Dashboard widgets",
       "capabilities": "Capabilities",
       "permissions": "Permissions",
-      "supportedDeviceTypes": "Supported Device Types",
-      "navigationItems": "Navigation Items",
-      "requiredDependencies": "Required Dependencies",
+      "supportedDeviceTypes": "Supported device types",
+      "navigationItems": "Navigation items",
+      "requiredDependencies": "Required dependencies",
       "usedBy": "Used By"
     },
     "fields": {
@@ -555,10 +571,10 @@
       "category": "Category",
       "author": "Author",
       "license": "License",
-      "minCoreVersion": "Min Core Version",
+      "minCoreVersion": "Min core version",
       "documentation": "Documentation",
       "state": "State",
-      "coreModule": "Core Module",
+      "coreModule": "Core module",
       "beta": "Beta",
       "premium": "Premium",
       "enabledAt": "Enabled At",
@@ -626,23 +642,23 @@
       "toggleFailed": "Failed to update module: {{error}}"
     },
     "stats": {
-      "total": "Total Modules",
+      "total": "Total modules",
       "enabled": "Enabled",
       "ofTotal": "of {{total}}",
       "core": "Core",
       "disabled": "Disabled"
     },
     "toolbar": {
-      "searchPlaceholder": "Filter modules...",
+      "searchPlaceholder": "Filter modules…",
       "categoryPlaceholder": "Category",
-      "allCategories": "All Categories",
+      "allCategories": "All categories",
       "refresh": "Refresh"
     },
     "actions": {
       "dismiss": "Dismiss",
       "cancel": "Cancel",
-      "disableModule": "Disable Module",
-      "enableModule": "Enable Module"
+      "disableModule": "Disable module",
+      "enableModule": "Enable module"
     },
     "columns": {
       "module": "Module",
@@ -658,6 +674,7 @@
     },
     "footer": {
       "count": "{{shown}} of {{total}} modules",
+      "count_one": "{{shown}} of {{total}} module",
       "filtered": "(filtered)"
     },
     "dialog": {
@@ -697,36 +714,39 @@
     "channels": {
       "email": "Email",
       "slack": "Slack",
-      "in_app": "In-App"
+      "in_app": "In-App",
+      "webhook": "Webhook",
+      "sms": "SMS",
+      "teams": "Teams"
     },
     "general": {
-      "title": "General Preferences",
+      "title": "General preferences",
       "description": "Master notification controls and per-channel settings",
       "enable": {
-        "label": "Enable Notifications",
+        "label": "Enable notifications",
         "description": "Master switch · when off, no notifications are sent through any channel"
       },
-      "channelToggles": "Channel Toggles",
+      "channelToggles": "Channel toggles",
       "email": {
-        "label": "Email Notifications",
+        "label": "Email notifications",
         "description": "Receive notifications via email"
       },
       "slack": {
-        "label": "Slack Notifications",
+        "label": "Slack notifications",
         "description": "Send notifications to Slack channels"
       },
       "inApp": {
-        "label": "In-App Notifications",
+        "label": "In-app notifications",
         "description": "Show notifications in the FreeSDN notification center"
       },
       "emailOverride": {
-        "label": "Notification Email Override",
+        "label": "Notification email override",
         "description": "Send email notifications to a different address than your account email",
         "placeholder": "Leave empty to use account email"
       }
     },
     "severity": {
-      "title": "Severity Thresholds",
+      "title": "Severity thresholds",
       "description": "Only receive notifications at or above these severity levels",
       "minForChannel": "Minimum severity for {{channel}} notifications",
       "example": {
@@ -738,31 +758,31 @@
       }
     },
     "quietHours": {
-      "title": "Quiet Hours",
+      "title": "Quiet hours",
       "description": "Pause notifications during specific hours · critical alerts still come through",
       "active": "Active",
       "enable": {
-        "label": "Enable Quiet Hours",
+        "label": "Enable quiet hours",
         "description": "Silence non-critical notifications during a time window"
       },
-      "startTime": "Start Time",
-      "endTime": "End Time",
+      "startTime": "Start time",
+      "endTime": "End time",
       "timezone": "Timezone",
       "bypass": {
-        "label": "Bypass Categories",
+        "label": "Bypass categories",
         "description": "These categories will always send notifications, even during quiet hours"
       }
     },
     "subscriptions": {
-      "title": "Category Subscriptions",
+      "title": "Category subscriptions",
       "description": "Choose which channels receive notifications for each category",
       "categoryHeader": "Category"
     },
     "digest": {
-      "title": "Digest & Batching",
+      "title": "Digest & batching",
       "description": "Batch non-critical notifications into periodic digest emails",
       "enable": {
-        "label": "Enable Digest",
+        "label": "Enable digest",
         "description": "Group non-critical notifications into periodic summary emails"
       },
       "frequency": "Frequency",
@@ -772,16 +792,16 @@
         "daily": "Daily",
         "weekly": "Weekly"
       },
-      "deliveryTime": "Delivery Time",
+      "deliveryTime": "Delivery time",
       "deliveryTimeHint": "Based on your quiet hours timezone"
     },
     "providers": {
-      "title": "Delivery Providers",
+      "title": "Delivery providers",
       "description": "Gmail, SMTP, Mailgun, SendGrid, Brevo, SES, Postmark, Resend, Slack, Teams, SMS, Webhooks",
       "configuredCount": "{{count}} configured",
       "verifiedCount": "{{count}} verified",
       "empty": {
-        "title": "No Providers Configured",
+        "title": "No providers configured",
         "description": "Head to the dedicated Providers page to set up your email, Slack, Teams, SMS, or webhook integrations."
       },
       "errors": {
@@ -789,8 +809,14 @@
         "other": "{{count}} providers have errors · check the Providers page for details."
       },
       "manage": {
-        "title": "Manage Providers",
+        "title": "Manage providers",
         "description": "Full provider configuration, testing console, health diagnostics, and debug tools."
+      },
+      "ownerCheck": {
+        "title_one": "{{count}} provider needs an owner check",
+        "title_other": "{{count}} providers need an owner check",
+        "description": "A provider with no organization may have belonged to a deleted one. A super administrator confirms it as a platform provider or removes it.",
+        "link": "Check providers"
       }
     },
     "loadError": "Some data failed to load. Results may be incomplete.",
@@ -798,21 +824,23 @@
       "success": "Preferences saved",
       "error": "Failed to save preferences",
       "idle": "Unsaved changes are local until you save",
-      "button": "Save Preferences"
+      "button": "Save preferences"
     }
   },
   "OAuth2AppsTab": {
     "header": {
-      "title": "OAuth2 Applications",
+      "title": "OAuth2 applications",
       "description": "Register third-party applications for the OAuth2 Authorization Code flow with PKCE. The token endpoint is not active yet, so a registered app cannot obtain tokens. Use an API key for programmatic access today."
     },
     "actions": {
-      "registerApp": "Register App",
+      "registerApp": "Register app",
       "rotate": "Rotate",
       "rotateTitle": "Rotate client secret",
       "cancel": "Cancel",
       "deleting": "Deleting…",
-      "deleteApp": "Delete App"
+      "deleteApp": "Delete app",
+      "rotateConfirm": "Rotate secret",
+      "rotating": "Rotating…"
     },
     "status": {
       "inactive": "Inactive"
@@ -827,10 +855,10 @@
     },
     "fields": {
       "clientId": "Client ID",
-      "clientSecret": "Client Secret",
+      "clientSecret": "Client secret",
       "clientIdLabel": "Client ID:",
       "secretLabel": "Secret:",
-      "applicationNameRequired": "Application Name *",
+      "applicationNameRequired": "Application name *",
       "description": "Description",
       "homepageUrl": "Homepage URL"
     },
@@ -855,7 +883,7 @@
       "website": "Website"
     },
     "secretDialog": {
-      "title": "Client Secret",
+      "title": "Client secret",
       "copyNow": "Copy the client secret now.",
       "notShownAgain": "It will not be shown again.",
       "storeSecurely": "Store this secret securely. It cannot be recovered.",
@@ -864,12 +892,16 @@
       "copyFailed": "The secret could not be copied to the clipboard. Select it in the field above and copy it by hand (Ctrl+C or Cmd+C) before you close this dialog. It cannot be shown again."
     },
     "registerDialog": {
-      "title": "Register OAuth2 App",
+      "title": "Register OAuth2 app",
       "description": "Register a new application to receive a client ID and secret for OAuth2 integration."
     },
     "deleteDialog": {
-      "title": "Delete OAuth2 App",
+      "title": "Delete OAuth2 app",
       "description": "This app will be deactivated and all issued tokens revoked immediately."
+    },
+    "rotateDialog": {
+      "title": "Rotate client secret",
+      "description": "The current secret stops working at once, so every client that uses it must get the new one. Tokens already issued stay valid until they expire. The new secret is shown only once."
     },
     "validation": {
       "nameRequired": "Application name is required",
@@ -883,7 +915,7 @@
       "description": "Install and manage third-party plugins to extend FreeSDN"
     },
     "actions": {
-      "installPlugin": "Install Plugin",
+      "installPlugin": "Install plugin",
       "install": "Install",
       "cancel": "Cancel",
       "clearFilters": "Clear filters",
@@ -894,9 +926,9 @@
       "close": "Close"
     },
     "install": {
-      "title": "Install Plugin",
+      "title": "Install plugin",
       "description": "Upload a plugin ZIP file or provide a download URL.",
-      "trustWarningTitle": "Plugin Trust Warning",
+      "trustWarningTitle": "Plugin trust warning",
       "trustWarningBody": "Plugins run with full backend permissions and have access to your database, credentials, and network. Only install plugins from sources you trust. Review the code before installation.",
       "trustAcknowledge": "I understand this plugin will run with full backend permissions and I trust its source.",
       "uploadZip": "Upload ZIP",
@@ -908,6 +940,9 @@
       "restartRequired": {
         "title": "Installed. Restart the API to finish.",
         "body": "This version changed its HTTP endpoints. Everything else is already on the new version, but those endpoints keep serving the previous one until the API restarts."
+      },
+      "installed": {
+        "title": "Installed. Read the note below."
       }
     },
     "capabilities": {
@@ -933,7 +968,7 @@
     },
     "stats": {
       "total": {
-        "title": "Total Plugins",
+        "title": "Total plugins",
         "description": "Installed"
       },
       "enabled": {
@@ -959,7 +994,8 @@
       "description": "Install a plugin ZIP file to extend FreeSDN functionality."
     },
     "itemName": "plugin",
-    "confirmBulkUninstall": "Uninstall {{count}} plugin(s)?",
+    "confirmBulkUninstall_one": "Uninstall {{count}} plugin?",
+    "confirmBulkUninstall_other": "Uninstall {{count}} plugins?",
     "uninstallDialog": {
       "title": "Uninstall plugin?",
       "description": "This calls the plugin's uninstall hook and removes its files everywhere. Its stored settings, including any credentials, are kept so a reinstall picks up where you left off.",
@@ -992,7 +1028,7 @@
     },
     "settings": {
       "title": "Settings",
-      "loading": "Loading settings...",
+      "loading": "Loading settings…",
       "save": "Save settings",
       "saveFailed": "Could not save settings",
       "savedOk": "Saved.",
@@ -1017,19 +1053,21 @@
       "description": "This calls each plugin's uninstall hook and removes its files everywhere. Their stored settings, including any credentials, are kept so a reinstall picks up where you left off.",
       "action_one": "Uninstall plugin",
       "action_other": "Uninstall plugins"
-    }
+    },
+    "enableOvertaken": "Turned off again by another request while it started. Enable it again if you still want it on."
   },
   "SSOSettingsPage": {
     "header": {
       "title": "SSO / Identity Providers",
       "subtitle": "Manage OIDC, SAML, and LDAP identity providers for single sign-on."
     },
-    "backToSecurity": "Back to Security Settings",
+    "backToSecurity": "Back to security settings",
     "backToProviders": "Back to providers",
     "confirmDelete": "Delete SSO provider \"{{name}}\"?",
     "status": {
       "active": "Active",
-      "disabled": "Disabled"
+      "disabled": "Disabled",
+      "testing": "Testing"
     },
     "columns": {
       "provider": "Provider",
@@ -1038,14 +1076,14 @@
       "actions": "Actions"
     },
     "actions": {
-      "addProvider": "Add Provider",
+      "addProvider": "Add provider",
       "refresh": "Refresh",
       "testConnection": "Test connection",
       "edit": "Edit",
       "delete": "Delete",
       "cancel": "Cancel",
-      "createProvider": "Create Provider",
-      "updateProvider": "Update Provider"
+      "createProvider": "Create provider",
+      "updateProvider": "Update provider"
     },
     "empty": {
       "title": "No SSO providers configured yet",
@@ -1053,11 +1091,11 @@
       "action": "Add your first provider"
     },
     "form": {
-      "addTitle": "Add SSO Provider",
-      "editTitle": "Edit Provider"
+      "addTitle": "Add SSO provider",
+      "editTitle": "Edit provider"
     },
     "fields": {
-      "providerName": "Provider Name *",
+      "providerName": "Provider name *",
       "providerNamePlaceholder": "e.g. Company Azure AD",
       "slug": "Slug *",
       "protocol": "Protocol *",
@@ -1069,35 +1107,35 @@
       "autoDiscovered": "(auto-discovered)"
     },
     "oidc": {
-      "legend": "OIDC Configuration",
+      "legend": "OIDC configuration",
       "clientId": "Client ID *",
-      "clientSecret": "Client Secret",
+      "clientSecret": "Client secret",
       "issuerUrl": "Issuer URL *",
       "scopes": "Scopes",
-      "authorizationEndpoint": "Authorization Endpoint",
-      "tokenEndpoint": "Token Endpoint",
-      "userinfoEndpoint": "Userinfo Endpoint"
+      "authorizationEndpoint": "Authorization endpoint",
+      "tokenEndpoint": "Token endpoint",
+      "userinfoEndpoint": "Userinfo endpoint"
     },
     "saml": {
-      "legend": "SAML Configuration",
-      "entityId": "IdP Entity ID *",
+      "legend": "SAML configuration",
+      "entityId": "IdP entity ID *",
       "ssoUrl": "SSO URL *",
       "sloUrl": "SLO URL",
-      "certificate": "IdP Certificate (PEM) *"
+      "certificate": "IdP certificate (PEM) *"
     },
     "ldap": {
-      "legend": "LDAP Configuration",
+      "legend": "LDAP configuration",
       "url": "LDAP URL *",
       "baseDn": "Base DN *",
       "bindDn": "Bind DN *",
-      "bindPassword": "Bind Password",
-      "userFilter": "User Filter",
+      "bindPassword": "Bind password",
+      "userFilter": "User filter",
       "useSsl": "Use SSL/TLS (ldaps)"
     },
     "provisioning": {
-      "legend": "User Provisioning",
+      "legend": "User provisioning",
       "autoCreate": "Auto-create users on first SSO login (JIT provisioning)",
-      "defaultRole": "Default Role"
+      "defaultRole": "Default role"
     },
     "roles": {
       "viewer": "Viewer",

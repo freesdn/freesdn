@@ -21,7 +21,7 @@
       "partialLoad": "部分数据加载失败，结果可能不完整。"
     },
     "search": {
-      "placeholder": "按标题、描述或来源搜索告警..."
+      "placeholder": "按标题、描述或来源搜索告警…"
     },
     "filters": {
       "severityPlaceholder": "严重程度",
@@ -43,10 +43,10 @@
       "suppress1h": "抑制（1 小时）"
     },
     "tabs": {
-      "all": "全部（{{count}}）",
-      "rules": "规则告警（{{count}}）",
-      "incidents": "事件（{{count}}）",
-      "security": "安全（{{count}}）"
+      "all": "全部",
+      "rules": "规则告警",
+      "incidents": "事件",
+      "security": "安全"
     },
     "columns": {
       "severity": "严重程度",
@@ -87,7 +87,7 @@
       "title": "抑制告警",
       "durationLabel": "时长（分钟）",
       "reasonLabel": "原因（可选）",
-      "reasonPlaceholder": "维护窗口...",
+      "reasonPlaceholder": "维护窗口…",
       "cancel": "取消",
       "confirm": "确认抑制"
     },

@@ -5,7 +5,6 @@
  * anomalies, AI suggestions, mesh topology. No staging, no writes.
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -43,19 +42,23 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayInsightsApi } from '@/lib/api/gatewayInsights';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { ObjectView } from '@/components/object-view/ObjectView';
+
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = ['top-talkers', 'anomalies', 'ai', 'mesh'] as const;
 
 export default function GatewayInsightsPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
+  const { controllerId, setControllerId, siteId, setSiteId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const ready = !!(controllerId && siteId);
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-insights', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined),
+    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -79,6 +82,9 @@ export default function GatewayInsightsPage() {
         </CardHeader>
         <CardContent>
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={
               controllers as Array<{ id: string; name: string; site_id?: string }>
             }
@@ -90,7 +96,7 @@ export default function GatewayInsightsPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={TrendingUp}
           title={t('GatewayInsightsPage.empty.pickTarget.title')}
@@ -99,7 +105,7 @@ export default function GatewayInsightsPage() {
       )}
 
       {ready && (
-        <Tabs defaultValue="top-talkers" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList className="flex-wrap">
             <TabsTrigger value="top-talkers">
               <TrendingUp className="mr-2 h-4 w-4" /> {t('GatewayInsightsPage.tabs.topTalkers')}
@@ -429,13 +435,7 @@ function MeshTopologyCard({
             }}
           />
         ) : (
-          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs max-h-96">
-            {JSON.stringify(
-              (query.data?.data as { data?: unknown })?.data ?? {},
-              null,
-              2,
-            )}
-          </pre>
+          <ObjectView value={(query.data?.data as { data?: unknown })?.data ?? {}} />
         )}
       </CardContent>
     </Card>

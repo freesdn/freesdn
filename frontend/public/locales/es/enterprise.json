@@ -10,7 +10,7 @@
       "newRule": "Nueva regla",
       "editRule": "Editar regla",
       "cancel": "Cancelar",
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "updateRule": "Actualizar regla",
       "createRule": "Crear regla",
       "acknowledge": "Confirmar",
@@ -34,9 +34,9 @@
       "clearFilters": "Limpiar filtros"
     },
     "tabs": {
-      "rules": "Reglas ({{count}})",
-      "alerts": "Alertas ({{count}})",
-      "channels": "Canales de notificación ({{count}})"
+      "rules": "Reglas",
+      "alerts": "Alertas",
+      "channels": "Canales de notificación"
     },
     "ruleColumns": {
       "rule": "Regla",
@@ -62,7 +62,8 @@
     },
     "confirm": {
       "deleteRule": "¿Eliminar la regla \"{{name}}\"?",
-      "deleteRules": "¿Eliminar {{count}} regla(s)?",
+      "deleteRules_one": "¿Eliminar {{count}} regla?",
+      "deleteRules_other": "¿Eliminar {{count}} reglas?",
       "deleteRuleDescription": "Deja de generar alertas nuevas. Las alertas que ya generó permanecen en la lista de alertas.",
       "deleteRuleAction": "Eliminar regla",
       "deleteRulesDescription": "Dejan de generar alertas nuevas. Las alertas que ya generaron permanecen en la lista de alertas.",
@@ -119,7 +120,8 @@
       "noProvidersTitle": "Sin proveedores de notificación",
       "noProvidersDescription": "Configura proveedores de notificación para habilitar alertas por correo electrónico, Slack, SMS, Webhook y más. Los proveedores se gestionan en la configuración del sistema.",
       "configureProviders": "Configurar proveedores",
-      "providerCount": "{{count}} proveedor(es)",
+      "providerCount_one": "{{count}} proveedor",
+      "providerCount_other": "{{count}} proveedores",
       "default": "Predeterminado",
       "test": "Probar",
       "availableTypesTitle": "Tipos de proveedor disponibles",
@@ -158,7 +160,7 @@
       "ruleName": "Nombre de la regla *",
       "ruleNamePlaceholder": "p. ej. Alerta de CPU alta",
       "description": "Descripción",
-      "descriptionPlaceholder": "Descripción opcional de lo que monitorea esta regla...",
+      "descriptionPlaceholder": "Descripción opcional de lo que monitorea esta regla…",
       "type": "Tipo",
       "severity": "Gravedad",
       "scope": "Alcance",
@@ -201,7 +203,8 @@
       "teamsWebhookUrl": "URL del webhook de Teams",
       "inAppHint": "Las notificaciones en la app aparecerán en la insignia de la barra lateral y en el centro de notificaciones. No se requiere configuración adicional.",
       "noProviderConfigured": "Ningún proveedor configurado",
-      "tags": "Etiquetas (separadas por comas)"
+      "tags": "Etiquetas (separadas por comas)",
+      "removeTag": "Quitar la etiqueta {{tag}}"
     },
     "detail": {
       "status": "Estado",
@@ -213,6 +216,15 @@
       "message": "Mensaje",
       "tags": "Etiquetas",
       "details": "Detalles"
+    },
+    "paused": {
+      "badge": "En pausa",
+      "reasons": {
+        "author_cannot_edit": "su autor ya no puede editar reglas de alerta",
+        "author_lacks_all_sites": "su autor ya no puede editar reglas de todos los sitios",
+        "author_lacks_site": "su autor ya no puede editar reglas del sitio {{site}}"
+      },
+      "banner": "En pausa: {{reason}}. Sus alertas siguen abiertas hasta que vuelva a ejecutarse. Guárdela para que vuelva a ejecutarse."
     }
   },
   "BulkOperationsPage": {
@@ -238,7 +250,7 @@
       "newOperation": "Nueva operación",
       "details": "Detalles",
       "cancel": "Cancelar",
-      "creating": "Creando...",
+      "creating": "Creando…",
       "createAndRun": "Crear y ejecutar"
     },
     "stats": {
@@ -345,7 +357,8 @@
       "cancelRequested": "Cancelación solicitada",
       "queued": {
         "title": "Operación masiva en cola",
-        "description": "{{operation}} enviada ({{count}} dispositivos)"
+        "description": "{{operation}} enviada ({{count}} dispositivos)",
+        "description_one": "{{operation}} enviada ({{count}} dispositivo)"
       },
       "nothingToCancel": {
         "title": "Nada que cancelar",
@@ -373,7 +386,7 @@
   },
   "DeviceHealthDrawer": {
     "title": "Detalle de salud del dispositivo",
-    "loading": "Cargando...",
+    "loading": "Cargando…",
     "error": "No se pudieron cargar los datos de salud del dispositivo.",
     "site": "Sitio",
     "notAvailable": "N/D",
@@ -512,7 +525,8 @@
     "title": "Estado de la red",
     "description": {
       "site": "Supervisión del estado del sitio · {{devices}} dispositivos",
-      "org": "Supervisión del estado de toda la organización · {{sites}} sitios, {{devices}} dispositivos"
+      "site_one": "Supervisión del estado del sitio · {{devices}} dispositivo",
+      "org": "Supervisión del estado de toda la organización · {{sites}}, {{devices}}"
     },
     "error": {
       "loadFailed": "No se pudieron cargar los datos de estado. Inténtalo de nuevo."
@@ -531,11 +545,12 @@
     },
     "siteCard": {
       "deviceCount": "{{count}} dispositivos",
+      "deviceCount_one": "{{count}} dispositivo",
       "uptime": "{{percent}}% de tiempo activo"
     },
     "orgHealth": {
       "heading": "Estado de la organización",
-      "summary": "Estado agregado de {{sites}} sitios y {{devices}} dispositivos. Las puntuaciones se calculan a partir de la accesibilidad, la latencia, la desviación de configuración, las tasas de error, la utilización y la actualidad del firmware."
+      "summary": "Estado agregado de {{sites}} y {{devices}}. Las puntuaciones se calculan a partir de la accesibilidad, la latencia, la desviación de configuración, las tasas de error, la utilización y la actualidad del firmware."
     },
     "actions": {
       "reconcileAll": "Reconciliar todo"
@@ -543,7 +558,8 @@
     "toast": {
       "reconcileDispatched": {
         "title": "Reconciliación iniciada",
-        "description": "{{count}} dispositivos en cola para verificación de desviación."
+        "description": "{{count}} dispositivos en cola para verificación de desviación.",
+        "description_one": "{{count}} dispositivo en cola para verificación de desviación."
       },
       "reconcileFailed": {
         "title": "Error en la reconciliación"
@@ -581,7 +597,11 @@
         "critical": "0-49 · Crítico"
       }
     },
-    "measurementCoverage": "{{measured}} / {{total}} registros de estado con mediciones"
+    "measurementCoverage": "{{measured}} / {{total}} registros de estado con mediciones",
+    "measurementCoverage_one": "{{measured}} / {{total}} registro de estado con mediciones",
+    "unmeasured_one": "{{count}} dispositivo no tiene registro de salud. FreeSDN mide los dispositivos adoptados (gestionados) cada pocos minutos; un dispositivo descubierto se mide cuando se adopta.",
+    "unmeasured_other": "{{count}} dispositivos no tienen registro de salud. FreeSDN mide los dispositivos adoptados (gestionados) cada pocos minutos; un dispositivo descubierto se mide cuando se adopta.",
+    "unmeasuredLink": "Ver dispositivos"
   },
   "IncidentsPage": {
     "header": {
@@ -607,8 +627,9 @@
       }
     },
     "tabs": {
-      "incidents": "Incidentes ({{count}})",
-      "rules": "Reglas de correlación ({{count}})"
+      "incidents": "Incidentes",
+      "rules": "Reglas de correlación ({{count}})",
+      "rulesLabel": "Reglas de correlación"
     },
     "columns": {
       "severity": "Gravedad",
@@ -624,7 +645,8 @@
       "patterns": "Patrones"
     },
     "rules": {
-      "patternsCount": "{{count}} patrones"
+      "patternsCount": "{{count}} patrones",
+      "patternsCount_one": "{{count}} patrón"
     },
     "search": {
       "placeholder": "Buscar incidentes por título, gravedad o estado…"
@@ -771,7 +793,7 @@
     "actions": {
       "history": "Historial",
       "transition": "Transición",
-      "transitioning": "Realizando transición...",
+      "transitioning": "Realizando transición…",
       "cancel": "Cancelar"
     },
     "bulkActions": {
@@ -802,6 +824,12 @@
     }
   },
   "NotificationProvidersPage": {
+    "typeNames": {
+      "smtp": "Correo SMTP",
+      "webhook": "Webhook genérico",
+      "twilio": "SMS de Twilio",
+      "in_app": "Notificación en la aplicación"
+    },
     "common": {
       "default": "Predeterminado",
       "never": "nunca",
@@ -886,7 +914,8 @@
       "verify": "Verificar",
       "disable": "Deshabilitar",
       "delete": "Eliminar",
-      "confirmDelete": "¿Eliminar {{count}} proveedor(es)?",
+      "confirmDelete_one": "¿Eliminar {{count}} proveedor?",
+      "confirmDelete_other": "¿Eliminar {{count}} proveedores?",
       "confirmDeleteDescription": "Se eliminan de forma permanente junto con sus credenciales almacenadas. Las notificaciones activas que los usen fallarán.",
       "confirmDeleteAction": "Eliminar proveedores"
     },
@@ -953,6 +982,7 @@
       "channelLabel": "Canal",
       "selectChannel": "Seleccionar canal…",
       "channelOption": "{{channel}} ({{count}} proveedores)",
+      "channelOption_one": "{{channel}} ({{count}} proveedor)",
       "recipientAllPlaceholder": "Destinatario para todas las pruebas",
       "testAll": "Probar todos los proveedores",
       "testAllChannel": "Probar todos los proveedores de {{channel}}",
@@ -968,7 +998,8 @@
       "verifyFailed": "La verificación falló",
       "connectivityCheck": "Comprobación de conectividad",
       "connectivityDesc": "Verifica que todos los proveedores habilitados puedan alcanzar sus puntos de conexión.",
-      "providersToCheck": "{{count}} proveedor(es) por comprobar.",
+      "providersToCheck_one": "{{count}} proveedor por comprobar.",
+      "providersToCheck_other": "{{count}} proveedores por comprobar.",
       "verifyAll": "Verificar todos ({{count}})",
       "channelReadiness": "Disponibilidad de canales",
       "channelReadinessDesc": "Resumen de la capacidad de entrega por canal.",
@@ -979,6 +1010,7 @@
       "enabledVerified": "{{enabled}} habilitados · {{verified}} verificados",
       "healthDetails": "Detalles del estado de los proveedores",
       "providersCount": "{{count}} proveedores",
+      "providersCount_one": "{{count}} proveedor",
       "noProviders": "No hay proveedores configurados.",
       "on": "Activado",
       "off": "Desactivado",
@@ -990,6 +1022,25 @@
       "neverCapitalized": "Nunca",
       "hideConfig": "Ocultar configuración",
       "viewConfig": "Ver configuración (enmascarada)"
+    },
+    "channels": {
+      "email": "Correo electrónico",
+      "slack": "Slack",
+      "sms": "SMS",
+      "webhook": "Webhook",
+      "teams": "Teams",
+      "in_app": "En la aplicación"
+    },
+    "ownerCheck": {
+      "title_one": "{{count}} proveedor necesita una revisión del propietario",
+      "title_other": "{{count}} proveedores necesitan una revisión del propietario",
+      "description": "Revise su propietario: este proveedor no tiene organización y pudo pertenecer a una organización eliminada. Confírmelo como proveedor de la plataforma o elimínelo. Hasta entonces sigue enviando.",
+      "superAdminOnly": "Solo un superadministrador puede confirmar un proveedor de la plataforma.",
+      "confirm": "Confirmar",
+      "confirmNamed": "Confirmar {{name}} como proveedor de la plataforma",
+      "remove": "Eliminar",
+      "removeNamed": "Eliminar {{name}}",
+      "confirmFailed": "No se pudo confirmar el propietario"
     }
   },
   "ReconciliationPage": {
@@ -1036,8 +1087,8 @@
     },
     "inspector": {
       "title": "Inspector de configuración",
-      "description": "Modelo de configuración de tres estados para el dispositivo {{id}}...",
-      "loading": "Cargando configuración...",
+      "description": "Modelo de configuración de tres estados para el dispositivo {{id}}…",
+      "loading": "Cargando configuración…",
       "push": "Aplicación: {{value}}",
       "neverPushed": "Nunca aplicada",
       "version": "Versión: {{value}}",
@@ -1118,8 +1169,10 @@
     "confirm": {
       "deleteSiteGroup": "¿Eliminar el grupo de sitios \"{{name}}\"?",
       "deleteDeviceGroup": "¿Eliminar el grupo de dispositivos \"{{name}}\"?",
-      "bulkDeleteSiteGroups": "¿Eliminar {{count}} grupo(s) de sitios?",
-      "bulkDeleteDeviceGroups": "¿Eliminar {{count}} grupo(s) de dispositivos?",
+      "bulkDeleteSiteGroups_one": "¿Eliminar {{count}} grupo de sitios?",
+      "bulkDeleteSiteGroups_other": "¿Eliminar {{count}} grupos de sitios?",
+      "bulkDeleteDeviceGroups_one": "¿Eliminar {{count}} grupo de dispositivos?",
+      "bulkDeleteDeviceGroups_other": "¿Eliminar {{count}} grupos de dispositivos?",
       "deleteSiteGroupDescription": "Sus sitios se desvinculan del grupo, no se eliminan, y sus grupos hijos pasan al nivel superior.",
       "deleteSiteGroupAction": "Eliminar grupo de sitios",
       "bulkDeleteSiteGroupsDescription": "Sus sitios se desvinculan de los grupos, no se eliminan, y sus grupos hijos pasan al nivel superior.",
@@ -1224,7 +1277,8 @@
     "tabs": {
       "overview": "Resumen",
       "policies": "Políticas ({{count}})",
-      "breaches": "Incumplimientos ({{count}})",
+      "policiesLabel": "Políticas",
+      "breaches": "Incumplimientos",
       "reports": "Informes"
     },
     "overview": {
@@ -1316,6 +1370,19 @@
         "description": "Su historial de incumplimientos y sus instantáneas de cumplimiento se eliminan con ellas. Esta acción no se puede deshacer.",
         "confirmLabel": "Eliminar políticas"
       }
+    },
+    "policyStatus": {
+      "active": "Activa",
+      "disabled": "Desactivada",
+      "draft": "Borrador"
+    },
+    "metrics": {
+      "health_score_min": "Puntuación de salud (mínimo)",
+      "uptime_percent_min": "% de disponibilidad (mínimo)",
+      "latency_ms_max": "Latencia ms (máximo)",
+      "packet_loss_percent_max": "% de pérdida de paquetes (máximo)",
+      "client_satisfaction_min": "Satisfacción de clientes (mínimo)",
+      "error_rate_max": "Tasa de errores (máximo)"
     }
   },
   "ConfigTemplatesPage": {
@@ -1382,7 +1449,8 @@
     },
     "confirm": {
       "deleteOne": "¿Eliminar la plantilla \"{{name}}\"?",
-      "deleteMany": "¿Eliminar {{count}} plantilla(s)?",
+      "deleteMany_one": "¿Eliminar {{count}} plantilla?",
+      "deleteMany_other": "¿Eliminar {{count}} plantillas?",
       "deleteOneDescription": "La plantilla se elimina de FreeSDN y no se puede restaurar. Los dispositivos conservan su configuración actual.",
       "deleteOneAction": "Eliminar plantilla",
       "deleteManyDescription": "Las plantillas se eliminan de FreeSDN y no se pueden restaurar. Los dispositivos conservan su configuración actual.",
@@ -1428,7 +1496,8 @@
       "deleteFailed": "No se pudo eliminar la plantilla",
       "duplicateFailed": "No se pudo duplicar la plantilla",
       "loadFailed": "No se pudieron cargar las plantillas de configuración"
-    }
+    },
+    "tableItemName": "plantillas"
   },
   "TopologyPage": {
     "header": {
@@ -1445,7 +1514,7 @@
       "types": "Tipos"
     },
     "toolbar": {
-      "searchPlaceholder": "Buscar dispositivos...",
+      "searchPlaceholder": "Buscar dispositivos…",
       "health": "Estado",
       "exportPng": "Exportar como PNG",
       "fullscreen": "Pantalla completa",
@@ -1459,12 +1528,12 @@
     },
     "actions": {
       "saveLayout": "Guardar diseño",
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "viewDevice": "Ver dispositivo",
       "reboot": "Reiniciar",
-      "rebooting": "Reiniciando..."
+      "rebooting": "Reiniciando…"
     },
-    "loading": "Cargando topología...",
+    "loading": "Cargando topología…",
     "empty": {
       "title": "Sin datos de topología",
       "description": "Los dispositivos aparecerán aquí una vez que los controladores se sincronicen y se habilite la detección de enlaces."

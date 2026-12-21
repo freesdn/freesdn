@@ -57,7 +57,8 @@ class CameraStats(BaseModel):
 
     total: int = 0
     online: int = 0
-    recording: int = 0
+    # Not read from recorders yet (no sync path sets it): null, not 0.
+    recording: int | None = None
 
 
 class AlertStats(BaseModel):
@@ -188,9 +189,6 @@ async def get_dashboard_stats(
             func.count(Camera.id)
             .filter(Camera.status == CameraStatus.ONLINE.value)
             .label("online"),
-            func.count(Camera.id)
-            .filter(Camera.status == CameraStatus.RECORDING.value)
-            .label("recording"),
         ).where(*cam_scope)
     )
     cam = cam_result.one()
@@ -237,7 +235,7 @@ async def get_dashboard_stats(
         cameras=CameraStats(
             total=cam.total or 0,
             online=cam.online or 0,
-            recording=cam.recording or 0,
+            recording=None,
         ),
         alerts=AlertStats(
             critical=a.critical or 0,

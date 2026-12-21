@@ -96,6 +96,10 @@ class EventCorrelationService:
             if value is not None:
                 setattr(rule, key, value)
         await self.db.flush()
+        # The flush expired ``updated_at`` (set by the database on update); the
+        # response read it outside the async session and every edit answered 500,
+        # the switch off and on included (lab, 2026-12-11), although it was saved.
+        await self.db.refresh(rule)
         return rule
 
     async def delete_rule(self, rule_id: UUID) -> bool:
@@ -185,28 +189,68 @@ class EventCorrelationService:
         return incident
 
     async def get_incident_events(self, incident_id: UUID) -> list[dict[str, Any]]:
-        """Get events linked to an incident with inline event data."""
-        stmt = (
-            select(IncidentEvent, EventRecord)
-            .join(EventRecord, IncidentEvent.event_id == EventRecord.id)
-            .where(IncidentEvent.incident_id == incident_id)
-            .order_by(EventRecord.timestamp.desc())
+        """Get events linked to an incident with inline event data.
+
+        The links live in the main database and the events in the LogDB, so this is
+        two reads, not a join: the join ran on the main database, where
+        ``events.event_records`` does not exist, and every call answered 500 (lab,
+        2026-12-10). A link whose event retention has already removed is kept, with
+        no event details, rather than dropped without a word.
+        """
+        links = list(
+            (
+                await self.db.execute(
+                    select(IncidentEvent).where(IncidentEvent.incident_id == incident_id)
+                )
+            )
+            .scalars()
+            .all()
         )
-        result = await self.db.execute(stmt)
-        rows = result.all()
-        return [
-            {
-                "id": ie.id,
-                "event_id": ie.event_id,
-                "matched_pattern": ie.matched_pattern,
-                "added_at": ie.added_at,
-                "event_type": ev.event_type,
-                "event_category": ev.category.value if ev.category else None,
-                "event_timestamp": ev.timestamp,
-                "event_payload": ev.payload,
-            }
-            for ie, ev in rows
-        ]
+        if not links:
+            return []
+        events_stmt = select(EventRecord).where(
+            EventRecord.id.in_([link.event_id for link in links])
+        )
+        logdb_factory = None
+        try:
+            from app.db.session import get_logdb_factory
+
+            logdb_factory = get_logdb_factory()
+        except RuntimeError:
+            logdb_factory = None
+        if logdb_factory is not None:
+            async with logdb_factory() as logdb:
+                found = list((await logdb.execute(events_stmt)).scalars().all())
+        else:
+            # LogDB not configured (dev/single-DB): the events live beside the links.
+            found = list((await self.db.execute(events_stmt)).scalars().all())
+        by_id = {event.id: event for event in found}
+
+        def _order(link: IncidentEvent) -> tuple[bool, float]:
+            event = by_id.get(link.event_id)
+            stamp = event.timestamp if event is not None else link.added_at
+            return (event is not None, stamp.timestamp() if stamp else 0.0)
+
+        out: list[dict[str, Any]] = []
+        for link in sorted(links, key=_order, reverse=True):
+            event = by_id.get(link.event_id)
+            out.append(
+                {
+                    "id": link.id,
+                    "event_id": link.event_id,
+                    "matched_pattern": link.matched_pattern,
+                    "added_at": link.added_at,
+                    "event_type": event.event_type if event is not None else None,
+                    "event_category": (
+                        getattr(event.category, "value", event.category)
+                        if event is not None and event.category
+                        else None
+                    ),
+                    "event_timestamp": event.timestamp if event is not None else None,
+                    "event_payload": event.payload if event is not None else None,
+                }
+            )
+        return out
 
     # ------------------------------------------------------------------
     # Correlation Engine

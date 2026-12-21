@@ -26,6 +26,8 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
+
 from app.services.adapter_unifi_common import GatewayUniFiServiceBase
 
 # (feature, operation) -> adapter method name. The generic create/update/delete
@@ -55,6 +57,65 @@ class GatewayUniFiFirewallService(GatewayUniFiServiceBase):
     SUPPORTED_CONTROLLER_TYPE = "unifi"
     FEATURE_PREFIX = "unifi.firewall."
     APPLY_MAP = _APPLY
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
+    # Lab Network 11.1.61: a group without a type is api.err.FirewallGroupTypeRequired;
+    # a policy needs its action, IP version, source, destination and schedule (the
+    # console names each missing one); a NAT rule without its type, IP version, protocol
+    # or either filter is a 500 that names nothing, and a port forward (DNAT) without the
+    # address it forwards to a 400; a legacy rule is refused with only a name.
+    CREATE_NEEDS = {
+        "unifi.firewall.create_group": ("group_type",),
+        "unifi.firewall.create_policy": (
+            "action",
+            "ip_version",
+            "source",
+            "destination",
+            "schedule",
+        ),
+        "unifi.firewall.create_nat": (
+            "type",
+            "ip_version",
+            "protocol",
+            "source_filter",
+            "destination_filter",
+        ),
+    }
+    CREATE_NEEDS_MORE_THAN_A_NAME = frozenset({"unifi.firewall.create_rule"})
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if feature == "unifi.firewall.create_nat" and operation == "create":
+            data = payload.get("data")
+            rule = data if isinstance(data, dict) else payload
+            if rule.get("type") == "DNAT" and rule.get("ip_address") in (None, ""):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "unifi.firewall.create_nat: a port forward (DNAT) needs ip_address, "
+                        "the address it forwards to; nothing was staged"
+                    ),
+                )
+        if feature == "unifi.firewall.create_zone" and operation == "create":
+            # A zone created with only a name is a 500 on the controller; with an empty
+            # network list it is created (lab Network 11.1.61). Networks join it later.
+            data = payload.get("data")
+            if isinstance(data, dict):
+                if "network_ids" not in data:
+                    payload = {**payload, "data": {**data, "network_ids": []}}
+            elif "network_ids" not in payload:
+                payload = {**payload, "network_ids": []}
+        return payload, target_id
 
     async def list_policies(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

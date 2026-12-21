@@ -1,9 +1,20 @@
 # OFFLINE TEST FIXTURE ONLY. Never use as a deployment image or publish it.
 # Reproduces the old Debian/Timescale runtime for cross-libc migration tests.
 FROM postgres:18.6-trixie
+# Timescale's repository key, checked against its fingerprint (the key the Ubuntu
+# keyserver holds for it, 2026-12-17): taken from the package host alone, a host
+# serving another key would have had its packages trusted too. The file must hold
+# that one key and no other.
+ARG TIMESCALE_KEY_FPR=1005FB68604CE9B8F6879CF759F18EDF47F24417
 RUN apt-get update && apt-get install --no-install-recommends -y curl gnupg ca-certificates \
-    && curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey \
-       | gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg \
+    && curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey -o /tmp/timescale.asc \
+    && fpr="$(gpg --show-keys --with-colons /tmp/timescale.asc \
+       | awk -F: '$1 == "pub" {p = 1; next} p && $1 == "fpr" {print $10; p = 0}')" \
+    && if [ "$fpr" != "$TIMESCALE_KEY_FPR" ]; then \
+         echo "unexpected Timescale key: $fpr" >&2; exit 1; \
+       fi \
+    && gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg /tmp/timescale.asc \
+    && rm /tmp/timescale.asc \
     && echo 'deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/debian/ trixie main' \
        > /etc/apt/sources.list.d/timescaledb.list \
     && apt-get update \

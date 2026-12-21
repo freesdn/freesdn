@@ -174,7 +174,7 @@ export function MetricBreakdown({
             <div className="flex items-center justify-between text-sm">
               <span className="flex items-center gap-2 min-w-0">
                 {Icon && <Icon className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />}
-                <span className="truncate">{item.label}</span>
+                <span title={item.label} className="truncate">{item.label}</span>
               </span>
               <span className="text-foreground font-medium tabular-nums">
                 {item.value}

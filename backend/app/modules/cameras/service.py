@@ -18,20 +18,30 @@ import re
 import shutil
 from datetime import UTC, datetime
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.apply_context import (
+    is_ptz_stop,
+    refuse_live_action_in_read_only,
+    refuse_live_action_now,
+)
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
+    AdapterReadOnlyError,
+    FootageNotYetRecordedError,
 )
+from app.adapters.recorder_clock import RecorderClock, read_recorder_clock
 from app.core.crypto import decrypt_credential
 from app.core.device_slot import host_slot_key
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.owned_child import owned_child_command
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +398,7 @@ class CameraService:
         from app.modules.cameras.models import Camera
 
         camera = Camera(**data)
+        _default_device_type(camera)
         self.db.add(camera)
         await self.db.commit()
         await self.db.refresh(camera)
@@ -406,6 +417,7 @@ class CameraService:
             "description",
             "ip_address",
             "port",
+            "web_port",
             "camera_type",
             "rtsp_main_stream",
             "rtsp_sub_stream",
@@ -426,11 +438,12 @@ class CameraService:
         }
         for key, value in data.items():
             if key in _ALLOWED and hasattr(camera, key):
-                if key == "port" and value is not None:
+                if key in ("port", "web_port") and value is not None:
                     value = int(value)
                     if not (1 <= value <= 65535):
                         raise CameraError("Port must be between 1 and 65535")
                 setattr(camera, key, value)
+        _default_device_type(camera)
 
         await self.db.commit()
         await self.db.refresh(camera)
@@ -472,7 +485,7 @@ class CameraService:
         site_id: UUID | None = None,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
-    ) -> dict[str, int]:
+    ) -> dict[str, int | None]:
         """Get camera statistics scoped to organization.
 
         ``accessible_site_ids``: when non-None (site-limited caller), the
@@ -501,9 +514,45 @@ class CameraService:
             "total": sum(stats.values()),
             "online": stats.get(CameraStatus.ONLINE.value, 0),
             "offline": stats.get(CameraStatus.OFFLINE.value, 0),
-            "recording": stats.get(CameraStatus.RECORDING.value, 0),
+            # No sync path reads recording state from a recorder (status is
+            # online/offline, is_recording is never set): say so, not 0.
+            "recording": None,
             "error": stats.get(CameraStatus.ERROR.value, 0),
         }
+
+
+def _default_device_type(camera: Any) -> None:
+    """A camera saved with a Hikvision vendor and no type gets the type "hikvision".
+
+    The camera page's Hikvision tabs (image, clock and the other ISAPI settings) and the
+    PTZ paths key on ``device_type``; the add dialog sets it from its probe, a camera made
+    through the API carried none (both lab cameras, 2026-12-08), while the camera API
+    already treats the vendor as Hikvision (``_is_hikvision_camera``).
+    """
+    vendor = (getattr(camera, "vendor", None) or "").lower()
+    if not getattr(camera, "device_type", None) and "hikvision" in vendor:
+        camera.device_type = "hikvision"
+
+
+def camera_web_port(camera: Any, nvr: Any | None, vendor: str | None = None) -> int:
+    """The port of the web API FreeSDN calls for ``camera`` (Hikvision ISAPI, ONVIF).
+
+    An NVR's ``port`` is its web port, and a camera behind an NVR is reached through it.
+    A standalone camera's ``port`` is its RTSP port (default 554; its stream URL is built
+    from it); its web port is ``web_port`` when that is set. Without it (cameras added
+    before 27.01), a Hikvision camera's ISAPI is reached on 80 and other vendors keep the
+    stored port, as before. ``vendor`` is the adapter the caller builds; left out, the
+    camera's own vendor decides (matched the way ``_create_camera_adapter`` does).
+    """
+    if nvr is not None:
+        return int(nvr.port or 80)
+    web_port = getattr(camera, "web_port", None)
+    if isinstance(web_port, int) and not isinstance(web_port, bool) and 1 <= web_port <= 65535:
+        return web_port
+    chosen = vendor if vendor is not None else getattr(camera, "vendor", None)
+    if (chosen or "").lower().strip() == "hikvision":
+        return 80
+    return int(getattr(camera, "port", None) or 80)
 
 
 # =============================================================================
@@ -563,7 +612,7 @@ class StreamService:
             if stream_type == "sub" and camera.rtsp_sub_stream:
                 url = camera.rtsp_sub_stream
             if not url:
-                url = f"rtsp://{camera.ip_address}:{camera.port}/stream"
+                url = f"rtsp://{url_host(camera.ip_address)}:{camera.port}/stream"
             # Inject credentials into URL at runtime (never stored in DB), and
             # only into a URL on the camera's own stored host: a stored stream
             # URL naming any other host is returned without the login. A URL
@@ -576,11 +625,11 @@ class StreamService:
 
             try:
                 parts = urlsplit(url)
-                url_host = normalize_host(parts.hostname)
+                stored_name = normalize_host(parts.hostname)
                 url_port = parts.port
             except ValueError:
-                url_host = None
-            own_host = url_host is not None and url_host == normalize_host(camera.ip_address)
+                stored_name = None
+            own_host = stored_name is not None and stored_name == normalize_host(camera.ip_address)
             if getattr(camera, "nvr_id", None) is not None:
                 # A channel imported from a recorder holds the login copied
                 # from the recorder at import, whatever the recorder's account
@@ -589,16 +638,16 @@ class StreamService:
                 # comparing with the recorder's current login missed an
                 # account change).
                 own_host = False
-            if url_host is not None and "@" in parts.netloc:
+            if stored_name is not None and "@" in parts.netloc:
                 # A login stored inside the URL itself (an import, or one typed
                 # in) is never handed out: for a recorder's channel it is the
                 # recorder's login (found in review of 26.11.3). The only login
                 # a returned URL carries is the camera's own, injected below.
-                bare = f"[{url_host}]" if ":" in url_host else url_host
+                bare = url_host(stored_name)
                 netloc = f"{bare}:{url_port}" if url_port else bare
                 url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
                 parts = urlsplit(url)
-            if url_host is not None and parts.query:
+            if stored_name is not None and parts.query:
                 # A credential in the query (?password=..., ?token=...) is
                 # dropped the same way; other parameters stay (found in review
                 # of 26.11.3).
@@ -628,10 +677,12 @@ class StreamService:
                 from urllib.parse import quote
 
                 address = await _checked_camera_address(camera.ip_address)
-                host = f"[{address}]" if ":" in address else address
+                netloc_host = url_host(address)
                 pwd = decrypt_credential(camera.password_encrypted)
                 creds = f"{quote(camera.username, safe='')}:{quote(pwd, safe='')}"
-                netloc = f"{creds}@{host}:{url_port}" if url_port else f"{creds}@{host}"
+                netloc = (
+                    f"{creds}@{netloc_host}:{url_port}" if url_port else f"{creds}@{netloc_host}"
+                )
                 url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
             return url
 
@@ -654,7 +705,7 @@ class StreamService:
             JPEG image bytes or None
         """
         from app.core.crypto import decrypt_credential
-        from app.modules.cameras.models import NVR, Camera
+        from app.modules.cameras.models import Camera
 
         q = select(Camera).where(
             Camera.id == camera_id,
@@ -669,16 +720,10 @@ class StreamService:
             raise CameraNotFoundError(camera_id)
 
         # Resolve connection params — use NVR if attached (org-scoped for defense-in-depth)
-        nvr = None
-        if camera.nvr_id:
-            nvr_q = select(NVR).where(NVR.id == camera.nvr_id, NVR.deleted_at.is_(None))
-            if camera.organization_id:
-                nvr_q = nvr_q.where(NVR.organization_id == camera.organization_id)
-            nvr_result = await self.db.execute(nvr_q)
-            nvr = nvr_result.scalar_one_or_none()
+        nvr = await _camera_nvr_row(self.db, camera)
 
         host = nvr.ip_address if nvr else camera.ip_address
-        port = nvr.port if nvr else (camera.port or 80)
+        port = camera_web_port(camera, nvr)
         username = nvr.username if nvr else camera.username
         password_enc = nvr.password_encrypted if nvr else camera.password_encrypted
 
@@ -983,8 +1028,11 @@ class RecordingService:
         camera_id: UUID,
         playback_time: datetime,
         organization_id: UUID | None = None,
-    ) -> bytes:
+    ) -> tuple[bytes, RecorderClock | None]:
         """Grab a single recorded JPEG frame at an absolute playback time.
+
+        Returns the JPEG and the recorder clock reading its time was moved by (None
+        when the adapter reads none), which the API puts in the response headers.
 
         Unlike the live snapshot path, this seeks the NVR's stored
         recording to ``playback_time`` and extracts one frame, so the
@@ -1022,7 +1070,7 @@ class RecordingService:
             nvr = nvr_result.scalar_one_or_none()
 
         host = nvr.ip_address if nvr else camera.ip_address
-        port = nvr.port if nvr else (camera.port or 80)
+        port = camera_web_port(camera, nvr)
         username = nvr.username if nvr else camera.username
         password_enc = nvr.password_encrypted if nvr else camera.password_encrypted
 
@@ -1055,8 +1103,9 @@ class RecordingService:
 
         try:
             await adapter.connect()
-            return await grab(channel=channel, playback_time=iso)
-        except RecordingError:
+            frame = await grab(channel=channel, playback_time=iso)
+            return frame, await read_recorder_clock(adapter)
+        except (RecordingError, FootageNotYetRecordedError):
             raise
         except Exception as e:
             logger.warning(
@@ -1312,7 +1361,7 @@ class NVRService:
         site_id: UUID | None = None,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
-    ) -> dict[str, int]:
+    ) -> dict[str, int | None]:
         """Get NVR statistics scoped to organization.
 
         ``accessible_site_ids``: when non-None (site-limited caller), the
@@ -1341,7 +1390,9 @@ class NVRService:
             "total": sum(stats.values()),
             "online": stats.get(CameraStatus.ONLINE.value, 0),
             "offline": stats.get(CameraStatus.OFFLINE.value, 0),
-            "recording": stats.get(CameraStatus.RECORDING.value, 0),
+            # No sync path reads recording state from a recorder (status is
+            # online/offline, is_recording is never set): say so, not 0.
+            "recording": None,
             "error": stats.get(CameraStatus.ERROR.value, 0),
         }
 
@@ -1349,6 +1400,19 @@ class NVRService:
 # =============================================================================
 # PTZ Service
 # =============================================================================
+
+
+async def _camera_nvr_row(db: AsyncSession, camera: Any) -> Any:
+    """The NVR a camera is reached through (its snapshot, its PTZ), or None: a camera
+    without one, or one whose NVR is soft-deleted or another organization's."""
+    if not getattr(camera, "nvr_id", None):
+        return None
+    from app.modules.cameras.models import NVR
+
+    nvr_q = select(NVR).where(NVR.id == camera.nvr_id, NVR.deleted_at.is_(None))
+    if camera.organization_id:
+        nvr_q = nvr_q.where(NVR.organization_id == camera.organization_id)
+    return (await db.execute(nvr_q)).scalar_one_or_none()
 
 
 async def _checked_camera_address(stored_host: Any) -> str:
@@ -1410,6 +1474,10 @@ class PTZService:
         """
         if action not in self._VALID_PTZ_ACTIONS:
             raise CameraError(f"Invalid PTZ action: {action}")
+        # Read-only mode stops live device actions too, before the camera is reached;
+        # a stop alone goes through (owner, 2026-12-17 night).
+        if not is_ptz_stop(action):
+            await refuse_live_action_now("PTZ goto preset" if action == "preset" else "PTZ move")
         speed = max(1, min(100, speed))
         if preset is not None and not (1 <= preset <= 255):
             raise CameraError("Preset must be between 1 and 255")
@@ -1430,34 +1498,59 @@ class PTZService:
         if not camera.has_ptz:
             raise CameraError(f"Camera does not support PTZ: {camera_id}")
 
+        # An NVR channel's camera is reached through its NVR, on its channel, as its
+        # snapshot is. Reached at its stored address without the channel, the adapter
+        # took channel 1: a stop meant for channel 3 stopped another camera and
+        # answered done while channel 3 moved on (12-18 review).
+        nvr = await _camera_nvr_row(self.db, camera)
+        channel: int | None = None
+        reach: dict[str, Any] = {}
+        if nvr is not None:
+            # On its channel and at the NVR's web port: an NVR on 8080 was called on 80
+            # and never got the stop (12-18 recheck). A camera attached to an NVR with no
+            # channel recorded is refused, not sent to channel 1, another camera's.
+            channel = camera.channel_id
+            if not isinstance(channel, int) or isinstance(channel, bool) or channel < 1:
+                raise CameraError(
+                    f"Camera {camera_id} is attached to an NVR without a recorded channel: "
+                    "PTZ cannot tell which camera to move"
+                )
+            reach["port"] = camera_web_port(camera, nvr)
+        password_enc = nvr.password_encrypted if nvr is not None else camera.password_encrypted
+
         # Get adapter for camera type and execute PTZ command
         # In real implementation, this would use the adapter factory
         from app.adapters import get_adapter
 
         adapter = await get_adapter(
             adapter_type=camera.device_type or "onvif",
-            host=await _checked_camera_address(camera.ip_address),
-            username=camera.username,
-            password=decrypt_credential(camera.password_encrypted)
-            if camera.password_encrypted
-            else "",
+            host=await _checked_camera_address(
+                nvr.ip_address if nvr is not None else camera.ip_address
+            ),
+            username=nvr.username if nvr is not None else camera.username,
+            password=decrypt_credential(password_enc) if password_enc else "",
+            **reach,
         )
 
         # WP-18: PTZ move / preset-goto are OPERATIONAL direct-actions — they
         # intentionally do NOT ride the staging pipeline and are not config
-        # writes. Some adapters (Hikvision) gate them behind ADAPTER_READ_ONLY,
-        # which defaults True, so without force=True live PTZ is silently blocked
-        # on a default deploy. Pass force=True ONLY to adapters whose signature
-        # accepts it (ONVIF/base don't gate operational PTZ and take no force kwarg).
+        # writes. Read-only mode refused them above, and the adapters' gates refuse
+        # them too (force never lifts it). force=True is the explicit-intent flag
+        # those gates take in read-write mode; pass it ONLY to adapters whose
+        # signature accepts it (the base adapter takes no force kwarg).
         import inspect as _inspect
 
         def _with_force(method: Any, base_kwargs: dict[str, Any]) -> dict[str, Any]:
             try:
-                if "force" in _inspect.signature(method).parameters:
-                    return {**base_kwargs, "force": True}
+                params = _inspect.signature(method).parameters
             except (TypeError, ValueError):
-                pass
-            return base_kwargs
+                return base_kwargs
+            extra: dict[str, Any] = {}
+            if "force" in params:
+                extra["force"] = True
+            if channel is not None and "channel" in params:
+                extra["channel"] = channel
+            return {**base_kwargs, **extra}
 
         try:
             if action == "preset" and preset is not None:
@@ -1474,6 +1567,8 @@ class PTZService:
                         {"device_id": str(camera.id), "action": action, "speed": speed},
                     )
                 )
+        except AdapterReadOnlyError:
+            raise  # read-only mode switched on meanwhile: a refusal, not a failure
         except Exception as e:
             logger.error("PTZ control failed for camera %s: %s", camera_id, e)
             raise CameraError("PTZ command failed")
@@ -1879,6 +1974,21 @@ class CameraEventService:
 # =============================================================================
 # NVR Discovery & Import Service
 # =============================================================================
+
+
+def _synced_camera_status(previous: str | None, online: bool) -> str:
+    """A camera's status once its recorder reported it, by the health poll's rules
+    (``_record_camera_health`` in app/tasks/cameras.py): "maintenance" is the
+    operator's and stays, and "recording" stays while the camera is online; an online
+    camera otherwise goes "online" and an offline one "offline". A sync wrote online
+    or offline over both (R12)."""
+    if previous == "maintenance":
+        return "maintenance"
+    if not online:
+        return "offline"
+    if previous is None or previous in ("offline", "error", "unknown"):
+        return "online"
+    return previous
 
 
 class NVRDiscoveryService:
@@ -2346,10 +2456,14 @@ class NVRDiscoveryService:
                 username=username,
                 password_encrypted=encrypt_credential(password),
                 # Store RTSP URLs without embedded credentials (reconstructed at runtime)
-                rtsp_main_stream=(f"rtsp://{host}:554/Streaming/Channels/{ch_id * 100 + 1}"),
-                rtsp_sub_stream=(f"rtsp://{host}:554/Streaming/Channels/{ch_id * 100 + 2}"),
+                rtsp_main_stream=(
+                    f"rtsp://{url_host(host)}:554/Streaming/Channels/{ch_id * 100 + 1}"
+                ),
+                rtsp_sub_stream=(
+                    f"rtsp://{url_host(host)}:554/Streaming/Channels/{ch_id * 100 + 2}"
+                ),
                 snapshot_url=(
-                    f"http://{host}:{port}/ISAPI/Streaming/channels/{ch_id * 100 + 1}/picture"
+                    f"http://{url_host(host)}:{port}/ISAPI/Streaming/channels/{ch_id * 100 + 1}/picture"
                 ),
                 has_ptz=ch.get("has_ptz", False),
                 has_audio=ch.get("has_audio", False),
@@ -2446,12 +2560,20 @@ class NVRDiscoveryService:
             rtsp_main = adapter.get_rtsp_url(device_id="", channel=1, stream="main")
             rtsp_sub = adapter.get_rtsp_url(device_id="", channel=1, stream="sub")
         except Exception:
-            rtsp_main = f"rtsp://{host}:554/Streaming/Channels/101"
-            rtsp_sub = f"rtsp://{host}:554/Streaming/Channels/102"
+            rtsp_main = f"rtsp://{url_host(host)}:554/Streaming/Channels/101"
+            rtsp_sub = f"rtsp://{url_host(host)}:554/Streaming/Channels/102"
         finally:
             if adapter is not None:
                 with contextlib.suppress(Exception):
                     await adapter.disconnect()
+
+        # The port the import reached the camera on is its web port (ISAPI, ONVIF);
+        # a standalone camera's ``port`` is its RTSP port, the one in the stream URL
+        # (554 when the URL names none).
+        try:
+            rtsp_port = urlsplit(rtsp_main).port or 554
+        except ValueError:
+            rtsp_port = 554
 
         # 5. Create Camera record (no nvr_id)
         camera = Camera(
@@ -2461,7 +2583,8 @@ class NVRDiscoveryService:
             channel_id=None,
             name=camera_name or result.get("device_name") or host,
             ip_address=host,
-            port=port,
+            port=rtsp_port,
+            web_port=port,
             mac_address=result.get("mac_address"),
             # Default device_type for unknown ONVIF:
             # the prior implementation defaulted ``vendor`` to "Hikvision"
@@ -2487,7 +2610,7 @@ class NVRDiscoveryService:
             password_encrypted=encrypt_credential(password),
             rtsp_main_stream=rtsp_main,
             rtsp_sub_stream=rtsp_sub,
-            snapshot_url=f"http://{host}:{port}/ISAPI/Streaming/channels/101/picture",
+            snapshot_url=f"http://{url_host(host)}:{port}/ISAPI/Streaming/channels/101/picture",
             has_ptz=is_ptz,
             has_audio=False,
             camera_type=cam_type,
@@ -2556,13 +2679,31 @@ class NVRDiscoveryService:
         )
         live_channels = {ch["channel_id"]: ch for ch in discovery["channels"]}
 
+        # Read again, locked, for the short write: the recorder answered over seconds,
+        # and an operator's change made meanwhile (maintenance, for one) is read, not
+        # overwritten. The health poll locks its write the same way (R12).
+        locked = (
+            await self.db.execute(
+                select(NVR)
+                .where(NVR.id == nvr.id, NVR.deleted_at.is_(None))
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if locked is None:
+            raise NVRNotFoundError(nvr_id)
+        nvr = locked
+
         # 3. Load DB cameras for this NVR (org-scoped for defense-in-depth)
         db_result = await self.db.execute(
-            select(Camera).where(
+            select(Camera)
+            .where(
                 Camera.nvr_id == nvr_id,
                 Camera.deleted_at.is_(None),
                 Camera.organization_id == nvr.organization_id,
             )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         existing = {cam.channel_id: cam for cam in db_result.scalars().all() if cam.channel_id}
 
@@ -2587,10 +2728,10 @@ class NVRDiscoveryService:
                     password_encrypted=nvr.password_encrypted,
                     # Store RTSP URLs without embedded credentials (reconstructed at runtime)
                     rtsp_main_stream=(
-                        f"rtsp://{nvr.ip_address}:554/Streaming/Channels/{ch_id * 100 + 1}"
+                        f"rtsp://{url_host(nvr.ip_address)}:554/Streaming/Channels/{ch_id * 100 + 1}"
                     ),
                     rtsp_sub_stream=(
-                        f"rtsp://{nvr.ip_address}:554/Streaming/Channels/{ch_id * 100 + 2}"
+                        f"rtsp://{url_host(nvr.ip_address)}:554/Streaming/Channels/{ch_id * 100 + 2}"
                     ),
                     has_ptz=ch.get("has_ptz", False),
                     has_audio=ch.get("has_audio", False),
@@ -2603,13 +2744,13 @@ class NVRDiscoveryService:
                 # Update existing — keep RTSP URLs from DB (already have real creds)
                 cam = existing[ch_id]
                 cam.name = ch.get("name", cam.name)
-                cam.status = "online" if ch.get("online") else "offline"
+                cam.status = _synced_camera_status(cam.status, bool(ch.get("online")))
                 updated.append(cam)
 
-        # 5. Missing channels → mark offline
+        # 5. Missing channels → mark offline (one in maintenance keeps it, R12)
         for ch_id, cam in existing.items():
             if ch_id not in live_channels:
-                cam.status = "offline"
+                cam.status = _synced_camera_status(cam.status, False)
                 removed.append(cam)
 
         # 6. Update NVR metadata
@@ -2618,8 +2759,12 @@ class NVRDiscoveryService:
             nvr.storage_total_gb = storage["total_gb"]
             nvr.storage_used_gb = storage.get("used_gb")
         nvr.channel_count = len(live_channels)
-        nvr.last_synced_at = datetime.now(UTC)
-        nvr.status = "online"
+        # The recorder answered: it was seen now. Its device's status is dated by
+        # last_seen (R3), so a sync that left it old was undone by the stale sweep.
+        nvr.last_synced_at = nvr.last_seen = datetime.now(UTC)
+        # Maintenance is the operator's: a sync leaves it, as the health poll does (R12).
+        if nvr.status != "maintenance":
+            nvr.status = "online"
 
         await self.db.commit()
 
@@ -3039,6 +3184,11 @@ def camera_media_identity(*parts: Any) -> str:
     ).hexdigest()
 
 
+# FFmpeg's socket timeout (us) on a recorded window's input: the window has ended when
+# no media has come for this long (go2rtc reads it once and then sends nothing).
+RECORDED_INPUT_TIMEOUT_US = 15_000_000
+
+
 class HLSStreamService:
     """HLS streaming via FFmpeg RTSP-to-HLS transcoding."""
 
@@ -3067,8 +3217,17 @@ class HLSStreamService:
         organization_id: UUID | None = None,
         session_key: str | None = None,
         is_recorded: bool = False,
+        *,
+        restream: bool = False,
+        duration_s: int | None = None,
     ) -> dict[str, Any]:
         """Start or join an HLS transcoding session.
+
+        ``restream``: ``rtsp_url`` carries the source's login; a new session registers
+        it with go2rtc under the session's own stream name and FFmpeg reads go2rtc's
+        login-free copy (``app/modules/cameras/restream.py``); the stream is removed
+        when the session ends. Registering under the lock keeps a session that is
+        ending from removing the stream of one that is starting.
 
         If a session already exists for this exact source and scope, the viewer count
         is incremented and the existing session info is returned.  Otherwise a
@@ -3081,6 +3240,9 @@ class HLSStreamService:
             source_codec: Source video codec (``h264`` / ``h265``).
             organization_id: Optional org scope, included in reuse identity and
                 carried on the session metadata for access checks.
+            duration_s: A recorded window's length. FFmpeg stops after it: go2rtc
+                replays a finished recorded window from the start, so without the
+                bound the window played again and again (office NVR, 27.01).
 
         Returns:
             Dict with ``session_id``, ``playlist_url``, ``codec``, ``quality``,
@@ -3122,12 +3284,26 @@ class HLSStreamService:
             from pathlib import Path
 
             from app.core.private_files import create_private, private_directory
+            from app.modules.cameras import restream as go2rtc
+
+            relay: str | None = None
+            source = rtsp_url
+            if restream:
+                relay = f"freesdn_rec_{session_id}"
+                try:
+                    await go2rtc.register(relay, rtsp_url, timeout=5.0)
+                except Exception as exc:
+                    # the exception type only: an HTTP error can carry the login URL
+                    logger.warning("go2rtc restream unavailable: %s", type(exc).__name__)
+                    await go2rtc.remove(relay)
+                    return {"error": go2rtc.UNAVAILABLE}
+                source = go2rtc.address(relay)
 
             with private_directory(Path(output_dir)):
                 pass
 
             ffmpeg_args = self._build_ffmpeg_args(
-                rtsp_url, output_dir, source_codec, quality, is_recorded
+                source, output_dir, source_codec, quality, is_recorded, duration_s=duration_s
             )
 
             # Native stderr can contain RTSP credentials. Store it privately for
@@ -3140,15 +3316,29 @@ class HLSStreamService:
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,
-                    umask=0o077,
+                    # No umask= here: uvloop (the API's event loop) refuses it
+                    # ("unexpected kwargs: umask"), which failed every live HLS start
+                    # with a 503 (lab cameras, 2026-12-09). The owned child sets 077.
                 )
             except BaseException:
                 log_file.close()
                 shutil.rmtree(output_dir, ignore_errors=True)
+                if relay is not None:
+                    await go2rtc.remove(relay)
                 raise
 
             stderr_task = asyncio.create_task(self._capture_stderr(process, log_file))
+            # A recorded window is read once: go2rtc would start it again when the
+            # NVR ends it (restream.read_once); FFmpeg's input then stops and its
+            # socket timeout ends the session's media (_build_ffmpeg_args).
+            read_once = (
+                asyncio.create_task(go2rtc.read_once(relay))
+                if relay is not None and is_recorded
+                else None
+            )
             self._sessions[session_id] = {
+                "restream": relay,
+                "read_once": read_once,
                 "session_key": session_key,
                 "camera_id": str(camera_id),
                 "organization_id": str(organization_id) if organization_id else None,
@@ -3320,6 +3510,18 @@ class HLSStreamService:
         except ProcessLookupError:
             pass  # already exited
 
+        read_once = meta.get("read_once")
+        if read_once is not None:
+            read_once.cancel()
+            # gather, not a suppressed await: a cancellation of this cleanup itself
+            # still propagates.
+            await asyncio.gather(read_once, return_exceptions=True)
+        relay = meta.get("restream")
+        if relay:
+            from app.modules.cameras import restream as go2rtc
+
+            await go2rtc.remove(relay)  # and with it the source's login
+
         stderr_task = meta.get("stderr_task")
         if stderr_task is not None:
             try:
@@ -3366,6 +3568,8 @@ class HLSStreamService:
         source_codec: str,
         quality: str,
         is_recorded: bool = False,
+        *,
+        duration_s: int | None = None,
     ) -> list[str]:
         """Build FFmpeg command-line arguments.
 
@@ -3377,6 +3581,10 @@ class HLSStreamService:
         to a growing, bounded VOD-style playlist (see the HLS section below) so
         recorded playback buffers ahead and plays smoothly even when a heavy
         4K-HEVC source only transcodes at ~real-time.
+
+        ``duration_s`` (recorded only) ends the output after the window: go2rtc
+        serves a finished recorded window again from its start, so FFmpeg alone
+        never sees an end and the playlist never closes.
         """
         preset = HLSStreamService._QUALITY_PRESETS.get(quality, {})
 
@@ -3386,9 +3594,13 @@ class HLSStreamService:
             "-y",
             "-rtsp_transport",
             "tcp",
-            "-i",
-            rtsp_url,
         ]
+        if is_recorded:
+            # A recorded window's source stays ended once the NVR ends it (go2rtc is
+            # told to read it once): the socket timeout (us) then ends FFmpeg, which
+            # closes the playlist. Live sources keep FFmpeg's default.
+            args.extend(["-timeout", str(RECORDED_INPUT_TIMEOUT_US)])
+        args.extend(["-i", rtsp_url])
 
         # Only explicit source quality bypasses encoding. HEVC source playback
         # still requires a client that supports the original codec. H.264 input
@@ -3442,6 +3654,9 @@ class HLSStreamService:
                     "event",
                 ]
             )
+            if duration_s is not None:
+                # The window's own length; FFmpeg then closes the playlist (ENDLIST).
+                args.extend(["-t", str(duration_s)])
         else:
             # Live: small rolling window, delete old segments.
             args.extend(
@@ -3686,7 +3901,7 @@ class AudioService:
             nvr = nvr_result.scalar_one_or_none()
 
         host = nvr.ip_address if nvr else camera.ip_address
-        port = nvr.port if nvr else (camera.port or 80)
+        port = camera_web_port(camera, nvr)
         username = nvr.username if nvr else camera.username
         password_enc = nvr.password_encrypted if nvr else camera.password_encrypted
 
@@ -3716,15 +3931,19 @@ class AudioService:
         Returns:
             Dict with ``camera_id``, ``channel``, ``status``.
         """
+        await refuse_live_action_now("two-way audio")
         camera, adapter, channel = await self._get_camera_and_adapter(camera_id, organization_id)
         try:
             result = await adapter.open_two_way_audio(channel=channel)
+            _camera_took(result, "open the audio channel")
             return {
                 "camera_id": str(camera_id),
                 "channel": channel,
                 "status": "open",
                 "detail": result,
             }
+        except (AdapterReadOnlyError, CameraError):
+            raise
         except Exception as e:
             logger.error("Failed to start audio session for camera %s: %s", camera_id, e)
             raise CameraError("Failed to start audio session")
@@ -3737,15 +3956,19 @@ class AudioService:
         organization_id: UUID,
     ) -> dict[str, Any]:
         """Close the two-way audio channel on the camera."""
+        await refuse_live_action_now("two-way audio")
         camera, adapter, channel = await self._get_camera_and_adapter(camera_id, organization_id)
         try:
             result = await adapter.close_two_way_audio(channel=channel)
+            _camera_took(result, "close the audio channel")
             return {
                 "camera_id": str(camera_id),
                 "channel": channel,
                 "status": "closed",
                 "detail": result,
             }
+        except (AdapterReadOnlyError, CameraError):
+            raise
         except Exception as e:
             logger.error("Failed to stop audio session for camera %s: %s", camera_id, e)
             raise CameraError("Failed to stop audio session")
@@ -3771,19 +3994,31 @@ class AudioService:
         if len(audio_data) > 64 * 1024:
             raise CameraError("Audio chunk too large (max 64KB)")
 
+        refuse_live_action_in_read_only("two-way audio")
         camera, adapter, channel = await self._get_camera_and_adapter(camera_id, organization_id)
         try:
-            await adapter.send_audio_data(channel=channel, data=audio_data)
+            result = await adapter.send_audio_data(channel=channel, audio_data=audio_data)
+            _camera_took(result, "take the audio data")
             return {
                 "camera_id": str(camera_id),
                 "bytes_sent": len(audio_data),
                 "status": "sent",
             }
+        except (AdapterReadOnlyError, CameraError):
+            raise
         except Exception as e:
             logger.error("Failed to send audio chunk for camera %s: %s", camera_id, e)
             raise CameraError("Failed to send audio data")
         finally:
             await adapter.disconnect()
+
+
+def _camera_took(result: Any, what: str) -> None:
+    """Refuse an audio call the camera answered without success: the adapter answers a
+    refused or failed call with ``success`` false, and every chunk was reported sent
+    (12-17 evening logic review, Medium)."""
+    if not (isinstance(result, dict) and result.get("success") is True):
+        raise CameraError(f"The camera did not {what}")
 
 
 # =============================================================================
@@ -3838,7 +4073,7 @@ class ThermalService:
             nvr = nvr_result.scalar_one_or_none()
 
         host = nvr.ip_address if nvr else camera.ip_address
-        port = nvr.port if nvr else (camera.port or 80)
+        port = camera_web_port(camera, nvr)
         username = nvr.username if nvr else camera.username
         password_enc = nvr.password_encrypted if nvr else camera.password_encrypted
 
@@ -3923,7 +4158,7 @@ class ThermalService:
             nvr = nvr_result.scalar_one_or_none()
 
         host = nvr.ip_address if nvr else camera.ip_address
-        port = nvr.port if nvr else (camera.port or 80)
+        port = camera_web_port(camera, nvr)
         username = nvr.username if nvr else camera.username
         password_enc = nvr.password_encrypted if nvr else camera.password_encrypted
 

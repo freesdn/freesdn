@@ -8,6 +8,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useQuery } from '@tanstack/react-query';
 import { camerasApi } from '@/lib/api';
 import {
@@ -35,12 +36,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import {
   Tooltip,
   TooltipContent,
@@ -52,6 +48,7 @@ import { MseLivePlayer } from './MseLivePlayer';
 import { useCameraControlPermissions } from './cameraPermissions';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
 
 interface CameraDevice {
   id: string | number;
@@ -116,7 +113,7 @@ function PTZControls({
           onMouseDown={() => onMove('up')}
           onMouseUp={onStop}
           onMouseLeave={onStop}
-          aria-label={t('CameraLiveViewModal.ptz.panUp')}
+          aria-label={t('CameraLiveViewModal.ptz.panUp')} title={t('CameraLiveViewModal.ptz.panUp')}
         >
           <ChevronUp className="h-5 w-5" />
         </Button>
@@ -129,7 +126,7 @@ function PTZControls({
           onMouseDown={() => onMove('left')}
           onMouseUp={onStop}
           onMouseLeave={onStop}
-          aria-label={t('CameraLiveViewModal.ptz.panLeft')}
+          aria-label={t('CameraLiveViewModal.ptz.panLeft')} title={t('CameraLiveViewModal.ptz.panLeft')}
         >
           <ChevronLeft className="h-5 w-5" />
         </Button>
@@ -154,7 +151,7 @@ function PTZControls({
           onMouseDown={() => onMove('right')}
           onMouseUp={onStop}
           onMouseLeave={onStop}
-          aria-label={t('CameraLiveViewModal.ptz.panRight')}
+          aria-label={t('CameraLiveViewModal.ptz.panRight')} title={t('CameraLiveViewModal.ptz.panRight')}
         >
           <ChevronRight className="h-5 w-5" />
         </Button>
@@ -167,7 +164,7 @@ function PTZControls({
           onMouseDown={() => onMove('down')}
           onMouseUp={onStop}
           onMouseLeave={onStop}
-          aria-label={t('CameraLiveViewModal.ptz.panDown')}
+          aria-label={t('CameraLiveViewModal.ptz.panDown')} title={t('CameraLiveViewModal.ptz.panDown')}
         >
           <ChevronDown className="h-5 w-5" />
         </Button>
@@ -184,7 +181,7 @@ function PTZControls({
           onMouseDown={() => onZoom('out')}
           onMouseUp={onStop}
           onMouseLeave={onStop}
-          aria-label={t('CameraLiveViewModal.ptz.zoomOut')}
+          aria-label={t('CameraLiveViewModal.ptz.zoomOut')} title={t('CameraLiveViewModal.ptz.zoomOut')}
         >
           <ZoomOut className="h-4 w-4" />
         </Button>
@@ -197,7 +194,7 @@ function PTZControls({
           onMouseDown={() => onZoom('in')}
           onMouseUp={onStop}
           onMouseLeave={onStop}
-          aria-label={t('CameraLiveViewModal.ptz.zoomIn')}
+          aria-label={t('CameraLiveViewModal.ptz.zoomIn')} title={t('CameraLiveViewModal.ptz.zoomIn')}
         >
           <ZoomIn className="h-4 w-4" />
         </Button>
@@ -261,7 +258,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
   const [clockTime, setClockTime] = useState(() => new Date());
 
   const isOnline = camera?.status === 'online' || camera?.status === 'recording';
-  const { canPtz } = useCameraControlPermissions();
+  const { canPtz, liveBlocked } = useCameraControlPermissions();
   // The camera's own presets. This used to be a fixed list of four invented
   // names ("Entrance", "Parking", ...) shown for every PTZ camera.
   const { data: presetsRes } = useQuery({
@@ -502,7 +499,11 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl h-[85vh] p-0 gap-0 flex flex-col">
+      <DialogContent
+        className="max-w-6xl h-[85vh] p-0 gap-0 flex flex-col"
+        // The location is the description; a camera without one has nothing to add to its name.
+        {...(camera.location ? {} : { 'aria-describedby': undefined })}
+      >
         <DialogHeader className="p-4 border-b">
           <div className="flex items-center justify-between pr-8">
             <div className="flex items-center gap-3">
@@ -512,7 +513,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
               <div>
                 <DialogTitle className="text-base">{camera.name}</DialogTitle>
                 {camera.location && (
-                  <p className="text-sm text-muted-foreground">{camera.location}</p>
+                  <DialogDescription>{camera.location}</DialogDescription>
                 )}
               </div>
             </div>
@@ -526,10 +527,10 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
               <Badge
                 variant={camera.status === 'online' || camera.status === 'recording' ? 'default' : 'secondary'}
                 className={cn(
-                  'gap-1.5 capitalize',
-                  (camera.status === 'online' || camera.status === 'recording') && 'bg-emerald-600 hover:bg-emerald-600 text-white',
+                  'gap-1.5',
+                  (camera.status === 'online' || camera.status === 'recording') && 'bg-success hover:bg-success text-success-foreground',
                   camera.status === 'offline' && 'bg-muted text-muted-foreground',
-                  camera.status === 'error' && 'bg-red-600 hover:bg-red-600 text-white',
+                  camera.status === 'error' && 'bg-destructive hover:bg-destructive text-destructive-foreground',
                 )}
               >
                 <span className={cn(
@@ -539,7 +540,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                   camera.status === 'error' && 'bg-white',
                   camera.status === 'unknown' && 'bg-muted-foreground',
                 )} />
-                {camera.status}
+                {statusText(t, camera.status)}
               </Badge>
             </div>
           </div>
@@ -549,7 +550,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
           {/* Video Player Area */}
           <div 
             ref={videoRef}
-            className="relative flex-1 bg-black flex items-center justify-center"
+            className="relative flex-1 on-dark bg-black flex items-center justify-center"
             onMouseMove={() => setShowControls(true)}
           >
             {/* Live MJPEG stream */}
@@ -561,6 +562,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                   <MseLivePlayer
                     key={`mse-${camera.id}-${quality}-${refreshKey}`}
                     cameraId={String(camera.id)}
+                    label={camera.name}
                     quality={quality}
                     muted
                     className={cn('w-full h-full', {
@@ -579,6 +581,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                     ref={liveVideoRef}
                     key={`v-${camera.id}-${quality}-${refreshKey}`}
                     src={liveVideoUrl}
+                    aria-label={camera.name}
                     autoPlay
                     muted
                     playsInline
@@ -633,7 +636,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                 {/* Error, both true video AND the MJPEG fallback failed */}
                 {videoError && streamError && (
                   <div className="text-center text-white/60">
-                    <VideoOff className="h-16 w-16 mx-auto mb-4 text-red-400/60" />
+                    <VideoOff className="h-16 w-16 mx-auto mb-4 text-destructive/60" />
                     <p className="text-sm">{t('CameraLiveViewModal.stream.unavailable')}</p>
                     <Button
                       size="sm"
@@ -649,12 +652,12 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
 
                 {/* Timestamp overlay (browser-local wall clock, NOT NVR time) */}
                 <div className="absolute top-4 left-4 bg-black/60 px-2 py-1 rounded text-xs text-white font-mono flex items-center gap-1.5">
-                  <span>{clockTime.toLocaleString()}</span>
-                  <span className="text-[9px] uppercase tracking-wide text-white/50">{t('CameraLiveViewModal.stream.localTime')}</span>
+                  <span>{formatDateTime(clockTime)}</span>
+                  <span className="text-[9px] uppercase tracking-wide text-white/60">{t('CameraLiveViewModal.stream.localTime')}</span>
                 </div>
                 {/* Recording indicator (NVR-managed) */}
                 {camera.is_recording && (
-                  <div className="absolute top-4 right-4 flex items-center gap-2 bg-red-600/80 px-2 py-1 rounded">
+                  <div className="absolute top-4 right-4 flex items-center gap-2 bg-destructive/80 px-2 py-1 rounded">
                     <Circle className="h-2 w-2 fill-white text-white animate-pulse" />
                     <span className="text-xs text-white font-medium">{t('CameraLiveViewModal.rec')}</span>
                   </div>
@@ -664,7 +667,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
               <div className="text-center text-white/60">
                 <VideoOff className="h-16 w-16 mx-auto mb-4" />
                 <p className="text-sm">{t('CameraLiveViewModal.offline.title')}</p>
-                <p className="text-xs text-white/40 mt-1">{t('CameraLiveViewModal.offline.description')}</p>
+                <p className="text-xs text-white/60 mt-1">{t('CameraLiveViewModal.offline.description')}</p>
               </div>
             )}
 
@@ -757,7 +760,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                     <TooltipProvider>
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <div className="flex items-center gap-1 text-red-500 px-1">
+                          <div tabIndex={0} className="flex items-center gap-1 text-destructive px-1">
                             <Circle className="h-3 w-3 fill-current animate-pulse" />
                             <span className="text-[10px] font-bold">{t('CameraLiveViewModal.rec')}</span>
                           </div>
@@ -851,12 +854,15 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
               {!canPtz && (
                 <p className="text-xs text-muted-foreground">{t('CameraPermissions.needsPtz')}</p>
               )}
+              {canPtz && liveBlocked && (
+                <p role="status" className="text-xs text-muted-foreground">{t('CameraPermissions.readOnlyLive')}</p>
+              )}
               <PTZControls
                 onMove={handlePTZMove}
                 onZoom={handlePTZZoom}
                 onHome={handlePTZHome}
                 onStop={handlePTZStop}
-                disabled={camera.status === 'offline' || !canPtz}
+                disabled={camera.status === 'offline' || !canPtz || liveBlocked}
                 homeLabel={preset1
                   ? t('CameraLiveViewModal.ptz.gotoPreset1Named', { name: preset1.name })
                   : t('CameraLiveViewModal.ptz.gotoPreset1')}
@@ -871,7 +877,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                   onSelectPreset={(id) => {
                     camerasApi.ptzControl(String(camera.id), 'preset', 50, id).then(() => setPtzError(null), reportPtzFailure);
                   }}
-                  disabled={camera.status === 'offline'}
+                  disabled={camera.status === 'offline' || liveBlocked}
                 />
               )}
             </div>
@@ -879,8 +885,8 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
         </div>
 
         {/* Footer Info */}
-        <div className="px-4 py-2 border-t bg-muted/30 flex items-center justify-between text-xs shrink-0">
-          <div className="flex items-center gap-3 text-muted-foreground">
+        <div className="px-4 py-2 border-t bg-muted/30 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
             {camera.ip_address && (
               <span className="font-mono">{camera.ip_address}</span>
             )}
@@ -906,6 +912,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
           <div className="flex items-center gap-1">
             <span className="text-muted-foreground mr-1">{t('CameraLiveViewModal.stream.label')}</span>
             <Button
+              aria-pressed={quality === 'sub'}
               variant={quality === 'sub' ? 'secondary' : 'ghost'}
               size="sm"
               className="h-6 px-2 text-[10px]"
@@ -914,6 +921,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
               {t('CameraLiveViewModal.stream.sub')}
             </Button>
             <Button
+              aria-pressed={quality === 'main'}
               variant={quality === 'main' ? 'secondary' : 'ghost'}
               size="sm"
               className="h-6 px-2 text-[10px]"

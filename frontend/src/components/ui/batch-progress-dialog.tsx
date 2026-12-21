@@ -121,11 +121,11 @@ export function BatchProgressDialog({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {statusIcon(device.status)}
-                    <span className="font-medium truncate">{device.name}</span>
+                    <span title={device.name} className="font-medium truncate">{device.name}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {device.message && (
-                      <span className="hidden sm:inline-block text-xs text-muted-foreground max-w-[150px] truncate">{device.message}</span>
+                      <span title={device.message} className="hidden sm:inline-block text-xs text-muted-foreground max-w-[150px] truncate">{device.message}</span>
                     )}
                     <Badge
                       variant={
@@ -133,7 +133,7 @@ export function BatchProgressDialog({
                         device.status === 'failed' ? 'destructive' :
                         device.status === 'running' ? 'default' : 'secondary'
                       }
-                      className="text-xs capitalize"
+                      className="text-xs"
                     >
                       {t(`BatchProgressDialog.status.${device.status}`)}
                     </Badge>

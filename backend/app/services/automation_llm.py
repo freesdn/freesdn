@@ -25,6 +25,8 @@ import re
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.core.url_secrets import reply_text
+
 if TYPE_CHECKING:
     from app.services.automation import AutomationEngine
 
@@ -96,7 +98,7 @@ async def handle_llm_classify(params: dict[str, Any]) -> dict[str, Any]:
         input_fields = _validate_input_fields(params.get("input_fields", []))
         labels = _validate_labels(params.get("labels", []))
     except ValueError as e:
-        return {"error": str(e)}
+        return {"success": False, "error": reply_text(str(e))}
 
     # Extract field values from context (only from trigger_data subtree)
     input_data = _extract_fields(context, input_fields)
@@ -105,7 +107,7 @@ async def handle_llm_classify(params: dict[str, Any]) -> dict[str, Any]:
     # Get org_id from context
     org_id = _get_org_id(context)
     if not org_id:
-        return {"error": "Organization ID not available in context"}
+        return {"success": False, "error": "Organization ID not available in context"}
 
     from app.db import async_session_factory
     from app.modules.ai.governance import LLMOperation, governance
@@ -129,7 +131,10 @@ async def handle_llm_classify(params: dict[str, Any]) -> dict[str, Any]:
             }
         except Exception as e:
             logger.warning("LLM classify action failed: %s", e)
-            return {"error": "LLM classification failed. Check server logs for details."}
+            return {
+                "success": False,
+                "error": "LLM classification failed. Check server logs for details.",
+            }
 
 
 async def handle_llm_extract(params: dict[str, Any]) -> dict[str, Any]:
@@ -148,22 +153,22 @@ async def handle_llm_extract(params: dict[str, Any]) -> dict[str, Any]:
     try:
         input_fields = _validate_input_fields(params.get("input_fields", []))
     except ValueError as e:
-        return {"error": str(e)}
+        return {"success": False, "error": reply_text(str(e))}
 
     # Validate output_schema size (max 10 top-level properties)
     if isinstance(output_schema, dict):
         props = output_schema.get("properties", {})
         if len(props) > 10:
-            return {"error": "output_schema must have at most 10 properties"}
+            return {"success": False, "error": "output_schema must have at most 10 properties"}
     else:
-        return {"error": "output_schema must be a dict"}
+        return {"success": False, "error": "output_schema must be a dict"}
 
     input_data = _extract_fields(context, input_fields)
     input_data["_output_schema"] = str(output_schema)
 
     org_id = _get_org_id(context)
     if not org_id:
-        return {"error": "Organization ID not available in context"}
+        return {"success": False, "error": "Organization ID not available in context"}
 
     from app.db import async_session_factory
     from app.modules.ai.governance import LLMOperation, governance
@@ -197,7 +202,10 @@ async def handle_llm_extract(params: dict[str, Any]) -> dict[str, Any]:
             }
         except Exception as e:
             logger.warning("LLM extract action failed: %s", e)
-            return {"error": "LLM extraction failed. Check server logs for details."}
+            return {
+                "success": False,
+                "error": "LLM extraction failed. Check server logs for details.",
+            }
 
 
 async def handle_llm_summarize(params: dict[str, Any]) -> dict[str, Any]:
@@ -215,7 +223,7 @@ async def handle_llm_summarize(params: dict[str, Any]) -> dict[str, Any]:
     try:
         input_fields = _validate_input_fields(params.get("input_fields", []))
     except ValueError as e:
-        return {"error": str(e)}
+        return {"success": False, "error": reply_text(str(e))}
 
     # Validate max_words is an integer in range (prevents prompt injection)
     raw_max_words = params.get("max_words", 200)
@@ -231,7 +239,7 @@ async def handle_llm_summarize(params: dict[str, Any]) -> dict[str, Any]:
 
     org_id = _get_org_id(context)
     if not org_id:
-        return {"error": "Organization ID not available in context"}
+        return {"success": False, "error": "Organization ID not available in context"}
 
     from app.db import async_session_factory
     from app.modules.ai.governance import LLMOperation, governance
@@ -255,7 +263,10 @@ async def handle_llm_summarize(params: dict[str, Any]) -> dict[str, Any]:
             }
         except Exception as e:
             logger.warning("LLM summarize action failed: %s", e)
-            return {"error": "LLM summarization failed. Check server logs for details."}
+            return {
+                "success": False,
+                "error": "LLM summarization failed. Check server logs for details.",
+            }
 
 
 def register_llm_handlers(engine: AutomationEngine) -> None:

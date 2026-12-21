@@ -17,6 +17,7 @@ ROUTES = {
     "vpn": "get_vpn_status",
     "device-summary": "get_device_summary",
     "tailscale": "get_tailscale_status",
+    "netbird": "get_netbird_status",
     "haproxy": "get_haproxy_status",
     "haproxy/servers": "get_haproxy_servers",
     "haproxy/backends": "get_haproxy_backends",
@@ -47,7 +48,13 @@ def inventory(route, active=False):
             "wan_status": "unknown",
         }
     if route == "tailscale":
-        return {"tailscale": {"settings": {"enabled": active}, "running": active}}
+        tailnet = {"backend_state": "Running", "peers": rows} if active else None
+        return {
+            "tailscale": {"settings": {"enabled": active}, "running": active, "tailnet": tailnet}
+        }
+    if route == "netbird":
+        mesh = {"connected": True, "peers": rows} if active else None
+        return {"netbird": {"settings": {"enabled": active}, "running": active, "mesh": mesh}}
     if route.startswith("haproxy/"):
         return {route.split("/")[1]: rows, "count": len(rows)}
     if route == "haproxy":

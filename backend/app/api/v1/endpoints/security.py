@@ -418,11 +418,19 @@ async def block_ip(
     credential may never mutate platform-global block state.
     """
     require_super_admin(user, write=True)
+    # The expiry the caller gave was dropped: every manual block lasted the
+    # default 24 hours (lab, 2026-12-10).
+    if body.expires_at is not None:
+        if body.expires_at.tzinfo is None:
+            raise HTTPException(status_code=422, detail="expires_at needs a time zone")
+        if body.expires_at <= datetime.now(UTC):
+            raise HTTPException(status_code=422, detail="expires_at is in the past")
     record = await Svc.block_ip(
         session,
         ip_address=body.ip_address,
         reason=body.reason,
         details=body.details,
+        expires_at=body.expires_at,
     )
     await session.commit()
     return IPBlockResponse.model_validate(record)

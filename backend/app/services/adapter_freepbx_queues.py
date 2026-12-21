@@ -35,8 +35,14 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
+from app.adapters.freepbx.rest_client import NO_API_WRITE
+from app.core.url_secrets import reply_text
 from app.services.adapter_freepbx_base import FreePBXServiceBase
 from app.services.adapter_redaction import redact_list, redact_secrets
+
+# Nothing applies: FreePBX's API has no way to change queues (lab FreePBX 17.0.33), so
+# ``stage_change`` refuses every change, saying why, and this table says the same.
+_APPLY: dict[tuple[str, str], str] = {}
 
 
 class FreePBXQueuesService(FreePBXServiceBase):
@@ -45,6 +51,10 @@ class FreePBXQueuesService(FreePBXServiceBase):
     PBX resolution + controllers auto-pair + adapter construction are
     inherited from :class:`FreePBXServiceBase`.
     """
+
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     @staticmethod
     def _envelope(
@@ -77,7 +87,7 @@ class FreePBXQueuesService(FreePBXServiceBase):
         result = await client.list_queues()
         if isinstance(result, AdapterResult):
             if not result.success:
-                raise HTTPException(502, detail=result.error or "list_queues failed")
+                raise HTTPException(502, detail=reply_text(result.error) or "list_queues failed")
             data = result.data or []
         else:
             data = result
@@ -99,15 +109,7 @@ class FreePBXQueuesService(FreePBXServiceBase):
 
         ctrl = await self._get_controller(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        result = await client.get_queue(queue_ext)
-        if isinstance(result, AdapterResult):
-            if not result.success:
-                raise HTTPException(404, detail=result.error or "queue not found")
-            data = result.data or {}
-        elif result is None:
-            raise HTTPException(404, detail=f"queue {queue_ext!r} not found")
-        else:
-            data = result
+        data = self._one(await client.get_queue(queue_ext), f"queue {queue_ext!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes ────────────────────────────────────────────────────
@@ -139,16 +141,12 @@ class FreePBXQueuesService(FreePBXServiceBase):
                 ),
             )
 
-        return await self._stage(
-            feature=feature,
-            operation=operation,
-            payload=payload,
-            controller_id=controller_id,
-            organization_id=organization_id,
-            target_id=target_id,
-            notes=notes,
-            actor_id=actor_id,
-        )
+        # FreePBX's API has no queues mutation (69 GraphQL mutations, lab FreePBX
+        # 17.0.33): a staged change could only fail at apply, after review. Refuse it
+        # here, before anything is recorded. A row staged before this still gets the same
+        # reason from the applier.
+        del operation, payload, controller_id, organization_id, target_id, notes, actor_id
+        raise HTTPException(400, detail=NO_API_WRITE.format(what="queues"))
 
     # ── Apply path ──────────────────────────────────────────────────────
 
@@ -201,7 +199,7 @@ class FreePBXQueuesService(FreePBXServiceBase):
                 if not result.success:
                     raise HTTPException(
                         502,
-                        detail=result.error or "freepbx rejected the change",
+                        detail=reply_text(result.error) or "freepbx rejected the change",
                     )
                 return (
                     result.data

@@ -69,7 +69,7 @@ describe('ControllerDetailPage delete confirmation', () => {
   it('names the controller and its device count, and Cancel deletes nothing', async () => {
     const user = userEvent.setup();
     mount(12);
-    await user.click(await screen.findByRole('button', { name: 'Delete Controller' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete controller' }));
 
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByRole('heading', { name: 'Delete controller "HQ Omada"?' })).toBeInTheDocument();
@@ -84,13 +84,13 @@ describe('ControllerDetailPage delete confirmation', () => {
   it('does not claim "0 devices" when the count is unknown, and deletes on confirm', async () => {
     const user = userEvent.setup();
     mount(null);
-    await user.click(await screen.findByRole('button', { name: 'Delete Controller' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete controller' }));
 
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/removes every device it manages from FreeSDN/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/\b0 devices\b/)).not.toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('button', { name: 'Delete Controller' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Delete controller' }));
     await waitFor(() => expect(controllersApi.delete).toHaveBeenCalledWith('c-1'));
   });
 });

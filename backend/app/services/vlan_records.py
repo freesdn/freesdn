@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import text
+
 #: The controller did not take this VLAN from FreeSDN, or already had it.
 NOT_CREATED = "freesdn_did_not_create"
 #: The controller confirmed that FreeSDN created this VLAN there.
@@ -46,6 +48,27 @@ def reaches_controller(net: Any) -> bool:
 def mark(net: Any, key: str) -> None:
     """Record :data:`CREATED` or :data:`NOT_CREATED` on ``net``."""
     net.network_metadata = {**_meta(net), key: True}
+
+
+def manage(net: Any) -> None:
+    """The step "manage this VLAN" (D4): someone confirmed the controller's VLAN that
+    ``net`` names is the one it stands for, so its edits may go there again."""
+    net.network_metadata = {k: v for k, v in _meta(net).items() if k != NOT_CREATED}
+
+
+#: The lock a controller sync's VLAN import and the step "manage this VLAN" take, so
+#: neither gives a second record a controller VLAN the other is giving one
+#: (``same_box`` is 1179796803).
+LOCK_SPACE = 1179796804
+
+
+async def lock_controller(session: Any, controller_id: Any) -> None:
+    """Until ``session``'s transaction ends: no other sync or manage step changes which
+    records stand for this controller's VLANs."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:space, hashtext(:key))"),
+        {"space": LOCK_SPACE, "key": str(controller_id)},
+    )
 
 
 def kept(old: Any) -> dict[str, Any]:

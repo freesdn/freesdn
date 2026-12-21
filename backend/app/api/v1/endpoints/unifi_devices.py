@@ -116,8 +116,6 @@ async def list_devices(
 ) -> UniFiDevicesResponse:
     try:
         devices = await adapter.list_devices(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiDevicesResponse(site=site, devices=devices, count=len(devices))
@@ -140,8 +138,6 @@ async def get_device(
 ) -> UniFiDeviceResponse:
     try:
         device = await adapter.get_device(site, mac)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     # The adapter returns None when the controller has no such device.
@@ -183,10 +179,6 @@ async def list_port_overrides(
                 detail=f"device {mac} not found at site {site}",
             )
         overrides = await adapter.list_port_overrides(site, mac)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiPortOverridesResponse(
@@ -230,11 +222,6 @@ async def restart_device(
             parameters={"site": site},
             perform=lambda: adapter.restart_device(site, mac, force=body.force),
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        # ReadOnly + invalid-MAC + connection errors all funnel here.
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiWriteResponse(
@@ -279,10 +266,6 @@ async def disable_device(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiWriteResponse(
@@ -329,10 +312,6 @@ async def update_port_profile(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiWriteResponse(
@@ -379,10 +358,6 @@ async def set_port_poe(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiWriteResponse(

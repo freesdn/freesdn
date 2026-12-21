@@ -91,8 +91,11 @@ export interface AccentPreset {
   /** Tailwind-compatible swatch class for the settings UI preview */
   swatch: string;
   /** HSL values WITHOUT the `hsl()` wrapper, e.g. "217 91% 55%" */
-  light: { primary: string; primaryForeground: string; ring: string; sidebarAccent: string; chart1: string };
-  dark:  { primary: string; primaryForeground: string; ring: string; sidebarAccent: string; chart1: string };
+  // primaryForeground: white or near-black, whichever reads at 4.5:1 on the accent. primaryText: the accent hue
+  // as text (links, active nav, text-primary), a shade darker (light) or lighter (dark) where the accent itself
+  // falls under 4.5:1 on the page, a card or its own 15% tint.
+  light: { primary: string; primaryForeground: string; primaryText: string; ring: string; sidebarAccent: string; chart1: string };
+  dark:  { primary: string; primaryForeground: string; primaryText: string; ring: string; sidebarAccent: string; chart1: string };
 }
 
 export const ACCENT_PRESETS: AccentPreset[] = [
@@ -100,71 +103,71 @@ export const ACCENT_PRESETS: AccentPreset[] = [
     id: 'blue',
     label: 'Enterprise Blue',
     swatch: 'bg-blue-500',
-    light: { primary: '217 91% 45%', primaryForeground: '0 0% 100%', ring: '217 91% 45%', sidebarAccent: '217 91% 45%', chart1: '217 91% 45%' },
-    dark:  { primary: '217 91% 55%', primaryForeground: '222 47% 8%', ring: '217 91% 55%', sidebarAccent: '217 91% 55%', chart1: '217 91% 55%' },
+    light: { primary: '217 91% 45%', primaryForeground: '0 0% 100%', primaryText: '217 91% 45%', ring: '217 91% 45%', sidebarAccent: '217 91% 45%', chart1: '217 91% 45%' },
+    dark:  { primary: '217 91% 55%', primaryForeground: '222 47% 5%', primaryText: '217 91% 64%', ring: '217 91% 55%', sidebarAccent: '217 91% 55%', chart1: '217 91% 55%' },
   },
   {
     id: 'indigo',
     label: 'Indigo',
     swatch: 'bg-indigo-500',
-    light: { primary: '239 84% 56%', primaryForeground: '0 0% 100%', ring: '239 84% 56%', sidebarAccent: '239 84% 56%', chart1: '239 84% 56%' },
-    dark:  { primary: '239 84% 67%', primaryForeground: '0 0% 100%', ring: '239 84% 67%', sidebarAccent: '239 84% 67%', chart1: '239 84% 67%' },
+    light: { primary: '239 84% 56%', primaryForeground: '0 0% 100%', primaryText: '239 84% 56%', ring: '239 84% 56%', sidebarAccent: '239 84% 56%', chart1: '239 84% 56%' },
+    dark:  { primary: '239 84% 67%', primaryForeground: '222 47% 2%', primaryText: '239 84% 74%', ring: '239 84% 67%', sidebarAccent: '239 84% 67%', chart1: '239 84% 67%' },
   },
   {
     id: 'violet',
     label: 'Violet',
     swatch: 'bg-violet-500',
-    light: { primary: '258 90% 56%', primaryForeground: '0 0% 100%', ring: '258 90% 56%', sidebarAccent: '258 90% 56%', chart1: '258 90% 56%' },
-    dark:  { primary: '258 90% 66%', primaryForeground: '0 0% 100%', ring: '258 90% 66%', sidebarAccent: '258 90% 66%', chart1: '258 90% 66%' },
+    light: { primary: '258 90% 56%', primaryForeground: '0 0% 100%', primaryText: '258 90% 56%', ring: '258 90% 56%', sidebarAccent: '258 90% 56%', chart1: '258 90% 56%' },
+    dark:  { primary: '258 90% 66%', primaryForeground: '222 47% 5%', primaryText: '258 90% 73%', ring: '258 90% 66%', sidebarAccent: '258 90% 66%', chart1: '258 90% 66%' },
   },
   {
     id: 'emerald',
     label: 'Emerald',
     swatch: 'bg-emerald-500',
-    light: { primary: '160 84% 36%', primaryForeground: '0 0% 100%', ring: '160 84% 36%', sidebarAccent: '160 84% 36%', chart1: '160 84% 36%' },
-    dark:  { primary: '160 84% 45%', primaryForeground: '0 0% 100%', ring: '160 84% 45%', sidebarAccent: '160 84% 45%', chart1: '160 84% 45%' },
+    light: { primary: '160 84% 36%', primaryForeground: '222 47% 5%', primaryText: '160 84% 26%', ring: '160 84% 36%', sidebarAccent: '160 84% 36%', chart1: '160 84% 36%' },
+    dark:  { primary: '160 84% 45%', primaryForeground: '222 47% 5%', primaryText: '160 84% 45%', ring: '160 84% 45%', sidebarAccent: '160 84% 45%', chart1: '160 84% 45%' },
   },
   {
     id: 'teal',
     label: 'Teal',
     swatch: 'bg-teal-500',
-    light: { primary: '173 80% 36%', primaryForeground: '0 0% 100%', ring: '173 80% 36%', sidebarAccent: '173 80% 36%', chart1: '173 80% 36%' },
-    dark:  { primary: '173 80% 45%', primaryForeground: '0 0% 100%', ring: '173 80% 45%', sidebarAccent: '173 80% 45%', chart1: '173 80% 45%' },
+    light: { primary: '173 80% 36%', primaryForeground: '222 47% 5%', primaryText: '173 80% 26%', ring: '173 80% 36%', sidebarAccent: '173 80% 36%', chart1: '173 80% 36%' },
+    dark:  { primary: '173 80% 45%', primaryForeground: '222 47% 5%', primaryText: '173 80% 45%', ring: '173 80% 45%', sidebarAccent: '173 80% 45%', chart1: '173 80% 45%' },
   },
   {
     id: 'amber',
     label: 'Amber',
     swatch: 'bg-amber-500',
-    light: { primary: '38 92% 44%', primaryForeground: '0 0% 100%', ring: '38 92% 44%', sidebarAccent: '38 92% 44%', chart1: '38 92% 44%' },
-    dark:  { primary: '38 92% 50%', primaryForeground: '0 0% 8%',  ring: '38 92% 50%', sidebarAccent: '38 92% 50%', chart1: '38 92% 50%' },
+    light: { primary: '38 92% 44%', primaryForeground: '222 47% 5%', primaryText: '38 92% 30%', ring: '38 92% 44%', sidebarAccent: '38 92% 44%', chart1: '38 92% 44%' },
+    dark:  { primary: '38 92% 50%', primaryForeground: '222 47% 5%', primaryText: '38 92% 50%',  ring: '38 92% 50%', sidebarAccent: '38 92% 50%', chart1: '38 92% 50%' },
   },
   {
     id: 'rose',
     label: 'Rose',
     swatch: 'bg-rose-500',
-    light: { primary: '350 89% 52%', primaryForeground: '0 0% 100%', ring: '350 89% 52%', sidebarAccent: '350 89% 52%', chart1: '350 89% 52%' },
-    dark:  { primary: '350 89% 60%', primaryForeground: '0 0% 100%', ring: '350 89% 60%', sidebarAccent: '350 89% 60%', chart1: '350 89% 60%' },
+    light: { primary: '350 89% 52%', primaryForeground: '222 47% 5%', primaryText: '350 89% 42%', ring: '350 89% 52%', sidebarAccent: '350 89% 52%', chart1: '350 89% 52%' },
+    dark:  { primary: '350 89% 60%', primaryForeground: '222 47% 5%', primaryText: '350 89% 64%', ring: '350 89% 60%', sidebarAccent: '350 89% 60%', chart1: '350 89% 60%' },
   },
   {
     id: 'orange',
     label: 'Orange',
     swatch: 'bg-orange-500',
-    light: { primary: '25 95% 50%', primaryForeground: '0 0% 100%', ring: '25 95% 50%', sidebarAccent: '25 95% 50%', chart1: '25 95% 50%' },
-    dark:  { primary: '25 95% 55%', primaryForeground: '0 0% 100%', ring: '25 95% 55%', sidebarAccent: '25 95% 55%', chart1: '25 95% 55%' },
+    light: { primary: '25 95% 50%', primaryForeground: '222 47% 5%', primaryText: '25 95% 35%', ring: '25 95% 50%', sidebarAccent: '25 95% 50%', chart1: '25 95% 50%' },
+    dark:  { primary: '25 95% 55%', primaryForeground: '222 47% 5%', primaryText: '25 95% 55%', ring: '25 95% 55%', sidebarAccent: '25 95% 55%', chart1: '25 95% 55%' },
   },
   {
     id: 'cyan',
     label: 'Cyan',
     swatch: 'bg-cyan-500',
-    light: { primary: '188 95% 38%', primaryForeground: '0 0% 100%', ring: '188 95% 38%', sidebarAccent: '188 95% 38%', chart1: '188 95% 38%' },
-    dark:  { primary: '188 95% 48%', primaryForeground: '0 0% 100%', ring: '188 95% 48%', sidebarAccent: '188 95% 48%', chart1: '188 95% 48%' },
+    light: { primary: '188 95% 38%', primaryForeground: '222 47% 5%', primaryText: '188 95% 27%', ring: '188 95% 38%', sidebarAccent: '188 95% 38%', chart1: '188 95% 38%' },
+    dark:  { primary: '188 95% 48%', primaryForeground: '222 47% 5%', primaryText: '188 95% 48%', ring: '188 95% 48%', sidebarAccent: '188 95% 48%', chart1: '188 95% 48%' },
   },
   {
     id: 'slate',
     label: 'Slate',
     swatch: 'bg-slate-500',
-    light: { primary: '215 16% 47%', primaryForeground: '0 0% 100%', ring: '215 16% 47%', sidebarAccent: '215 16% 47%', chart1: '215 16% 47%' },
-    dark:  { primary: '215 16% 57%', primaryForeground: '0 0% 100%', ring: '215 16% 57%', sidebarAccent: '215 16% 57%', chart1: '215 16% 57%' },
+    light: { primary: '215 16% 47%', primaryForeground: '0 0% 100%', primaryText: '215 16% 43%', ring: '215 16% 47%', sidebarAccent: '215 16% 47%', chart1: '215 16% 47%' },
+    dark:  { primary: '215 16% 57%', primaryForeground: '222 47% 5%', primaryText: '215 16% 57%', ring: '215 16% 57%', sidebarAccent: '215 16% 57%', chart1: '215 16% 57%' },
   },
 ];
 

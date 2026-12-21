@@ -13,17 +13,19 @@
       "unknown": "Unknown"
     },
     "stats": {
-      "totalDevices": "Total Devices",
+      "totalDevices": "Total devices",
       "managedDevices": "managed devices",
-      "upToDate": "Up to Date",
-      "updatesAvailable": "Updates Available",
+      "upToDate": "Up to date",
+      "updatesAvailable": "Updates available",
       "devicesNeedUpdating": "devices need updating",
-      "criticalUpdates": "Critical Updates",
-      "securityUpdatesPending": "security updates pending"
+      "criticalUpdates": "Critical updates",
+      "securityUpdatesPending": "security updates pending",
+      "upToDatePercent": "{{percent}}% of managed devices"
     },
     "banner": {
-      "upgradeInProgress": "Firmware Upgrade in Progress",
-      "devicesCompleted": "{{completed}} of {{total}} devices completed"
+      "upgradeInProgress": "Firmware upgrade in progress",
+      "devicesCompleted": "{{completed}} of {{total}} devices completed",
+      "devicesCompleted_one": "{{completed}} of {{total}} device completed"
     },
     "tabs": {
       "devices": "Devices",
@@ -32,15 +34,15 @@
       "schedules": "Schedules"
     },
     "filters": {
-      "searchPlaceholder": "Search devices...",
+      "searchPlaceholder": "Search devices…",
       "vendor": "Vendor",
-      "allVendors": "All Vendors",
+      "allVendors": "All vendors",
       "type": "Type",
       "updatesOnly": "Updates available only"
     },
     "deviceTypes": {
-      "all": "All Types",
-      "accessPoint": "Access Points",
+      "all": "All types",
+      "accessPoint": "Access points",
       "switch": "Switches",
       "router": "Routers",
       "gateway": "Gateways",
@@ -48,43 +50,43 @@
       "camera": "Cameras",
       "nvr": "NVRs",
       "dvr": "DVRs",
-      "accessControl": "Access Control",
+      "accessControl": "Access control",
       "intercom": "Intercoms",
-      "voipPhone": "VoIP Phones",
-      "iot": "IoT Devices",
+      "voipPhone": "VoIP phones",
+      "iot": "IoT devices",
       "sensor": "Sensors"
     },
     "viewMode": {
       "table": "Table",
-      "byVersion": "By Version"
+      "byVersion": "By version"
     },
     "bulk": {
       "selected": "{{count}} selected",
-      "deselectAll": "Deselect All"
+      "deselectAll": "Deselect all"
     },
     "actions": {
-      "uploadFirmware": "Upload Firmware",
-      "viewDetails": "View Details",
-      "hideDetails": "Hide Details",
-      "checkForUpdates": "Check for Updates",
+      "uploadFirmware": "Upload firmware",
+      "viewDetails": "View details",
+      "hideDetails": "Hide details",
+      "checkForUpdates": "Check for updates",
       "upgrade": "Upgrade",
       "upgradeCount": "Upgrade ({{count}})",
-      "upgradeNow": "Upgrade Now",
-      "versionHistory": "Version History",
+      "upgradeNow": "Upgrade now",
+      "versionHistory": "Version history",
       "cancel": "Cancel",
-      "retryFailed": "Retry Failed",
+      "retryFailed": "Retry failed",
       "edit": "Edit",
-      "runNow": "Run Now",
+      "runNow": "Run now",
       "delete": "Delete",
       "close": "Close"
     },
     "table": {
       "device": "Device",
       "type": "Type",
-      "currentVersion": "Current Version",
-      "latestVersion": "Latest Version",
+      "currentVersion": "Current version",
+      "latestVersion": "Latest version",
       "status": "Status",
-      "lastChecked": "Last Checked",
+      "lastChecked": "Last checked",
       "actions": "Actions"
     },
     "status": {
@@ -94,14 +96,15 @@
     },
     "grouped": {
       "deviceCount": "{{count}} devices",
+      "deviceCount_one": "{{count}} device",
       "criticalUpdateNeeded": "Critical update needed",
       "updateTo": "Update to {{version}}",
       "latest": "latest",
-      "upgradeAll": "Upgrade All ({{count}})"
+      "upgradeAll": "Upgrade all ({{count}})"
     },
     "repository": {
-      "loading": "Loading firmware repository...",
-      "emptyTitle": "No Firmware in Repository",
+      "loading": "Loading firmware repository…",
+      "emptyTitle": "No firmware in repository",
       "emptyDescription": "Upload firmware files to get started.",
       "security": "Security",
       "latest": "Latest",
@@ -110,8 +113,9 @@
       "released": "Released:",
       "size": "Size:",
       "installed": "Installed:",
-      "installedCount": "{{upToDate}} / {{total}} devices",
-      "releaseNotes": "Release Notes"
+      "installedCount": "{{upToDate}} / {{count}} devices",
+      "installedCount_one": "{{upToDate}} / {{count}} device",
+      "releaseNotes": "Release notes"
     },
     "jobs": {
       "status": "Status",
@@ -124,80 +128,83 @@
       "empty": "No upgrade jobs yet"
     },
     "rollout": {
-      "title": "Staged Rollout Progress",
+      "title": "Staged rollout progress",
       "completed": "Completed ({{count}})",
-      "inProgress": "In Progress ({{count}})",
+      "inProgress": "In progress ({{count}})",
       "failed": "Failed ({{count}})",
       "pending": "Pending",
       "perDeviceHint": "Per-device details available when the job is running or completed. Click on the job to refresh.",
       "startedAt": "Started: {{time}}",
       "completedAt": "Completed: {{time}}",
-      "backupBeforeUpgrade": "Backup before upgrade",
+      "backupBeforeUpgrade": "Back up before upgrade",
       "autoRollbackEnabled": "Auto-rollback enabled"
     },
     "schedules": {
-      "create": "Create Schedule",
-      "loading": "Loading schedules...",
-      "emptyTitle": "No Schedules",
-      "emptyDescription": "Create a schedule to automate firmware updates.",
+      "create": "Create schedule",
+      "loading": "Loading schedules…",
+      "emptyTitle": "No schedules",
+      "emptyDescription": "No schedules. Firmware schedules cannot run yet.",
       "target": "Target:",
       "allTypes": "All types",
       "schedule": "Schedule:",
       "frequencyAt": "{{frequency}} at {{time}}",
-      "totalRuns": "Total Runs:",
-      "lastRun": "Last Run:",
-      "nextRun": "Next run: {{time}}"
+      "totalRuns": "Total runs:",
+      "lastRun": "Last run:",
+      "nextRun": "Next run: {{time}}",
+      "unavailableTitle": "Firmware schedules cannot run yet",
+      "unavailableDescription": "No verified deployment driver is connected, so a scheduled upgrade would fail before it reached a device. Use the staged firmware workflow of the device's controller. Existing schedules can still be viewed, turned off and deleted."
     },
     "upgradeDialog": {
-      "title": "Upgrade Firmware",
-      "description": "Configure firmware upgrade for {{count}} device(s)",
-      "targetFirmware": "Target Firmware",
+      "title": "Upgrade firmware",
+      "description_one": "Configure firmware upgrade for {{count}} device",
+      "description_other": "Configure firmware upgrade for {{count}} devices",
+      "targetFirmware": "Target firmware",
       "selectFirmwarePlaceholder": "Select firmware version",
       "criticalSuffix": "(Critical)",
       "scheduleOptional": "Schedule (optional)",
       "leaveEmptyHint": "Leave empty to start immediately",
-      "backupBefore": "Backup before upgrade",
+      "backupBefore": "Back up before upgrade",
       "backupBeforeHint": "Create config backup before updating",
-      "rollbackOnFailure": "Rollback on failure",
+      "rollbackOnFailure": "Roll back on failure",
       "rollbackOnFailureHint": "Restore previous version if upgrade fails",
-      "scheduleUpgrade": "Schedule Upgrade",
-      "startUpgrade": "Start Upgrade"
+      "scheduleUpgrade": "Schedule upgrade",
+      "startUpgrade": "Start upgrade"
     },
     "releaseNotesDialog": {
       "released": "Released {{date}}",
       "noNotes": "No release notes available."
     },
     "uploadDialog": {
-      "title": "Upload Firmware",
+      "title": "Upload firmware",
       "description": "Upload a firmware image and provide its metadata",
-      "file": "Firmware File",
+      "file": "Firmware file",
       "vendor": "Vendor",
       "vendorPlaceholder": "e.g., Hikvision",
       "model": "Model",
       "modelPlaceholder": "e.g., DS-2CD2143G0",
       "version": "Version",
       "versionPlaceholder": "e.g., 5.7.3",
-      "releaseType": "Release Type",
+      "releaseType": "Release type",
       "releaseTypes": {
         "stable": "Stable",
         "beta": "Beta",
-        "rc": "Release Candidate"
+        "rc": "Release candidate"
       }
     },
     "scheduleDialog": {
-      "title": "Create Upgrade Schedule",
+      "title": "Create upgrade schedule",
       "description": "Set up automatic firmware updates",
-      "name": "Schedule Name",
+      "name": "Schedule name",
       "namePlaceholder": "e.g., Weekly AP Updates",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional description",
-      "scheduleType": "Schedule Type",
+      "scheduleType": "Schedule type",
       "frequency": {
         "weekly": "Weekly",
         "monthly": "Monthly",
-        "onRelease": "On New Release"
+        "onRelease": "On new release"
       },
-      "dayOfWeek": "Day of Week",
+      "dayOfWeek": "Day of week",
       "time": "Time",
       "autoLatest": "Auto-update to latest",
       "autoLatestHint": "Automatically use the latest stable version"
@@ -212,7 +219,7 @@
       "sunday": "Sunday"
     },
     "batch": {
-      "title": "Firmware Upgrade",
+      "title": "Firmware upgrade",
       "description": "Upgrading selected devices to the target firmware version",
       "jobCreated": "Job created",
       "failedToStart": "Failed to start",
@@ -220,7 +227,7 @@
     },
     "toasts": {
       "operationFailed": "Operation failed",
-      "validationError": "Validation Error",
+      "validationError": "Validation error",
       "selectFirmware": "Please select a firmware version",
       "upgradeFailed": "Upgrade failed",
       "unknownError": "Unknown error"

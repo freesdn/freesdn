@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db
+from app.core.channel_secrets import channels_for_storage, stored_channels_held
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
 from app.schemas.correlation import (
@@ -167,6 +168,7 @@ async def create_correlation_rule(
         raise HTTPException(status_code=404, detail="Correlation rule not found")
     service = EventCorrelationService(db)
     data = body.model_dump()
+    data["notification_channels"] = channels_for_storage(data.get("notification_channels"), None)
     # Convert event patterns to dicts
     data["event_patterns"] = [p.model_dump() for p in body.event_patterns]
     rule = await service.create_rule(org_id, data, created_by=user.id)
@@ -213,6 +215,15 @@ async def update_correlation_rule(
     ):
         raise HTTPException(status_code=404, detail="Correlation rule not found")
     data = body.model_dump(exclude_unset=True)
+    if data.get("notification_channels") is not None:
+        # A setting the reply hid comes back as its mask: the stored value is kept.
+        from app.models.correlation import CorrelationRule
+
+        data["notification_channels"] = channels_for_storage(
+            data["notification_channels"],
+            await stored_channels_held(db, CorrelationRule, existing.id) or {},
+            context=str(existing.id),
+        )
     if "event_patterns" in data and data["event_patterns"]:
         data["event_patterns"] = [
             p.model_dump() if hasattr(p, "model_dump") else p for p in data["event_patterns"]
@@ -398,6 +409,10 @@ async def update_incident(
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     await db.commit()
+    # The flush expired ``updated_at`` (set by the database on update); the response
+    # read it outside the async session and every update answered 500 (lab,
+    # 2026-12-10) although the change was saved.
+    await db.refresh(incident)
 
     # If status transitioned, emit a typed event so downstream subscribers
     # (notifications, automation, WS broadcast) can react.

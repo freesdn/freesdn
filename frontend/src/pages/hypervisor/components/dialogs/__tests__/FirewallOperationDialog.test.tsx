@@ -7,10 +7,12 @@ import { AxiosHeaders } from 'axios';
 import { FirewallOperationDialog } from '../FirewallOperationDialog';
 import { hypervisorApi } from '@/lib/api';
 import type { FirewallReviewIntent } from '@/lib/api/hypervisor';
+import { listChangesForGateway } from '@/lib/api/pendingChanges';
 import { useUIStore } from '@/stores';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
 vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewFirewallOperation: vi.fn(), submitFirewallOperation: vi.fn() } }));
+vi.mock('@/lib/api/pendingChanges', () => ({ listChangesForGateway: vi.fn() }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 const intent: FirewallReviewIntent = { target: { scope: 'cluster' }, action: 'delete', pos: 0 };
 const review = { expected_digest: 'a'.repeat(64), target: intent.target, action: intent.action, before: { rules: [{ action: 'ACCEPT' }] }, desired: { rules: [] }, warnings: ['No rollback'] };
@@ -52,6 +54,24 @@ describe('reviewed firewall operations', () => {
     await user.click(submit);
     await waitFor(() => expect(hypervisorApi.submitFirewallOperation).toHaveBeenCalledTimes(2));
     expect(vi.mocked(hypervisorApi.submitFirewallOperation).mock.calls[1]).toEqual(first);
+  });
+  it('a 202 whose change failed stays open, reads as refused and is not tracked as done', async () => {
+    const reason = 'Proxmox refused this and wrote nothing: the configuration changed since FreeSDN read it. Read it again and review the change again.';
+    vi.mocked(hypervisorApi.submitFirewallOperation).mockResolvedValue(ok({ request_id: 'request', change_id: 'change-2', status: 'failed', provider_task: null, message: 'Recorded' }));
+    vi.mocked(listChangesForGateway).mockResolvedValue([{ id: 'change-2', failure_reason: reason }] as never);
+    const { user, onTracked } = setup(); await confirm(user); await user.click(screen.getByRole('checkbox'));
+    const submit = screen.getByRole('button', { name: 'Submit tracked firewall request' });
+    await user.click(submit);
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(onTracked).not.toHaveBeenCalled();
+    expect(submit).toBeDisabled();
+  });
+  it('says why Proxmox refused the write, in the server\'s words', async () => {
+    const reason = 'Proxmox refused this and wrote nothing: the configuration changed since FreeSDN read it. Read it again and review the change again.';
+    vi.mocked(hypervisorApi.submitFirewallOperation).mockRejectedValue(Object.assign(new Error('refused'), { isAxiosError: true, response: { status: 409, data: { detail: reason } } }));
+    const { user } = setup(); await confirm(user); await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Submit tracked firewall request' }));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
   });
   it.each(['controller', 'scope', 'rule'] as const)('blocks a changed %s', async (kind) => {
     const { user, rerender } = setup(); await confirm(user); await user.click(screen.getByRole('checkbox'));

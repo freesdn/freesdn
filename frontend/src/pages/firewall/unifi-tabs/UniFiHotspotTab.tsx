@@ -41,6 +41,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 type HotspotKind = 'voucher' | 'operator';
@@ -120,7 +121,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
     queryKey: LIST_KEY,
     queryFn: () => fetchHotspot(controllerId, site, recordKind),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -188,7 +189,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
             {t('UniFiHotspotTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -206,7 +207,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
         <div className="flex items-center gap-2">
           <Label className="text-xs">{t('UniFiHotspotTab.fields.kind')}</Label>
           <Select value={recordKind} onValueChange={(v) => setRecordKind(v as HotspotKind)}>
-            <SelectTrigger className="w-44 text-sm">
+            <SelectTrigger aria-label={t('UniFiHotspotTab.fields.kind')} className="w-44 text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -333,7 +334,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiHotspotTab.loadError')}{' '}
-            {(query.error as Error)?.message || t('UniFiHotspotTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiHotspotTab.unknownError'))}
           </div>
         )}
 
@@ -368,7 +369,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
                         : r._id}
                     </div>
                   </div>
-                  <Button
+                  <Button aria-label={t('common:delete')}
                     size="sm"
                     variant="ghost"
                     onClick={() =>

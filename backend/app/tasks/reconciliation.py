@@ -15,11 +15,12 @@ import logging
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.models.devices import Device
 from app.models.enterprise import (
@@ -48,7 +49,7 @@ async def _reconcile_device(device_id: str) -> dict[str, Any]:
                 selectinload(Device.controller),
                 selectinload(Device.site),
             )
-            .where(Device.id == device_id)
+            .where(Device.id == device_id, Device.deleted_at.is_(None))
         )
         device = result.scalar_one_or_none()
 
@@ -116,7 +117,7 @@ async def _reconcile_device(device_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Reconciliation error for device %s", device_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(
@@ -135,12 +136,13 @@ async def _reconcile_all_devices() -> dict[str, Any]:
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Device.id).where(
+                Device.deleted_at.is_(None),
                 Device.lifecycle_state.in_(
                     [
                         LifecycleState.MANAGED.value,
                         LifecycleState.UPDATING.value,
                     ]
-                )
+                ),
             )
         )
         device_ids = [str(row[0]) for row in result.all()]
@@ -185,7 +187,9 @@ async def _recompute_device_health(device_id: str) -> dict[str, Any]:
     """Recompute health score for a single device."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
-            select(Device).options(selectinload(Device.site)).where(Device.id == device_id)
+            select(Device)
+            .options(selectinload(Device.site))
+            .where(Device.id == device_id, Device.deleted_at.is_(None))
         )
         device = result.scalar_one_or_none()
 
@@ -230,7 +234,7 @@ async def _recompute_device_health(device_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Health computation error for device %s", device_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(
@@ -247,14 +251,25 @@ def recompute_device_health(self: Any, device_id: str) -> dict[str, Any]:
 async def _recompute_all_health() -> dict[str, Any]:
     """Fan-out health recomputation for all managed devices."""
     async with AsyncSessionLocal() as session:
+        # A deleted device keeps no health row. It was still scored every five
+        # minutes, and every health read (organization, site, device list, top
+        # issues, modules, WAN, ranking, SLA, daily snapshots) counted it (lab,
+        # 2026-12-10: a deleted lab-openwrt at 0 pulled the average down).
+        pruned = await session.execute(
+            delete(DeviceHealth).where(
+                DeviceHealth.device_id.in_(select(Device.id).where(Device.deleted_at.is_not(None)))
+            )
+        )
+        await session.commit()
         result = await session.execute(
             select(Device.id).where(
+                Device.deleted_at.is_(None),
                 Device.lifecycle_state.in_(
                     [
                         LifecycleState.MANAGED.value,
                         LifecycleState.UPDATING.value,
                     ]
-                )
+                ),
             )
         )
         device_ids = [str(row[0]) for row in result.all()]
@@ -267,8 +282,13 @@ async def _recompute_all_health() -> dict[str, Any]:
         )
         dispatched += 1
 
-    logger.info("Health recomputation fan-out: dispatched %d tasks", dispatched)
-    return {"dispatched": dispatched}
+    removed = int(getattr(pruned, "rowcount", 0) or 0)
+    logger.info(
+        "Health recomputation fan-out: dispatched %d tasks, removed %d deleted devices",
+        dispatched,
+        removed,
+    )
+    return {"dispatched": dispatched, "removed": removed}
 
 
 @celery_app.task(

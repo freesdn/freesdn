@@ -66,7 +66,7 @@ async def world(db_session, monkeypatch):
         info=SimpleNamespace(agent_id=str(agent.id)), send_command=AsyncMock()
     )
     registry = SimpleNamespace(
-        get_connection_for_site=lambda _site: connection,
+        find_connection=lambda *_a, **_k: connection,
         register_interactive_task=lambda _id: None,
         unregister_interactive_task=lambda _id: None,
     )

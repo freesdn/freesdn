@@ -25,8 +25,11 @@ import type {
   FabricOperation,
   FabricSuggestedTarget,
 } from '@/lib/api/fabric';
+import { Trans, useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
+import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 
 // ── shared atoms ────────────────────────────────────────────────────────────
 
@@ -73,6 +76,7 @@ interface OpNodeData {
 }
 
 function EventNodeView({ data }: NodeProps) {
+  const { t } = useTranslation('fabric');
   const d = data as EventNodeData;
   const ev = d.event;
   return (
@@ -80,16 +84,16 @@ function EventNodeView({ data }: NodeProps) {
       <div className="mb-1 flex items-center gap-1.5">
         <Radio className="h-3.5 w-3.5 text-sky-600" />
         <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300">
-          Trigger
+          {t('FabricPage.flow.trigger')}
         </span>
         {ev && <TierBadge tier={ev.tier} />}
       </div>
       <code className="block truncate text-xs font-medium" title={d.sourceEvent}>
-        {d.sourceEvent || 'pick an event…'}
+        {d.sourceEvent || t('FabricPage.flow.pickEvent')}
       </code>
-      {ev?.title && <div className="truncate text-[11px] text-muted-foreground">{ev.title}</div>}
+      {ev?.title && <div title={ev.title} className="truncate text-[11px] text-muted-foreground">{ev.title}</div>}
       {ev?.produces?.length ? (
-        <div className="mt-1 flex items-center gap-1 text-[10px] text-blue-600">
+        <div className="mt-1 flex items-center gap-1 text-[10px] text-info">
           <Paperclip className="h-3 w-3" /> {ev.produces.join(', ')}
         </div>
       ) : null}
@@ -99,6 +103,7 @@ function EventNodeView({ data }: NodeProps) {
 }
 
 function OpNodeView({ data }: NodeProps) {
+  const { t } = useTranslation('fabric');
   const d = data as OpNodeData;
   const op = d.op;
   return (
@@ -111,37 +116,43 @@ function OpNodeView({ data }: NodeProps) {
             : 'border-destructive/40 bg-destructive/5'
       }`}
     >
-      <Handle type="target" position={Position.Left} className="!bg-slate-400" />
+      <Handle type="target" position={Position.Left} className="!bg-muted-foreground" />
       <div className="mb-0.5 flex items-center gap-1.5">
         <span className="text-[10px] text-muted-foreground">#{d.index + 1}</span>
         {op && <TierBadge tier={op.tier} />}
         {op?.write && (
           <Badge variant="destructive" className="text-[10px]">
-            <ShieldAlert className="mr-0.5 h-2.5 w-2.5" /> staged
+            <ShieldAlert className="mr-0.5 h-2.5 w-2.5" /> {t('FabricPage.flow.staged')}
           </Badge>
         )}
         {!d.allowed && <Lock className="h-3 w-3 text-destructive" />}
       </div>
       <code className="block truncate text-xs font-medium" title={d.opId}>
-        {d.opId || 'pick an operation…'}
+        {d.opId || t('FabricPage.flow.pickOperation')}
       </code>
-      {op?.title && <div className="truncate text-[11px] text-muted-foreground">{op.title}</div>}
+      {op?.title && <div title={op.title} className="truncate text-[11px] text-muted-foreground">{op.title}</div>}
       {op?.permission && (
         <div className="mt-1 truncate text-[10px] text-muted-foreground" title={op.permission}>
-          needs <code>{op.permission}</code>
+          <Trans
+            i18nKey="FabricPage.flow.needs"
+            t={t}
+            values={{ permission: op.permission }}
+            components={{ code: <code /> }}
+          />
         </div>
       )}
-      <Handle type="source" position={Position.Right} className="!bg-slate-400" />
+      <Handle type="source" position={Position.Right} className="!bg-muted-foreground" />
     </div>
   );
 }
 
 function AddNodeView({ data }: NodeProps) {
   void data;
+  const { t } = useTranslation('fabric');
   return (
     <div className="flex min-w-[120px] cursor-pointer items-center justify-center gap-1.5 rounded-md border-2 border-dashed border-muted-foreground/40 px-3 py-3 text-xs text-muted-foreground hover:border-primary hover:text-primary">
-      <Handle type="target" position={Position.Left} className="!bg-slate-400" />
-      <Plus className="h-3.5 w-3.5" /> Add step
+      <Handle type="target" position={Position.Left} className="!bg-muted-foreground" />
+      <Plus className="h-3.5 w-3.5" /> {t('FabricPage.flow.addStep')}
     </div>
   );
 }
@@ -175,6 +186,9 @@ export function FabricFlowCanvas({
   onSelectStep,
   onAddStep,
 }: FabricFlowCanvasProps) {
+  const flowColorMode = useResolvedColorMode();
+  const flowAriaLabels = useFlowAriaLabels();
+  const { t } = useTranslation('fabric');
   const { nodes, edges } = useMemo(() => {
     const ns: Node[] = [];
     const es: Edge[] = [];
@@ -212,10 +226,10 @@ export function FabricFlowCanvas({
         source: i === 0 ? 'event' : `op-${i - 1}`,
         target: `op-${i}`,
         animated: flow.kind === 'artifact',
-        label: flow.kind === 'artifact' ? `📎 ${flow.media}` : 'data',
+        label: flow.kind === 'artifact' ? `📎 ${flow.media}` : t('FabricPage.flow.data'),
         labelStyle: { fontSize: 10 },
         markerEnd: { type: MarkerType.ArrowClosed },
-        style: flow.kind === 'artifact' ? { stroke: '#3b82f6' } : undefined,
+        style: flow.kind === 'artifact' ? { stroke: 'hsl(var(--info))' } : undefined,
       });
       upstreamProduces = op?.produces ?? [];
     });
@@ -233,18 +247,24 @@ export function FabricFlowCanvas({
       id: 'e-add',
       source: addIdx === 0 ? 'event' : `op-${addIdx - 1}`,
       target: 'add',
-      style: { strokeDasharray: '4 4', stroke: '#94a3b8' },
+      style: { strokeDasharray: '4 4', stroke: 'hsl(var(--muted-foreground))' },
       markerEnd: { type: MarkerType.ArrowClosed },
     });
 
     return { nodes: ns, edges: es };
-  }, [sourceEvent, event, steps, resolveOp, isAllowed, selectedIndex]);
+  }, [t, sourceEvent, event, steps, resolveOp, isAllowed, selectedIndex]);
 
   return (
     <div className="h-56 w-full rounded-md border border-border bg-muted/20">
       <ReactFlow
+        ariaLabelConfig={flowAriaLabels}
+        colorMode={flowColorMode}
         nodes={nodes}
-        edges={edges}
+        edges={labelFlowEdges(edges, nodes, (n) => {
+          if (n.id === 'add') return t('FabricPage.flow.addStep');
+          const d = n.data as Partial<EventNodeData & OpNodeData>;
+          return d.event?.title ?? d.sourceEvent ?? d.op?.title ?? d.opId ?? undefined;
+        })}
         nodeTypes={nodeTypes}
         fitView
         fitViewOptions={{ padding: 0.2 }}
@@ -271,6 +291,7 @@ export interface TargetPickerProps {
 }
 
 export function TargetPicker({ targets, value, onPick }: TargetPickerProps) {
+  const { t: tr } = useTranslation('fabric');
   const [q, setQ] = useState('');
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -288,24 +309,32 @@ export function TargetPicker({ targets, value, onPick }: TargetPickerProps) {
       <Input
         value={q}
         onChange={(e) => setQ(e.target.value)}
-        placeholder="Search compatible operations…"
+        placeholder={tr('FabricPage.flow.searchCompatible')}
+        aria-label={tr('FabricPage.flow.searchCompatible')}
         className="h-8 text-xs"
       />
       <div className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
         {filtered.length === 0 ? (
           <div className="col-span-full py-4 text-center text-xs text-muted-foreground">
-            No compatible operations match.
+            {tr('FabricPage.flow.noMatch')}
           </div>
         ) : (
           filtered.map((t) => {
             const selected = t.id === value;
             return (
               <button
+                aria-pressed={selected}
                 key={t.id}
                 type="button"
                 disabled={!t.allowed}
                 onClick={() => onPick(t.id)}
-                title={t.allowed ? t.title : t.permission ? `Needs ${t.permission}` : 'Not wirable'}
+                title={
+                  t.allowed
+                    ? t.title
+                    : t.permission
+                      ? tr('FabricPage.flow.needsPermission', { permission: t.permission })
+                      : tr('FabricPage.flow.notWirable')
+                }
                 className={`flex flex-col items-start gap-1 rounded-md border p-2 text-left transition-colors ${
                   selected
                     ? 'border-primary bg-primary/5 ring-1 ring-primary/40'
@@ -316,22 +345,24 @@ export function TargetPicker({ targets, value, onPick }: TargetPickerProps) {
               >
                 <div className="flex w-full flex-wrap items-center gap-1">
                   {t.match === 'artifact' ? (
-                    <Paperclip className="h-3 w-3 text-blue-500" />
+                    <Paperclip className="h-3 w-3 text-info" />
                   ) : (
                     <Zap className="h-3 w-3 text-muted-foreground" />
                   )}
-                  <code className="truncate text-[11px] font-medium">{t.id}</code>
+                  <code title={t.id} className="truncate text-[11px] font-medium">{t.id}</code>
                   <TierBadge tier={t.tier} />
                   {t.write && (
                     <Badge variant="destructive" className="text-[10px]">
-                      staged
+                      {tr('FabricPage.flow.staged')}
                     </Badge>
                   )}
                   {!t.allowed && <Lock className="ml-auto h-3 w-3 text-destructive" />}
                 </div>
-                <span className="truncate text-[10px] text-muted-foreground">{t.title}</span>
+                <span title={t.title} className="truncate text-[10px] text-muted-foreground">{t.title}</span>
                 {!t.allowed && t.permission && (
-                  <span className="text-[10px] text-destructive">needs {t.permission}</span>
+                  <span className="text-[10px] text-destructive">
+                    {tr('FabricPage.flow.needsPlain', { permission: t.permission })}
+                  </span>
                 )}
               </button>
             );
@@ -351,6 +382,7 @@ export interface PermissionSummaryProps {
 }
 
 export function PermissionSummary({ steps, resolveOp, isAllowed }: PermissionSummaryProps) {
+  const { t } = useTranslation('fabric');
   const { perms, anyWrite, anyBlocked } = useMemo(() => {
     const map = new Map<string, boolean>(); // permission → allowed
     let write = false;
@@ -370,7 +402,7 @@ export function PermissionSummary({ steps, resolveOp, isAllowed }: PermissionSum
 
   return (
     <div className="rounded-md border border-border bg-muted/30 p-2.5 text-xs">
-      <div className="mb-1.5 font-medium">This connection requires</div>
+      <div className="mb-1.5 font-medium">{t('FabricPage.flow.requires')}</div>
       <div className="flex flex-wrap items-center gap-1.5">
         {perms.map(([perm, ok]) => (
           <Badge key={perm} variant={ok ? 'muted' : 'destructive'} className="text-[10px]">
@@ -380,14 +412,13 @@ export function PermissionSummary({ steps, resolveOp, isAllowed }: PermissionSum
         ))}
         {anyWrite && (
           <Badge variant="outline" className="text-[10px]">
-            <ShieldAlert className="mr-1 h-2.5 w-2.5" /> device writes stage for sign-off
+            <ShieldAlert className="mr-1 h-2.5 w-2.5" /> {t('FabricPage.flow.writesStage')}
           </Badge>
         )}
       </div>
       {anyBlocked && (
         <div className="mt-1.5 text-destructive">
-          Some steps need a permission you don’t hold, you can’t save this wire until they’re
-          replaced or you’re granted access.
+          {t('FabricPage.flow.blocked')}
         </div>
       )}
     </div>

@@ -1,5 +1,5 @@
 github.com/rclone/rclone v1.76.0; FreeSDN rebuild of the released source.
-Go 1.27.4 and the security dependency graph in go.mod/go.sum are used.
+Go 1.27.5 and the security dependency graph in go.mod/go.sum are used.
 The original entrypoint, configuration paths and runtime user are retained.
 This is a FreeSDN build, not an upstream release binary.
 

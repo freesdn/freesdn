@@ -9,7 +9,7 @@
  * / ``mikrotik.system.ntp`` change (apply requires adapter wiring,
  * stage is the canonical UI contract here).
  */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -44,7 +44,10 @@ import { Label } from '@/components/ui/label';
 import { ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage, mikrotikApi } from '@/lib/api';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikSystemTabProps {
   controllerId: string;
   isActive: boolean;
@@ -63,14 +66,7 @@ function fmtBytes(value: unknown): string {
   if (value === undefined || value === null || value === '') return '-';
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num) || num <= 0) return String(value);
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  let v = num;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v.toFixed(1)} ${units[i]}`;
+  return formatByteSize(num, { fixed: true, iec: true });
 }
 
 function fmtUptime(value: unknown): string {
@@ -112,7 +108,7 @@ export function MikroTikSystemTab({
     queryKey: SYSTEM_INFO_KEY(controllerId),
     queryFn: () => mikrotikApi.getSystemInfo(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const info = infoResp?.data;
@@ -122,13 +118,12 @@ export function MikroTikSystemTab({
   const clock = info?.clock ?? {};
   const health = info?.health ?? [];
 
-  // Seed the dialog inputs from the live data the first time we have
-  // it. Re-runs only if controller changes or info reloads.
-  useEffect(() => {
-    if (identity.name !== undefined) {
-      setIdentityName(typeof identity.name === 'string' ? identity.name : '');
-    }
-  }, [identity.name]);
+  // Each open starts from the router's current name. Seeding it once from the read left a cancelled edit in the field
+  // for the next open, shown as if it were the name (until 2026-12-08).
+  const openIdentity = () => {
+    setIdentityName(typeof identity.name === 'string' ? identity.name : '');
+    setIdentityOpen(true);
+  };
 
   const identityMutation = useMutation({
     mutationFn: (name: string) => mikrotikApi.stageIdentityUpdate(controllerId, name),
@@ -195,11 +190,15 @@ export function MikroTikSystemTab({
     );
   }
 
-  const memUsed =
-    typeof resource['total-memory'] === 'number' &&
-    typeof resource['free-memory'] === 'number'
-      ? (resource['total-memory'] as number) - (resource['free-memory'] as number)
-      : undefined;
+  // RouterOS REST answers every value as a string ("4294967296"), and the backend passes it through: reading
+  // only numbers left RAM used at "-" on every real router.
+  const memNumber = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const memTotal = memNumber(resource['total-memory']);
+  const memFree = memNumber(resource['free-memory']);
+  const memUsed = memTotal !== undefined && memFree !== undefined ? memTotal - memFree : undefined;
 
   const cpuLoad = resource['cpu-load'];
 
@@ -234,7 +233,7 @@ export function MikroTikSystemTab({
               </CardTitle>
               <CardDescription>{t('MikroTikSystemTab.identity.description')}</CardDescription>
             </div>
-            <Button size="sm" variant="outline" onClick={() => setIdentityOpen(true)}>
+            <Button size="sm" variant="outline" onClick={openIdentity}>
               <Pencil className="h-3.5 w-3.5 mr-1" aria-hidden="true" /> {t('MikroTikSystemTab.actions.editName')}
             </Button>
           </div>
@@ -329,16 +328,20 @@ export function MikroTikSystemTab({
             <div>
               <dt className="text-muted-foreground">{t('MikroTikSystemTab.time.fields.dst')}</dt>
               <dd>
-                <Badge variant={clock['dst-active'] ? 'default' : 'secondary'}>
-                  {clock['dst-active'] === undefined || clock['dst-active'] === null
+                {/* RouterOS sends "true" / "false" as text: the raw string printed "false", and as a truthy value it
+                    lit the badge as if daylight saving were on. */}
+                <Badge variant={flagOn(clock['dst-active']) ? 'default' : 'secondary'}>
+                  {clock['dst-active'] === undefined || clock['dst-active'] === null || clock['dst-active'] === ''
                     ? t('MikroTikSystemTab.time.dstUnknown')
-                    : String(clock['dst-active'])}
+                    : flagOn(clock['dst-active'])
+                      ? t('MikroTikSystemTab.time.dstOn')
+                      : t('MikroTikSystemTab.time.dstOff')}
                 </Badge>
               </dd>
             </div>
           </dl>
-          <div className="mt-3 flex items-start gap-2 rounded-md border border-yellow-500/30 bg-yellow-500/5 p-3 text-xs">
-            <AlertTriangle className="h-4 w-4 text-yellow-600 flex-shrink-0 mt-0.5" />
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs">
+            <AlertTriangle className="h-4 w-4 text-warning flex-shrink-0 mt-0.5" />
             <p>
               {t('MikroTikSystemTab.time.ntpNotice')}
             </p>
@@ -414,7 +417,7 @@ export function MikroTikSystemTab({
 
           {health.length > 0 && (
             <div className="mt-4">
-              <h4 className="text-sm font-medium mb-2">{t('MikroTikSystemTab.health.title')}</h4>
+              <h3 className="text-sm font-medium mb-2">{t('MikroTikSystemTab.health.title')}</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -441,7 +444,7 @@ export function MikroTikSystemTab({
       </Card>
 
       {/* Identity edit dialog */}
-      <Dialog open={identityOpen} onOpenChange={setIdentityOpen}>
+      <Dialog open={identityOpen} onOpenChange={(o) => { if (!identityMutation.isPending) setIdentityOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('MikroTikSystemTab.identityDialog.title')}</DialogTitle>
@@ -449,9 +452,10 @@ export function MikroTikSystemTab({
               {t('MikroTikSystemTab.identityDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); identityMutation.mutate(identityName.trim()); }}>
           <div className="space-y-2">
             <Label htmlFor="mikrotik-identity-name">{t('MikroTikSystemTab.identityDialog.nameLabel')}</Label>
-            <Input
+            <Input verbatim
               id="mikrotik-identity-name"
               value={identityName}
               onChange={(e) => setIdentityName(e.target.value)}
@@ -460,11 +464,11 @@ export function MikroTikSystemTab({
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIdentityOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setIdentityOpen(false)}>
               {t('MikroTikSystemTab.actions.cancel')}
             </Button>
             <Button
-              onClick={() => identityMutation.mutate(identityName.trim())}
+              type="submit"
               disabled={identityMutation.isPending || identityName.trim().length === 0}
             >
               {identityMutation.isPending && (
@@ -473,11 +477,12 @@ export function MikroTikSystemTab({
               {t('MikroTikSystemTab.actions.stageChange')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* NTP edit dialog */}
-      <Dialog open={ntpOpen} onOpenChange={setNtpOpen}>
+      <Dialog open={ntpOpen} onOpenChange={(o) => { if (!ntpMutation.isPending) setNtpOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('MikroTikSystemTab.ntpDialog.title')}</DialogTitle>
@@ -485,10 +490,11 @@ export function MikroTikSystemTab({
               {t('MikroTikSystemTab.ntpDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); ntpMutation.mutate({ primary: ntpPrimary, secondary: ntpSecondary }); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-ntp-primary">{t('MikroTikSystemTab.ntpDialog.primaryLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-ntp-primary"
                 value={ntpPrimary}
                 onChange={(e) => setNtpPrimary(e.target.value)}
@@ -498,7 +504,7 @@ export function MikroTikSystemTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-ntp-secondary">{t('MikroTikSystemTab.ntpDialog.secondaryLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-ntp-secondary"
                 value={ntpSecondary}
                 onChange={(e) => setNtpSecondary(e.target.value)}
@@ -507,13 +513,11 @@ export function MikroTikSystemTab({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setNtpOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setNtpOpen(false)}>
               {t('MikroTikSystemTab.actions.cancel')}
             </Button>
             <Button
-              onClick={() =>
-                ntpMutation.mutate({ primary: ntpPrimary, secondary: ntpSecondary })
-              }
+              type="submit"
               disabled={ntpMutation.isPending || ntpPrimary.trim().length === 0}
             >
               {ntpMutation.isPending && (
@@ -522,6 +526,7 @@ export function MikroTikSystemTab({
               {t('MikroTikSystemTab.actions.stageChange')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

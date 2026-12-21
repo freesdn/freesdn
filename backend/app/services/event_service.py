@@ -570,6 +570,9 @@ class EventService:
                 if hasattr(subscription, key):
                     setattr(subscription, key, value)
             await self.session.flush()
+            # The flush expires the onupdate updated_at; reading it later for the
+            # reply needs IO outside the async context (MissingGreenlet, 500).
+            await self.session.refresh(subscription)
 
         return subscription
 

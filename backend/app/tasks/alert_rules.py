@@ -19,6 +19,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.services.alert_rules import AlertRuleService
 
@@ -35,7 +36,7 @@ async def _evaluate_alerts_for_org(organization_id: str) -> dict[str, Any]:
     async with AsyncSessionLocal() as session:
         service = AlertRuleService(session)
         try:
-            result = await service.evaluate_all_rules(UUID(organization_id))
+            result = await service.evaluate_all_rules(UUID(organization_id), due_only=True)
             await session.commit()
             logger.info(
                 "Alert evaluation for org %s: %d rules, %d alerts fired",
@@ -47,7 +48,7 @@ async def _evaluate_alerts_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Alert evaluation error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(
@@ -116,11 +117,14 @@ async def _auto_resolve_for_org(organization_id: str) -> dict[str, Any]:
         try:
             resolved = await service.auto_resolve_alerts(UUID(organization_id))
             await session.commit()
+            # Announced once the resolutions are committed (each claimed, made, then
+            # marked made; one this pass does not make is left to the sweep).
+            await service.deliver_resolutions()
             return {"resolved": resolved}
         except Exception as exc:
             logger.exception("Auto-resolve error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(
@@ -142,6 +146,14 @@ async def _auto_resolve_all() -> dict[str, Any]:
             select(AlertRule.organization_id).where(AlertRule.deleted_at.is_(None)).distinct()
         )
         org_ids = [str(row[0]) for row in result.all() if row[0]]
+
+    # Resolutions whose announcement a crash or a stopped worker left unmade, or whose
+    # claim lapsed: made now (all organizations; a background pass).
+    try:
+        async with AsyncSessionLocal() as session:
+            await AlertRuleService(session).deliver_pending_announcements()
+    except Exception:
+        logger.exception("Sweeping pending alert resolution announcements failed")
 
     dispatched = 0
     for org_id in org_ids:
@@ -176,7 +188,7 @@ async def _unsuppress_expired() -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Unsuppress error")
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(

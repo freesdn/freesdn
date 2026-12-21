@@ -46,10 +46,10 @@ const WRITE_STYLE: Record<AdapterWriteMaturity, { cls: string }> = {
     cls: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
   },
   disabled: {
-    cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+    cls: 'bg-muted text-muted-foreground',
   },
   not_implemented: {
-    cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+    cls: 'bg-muted text-muted-foreground',
   },
   experimental: {
     cls: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
@@ -65,7 +65,7 @@ function WriteBadge({ info }: { info: AdapterMaturityInfo }) {
     <TooltipProvider delayDuration={150}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className={cn(BADGE, 'cursor-help', s.cls)}>
+          <span tabIndex={0} className={cn(BADGE, 'cursor-help', s.cls)}>
             <PencilLine className="h-3 w-3" aria-hidden="true" />
             {t(`MaturityBadge.write.${wm}.label`)}
           </span>
@@ -89,6 +89,7 @@ export function MaturityBadge({
   if (info.maturity === 'verified') {
     const readBadge = (
       <span
+        tabIndex={info.notes ? 0 : undefined}
         className={cn(
           BADGE,
           'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
@@ -124,7 +125,7 @@ export function MaturityBadge({
     <TooltipProvider delayDuration={150}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span
+          <span tabIndex={0}
             className={cn(
               BADGE,
               'cursor-help bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',

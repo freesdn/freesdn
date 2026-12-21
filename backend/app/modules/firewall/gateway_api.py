@@ -16,7 +16,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import CurrentUser, get_current_active_user, require_permissions
+from app.core.dependencies import (
+    CurrentUser,
+    changes_nothing,
+    get_current_active_user,
+    removes_a_record,
+    require_permissions,
+    require_unsaved_probe,
+)
+from app.core.site_access import assert_can_probe_unsaved, reachable_site_ids
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.firewall.gateway_service import (
     GatewayAggregateReadError,
@@ -65,9 +74,11 @@ from app.modules.firewall.schemas import (
     GatewayPreflightResponse,
     GatewayRulePushRequest,
     GatewayRulePushResponse,
+    GatewayRuleUpdateRequest,
     GatewaySummaryResponse,
     GatewaySyncLogResponse,
     GatewaySyncRequest,
+    GatewaySyncResponse,
     GatewayTemperatureResponse,
     GatewayTestOverride,
     GatewayTestRequest,
@@ -81,11 +92,13 @@ from app.modules.firewall.schemas import (
     IDSSettingsUpdateRequest,
     OpenVPNInstanceRequest,
     PortForwardRequest,
+    PortForwardUpdateRequest,
     ServiceControlRequest,
     ShaperPipeRequest,
     ShaperQueueRequest,
     ShaperRuleRequest,
     SourceNATRuleRequest,
+    SourceNATRuleUpdateRequest,
     StaticRouteRequest,
     WireGuardPeerRequest,
     WireGuardServerRequest,
@@ -103,9 +116,7 @@ def get_gateway_service(
     # still gates access). No-op for super/org-admin + grant-less users.
     return GatewayService(
         db=session,
-        accessible_site_ids=(
-            current_user.accessible_site_ids if current_user.is_site_limited else None
-        ),
+        accessible_site_ids=reachable_site_ids(current_user),
     )
 
 
@@ -133,7 +144,6 @@ def _gw_to_response(gw) -> GatewayConnectionResponse:
         detected_version=gw.detected_version,
         detected_hostname=gw.detected_hostname,
         detected_model=gw.detected_model,
-        capabilities=gw.capabilities or [],
         settings=gw.settings or {},
         created_at=gw.created_at,
         updated_at=gw.updated_at,
@@ -266,7 +276,11 @@ async def update_gateway(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
 
 
-@router.delete("/{gateway_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{gateway_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(removes_a_record)],
+)
 async def delete_gateway(
     gateway_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
@@ -276,6 +290,9 @@ async def delete_gateway(
     try:
         from app.services.device_sync import DeviceSyncService
 
+        # Found in the caller's scope first: its devices went before a gateway out of
+        # reach was refused (S3-1).
+        await svc.get_gateway(gateway_id, current_user.organization_id)
         await DeviceSyncService.remove_device(
             svc.db,
             external_id_prefix="gateway",
@@ -294,10 +311,11 @@ async def delete_gateway(
 @router.post("/test", response_model=GatewayTestResponse)
 async def test_gateway_connection(
     body: GatewayTestRequest,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Test connectivity to a gateway without saving anything."""
+    assert_can_probe_unsaved(current_user)
     result = await svc.test_connection(
         vendor=body.vendor,
         host=body.host,
@@ -341,7 +359,11 @@ async def test_existing_gateway(
         )
 
 
-@router.post("/{gateway_id}/preflight", response_model=GatewayPreflightResponse)
+@router.post(
+    "/{gateway_id}/preflight",
+    response_model=GatewayPreflightResponse,
+    dependencies=[Depends(changes_nothing)],
+)
 async def preflight_gateway_change(
     gateway_id: UUID,
     body: GatewayPreflightRequest,
@@ -369,7 +391,7 @@ async def preflight_gateway_change(
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-@router.post("/{gateway_id}/sync")
+@router.post("/{gateway_id}/sync", response_model=GatewaySyncResponse)
 async def trigger_sync(
     gateway_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
@@ -383,9 +405,19 @@ async def trigger_sync(
             current_user.organization_id,
             full=body.full_sync if body else False,
         )
-        return result
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
+    if result.get("status") != "success":
+        # A failed sync answered 200 with {"status": "failed"}. Keep its record (the
+        # sync log and the gateway's FAILED status: a raised error rolls the request's
+        # session back), then answer as the gateway writes do: 502 with the reason.
+        await svc.db.commit()
+        reason = str(result.get("error") or "").strip()
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            f"The gateway sync failed: {reason}" if reason else "The gateway sync failed.",
+        )
+    return result
 
 
 @router.get("/{gateway_id}/sync-logs", response_model=list[GatewaySyncLogResponse])
@@ -459,7 +491,7 @@ async def get_gateway_vpn_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/interfaces")
@@ -809,17 +841,24 @@ async def create_port_forward(
 async def update_port_forward(
     gateway_id: UUID,
     vendor_id: str,
-    body: PortForwardRequest,
+    body: PortForwardUpdateRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Update a port forward rule on the gateway."""
+    payload = body.model_dump()
+    opened = payload.pop("opened", None)
+    if "log" not in body.model_fields_set:
+        # An edit that leaves logging out keeps the gateway's setting; the
+        # schema's default (off) is for a new port forward only.
+        payload.pop("log")
     try:
         return await svc.update_live_port_forward(
             gateway_id,
             current_user.organization_id,
             vendor_id,
-            body.model_dump(),
+            payload,
+            opened=opened,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -1278,7 +1317,7 @@ async def get_gateway_health(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1428,7 +1467,7 @@ async def get_backups(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayBackupInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.post("/{gateway_id}/backups", response_model=GatewayWriteResponse)
@@ -1479,7 +1518,7 @@ async def get_firmware(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1598,7 +1637,7 @@ async def get_device_summary(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1718,10 +1757,14 @@ async def get_firmware_changelog(
 @router.post("/{gateway_id}/firmware/check", response_model=GatewayFirmwareCheckResponse)
 async def firmware_check(
     gateway_id: UUID,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.view"))],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
-    """Check for available firmware updates."""
+    """Make the gateway check for firmware updates.
+
+    The gateway contacts its update mirror, so this is an audited action that
+    needs firewall.manage_rules and is refused in read-only mode, not a view.
+    """
     try:
         return await svc.firmware_check(gateway_id, current_user.organization_id)
     except GatewayNotFoundError:
@@ -1853,7 +1896,7 @@ async def download_config(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayConfigDownloadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.delete("/{gateway_id}/backups/{filename}", response_model=GatewayWriteResponse)
@@ -1947,19 +1990,22 @@ async def toggle_firewall_rule(
 async def update_firewall_rule(
     gateway_id: UUID,
     vendor_rule_id: str,
-    body: GatewayRulePushRequest,
+    body: GatewayRuleUpdateRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Update a firewall rule by vendor ID."""
+    # Only what the edit names: a field left out (the action included) keeps the
+    # rule's value on the firewall.
+    payload = body.model_dump(exclude_unset=True)
+    opened = payload.pop("opened", None)
     try:
         return await svc.update_live_firewall_rule(
             gateway_id,
             current_user.organization_id,
             vendor_rule_id,
-            # Only what the edit names: the request's defaults (enabled, any
-            # address) would otherwise overwrite what the rule has.
-            body.model_dump(exclude_unset=True),
+            payload,
+            opened=opened,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -1974,17 +2020,20 @@ async def update_firewall_rule(
 async def update_source_nat_rule(
     gateway_id: UUID,
     vendor_id: str,
-    body: SourceNATRuleRequest,
+    body: SourceNATRuleUpdateRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Update a source NAT (outbound NAT) rule."""
+    payload = body.model_dump(exclude_unset=True)
+    opened = payload.pop("opened", None)
     try:
         return await svc.update_live_source_nat_rule(
             gateway_id,
             current_user.organization_id,
             vendor_id,
-            body.model_dump(exclude_unset=True),
+            payload,
+            opened=opened,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -2197,10 +2246,15 @@ async def toggle_ids_rule(
     sid: str,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    enabled: bool | None = Query(
+        None, description="Target state (true enables, false disables); omitted flips the rule"
+    ),
 ):
-    """Toggle an IDS rule by SID."""
+    """Enable, disable or flip an IDS rule by SID."""
     try:
-        return await svc.toggle_live_ids_rule(gateway_id, current_user.organization_id, sid)
+        return await svc.toggle_live_ids_rule(
+            gateway_id, current_user.organization_id, sid, enabled=enabled
+        )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
 
@@ -2490,6 +2544,8 @@ async def health_check(
         return await svc.health_check_live(gateway_id, current_user.organization_id)
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
+    except GatewayAggregateReadError as exc:
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2509,7 +2565,22 @@ async def get_tailscale_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
+
+
+@router.get("/{gateway_id}/netbird")
+async def get_netbird_status(
+    gateway_id: UUID,
+    current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.view"))],
+    svc: Annotated[GatewayService, Depends(get_gateway_service)],
+):
+    """Get NetBird settings, service state and mesh status (OPNsense's os-netbird)."""
+    try:
+        return await svc.get_live_netbird_status(gateway_id, current_user.organization_id)
+    except GatewayNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
+    except GatewayAggregateReadError as exc:
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2573,7 +2644,7 @@ async def get_haproxy_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/haproxy/servers")
@@ -2588,7 +2659,7 @@ async def get_haproxy_servers(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/haproxy/backends")
@@ -2603,7 +2674,7 @@ async def get_haproxy_backends(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/haproxy/frontends")
@@ -2618,7 +2689,7 @@ async def get_haproxy_frontends(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2638,7 +2709,7 @@ async def get_trust_overview(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayTrustInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/certificates/certs")
@@ -2653,7 +2724,7 @@ async def get_certificates(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayCertificateInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/certificates/cas")
@@ -2668,7 +2739,7 @@ async def get_certificate_authorities(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayTrustInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2688,7 +2759,7 @@ async def get_acme_overview(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayTrustInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/acme/certificates")
@@ -2703,7 +2774,7 @@ async def get_acme_certificates(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayTrustInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2919,7 +2990,7 @@ async def get_proxy_settings(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 @router.get("/{gateway_id}/proxy/blacklists")
@@ -2952,7 +3023,7 @@ async def get_crowdsec_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2972,7 +3043,7 @@ async def get_telegraf_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2992,7 +3063,7 @@ async def get_monit_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -3012,7 +3083,7 @@ async def get_netflow_status(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayAggregateReadError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -3151,7 +3222,7 @@ async def get_config_diff(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayConfigComparisonError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -3171,7 +3242,7 @@ async def trigger_config_backup(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayConfigBackupUnavailableError as exc:
-        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, str(exc)) from None
+        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, reply_text(str(exc))) from None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -3197,4 +3268,4 @@ async def get_certificate_expiry(
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     except GatewayCertificateInventoryError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from None
+        raise HTTPException(exc.status_code, reply_text(str(exc))) from None

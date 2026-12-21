@@ -48,20 +48,32 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayDiagnosticsApi } from '@/lib/api/gatewayDiagnostics';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { ObjectView } from '@/components/object-view/ObjectView';
+
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = ['speed', 'stats', 'active'] as const;
 
 export default function GatewayDiagnosticsPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
-  const [gatewayMacInput, setGatewayMacInput] = useState('');
-  const [gatewayMac, setGatewayMac] = useState<string | null>(null);
+  const {
+    controllerId,
+    setControllerId,
+    siteId,
+    setSiteId,
+    tab,
+    setTab,
+    device: gatewayMac,
+    setDevice: setGatewayMac,
+  } = useGatewayScope(SCOPE_TABS);
+  const [gatewayMacInput, setGatewayMacInput] = useState(gatewayMac ?? '');
 
   const ready = !!(controllerId && siteId);
   const gatewayReady = ready && !!gatewayMac;
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-diagnostics', selectedSiteId],
     // Gateway diagnostics methods only exist on the Omada client; a
     // non-Omada controllerId would 4xx at runtime. Constrain the picker.
@@ -87,6 +99,9 @@ export default function GatewayDiagnosticsPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={
               controllers as Array<{ id: string; name: string; site_id?: string }>
             }
@@ -100,7 +115,8 @@ export default function GatewayDiagnosticsPage() {
               {t('GatewayDiagnosticsPage.target.gatewayMac')}
             </label>
             <div className="flex gap-2">
-              <Input
+              <Input verbatim
+                aria-label={t('GatewayDiagnosticsPage.target.gatewayMac')}
                 placeholder="aa-bb-cc-dd-ee-ff"
                 value={gatewayMacInput}
                 onChange={(e) => setGatewayMacInput(e.target.value)}
@@ -129,7 +145,7 @@ export default function GatewayDiagnosticsPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={Gauge}
           title={t('GatewayDiagnosticsPage.empty.pickTarget.title')}
@@ -146,7 +162,7 @@ export default function GatewayDiagnosticsPage() {
       )}
 
       {gatewayReady && (
-        <Tabs defaultValue="speed" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList>
             <TabsTrigger value="speed">
               <Zap className="mr-2 h-4 w-4" /> {t('GatewayDiagnosticsPage.tabs.speed')}
@@ -269,9 +285,7 @@ function SpeedTestCard({
             <Stat label={t('GatewayDiagnosticsPage.speedTest.download')} value={String(item.download ?? item.downloadMbps ?? '-')} />
             <Stat label={t('GatewayDiagnosticsPage.speedTest.upload')} value={String(item.upload ?? item.uploadMbps ?? '-')} />
             <Stat label={t('GatewayDiagnosticsPage.speedTest.latency')} value={String(item.latency ?? item.latencyMs ?? '-')} />
-            <pre className="sm:col-span-3 overflow-x-auto rounded-md bg-muted p-3 text-xs">
-              {JSON.stringify(item, null, 2)}
-            </pre>
+            <div className="sm:col-span-3"><ObjectView value={item} /></div>
           </div>
         )}
       </CardContent>
@@ -318,13 +332,7 @@ function SessionStatsCard({
             }}
           />
         ) : (
-          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs max-h-96">
-            {JSON.stringify(
-              (query.data?.data as { data?: unknown })?.data ?? {},
-              null,
-              2,
-            )}
-          </pre>
+          <ObjectView value={(query.data?.data as { data?: unknown })?.data ?? {}} />
         )}
       </CardContent>
     </Card>

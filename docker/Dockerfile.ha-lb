@@ -2,4 +2,6 @@
 # Stock nginx tags can lag Alpine security fixes. Patch the shipped OS layer.
 ARG NGINX_VERSION=1.30.7-alpine
 FROM nginx:${NGINX_VERSION}
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache

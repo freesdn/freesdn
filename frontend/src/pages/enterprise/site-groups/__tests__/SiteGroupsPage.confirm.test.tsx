@@ -81,7 +81,7 @@ describe('SiteGroupsPage delete confirmation', () => {
     await user.click(screen.getByRole('button', { name: /^delete$/i }));
 
     const dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByText('Delete 2 site group(s)?')).toBeInTheDocument();
+    expect(within(dialog).getByText('Delete 2 site groups?')).toBeInTheDocument();
     expect(within(dialog).getByTestId('confirm-count')).toHaveTextContent('This affects 2 items.');
     const items = within(dialog).getByRole('list', { name: 'Affected items' });
     expect(within(items).getByText('Campus')).toBeInTheDocument();

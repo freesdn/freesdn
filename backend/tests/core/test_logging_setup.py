@@ -139,3 +139,20 @@ def test_request_id_middleware_sets_context_var() -> None:
     assert captured["request_id"] is not None
     assert captured["request_id"] == resp.headers["x-request-id"]
     assert not resp.headers["x-request-id"].startswith("ext-")
+
+
+def test_the_json_timestamp_is_the_record_time_in_rfc_3339() -> None:
+    """The timestamp read "2026-12-17T02:25:09.269176+00:00Z" (an offset and a Z: neither
+    RFC 3339 nor ISO 8601, so a log shipper parsing it fell back to its own clock) and
+    was the time of formatting, not of the record (seen on the lab install)."""
+    from datetime import UTC, datetime
+
+    record = logging.LogRecord(
+        name="test", level=logging.INFO, pathname="", lineno=0, msg="m", args=(), exc_info=None
+    )
+    record.created = datetime(2026, 12, 17, 2, 25, 9, 269176, tzinfo=UTC).timestamp()
+
+    stamp = json.loads(JSONLogFormatter().format(record))["timestamp"]
+
+    assert stamp == "2026-12-17T02:25:09.269176Z"
+    assert datetime.fromisoformat(stamp) == datetime.fromtimestamp(record.created, UTC)

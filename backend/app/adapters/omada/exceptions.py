@@ -10,7 +10,9 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterOutcomeUnknownError,
     AdapterRateLimitError,
+    AdapterReadOnlyError,
     AdapterTimeoutError,
     ConfigurationError,
     DeviceNotFoundError,
@@ -48,6 +50,23 @@ class OmadaApiError(OmadaError):
     """Omada returned a non-success API response."""
 
 
+class OmadaReadOnlyError(OmadaApiError, AdapterReadOnlyError):
+    """The client's gate refused a write in read-only mode; nothing was sent.
+
+    Also the canonical AdapterReadOnlyError, so a refusal is read-only mode's (403)
+    wherever it surfaces, not a controller failure (502): an AP locate answered 502.
+    """
+
+
+class OmadaUnsettledConnectionError(OmadaConnectionError, AdapterOutcomeUnknownError):
+    """A write the controller's gateway answered 502, 503 or 504: it may have been made."""
+
+
+class OmadaUnsettledWriteError(OmadaApiError, AdapterOutcomeUnknownError):
+    """A write answered with a server error, or with a body or envelope that could
+    not be read: it may have been made."""
+
+
 class OmadaInvalidRequestError(OmadaApiError):
     """errorCode -1001 "Invalid request parameters.": the request shape was refused.
 
@@ -59,6 +78,15 @@ class OmadaInvalidRequestError(OmadaApiError):
 
 class OmadaUnsupportedEndpointError(OmadaApiError):
     """This controller firmware does not serve the endpoint (-1600 or HTTP 404)."""
+
+
+class OmadaSiteSectionMissing(OmadaUnsupportedEndpointError):
+    """One site's settings answered without a section 6.3 keeps there.
+
+    The older form is tried for this read, as for a firmware without the section, but
+    the absence is not remembered for the controller: the firmware may hold it at its
+    other sites, which a controller-wide mark would have sent to the older path too.
+    """
 
 
 class OmadaValidationError(ConfigurationError):

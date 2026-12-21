@@ -48,11 +48,17 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { SeverityBadge } from './severity';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { cn } from '@/lib/utils';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { localDate, toLocalInput } from '@/lib/localInput';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -95,11 +101,6 @@ interface Filters {
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
-
-// ISO string for datetime-local inputs
-function toInputDatetime(iso: string): string {
-  return iso.slice(0, 16);
-}
 
 function fromInputDatetime(local: string): string {
   return local ? new Date(local).toISOString() : '';
@@ -160,9 +161,9 @@ function LogDetailRow({ log }: { log: LogEntry }) {
                   <div className="rounded border bg-background p-2 font-mono text-xs space-y-0.5">
                     {Object.entries(log.varbinds).map(([oid, val]) => (
                       <div key={oid} className="flex gap-2">
-                        <span className="text-muted-foreground min-w-0 truncate">{oid}</span>
+                        <span title={oid} className="text-muted-foreground min-w-0 truncate">{oid}</span>
                         <span>=</span>
-                        <span className="truncate">{val}</span>
+                        <span title={val} className="truncate">{val}</span>
                       </div>
                     ))}
                   </div>
@@ -198,11 +199,11 @@ export default function LogExplorerPage() {
     start_time: buildPresetRange(60).start,
     end_time: buildPresetRange(60).end,
   });
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useRememberedState<number>('page', 1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pendingQ, setPendingQ] = useState('');
 
-  const { data, isLoading, isError, isFetching } = useQuery<LogSearchResult>({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery<LogSearchResult>({
     queryKey: ['collector-logs', filters, page],
     queryFn: () =>
       api
@@ -224,7 +225,7 @@ export default function LogExplorerPage() {
     const { start, end } = buildPresetRange(minutes);
     setFilters((f) => ({ ...f, start_time: start, end_time: end }));
     setPage(1);
-  }, []);
+  }, [setPage]);
 
   const handleSearch = () => {
     setFilters((f) => ({ ...f, q: pendingQ }));
@@ -254,20 +255,8 @@ export default function LogExplorerPage() {
         ]);
       }
     }
-    // neutralize spreadsheet formula injection + escape embedded quotes.
-    const esc = (c: unknown) => {
-      let s = c == null ? '' : String(c);
-      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-      return `"${s.replace(/"/g, '""')}"`;
-    };
-    const csv = rows.map((r) => r.map(esc).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `collector-logs-${Date.now()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const csv = rows.map((r) => r.map(escapeCell).join(',')).join('\n');
+    downloadCsv(`collector-logs-${localDate()}.csv`, csv);
   };
 
   return (
@@ -317,9 +306,9 @@ export default function LogExplorerPage() {
           <div className="grid gap-3 md:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs">{t('LogExplorerPage.filters.startTime')}</Label>
-              <Input
+              <Input aria-label={t('LogExplorerPage.filters.startTime')}
                 type="datetime-local"
-                value={toInputDatetime(filters.start_time)}
+                value={toLocalInput(filters.start_time)}
                 onChange={(e) => {
                   setFilters((f) => ({
                     ...f,
@@ -331,9 +320,9 @@ export default function LogExplorerPage() {
             </div>
             <div className="space-y-1">
               <Label className="text-xs">{t('LogExplorerPage.filters.endTime')}</Label>
-              <Input
+              <Input aria-label={t('LogExplorerPage.filters.endTime')}
                 type="datetime-local"
-                value={toInputDatetime(filters.end_time)}
+                value={toLocalInput(filters.end_time)}
                 onChange={(e) => {
                   setFilters((f) => ({
                     ...f,
@@ -348,13 +337,13 @@ export default function LogExplorerPage() {
           {/* Search + type + severity */}
           <div className="grid gap-3 md:grid-cols-4">
             <div className="col-span-2 flex gap-2">
-              <Input
+              <Input aria-label={t('LogExplorerPage.filters.searchPlaceholder')}
                 placeholder={t('LogExplorerPage.filters.searchPlaceholder')}
                 value={pendingQ}
                 onChange={(e) => setPendingQ(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
               />
-              <Button onClick={handleSearch} size="icon" variant="outline">
+              <Button aria-label={t('common:search')} onClick={handleSearch} size="icon" variant="outline">
                 <Search className="h-4 w-4" />
               </Button>
             </div>
@@ -365,7 +354,7 @@ export default function LogExplorerPage() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.type')}>
                 <SelectValue placeholder={t('LogExplorerPage.filters.allTypes')} />
               </SelectTrigger>
               <SelectContent>
@@ -381,7 +370,7 @@ export default function LogExplorerPage() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.severity')}>
                 <SelectValue placeholder={t('LogExplorerPage.filters.allSeverities')} />
               </SelectTrigger>
               <SelectContent>
@@ -405,7 +394,7 @@ export default function LogExplorerPage() {
           <div className="flex items-center justify-between">
             <CardTitle className="text-sm">
               {data
-                ? t('LogExplorerPage.results.count', { total: data.total.toLocaleString() })
+                ? t('LogExplorerPage.results.count', { count: data.total, total: data.total.toLocaleString(formatLocale()) })
                 : t('LogExplorerPage.results.title')}
               {isFetching && !isLoading && (
                 <Loader2 className="ml-2 inline h-3.5 w-3.5 animate-spin" />
@@ -431,6 +420,8 @@ export default function LogExplorerPage() {
                 </div>
               ))}
             </div>
+          ) : isError && !data?.logs.length ? (
+            <ErrorState onRetry={() => void refetch()} variant="compact" />
           ) : data && data.logs.length > 0 ? (
             <>
               <Table>
@@ -448,10 +439,12 @@ export default function LogExplorerPage() {
                   {data.logs.map((log) => (
                     <Fragment key={log.id}>
                       <TableRow
-                        className="cursor-pointer hover:bg-muted/50"
+                        className={cn('cursor-pointer hover:bg-muted/50', PRESSABLE_ROW_FOCUS)}
                         onClick={() =>
                           setExpandedId(expandedId === log.id ? null : log.id)
                         }
+                        {...pressable(() => setExpandedId(expandedId === log.id ? null : log.id), { role: null })}
+                        aria-expanded={expandedId === log.id}
                       >
                         <TableCell className="w-8 py-2">
                           {expandedId === log.id ? (
@@ -461,7 +454,7 @@ export default function LogExplorerPage() {
                           )}
                         </TableCell>
                         <TableCell className="font-mono text-xs text-muted-foreground">
-                          {new Date(log.timestamp).toLocaleString()}
+                          {formatDateTime(new Date(log.timestamp))}
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className="text-xs">

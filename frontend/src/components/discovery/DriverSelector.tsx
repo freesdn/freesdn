@@ -6,10 +6,12 @@
 
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Search, Star, Cpu, WifiIcon, Shield, Camera, Server, Check } from 'lucide-react';
-import { Input } from '@/components/ui/input';
+import { Star, Cpu, WifiIcon, Shield, Camera, Server, Check } from 'lucide-react';
+import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { vendorLabel, typeLabel } from '@/components/ui/type-badge';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 
 export interface DriverInfo {
   id: string;
@@ -65,15 +67,12 @@ export default function DriverSelector({
 
   return (
     <div className="space-y-3">
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input
-          placeholder={t('DriverSelector.searchPlaceholder')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="pl-9"
-        />
-      </div>
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder={t('DriverSelector.searchPlaceholder')}
+        resultCount={filtered.length}
+      />
       <div className="max-h-[300px] overflow-y-auto space-y-1">
         {filtered.length === 0 && (
           <p className="text-sm text-muted-foreground text-center py-8">{t('DriverSelector.empty')}</p>
@@ -86,8 +85,8 @@ export default function DriverSelector({
           return (
             <div
               key={driver.id}
-              onClick={() => onSelect(driver)}
-              className={cn(
+              onClick={() => onSelect(driver)} {...pressable(() => onSelect(driver))}
+              className={cn(PRESSABLE_FOCUS, 
                 'p-3 rounded-lg border cursor-pointer transition-all flex items-start gap-3',
                 isSelected
                   ? 'border-primary bg-primary/5 ring-1 ring-primary'
@@ -99,22 +98,22 @@ export default function DriverSelector({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-0.5">
-                  <span className="text-sm font-medium truncate">{driver.name}</span>
+                  <span title={driver.name} className="text-sm font-medium truncate">{driver.name}</span>
                   {isRecommended && (
-                    <Badge className="text-[9px] bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20">
+                    <Badge className="text-[9px] bg-warning/10 text-warning border-warning/20">
                       <Star className="h-2.5 w-2.5 mr-0.5" /> {t('DriverSelector.recommended')}
                     </Badge>
                   )}
                   {isSelected && <Check className="h-4 w-4 text-primary shrink-0" />}
                 </div>
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>{driver.vendor}</span>
+                  <span>{vendorLabel(driver.vendor)}</span>
                   {driver.version && <span>v{driver.version}</span>}
                 </div>
                 <div className="flex flex-wrap gap-1 mt-1.5">
                   {driver.device_types.slice(0, 3).map(t => (
-                    <Badge key={t} variant="secondary" className="text-[9px] capitalize">
-                      {t.replace('_', ' ')}
+                    <Badge key={t} variant="secondary" className="text-[9px]">
+                      {typeLabel(t)}
                     </Badge>
                   ))}
                   {driver.capabilities?.slice(0, 2).map(c => (

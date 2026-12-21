@@ -32,9 +32,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
+import anyio.from_thread
 import anyio.to_thread
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
@@ -49,17 +50,23 @@ from app.core.backup_artifacts import (
 from app.core.backup_download_response import LocalDownloadSource
 from app.core.backup_downloads import DownloadSnapshot
 from app.core.backup_files import BackupFiles, BackupPublicationError
+from app.core.controller_reach import ControllerSaveBusyError
 from app.core.http_client import build_async_client
 from app.core.owned_async import complete_before_cancellation
 from app.core.remote_write_plan import RemotePublicationError, RemoteSavePlan
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES, escape_like, resolve_and_pin_host
 from app.core.site_access import site_ids_for_request
+from app.core.url_secrets import reply_text
 from app.modules.backup.models import (
     Backup,
     BackupSchedule,
     BackupStatus,
     RestoreJob,
     StorageLocation,
+)
+from app.services.backup_retention import (
+    newest_complete_per_schedule,
+    older_archives_of_schedules_without_a_complete_one,
 )
 from app.services.backup_transport import (
     LOCAL_PATH_STORAGE_TYPES,
@@ -82,6 +89,27 @@ class BackupInputError(ValueError):
 
 class BackupRecoveryError(RuntimeError):
     """An explicitly authored recovery refusal, without provider details."""
+
+
+class FreshVault(NamedTuple):
+    """A first-install ``.fsdnvault``, decrypted: its archive and the organization its
+    records belong to."""
+
+    archive: Any
+    organization_id: UUID
+
+
+# An omission that names no module: an older archive's message without one.
+_UNNAMED_OMISSIONS = frozenset({"unknown"})
+
+
+def _omitted_module_error(contributor_id: str) -> str:
+    """The restore report's error for a module that is not in a partial archive."""
+    if contributor_id == "unknown":
+        return "A module failed to collect when the backup was taken; the archive is incomplete."
+    return (
+        "This module failed to collect when the backup was taken; the archive has none of its data."
+    )
 
 
 def backup_failure_detail(error: Exception, fallback: str) -> str:
@@ -120,7 +148,7 @@ async def _publish_local_path_refused(backup: Any, error: LocalBackupPathError) 
                         str(backup.storage_location_id) if backup.storage_location_id else None
                     ),
                     "schedule_id": str(backup.schedule_id) if backup.schedule_id else None,
-                    "reason": str(error),
+                    "reason": reply_text(str(error)),
                 },
                 organization_id=org,
             )
@@ -458,11 +486,21 @@ class LocalStorageBackend(BackupStorageBackend):
         return BackupFiles(self.base_path, MAX_BACKUP_IMPORT_BYTES)
 
     @complete_before_cancellation
-    async def save(self, backup_id: str, data: bytes, filename: str) -> str:
+    async def save(
+        self,
+        backup_id: str,
+        data: bytes,
+        filename: str,
+        *,
+        before_publish: Callable[[], Awaitable[None]] | None = None,
+    ) -> str:
+        """``before_publish`` runs right before the archive becomes visible (see
+        ``BackupFiles.save``); a failure before it leaves nothing at the destination."""
         rel = f"{self._date_prefix()}/{backup_id}_{filename}"
+        hook = None if before_publish is None else partial(anyio.from_thread.run, before_publish)
         # Keep the owning coroutine alive through worker completion, including
         # direct task cancellation as well as framework cancellation scopes.
-        return await anyio.to_thread.run_sync(self._files().save, rel, data)
+        return await anyio.to_thread.run_sync(self._files().save, rel, data, hook)
 
     @complete_before_cancellation
     async def load(self, path: str) -> bytes:
@@ -945,7 +983,33 @@ class FTPStorageBackend(_RemoteFileStorageBackend):
             raise
 
 
-class GoogleDriveStorageBackend(BackupStorageBackend):
+#: Cloud SDK calls out at once in this process (Google Drive, Dropbox): each holds a
+#: worker thread while it waits on the provider, and the default pool serves the rest of
+#: the API's thread work.
+_CLOUD_SDK_THREADS = anyio.CapacityLimiter(4)
+
+
+class _BlockingSdk:
+    """Runs a cloud SDK's blocking calls off the event loop.
+
+    The Google Drive and Dropbox SDKs do their HTTP (and a download's chunk reads)
+    synchronously; called from the backends' async methods they held the event loop,
+    and every request of the API worker waited on the storage provider (baseline review
+    B39). Each step runs in a worker thread, one at a time per backend: the SDK clients
+    are not thread-safe."""
+
+    _sdk_lock: Any = None
+
+    async def _blocking[T](self, work: Callable[[], T]) -> T:
+        import asyncio
+
+        if self._sdk_lock is None:
+            self._sdk_lock = asyncio.Lock()
+        async with self._sdk_lock:
+            return await anyio.to_thread.run_sync(work, limiter=_CLOUD_SDK_THREADS)
+
+
+class GoogleDriveStorageBackend(_BlockingSdk, BackupStorageBackend):
     """Store backups in Google Drive."""
 
     def __init__(self, config: dict[str, Any]):
@@ -989,51 +1053,68 @@ class GoogleDriveStorageBackend(BackupStorageBackend):
     async def save(self, backup_id: str, data: bytes, filename: str) -> str:
         from googleapiclient.http import MediaInMemoryUpload
 
-        service = self._get_service()
         fname = f"{backup_id}_{filename}"
         metadata: dict[str, Any] = {"name": fname, "mimeType": "application/octet-stream"}
         if self.folder_id:
             metadata["parents"] = [self.folder_id]
-        media = MediaInMemoryUpload(data, mimetype="application/octet-stream")
-        f = service.files().create(body=metadata, media_body=media, fields="id").execute()  # noqa: E501
-        return f"gdrive://{f['id']}"
+
+        def _upload() -> str:
+            service = self._get_service()
+            media = MediaInMemoryUpload(data, mimetype="application/octet-stream")
+            f = service.files().create(body=metadata, media_body=media, fields="id").execute()
+            return str(f["id"])
+
+        return f"gdrive://{await self._blocking(_upload)}"
 
     async def load(self, path: str) -> bytes:
-        service = self._get_service()
-        file_id = path.replace("gdrive://", "")
-        request = service.files().get_media(fileId=file_id)
-        buf = io.BytesIO()
         from googleapiclient.http import MediaIoBaseDownload
 
-        downloader = MediaIoBaseDownload(buf, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        return buf.getvalue()
+        file_id = path.replace("gdrive://", "")
+
+        def _download() -> bytes:
+            service = self._get_service()
+            request = service.files().get_media(fileId=file_id)
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            return buf.getvalue()
+
+        return await self._blocking(_download)
 
     async def delete(self, path: str) -> bool:
-        service = self._get_service()
         file_id = path.replace("gdrive://", "")
-        service.files().delete(fileId=file_id).execute()
+
+        def _delete() -> None:
+            self._get_service().files().delete(fileId=file_id).execute()
+
+        await self._blocking(_delete)
         return True
 
     async def exists(self, path: str) -> bool:
-        try:
-            service = self._get_service()
-            file_id = path.replace("gdrive://", "")
-            service.files().get(fileId=file_id, fields="id").execute()
-            return True
-        except Exception:
-            return False
+        file_id = path.replace("gdrive://", "")
+
+        def _exists() -> bool:
+            try:
+                self._get_service().files().get(fileId=file_id, fields="id").execute()
+                return True
+            except Exception:
+                return False
+
+        return await self._blocking(_exists)
 
     async def get_size(self, path: str) -> int:
-        service = self._get_service()
         file_id = path.replace("gdrive://", "")
-        f = service.files().get(fileId=file_id, fields="size").execute()
-        return int(f.get("size", 0))
+
+        def _size() -> int:
+            f = self._get_service().files().get(fileId=file_id, fields="size").execute()
+            return int(f.get("size", 0))
+
+        return await self._blocking(_size)
 
 
-class DropboxStorageBackend(BackupStorageBackend):
+class DropboxStorageBackend(_BlockingSdk, BackupStorageBackend):
     """Store backups in Dropbox."""
 
     def __init__(self, config: dict[str, Any]):
@@ -1058,31 +1139,41 @@ class DropboxStorageBackend(BackupStorageBackend):
         import dropbox as dbx
 
         path = f"{self.folder_path}/{self._date_prefix()}/{backup_id}_{filename}"
-        self.dbx.files_upload(data, path, mode=dbx.files.WriteMode.overwrite)
+        await self._blocking(
+            lambda: self.dbx.files_upload(data, path, mode=dbx.files.WriteMode.overwrite)
+        )
         return f"dropbox://{path}"
 
     async def load(self, path: str) -> bytes:
         remote = path.replace("dropbox://", "")
-        _, resp = self.dbx.files_download(remote)
-        return bytes(resp.content)
+
+        def _download() -> bytes:
+            _, resp = self.dbx.files_download(remote)
+            return bytes(resp.content)
+
+        return await self._blocking(_download)
 
     async def delete(self, path: str) -> bool:
         remote = path.replace("dropbox://", "")
-        self.dbx.files_delete_v2(remote)
+        await self._blocking(lambda: self.dbx.files_delete_v2(remote))
         return True
 
     async def exists(self, path: str) -> bool:
-        try:
-            remote = path.replace("dropbox://", "")
-            self.dbx.files_get_metadata(remote)
-            return True
-        except Exception:
-            return False
+        remote = path.replace("dropbox://", "")
+
+        def _exists() -> bool:
+            try:
+                self.dbx.files_get_metadata(remote)
+                return True
+            except Exception:
+                return False
+
+        return await self._blocking(_exists)
 
     async def get_size(self, path: str) -> int:
         remote = path.replace("dropbox://", "")
-        meta = self.dbx.files_get_metadata(remote)
-        return getattr(meta, "size", 0)
+        meta = await self._blocking(lambda: self.dbx.files_get_metadata(remote))
+        return int(getattr(meta, "size", 0))
 
 
 class WebDAVStorageBackend(BackupStorageBackend):
@@ -2193,14 +2284,20 @@ class BackupService:
             don't understand a key ignore it.
         """
         from app.core.config import settings
+        from app.modules.loader import ensure_worker_modules_loaded
         from app.services.backup_contributors import (
             BackupArchive,
             BackupManifest,
             ContributorEntry,
             get_registry,
         )
+        from app.services.backup_contributors.completeness import absent_contributors
 
+        # A Celery worker child starts without the modules; load them, and find
+        # their contributors even if this class looked before they were there.
         registry = get_registry()
+        if await ensure_worker_modules_loaded():
+            registry.discover_from_modules()
         manifest_entries: list[ContributorEntry] = []
         contributor_data: dict[str, dict[str, Any]] = {}
         # Contributors whose collect() blew up. Read by create_backup, which
@@ -2212,11 +2309,15 @@ class BackupService:
 
         for contrib in registry.topological_order():
             try:
-                payload = await contrib.collect(
-                    self.db,
-                    organization_id,
-                    options,
-                )
+                # Its own savepoint: one statement error aborted the shared transaction,
+                # and every contributor after it failed too ("current transaction is
+                # aborted"), so their data was lost with it (gate 01 follow-up).
+                async with self.db.begin_nested():
+                    payload = await contrib.collect(
+                        self.db,
+                        organization_id,
+                        options,
+                    )
             except Exception as exc:
                 logger.warning(
                     "Contributor %s collection failed (%s)",
@@ -2225,6 +2326,20 @@ class BackupService:
                 )
                 self._collect_omissions.append(f"{contrib.contributor_id} ({type(exc).__name__})")
                 if options.get("include_secrets"):
+                    from app.services.backup_contributors.vault_settings import (
+                        VaultSecretUnreadable,
+                    )
+
+                    if isinstance(exc, VaultSecretUnreadable):
+                        # Its text names a record id and a settings path, never a value.
+                        # No colon: a key word before one reads as a credential, and
+                        # the reply hid the whole sentence (12-19 review).
+                        raise BackupRecoveryError(
+                            f"Full vault collection failed in {contrib.contributor_id}, "
+                            f"{exc}; no archive was stored. It was encrypted under a key "
+                            "this instance no longer has, so enter that secret again, then "
+                            "retry the backup."
+                        ) from None
                     # A disaster-recovery vault must not seal a silently partial
                     # account/module set. Refuse before writing any archive, with
                     # a fixed diagnostic rather than a contributor exception.
@@ -2249,6 +2364,19 @@ class BackupService:
                 "Full vault collection requires the core collector; no archive was stored. "
                 "Restore the core collector and retry the backup."
             )
+        # An expected contributor that never ran (its module did not import or load,
+        # or its hook raised) leaves the archive just as partial as one that failed.
+        tried = {entry.split(" (", 1)[0] for entry in self._collect_omissions}
+        for contributor_id in absent_contributors(tried | set(contributor_data)):
+            logger.warning(
+                "Contributor %s is not registered; the archive is partial", contributor_id
+            )
+            self._collect_omissions.append(f"{contributor_id} (NotLoaded)")
+            if options.get("include_secrets"):
+                raise BackupRecoveryError(
+                    "Full vault collection failed; no archive was stored. "
+                    "A module did not load; retry the backup."
+                )
 
         manifest = BackupManifest(
             backup_id=str(backup_id),
@@ -2262,6 +2390,7 @@ class BackupService:
             # in the platform's settings table on first boot).
             source_instance_id=None,
             contributors=manifest_entries,
+            omitted_contributors=[entry.split(" (", 1)[0] for entry in self._collect_omissions],
         )
 
         return BackupArchive(
@@ -2277,6 +2406,7 @@ class BackupService:
         dry_run: bool,
         restore_options: dict[str, Any],
         selected_contributors: list[str] | None = None,
+        omitted_contributors: list[str] | None = None,
     ) -> dict[str, Any]:
         """Walk the registry in topological order and dispatch each
         contributor's payload to its ``restore()``.
@@ -2304,6 +2434,7 @@ class BackupService:
           RestoreJob.restore_log (real runs) — the existing operator-
           visible report shape is preserved.
         """
+        from app.modules.loader import ensure_worker_modules_loaded
         from app.services.backup_contributors import (
             ContributorPayload,
             MigratingContributor,
@@ -2313,7 +2444,11 @@ class BackupService:
             is_compatible,
         )
 
+        # In a Celery worker child, load the modules so their data is restored,
+        # not reported as "not installed".
         registry = get_registry()
+        if await ensure_worker_modules_loaded():
+            registry.discover_from_modules()
         results: list[RestoreResult] = []
 
         # Selective restore (enterprise backup v2): None = restore every
@@ -2323,6 +2458,11 @@ class BackupService:
 
         # Build a quick lookup of manifest entries by contributor id.
         manifest_by_id = {entry.id: entry for entry in archive.manifest.contributors}
+        # Contributors whose collection failed when the backup ran: the manifest
+        # names them, and so does the catalogue row of an archive written before
+        # the manifest did.
+        omitted = set(getattr(archive.manifest, "omitted_contributors", None) or [])
+        omitted.update(omitted_contributors or [])
 
         for contrib in registry.topological_order():
             cid = contrib.contributor_id
@@ -2335,6 +2475,18 @@ class BackupService:
                 continue
 
             entry = manifest_by_id.get(cid)
+
+            if entry is None and cid in omitted:
+                # Absent because its collection FAILED: the archive cannot restore
+                # this module, and a preview that passed would say it could.
+                results.append(
+                    RestoreResult(
+                        contributor_id=cid,
+                        status="missing",
+                        errors=[_omitted_module_error(cid)],
+                    )
+                )
+                continue
 
             if entry is None:
                 # The backup does NOT include data for this contributor.
@@ -2476,6 +2628,23 @@ class BackupService:
                 )
             )
 
+        # A module that failed to collect and has no contributor here, or an
+        # omission without a module name ("unknown" from an older archive),
+        # matched nothing above.
+        # Report it, so a partial archive never previews or restores green. A named
+        # module the operator left out of a selective restore is only skipped.
+        for cid in sorted(omitted - live_ids):
+            if selected is not None and cid not in selected and cid not in _UNNAMED_OMISSIONS:
+                results.append(RestoreResult(contributor_id=cid, status="skipped"))
+                continue
+            results.append(
+                RestoreResult(
+                    contributor_id=cid,
+                    status="missing",
+                    errors=[_omitted_module_error(cid)],
+                )
+            )
+
         # Aggregate the per-module results into the existing operator-
         # visible report shape so callers (validate_restore, the UI's
         # restore-job detail page) don't need to change their consumers.
@@ -2499,7 +2668,9 @@ class BackupService:
             "total_errors": sum(len(r.errors) for r in results),
             "contributors_ok": sum(1 for r in results if r.status in ("ok", "dry_run_ok")),
             "contributors_failed": sum(
-                1 for r in results if r.status in ("error", "schema_mismatch")
+                1
+                for r in results
+                if r.status in ("error", "schema_mismatch") or (r.status == "missing" and r.errors)
             ),
         }
         return {"contributors": per_contributor_dicts, "summary": summary}
@@ -2700,7 +2871,10 @@ class BackupService:
         data: dict[str, Any] = {}
 
         # --- Sites ---
-        query = select(Site).where(Site.organization_id == org_id)
+        # Live rows only, here and below: the archive carries no deleted_at, so a
+        # deleted site, controller or device came back live on restore (two deleted
+        # sites and a deleted controller on the lab's .fsdnvault copy, 2026-12-10).
+        query = select(Site).where(Site.organization_id == org_id, Site.deleted_at.is_(None))
         if site_id:
             query = query.where(Site.id == site_id)
         result = await self.db.execute(query)
@@ -2734,7 +2908,11 @@ class BackupService:
         query = (
             select(Controller)
             .join(Site, Controller.site_id == Site.id)
-            .where(Site.organization_id == org_id)
+            .where(
+                Site.organization_id == org_id,
+                Site.deleted_at.is_(None),
+                Controller.deleted_at.is_(None),
+            )
         )
         if site_id:
             query = query.where(Controller.site_id == site_id)
@@ -2854,7 +3032,11 @@ class BackupService:
             query = (
                 select(Device)
                 .join(Site, Device.site_id == Site.id)
-                .where(Site.organization_id == org_id, Device.deleted_at.is_(None))
+                .where(
+                    Site.organization_id == org_id,
+                    Site.deleted_at.is_(None),
+                    Device.deleted_at.is_(None),
+                )
             )
             if device_ids:
                 query = query.where(Device.id.in_(device_ids))
@@ -3039,11 +3221,13 @@ class BackupService:
                     for r in rules
                 ]
             except Exception:
-                # Still tolerant, but no longer SILENT: swallowing without a
-                # trace is what let a permanently-broken import look like "this
-                # org has no automation rules" for the life of the feature.
-                logger.warning("Automation rules omitted from backup", exc_info=True)
-                data["automation_rules"] = []
+                # Raise, never store []: an archive that says "no automation rules"
+                # while the read failed would count as complete and could take the
+                # place of the last archive that has them. Raising fails the core
+                # contributor, so the archive is recorded as partial (and a vault
+                # backup is refused).
+                logger.warning("Automation rules could not be read for the backup")
+                raise
 
         # NOTE H3: the previous implementation dumped the full Organization
         # table here. That leaked tenant names + settings into every backup.
@@ -3088,8 +3272,17 @@ class BackupService:
         schedule_id: UUID | None = None,
         organization_id: UUID | None = None,
         creation_guard: Any | None = None,
+        backup_id: UUID | None = None,
+        before_transfer: Callable[[], Awaitable[None]] | None = None,
     ) -> Backup:
         """Create a backup: collect → compress → encrypt → store → record.
+
+        ``backup_id`` names the archive in advance: a scheduled occurrence records it
+        before the attempt, so a worker that resumes can find what the attempt left.
+        ``before_transfer`` runs just before the archive leaves this process: before a
+        journaled upload is dispatched, before any other remote upload, and for local or
+        NFS storage right before the written file is published under its name. When it
+        raises, nothing reaches the destination.
 
         Two flavours, selected by ``include_secrets``:
           * ``False`` (default) — a CONFIG snapshot (``.fsdn``): no secrets, encrypted
@@ -3147,6 +3340,7 @@ class BackupService:
                 is_encrypted = True
 
         backup = Backup(
+            **({"id": backup_id} if backup_id is not None else {}),
             name=name,
             description=description,
             backup_type=backup_type,
@@ -3173,6 +3367,7 @@ class BackupService:
         await self.db.flush()
 
         remote_write = None
+        remote_cancelled = False  # a reservation closed before anything was sent
         try:
             backup.status = BackupStatus.IN_PROGRESS
             backup.started_at = datetime.now(UTC)
@@ -3229,8 +3424,19 @@ class BackupService:
             # 2. Serialize + compress. Pydantic's model_dump_json handles
             # UUIDs + datetimes natively (the old ``default=str`` fallback
             # is no longer needed).
-            json_data = archive.model_dump_json(indent=2)
-            compressed = gzip.compress(json_data.encode("utf-8"))
+            json_data = archive.model_dump_json(indent=2).encode("utf-8")
+            if len(json_data) > MAX_BACKUP_IMPORT_BYTES:
+                # A restore inflates an archive up to this size and refuses a larger
+                # one, so this one could never be restored: stored, it was a completed
+                # backup (and a pre-restore snapshot an undo point) that nothing could
+                # read back (gate 01 follow-up).
+                raise BackupInputError(
+                    f"The backup's data is {len(json_data) // (1024 * 1024)} MB, over the "
+                    f"{MAX_BACKUP_IMPORT_BYTES // (1024 * 1024)} MB a restore reads, so it "
+                    "could never be restored and was not stored. Back up fewer devices or "
+                    "one site at a time."
+                )
+            compressed = gzip.compress(json_data)
             backup.progress = 50
 
             # 3. Encrypt. A vault backup is sealed under the operator PASSPHRASE (so the
@@ -3308,11 +3514,40 @@ class BackupService:
                         },
                     }
                     await checkpoint()
-                    await remote_write.dispatch()
+                    try:
+                        # Nothing is sent until dispatch returns: a refused destination,
+                        # a refused fence or a dispatch that did not move the journal
+                        # closes the reservation. That close is a compare-and-set from
+                        # "reserved", so a dispatch that did move it keeps its history.
+                        await remote_write.check_destination()
+                        if before_transfer is not None:
+                            await before_transfer()
+                        await remote_write.dispatch()
+                    except BaseException:
+                        with contextlib.suppress(Exception):
+                            await remote_write.cancel_before_dispatch()
+                            backup.storage_path = None
+                            backup.file_size = None
+                            backup.metadata_json = {
+                                **(backup.metadata_json or {}),
+                                "remote_write": {
+                                    "operation_id": str(plan.operation_id),
+                                    "recovery_required": False,
+                                },
+                            }
+                            remote_cancelled = True
+                        raise
                     await checkpoint()
                     storage_path = await backend.save_prepared(plan, final_data)
                     await remote_write.acknowledge()
+                elif before_transfer is not None and isinstance(backend, LocalStorageBackend):
+                    # Local and NFS: fenced right before the archive is published.
+                    storage_path = await backend.save(
+                        str(backup.id), final_data, filename, before_publish=before_transfer
+                    )
                 else:
+                    if before_transfer is not None:
+                        await before_transfer()
                     storage_path = await backend.save(str(backup.id), final_data, filename)
             except BackupPublicationError as error:
                 # The final file exists, but fsync/close acknowledgement failed.
@@ -3365,6 +3600,10 @@ class BackupService:
             # only in the log. Put it where the operator looks: the catalog and
             # the detail drawer both render Backup.error_message in destructive
             # styling regardless of status, so an incomplete archive now says so.
+            # Retention reads this: a partial archive never takes the place of the
+            # schedule's newest complete one (tasks/backup.py). [] says complete; NULL
+            # is left for archives recorded before 27.01, whose completeness is unknown.
+            backup.omitted_contributors = list(archive.manifest.omitted_contributors)
             if self._collect_omissions:
                 backup.error_message = (
                     "Incomplete backup — these modules failed to collect and are "
@@ -3381,7 +3620,7 @@ class BackupService:
 
         except Exception as e:
             backup.status = BackupStatus.FAILED
-            if remote_write is not None:
+            if remote_write is not None and not remote_cancelled:
                 backup.metadata_json = {
                     **(backup.metadata_json or {}),
                     "remote_write": {
@@ -3396,9 +3635,11 @@ class BackupService:
                     "and possible file locations are retained; do not retry automatically."
                 )
             else:
-                backup.error_message = backup_failure_detail(
-                    BackupInputError(str(e)) if isinstance(e, BackupArtifactError) else e,
-                    "Backup creation failed; review storage access and retry.",
+                backup.error_message = reply_text(
+                    backup_failure_detail(
+                        BackupInputError(str(e)) if isinstance(e, BackupArtifactError) else e,
+                        "Backup creation failed; review storage access and retry.",
+                    )
                 )
             backup.completed_at = datetime.now(UTC)
             await self.db.commit()
@@ -3564,12 +3805,17 @@ class BackupService:
                 )
         except ConfigImportError as exc:
             await self.db.rollback()
-            return {"success": False, "dry_run": dry_run, "message": str(exc)}
+            return {"success": False, "dry_run": dry_run, "message": reply_text(exc)}
 
         if not dry_run:
             try:
                 plan.apply(self.db)
                 await self.db.commit()
+            except ControllerSaveBusyError:
+                # A controller being written to refused its new settings: 503, retry;
+                # nothing was applied.
+                await self.db.rollback()
+                raise
             except Exception as exc:
                 await self.db.rollback()
                 logger.error(
@@ -3846,6 +4092,9 @@ class BackupService:
         self.db.add(job)
         await self.db.commit()
         await self.db.refresh(job)
+        job_id = job.id
+
+        import asyncio
 
         try:
             job.status = "in_progress"
@@ -3997,6 +4246,7 @@ class BackupService:
                 dry_run=dry_run,
                 restore_options=restore_options,
                 selected_contributors=contributors,
+                omitted_contributors=backup.omitted_contributors,
             )
             job.progress = 90
 
@@ -4041,13 +4291,63 @@ class BackupService:
             # SAVEPOINT) before we update the job to "failed".
             await self.db.rollback()
             job.status = "failed"
-            job.error_message = backup_failure_detail(
-                e, "Backup restore failed; review archive and destination access before retrying."
+            job.error_message = reply_text(
+                backup_failure_detail(
+                    e,
+                    "Backup restore failed; review archive and destination access before retrying.",
+                )
             )
             job.completed_at = datetime.now(UTC)
             self.db.add(job)
             await self.db.commit()
             raise
+        except asyncio.CancelledError:
+            # A cancellation is no Exception: the job stayed in_progress for good while
+            # the monthly validation reported a timeout (baseline B21).
+            await self._close_cancelled_restore_job(job_id, dry_run=dry_run)
+            raise
+
+    def _fresh_session(self) -> AsyncSession:
+        """A session of its own on this one's engine."""
+        return AsyncSession(self.db.bind, expire_on_commit=False)
+
+    async def _close_cancelled_restore_job(self, job_id: UUID, *, dry_run: bool) -> None:
+        """Mark a restore job that was cancelled before it finished as failed, in a fresh
+        short transaction: this session's connection can be mid-statement. Bounded, and
+        never raises: the cancellation is what the caller propagates."""
+        import asyncio
+
+        from sqlalchemy import update
+
+        message = (
+            "The restore preview was stopped before it finished (timed out or cancelled). "
+            "No configuration was applied."
+            if dry_run
+            else "The restore was stopped before it finished (timed out or cancelled). "
+            "Review the configuration before retrying."
+        )
+        try:
+            async with asyncio.timeout(10):
+                async with self._fresh_session() as fresh:
+                    await fresh.execute(
+                        update(RestoreJob)
+                        .where(
+                            RestoreJob.id == job_id,
+                            RestoreJob.status.in_(("pending", "in_progress")),
+                        )
+                        .values(
+                            status="failed",
+                            error_message=message,
+                            completed_at=datetime.now(UTC),
+                        )
+                    )
+                    await fresh.commit()
+        except Exception as exc:
+            logger.warning(
+                "Restore job %s was cancelled and could not be marked failed (%s)",
+                job_id,
+                type(exc).__name__,
+            )
 
     async def restore_fresh_instance_from_vault(
         self,
@@ -4055,6 +4355,8 @@ class BackupService:
         *,
         passphrase: str,
         org_name: str | None = None,
+        vault: FreshVault | None = None,
+        undo_point: UUID | None = None,
     ) -> dict[str, Any]:
         """First-install restore: rebuild a fresh instance from an uploaded ``.fsdnvault``.
 
@@ -4065,8 +4367,96 @@ class BackupService:
         org-scoped records are accepted instead of rejected as cross-tenant), then
         restores every contributor INCLUDING secrets, re-keyed onto THIS instance. The
         restored super_admin makes setup complete and the operator's old login works.
+
+        ``vault`` is the file as :meth:`parse_fresh_vault` already read it. An
+        organization this instance already holds is overwritten only with
+        ``undo_point``, the snapshot :func:`capture_first_install_undo_point` took of
+        it first (row 55).
         """
         from app.models.core import Organization, User, UserRole
+
+        if vault is None:
+            vault = await self.parse_fresh_vault(file_bytes, passphrase=passphrase)
+        archive, org_id = vault.archive, vault.organization_id
+
+        # A partial first-install restore can create an administrator and
+        # close the setup gate before the remaining modules are recovered.
+        # Keep every database change, including the organization, in one
+        # savepoint so a failed contributor leaves this setup retryable.
+        async with self.db.begin_nested():
+            # 3. Recreate the Organization with its ORIGINAL id (so records match). The org
+            # row itself is never inside a backup, so name/slug are synthesized — a unique
+            # slug is derived from the preserved id (the operator can rename it later).
+            existing_org = (
+                await self.db.execute(
+                    select(Organization).where(
+                        Organization.id == org_id, Organization.deleted_at.is_(None)
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_org is not None and undo_point is None:
+                # This instance already holds the organization: the restore below
+                # overwrites its records, and with no snapshot taken first nothing
+                # could put them back (row 55).
+                raise BackupRecoveryError(
+                    "This instance already holds the backup's organization and no undo "
+                    "snapshot of it was taken; no setup changes were committed. Retry "
+                    "the restore."
+                )
+            if existing_org is None:
+                self.db.add(
+                    Organization(
+                        id=org_id,
+                        name=(org_name or "Restored Organization"),
+                        slug=f"restored-{str(org_id).replace('-', '')[:16]}",
+                    )
+                )
+                await self.db.flush()
+            self.org_id = org_id
+
+            # 4. Restore everything, re-keyed onto this instance.
+            result = await self._dispatch_restore_via_contributors(
+                archive,
+                organization_id=org_id,
+                dry_run=False,
+                restore_options={
+                    "include_secrets": True,
+                    "restore_users": True,
+                    "restore_devices": True,
+                    "overwrite_existing": True,
+                },
+                selected_contributors=None,
+            )
+            summary = result.get("summary", {})
+            if summary.get("contributors_failed", 0) or summary.get("total_errors", 0):
+                raise BackupRecoveryError(
+                    "Vault restore did not complete; no setup changes were committed. "
+                    "Check required modules and archive compatibility before retrying."
+                )
+            await self.db.flush()
+            administrator = await self.db.scalar(
+                select(User.id)
+                .where(
+                    User.organization_id == org_id,
+                    User.role == UserRole.SUPER_ADMIN,
+                    User.is_active.is_(True),
+                    User.deleted_at.is_(None),
+                )
+                .limit(1)
+            )
+            if administrator is None:
+                raise BackupRecoveryError(
+                    "Vault restore did not include an active administrator; no setup "
+                    "changes were committed. Choose a full backup containing an active "
+                    "super administrator before retrying."
+                )
+        return {"organization_id": str(org_id), "result": result}
+
+    async def parse_fresh_vault(self, file_bytes: bytes, *, passphrase: str) -> FreshVault:
+        """Read a first-install ``.fsdnvault``: decrypt it and find the organization its
+        records belong to. Writes nothing, so the setup route can snapshot an
+        organization this instance already holds before it takes the bootstrap lock
+        (row 55)."""
         from app.services.backup_contributors import (
             BackupArchive,
             is_legacy_v1_payload,
@@ -4153,70 +4543,7 @@ class BackupService:
                 break
         if org_id is None:
             raise BackupInputError("backup contains no organization-scoped data to restore")
-
-        # A partial first-install restore can create an administrator and
-        # close the setup gate before the remaining modules are recovered.
-        # Keep every database change, including the organization, in one
-        # savepoint so a failed contributor leaves this setup retryable.
-        async with self.db.begin_nested():
-            # 3. Recreate the Organization with its ORIGINAL id (so records match). The org
-            # row itself is never inside a backup, so name/slug are synthesized — a unique
-            # slug is derived from the preserved id (the operator can rename it later).
-            existing_org = (
-                await self.db.execute(
-                    select(Organization).where(
-                        Organization.id == org_id, Organization.deleted_at.is_(None)
-                    )
-                )
-            ).scalar_one_or_none()
-            if existing_org is None:
-                self.db.add(
-                    Organization(
-                        id=org_id,
-                        name=(org_name or "Restored Organization"),
-                        slug=f"restored-{str(org_id).replace('-', '')[:16]}",
-                    )
-                )
-                await self.db.flush()
-            self.org_id = org_id
-
-            # 4. Restore everything, re-keyed onto this instance.
-            result = await self._dispatch_restore_via_contributors(
-                archive,
-                organization_id=org_id,
-                dry_run=False,
-                restore_options={
-                    "include_secrets": True,
-                    "restore_users": True,
-                    "restore_devices": True,
-                    "overwrite_existing": True,
-                },
-                selected_contributors=None,
-            )
-            summary = result.get("summary", {})
-            if summary.get("contributors_failed", 0) or summary.get("total_errors", 0):
-                raise BackupRecoveryError(
-                    "Vault restore did not complete; no setup changes were committed. "
-                    "Check required modules and archive compatibility before retrying."
-                )
-            await self.db.flush()
-            administrator = await self.db.scalar(
-                select(User.id)
-                .where(
-                    User.organization_id == org_id,
-                    User.role == UserRole.SUPER_ADMIN,
-                    User.is_active.is_(True),
-                    User.deleted_at.is_(None),
-                )
-                .limit(1)
-            )
-            if administrator is None:
-                raise BackupRecoveryError(
-                    "Vault restore did not include an active administrator; no setup "
-                    "changes were committed. Choose a full backup containing an active "
-                    "super administrator before retrying."
-                )
-        return {"organization_id": str(org_id), "result": result}
+        return FreshVault(archive=archive, organization_id=org_id)
 
     async def _restore_data(
         self,
@@ -4948,8 +5275,9 @@ class BackupService:
                     detail=(
                         f"This backup is stored on a {backup.storage_type} appliance, "
                         "which FreeSDN cannot prune through its API. Remove the file "
-                        "on the appliance (or set a ZFS retention policy); the backup "
-                        "record is kept so the file is not orphaned."
+                        "on the appliance (or set a ZFS retention policy), then forget "
+                        "the backup record; it is kept until then so the file is not "
+                        "orphaned."
                     ),
                 )
             except Exception as exc:
@@ -4965,12 +5293,63 @@ class BackupService:
                     status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=(
                         "Backup storage deletion could not be confirmed. "
-                        "The backup record is retained; check the destination and retry."
+                        "The backup record is retained; check the destination and retry. "
+                        "If the file is already gone there, forget the record instead."
                     ),
                 ) from None
 
         await self.db.delete(backup)
         await self.db.commit()
+        return True
+
+    async def forget_backup(self, backup_id: UUID) -> bool:
+        """Remove a backup's record and leave its storage file alone; the caller commits.
+
+        For a record the delete cannot remove: one on a destination that cannot prune,
+        or one whose file an earlier delete removed before its commit failed, on Google
+        Drive, Dropbox or FTPS. Their "not found" also covers a refused read, so the
+        delete never takes it as done and answers 503 on every retry. The operator
+        decides the file is gone, or removes it by hand; nothing here reaches the
+        destination.
+
+        The record is read again under a lock held until the caller commits: a second
+        forget waits, then finds it gone (one audit row, not two), and a restore being
+        started waits on the record's key and then fails rather than reading a record
+        forgotten meanwhile. A restore from it that is running refuses it: the delete
+        cascades to the restore's own row, which it is still writing (12-18 review).
+        """
+        found = await self.db.execute(
+            select(Backup)
+            .where(Backup.id == backup_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        backup = found.scalar_one_or_none()
+        if not backup:
+            return False
+        if backup.remote_write_recovery_required:
+            raise HTTPException(
+                409, "Remote write outcome requires explicit recovery; the record is retained"
+            )
+        if str(backup.status) in (BackupStatus.PENDING, BackupStatus.IN_PROGRESS):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="This backup is still being written; forget it once it has finished.",
+            )
+        restoring = await self.db.scalar(
+            select(RestoreJob.id)
+            .where(
+                RestoreJob.backup_id == backup_id,
+                RestoreJob.status.in_(("pending", "in_progress")),
+            )
+            .limit(1)
+        )
+        if restoring is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="A restore from this backup is running; forget it once it has finished.",
+            )
+        await self.db.delete(backup)
         return True
 
     async def local_download_source(
@@ -5584,12 +5963,20 @@ class BackupService:
     # -------------------------------------------------------------------------
 
     async def cleanup_expired_backups(self) -> int:
-        """Delete expired backups. Returns count of deleted."""
+        """Delete expired backups. Returns count of deleted.
+
+        A schedule's newest complete archive is kept even when it has expired:
+        while the newer runs fail or come out partial, it is the only copy that
+        can restore everything. Until a schedule has one, its archives from before
+        27.01 (completeness unknown) are kept too (``backup_retention``).
+        """
         now = datetime.now(UTC)
         query = select(Backup.id).where(
             Backup.expires_at.isnot(None),
             Backup.expires_at < now,
             Backup.status == BackupStatus.COMPLETED,
+            Backup.id.not_in(newest_complete_per_schedule()),
+            Backup.id.not_in(older_archives_of_schedules_without_a_complete_one()),
         )
         result = await self.db.execute(query)
         expired = result.scalars().all()
@@ -5610,3 +5997,86 @@ class BackupService:
                 )
 
         return deleted
+
+
+_FIRST_INSTALL_UNDO_RETENTION_DAYS = 7
+
+
+async def capture_first_install_undo_point(db: AsyncSession, organization_id: UUID) -> UUID | None:
+    """Snapshot an organization this instance already holds before a first-install
+    vault restore overwrites it; None when it holds none (a fresh install).
+
+    The restore runs under the bootstrap lock, which ends with its transaction, and
+    a backup commits: the snapshot is taken in a session of its own, before that
+    lock (row 55). Like a normal restore's rollback slot it is a configuration
+    snapshot: credential secrets, password hashes and roles are not in it. A
+    snapshot that failed or lacks a module refuses the restore, as a normal restore
+    refuses then too."""
+    from app.models.core import Organization
+    from app.services.backup_contributors.rollback import ROLLBACK_BACKUP_TYPE
+
+    held = await db.scalar(
+        select(Organization.id).where(
+            Organization.id == organization_id, Organization.deleted_at.is_(None)
+        )
+    )
+    if held is None:
+        return None
+    days = _FIRST_INSTALL_UNDO_RETENTION_DAYS
+    refusal = BackupRecoveryError(
+        "This instance already holds the backup's organization, and a snapshot of it "
+        "could not be taken before the restore; no setup changes were committed. "
+        "Resolve the snapshot failure and retry."
+    )
+    async with AsyncSession(bind=db.bind, expire_on_commit=False, autoflush=False) as own:
+        try:
+            slot = await BackupService(own).create_backup(
+                name="Pre-restore snapshot: before a first-install vault restore",
+                description=(
+                    "Automatic snapshot of this organization's configuration, captured "
+                    "just before a first-install vault restore overwrote it. Restore "
+                    "this snapshot to undo that restore. Configuration only: credential "
+                    "secrets, user password hashes and roles are NOT in this snapshot "
+                    "and are left exactly as the restore left them, and rows the "
+                    f"restore CREATED are not removed. Retention: {days} days."
+                ),
+                backup_type=ROLLBACK_BACKUP_TYPE,
+                include_devices=True,
+                include_vlans=True,
+                include_ssids=True,
+                include_users=True,
+                include_automation=True,
+                include_secrets=False,
+                is_encrypted=True,
+                retention_days=days,
+                organization_id=organization_id,
+                created_by_id=None,
+            )
+        except Exception as exc:
+            logger.error(
+                "First-install undo snapshot failed for organization %s (%s)",
+                organization_id,
+                type(exc).__name__,
+            )
+            raise refusal from None
+        if slot.omitted_contributors != []:
+            lacking = (
+                ", ".join(slot.omitted_contributors)
+                if slot.omitted_contributors
+                else "its completeness could not be confirmed"
+            )
+            slot.description = (
+                "Incomplete snapshot, captured before a first-install vault restore that "
+                f"was refused because this snapshot lacks: {lacking}. The restore did not "
+                "run, so there is nothing to undo; this is not an undo point. "
+                f"Retention: {days} days."
+            )
+            await own.commit()
+            raise refusal
+        await own.commit()
+    logger.info(
+        "First-install undo snapshot taken: backup_id=%s organization=%s",
+        slot.id,
+        organization_id,
+    )
+    return slot.id

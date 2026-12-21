@@ -19,6 +19,7 @@ TTL+size policy in ``app.core.cache``. Bounded eviction is required.
 """
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -26,15 +27,23 @@ from typing import Any
 
 import httpx
 
-from app.adapters.apply_context import FORCE_DOES_NOT_LIFT_READ_ONLY, read_only_refuses_write
+from app.adapters.apply_context import (
+    FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_write,
+    read_only_refuses_write,
+)
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterOutcomeUnknownError,
+    AdapterReadOnlyError,
     AdapterTimeoutError,
+    AdapterUnreadableWriteError,
 )
 from app.adapters.http_utils import CircuitBreaker
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -71,11 +80,13 @@ def _validate_path(path: str) -> None:
 
 # HTTP methods that mutate state — subject to the dual-gate.
 _WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_FIREWALL_RULE_MENUS: frozenset[str] = frozenset({"filter", "nat", "mangle"})
 
 # RouterOS REST runs these diagnostics as POSTs, but they change nothing on the
 # router. Classified as reads so they work in read-only mode without borrowing
 # ``force`` (which no longer lifts the read-only lock).
-_READ_POST_PATHS: frozenset[str] = frozenset({"/tool/ping", "/tool/traceroute"})
+# ``/file/read`` hands over a file's bytes (the backup download) and changes nothing.
+_READ_POST_PATHS: frozenset[str] = frozenset({"/tool/ping", "/tool/traceroute", "/file/read"})
 
 
 def _is_adapter_read_only() -> bool:
@@ -119,13 +130,83 @@ def _record_error(error_type: str) -> None:
         pass
 
 
-class MikroTikAPIError(Exception):
-    """MikroTik API error."""
+class MikroTikAPIError(AdapterError):
+    """RouterOS answered with an HTTP error.
+
+    An AdapterError like pfSense's and OPNsense's: one that escapes an endpoint
+    answers 502, or the router's own 4xx (``status_code``), instead of a 500."""
 
     def __init__(self, message: str, error_code: int | None = None, details: dict | None = None):
-        super().__init__(message)
+        super().__init__(message, adapter_id="mikrotik")
         self.error_code = error_code
+        self.status_code = error_code
         self.details = details or {}
+
+    @property
+    def missing_menu(self) -> bool:
+        """RouterOS has no such menu: 400 with "no such command or directory (x)" or
+        "no such command prefix" (lab CHR 7.25.2)."""
+        detail = str(self.details.get("detail") or "").lower()
+        return self.error_code == 400 and detail.startswith("no such command")
+
+
+class PPPServiceMismatch(AdapterError):
+    """A PPP session of another service than the one the caller ends (the OpenVPN
+    page never ends a PPPoE or L2TP session). Refused before anything changed."""
+
+    def __init__(self, message: str):
+        super().__init__(message, adapter_id="mikrotik")
+
+
+class MikroTikUnsettledWriteError(MikroTikAPIError, AdapterOutcomeUnknownError):
+    """A write RouterOS answered with a server error (a 5xx): it may have been made."""
+
+
+def _refusal_disagrees(response: httpx.Response) -> bool:
+    """Whether a write's HTTP 4xx carries an answer that does not refuse it: what
+    RouterOS answers a write it made (the row with its ``.id``, a command's ``ret``, a
+    list), or an ``error`` other than the HTTP status (RouterOS repeats it:
+    ``{"error": 400, "message": "Bad Request", "detail": ...}``). A 4xx so answered was
+    a refusal, and a 401 was one before its body was read: a
+    write so answered may have been made. A body that is no JSON says nothing, and the
+    HTTP status stands."""
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if isinstance(body, list):
+        return True
+    if not isinstance(body, dict):
+        return False
+    if ".id" in body or "ret" in body:
+        return True
+    said = body.get("error")
+    return said is not None and not (
+        type(said) is int and said == response.status_code  # noqa: E721
+    )
+
+
+def _names_its_row(answer: Any) -> bool:
+    """An add's answer names the row it made: a row with its id (``.id``), or the new
+    id alone (``ret``, RouterOS 7.5 and earlier), each as RouterOS writes an id (text,
+    nothing around it), and one id when it gives both. ``{"ret": " "}`` or an answer
+    naming two rows was counted made, and a create that returns the answer recorded
+    applied."""
+    if not isinstance(answer, dict):
+        return False
+    ids = [answer[key] for key in (".id", "ret") if key in answer]
+    return (
+        bool(ids)
+        and all(isinstance(i, str) and i and i == i.strip() for i in ids)
+        and len(set(ids)) == 1
+    )
+
+
+def _error_in(answer: Any) -> bool:
+    """RouterOS's error body (``{"error": 400, "message": ...}``) in an answer: alone,
+    or as a row of a list."""
+    rows = answer if isinstance(answer, list) else [answer]
+    return any(isinstance(row, dict) and row.get("error") is not None for row in rows)
 
 
 class MikroTikClient:
@@ -169,7 +250,7 @@ class MikroTikClient:
         self.verify_ssl = verify_ssl
         self.timeout = timeout
         protocol = "https" if self.use_ssl else "http"
-        self.base_url = f"{protocol}://{host}:{port}"
+        self.base_url = f"{protocol}://{url_host(host)}:{port}"
         self._client: httpx.AsyncClient | None = None
         # Tagged breaker so dashboards graph MikroTik alongside
         # OPNsense / pfSense / Omada / Proxmox.
@@ -244,7 +325,18 @@ class MikroTikClient:
 
     # ── low-level HTTP ───────────────────────────────────────────────────
 
-    async def _request(
+    async def _request(self, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        """``_request_uncounted``, each write counted for the staged apply that sends
+        it (``count_device_write``)."""
+        send = self._request_uncounted(method, path, *args, **kwargs)
+        if not (
+            method.upper() in _WRITE_METHODS
+            and not (method.upper() == "POST" and path in _READ_POST_PATHS)
+        ):
+            return await send
+        return await count_device_write(send)
+
+    async def _request_uncounted(
         self,
         method: str,
         path: str,
@@ -252,7 +344,10 @@ class MikroTikClient:
         params: dict | None = None,
         *,
         force: bool = False,
+        latin1: bool = False,
     ) -> Any:
+        """``latin1``: the answer's JSON carries raw bytes in its strings (``/file/read``),
+        so it is read as Latin-1, one character per byte, instead of UTF-8."""
         method_upper = method.upper()
 
         # Path-traversal guard — single chokepoint.
@@ -265,7 +360,7 @@ class MikroTikClient:
         )
         if is_write and read_only_refuses_write(_is_adapter_read_only()):
             _record_request_metric(method_upper, "read_only_blocked")
-            raise AdapterError(
+            raise AdapterReadOnlyError(
                 "ADAPTER_READ_ONLY is set — MikroTik write refused. Set "
                 "ADAPTER_READ_ONLY=false in the environment AND pass "
                 "force=true to override." + (FORCE_DOES_NOT_LIFT_READ_ONLY if force else ""),
@@ -292,6 +387,10 @@ class MikroTikClient:
             if method_upper in ("POST", "PUT", "PATCH"):
                 kw["json"] = data
 
+            # A write follows no redirect: a 307 would send it again, a 302 would
+            # end in some other page's answer.
+            if is_write:
+                kw["follow_redirects"] = False
             response = await self._client.request(method_upper, path, **kw)
             from app.adapters._response_limits import check_response_size
 
@@ -301,6 +400,7 @@ class MikroTikClient:
                 self._breaker.record_failure()
                 _record_request_metric(method_upper, "http_401")
                 _record_error("auth")
+                unsettled = is_write and _refusal_disagrees(response)
                 # Close the client so the next request rebuilds it
                 # with whatever creds the pool currently holds. If
                 # the operator just rotated the password, this lets
@@ -312,18 +412,39 @@ class MikroTikClient:
                     await self.close()
                 except Exception:
                     pass
+                if unsettled:
+                    raise MikroTikUnsettledWriteError(
+                        "MikroTik refused the request as unauthenticated in an answer that "
+                        "says otherwise; the change may have been made, check the device",
+                        error_code=401,
+                    )
                 raise AdapterAuthenticationError(
                     "MikroTik authentication failed – check username/password",
                     adapter_id="mikrotik",
                 )
 
+            if response.status_code < 200 or 300 <= response.status_code < 400:
+                _record_request_metric(method_upper, f"http_{response.status_code}")
+                _record_error(f"http_{response.status_code}")
+                raise (MikroTikUnsettledWriteError if is_write else MikroTikAPIError)(
+                    f"MikroTik answered {path} with HTTP {response.status_code}"
+                    + ("; the change may have been made, check the device" if is_write else ""),
+                    error_code=response.status_code,
+                )
+
             if response.status_code >= 400:
                 msg = f"MikroTik API {response.status_code}"
+                detail = ""
                 try:
                     body = response.json()
-                    msg = body.get("message", body.get("error", msg))
-                except (ValueError, KeyError):
+                    msg = str(body.get("message", body.get("error", msg)))
+                    # RouterOS says what went wrong here ("no such command or
+                    # directory (wireless)"); "message" is only the status text.
+                    detail = str(body.get("detail") or "")[:300]
+                except (ValueError, KeyError, AttributeError):
                     msg = response.text or msg
+                if detail:
+                    msg = f"{msg}: {detail}"
                 # Trip breaker on 5xx and the two 4xx codes that
                 # actually indicate the controller is overwhelmed:
                 # 408 (request timeout) and 429 (too many requests).
@@ -341,29 +462,134 @@ class MikroTikClient:
                     self._breaker.record_failure()
                 _record_request_metric(method_upper, f"http_{response.status_code}")
                 _record_error(f"http_{response.status_code}")
-                raise MikroTikAPIError(msg, error_code=response.status_code)
+                # A write answered with a server error may have been made, and so may
+                # one refused in an answer that says otherwise.
+                unsettled = is_write and (
+                    response.status_code >= 500 or _refusal_disagrees(response)
+                )
+                raise (MikroTikUnsettledWriteError if unsettled else MikroTikAPIError)(
+                    msg
+                    + ("; the change may have been made, check the device" if unsettled else ""),
+                    error_code=response.status_code,
+                    details={"detail": detail} if detail else None,
+                )
 
             self._breaker.record_success()
+            if response.status_code == 206:
+                # Part of an answer: a list answered so is not every interface or peer
+                # there is, and a write answered so is not one RouterOS said it made.
+                _record_request_metric(method_upper, "http_206")
+                raise (MikroTikUnsettledWriteError if is_write else MikroTikAPIError)(
+                    "RouterOS answered with part of its answer (HTTP 206)"
+                    + ("; the change may have been made, check the device" if is_write else ""),
+                    error_code=206,
+                )
+            if response.status_code == 202:
+                # Accepted, not done: RouterOS answers a write it made with 200, 201 or
+                # 204 (a removal's 200 or an add's row taken as done is a write made),
+                # and a list it finished with 200: an empty list accepted so is not
+                # every interface or peer there is.
+                _record_request_metric(method_upper, "http_202")
+                if is_write:
+                    raise MikroTikUnsettledWriteError(
+                        "RouterOS accepted the write without saying it was made; the "
+                        "change may have been made, check the device",
+                        error_code=202,
+                    )
+                raise MikroTikAPIError(
+                    "RouterOS accepted the request (HTTP 202) without its answer",
+                    error_code=202,
+                )
             _record_request_metric(method_upper, "success")
             _record_latency(method_upper, time.monotonic() - request_start)
+            if latin1:
+                try:
+                    return (
+                        json.loads(response.content.decode("latin-1")) if response.content else {}
+                    )
+                except ValueError as exc:
+                    _record_error("non_json")
+                    raise AdapterConnectionError(
+                        "MikroTik returned non-JSON response to a file read",
+                        adapter_id="mikrotik",
+                    ) from exc
+            # RouterOS acknowledges a removal and an update (``/set``) with an empty
+            # list: all 87 removals and 71 updates the lab router answered. Anything
+            # else is no acknowledgement: an update answered ``null`` or with a row
+            # naming another id was taken as made.
+            # An add (``PUT``) answers with the row it made, its id included (all 81 the
+            # lab router answered): an empty 2xx, or an answer without an id, says
+            # nothing was made where the status says it was, and a create its caller
+            # returned as the answer was recorded applied.
+            acknowledged = (
+                (
+                    "add"
+                    if method_upper == "PUT"
+                    else "removal"
+                    if path.endswith("/remove")
+                    else "update"
+                    if path.endswith("/set")
+                    else ""
+                )
+                if is_write
+                else ""
+            )
             if not response.text:
+                if acknowledged:
+                    _record_error("unsettled_write")
+                    raise MikroTikUnsettledWriteError(
+                        f"RouterOS answered the {acknowledged} with HTTP "
+                        f"{response.status_code} and no body, not its acknowledgement; the "
+                        "change may have been made, check the device",
+                        error_code=response.status_code,
+                    )
                 return {}
             try:
-                return response.json()
+                answer = response.json()
             except (ValueError, UnicodeDecodeError) as exc:
                 # Non-JSON response — REST API may not be enabled
                 content_type = response.headers.get("content-type", "")
                 _record_error("non_json")
+                # A write answered this way may have been made.
+                unreadable = AdapterUnreadableWriteError if is_write else AdapterConnectionError
+                maybe = "; the change may have been made, check the device" if is_write else ""
                 if "text/html" in content_type:
-                    raise AdapterConnectionError(
+                    raise unreadable(
                         "MikroTik returned HTML instead of JSON — "
-                        "ensure the REST API is available (RouterOS 7.1+)",
+                        "ensure the REST API is available (RouterOS 7.1+)" + maybe,
                         adapter_id="mikrotik",
                     ) from exc
-                raise AdapterConnectionError(
-                    f"MikroTik returned non-JSON response: {content_type}",
+                raise unreadable(
+                    f"MikroTik returned non-JSON response: {content_type}" + maybe,
                     adapter_id="mikrotik",
                 ) from exc
+            if is_write and _error_in(answer):
+                # RouterOS refuses in a 4xx with its error body (every refusal the lab
+                # router answered). That body under a 2xx, alone, beside the row an add
+                # made, or in a list, says the write failed where the status says it was
+                # made: a removal so answered was recorded as removed.
+                _record_error("unsettled_write")
+                raise MikroTikUnsettledWriteError(
+                    f"RouterOS answered the write with HTTP {response.status_code} and an "
+                    "error in its body; the change may have been made, check the device",
+                    error_code=response.status_code,
+                )
+            if acknowledged == "add" and not _names_its_row(answer):
+                _record_error("unsettled_write")
+                raise MikroTikUnsettledWriteError(
+                    f"RouterOS answered the add with HTTP {response.status_code} and no "
+                    "row it made; the change may have been made, check the device",
+                    error_code=response.status_code,
+                )
+            if acknowledged in ("removal", "update") and answer != []:
+                _record_error("unsettled_write")
+                raise MikroTikUnsettledWriteError(
+                    f"RouterOS answered the {acknowledged} with HTTP {response.status_code} "
+                    "and something other than its acknowledgement; the change may have "
+                    "been made, check the device",
+                    error_code=response.status_code,
+                )
+            return answer
 
         except httpx.TimeoutException as exc:
             self._breaker.record_failure()
@@ -501,6 +727,18 @@ class MikroTikClient:
             else (result if isinstance(result, dict) else {})
         )
 
+    async def _optional_menu(self, path: str, empty: Any) -> Any:
+        """A read of a menu this RouterOS may not have (a version or package without
+        it answers 400 "no such command"): ``empty`` then. Every other refusal is
+        raised: a router error, load shedding or a permission refusal is not "none"
+        (these reads answered ``empty`` for any of them before 27.01)."""
+        try:
+            return await self.get(path)
+        except MikroTikAPIError as exc:
+            if exc.missing_menu:
+                return empty
+            raise
+
     # ═══════════════════════════════════════════════════════════════════════
     # System
     # ═══════════════════════════════════════════════════════════════════════
@@ -533,29 +771,32 @@ class MikroTikClient:
         return self._first(await self.get("/system/ntp/client"))
 
     async def set_ntp_client(self, data: dict[str, Any], *, force: bool = False) -> Any:
-        """PATCH ``/system/ntp/client`` to set primary / secondary NTP.
+        """PATCH ``/system/ntp/client`` to set the NTP servers (and ``enabled``).
 
-        Payload is the full RouterOS keys (``primary-ntp``,
-        ``secondary-ntp``, ``enabled``). Empty strings clear the
-        respective server.
+        Takes ``servers`` (a comma list) or ``primary-ntp`` / ``secondary-ntp`` (what the
+        System tab sends; empty clears one). A RouterOS that keeps a ``servers`` list
+        (the lab CHR 7.25.2) has no primary/secondary fields and refused them ("unknown
+        parameter primary-ntp"), so the pair becomes that list there; ``servers`` wins
+        when both are given. A RouterOS with the pair gets it as given.
         """
-        return await self.patch("/system/ntp/client", data, force=force)
+        body = dict(data)
+        pair = [k for k in ("primary-ntp", "secondary-ntp") if k in body]
+        if pair:
+            current = self._first(await self.get("/system/ntp/client"))
+            if "servers" in current:
+                named = [str(body.pop(k) or "").strip() for k in pair]
+                body.setdefault("servers", ",".join(s for s in named if s))
+        return await self.patch("/system/ntp/client", body, force=force)
 
     async def get_system_routerboard(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/system/routerboard"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/system/routerboard", {}))
 
     async def get_system_license(self) -> dict[str, Any]:
         return self._first(await self.get("/system/license"))
 
     async def get_system_health(self) -> list[dict[str, Any]]:
-        try:
-            result = await self.get("/system/health")
-            return result if isinstance(result, list) else []
-        except MikroTikAPIError:
-            return []
+        result = await self._optional_menu("/system/health", [])
+        return result if isinstance(result, list) else []
 
     # ═══════════════════════════════════════════════════════════════════════
     # Interfaces
@@ -578,6 +819,17 @@ class MikroTikClient:
 
     async def get_bridge_interfaces(self) -> list[dict[str, Any]]:
         return await self.get("/interface/bridge")
+
+    async def add_bridge_interface(self, data: dict[str, Any], *, force: bool = False) -> Any:
+        return await self.put("/interface/bridge", data, force=force)
+
+    async def update_bridge_interface(
+        self, bid: str, data: dict[str, Any], *, force: bool = False
+    ) -> Any:
+        return await self.patch(f"/interface/bridge/{bid}", data, force=force)
+
+    async def delete_bridge_interface(self, bid: str, *, force: bool = False) -> Any:
+        return await self.delete("/interface/bridge", bid, force=force)
 
     async def get_vlan_interfaces(self) -> list[dict[str, Any]]:
         return await self.get("/interface/vlan")
@@ -614,12 +866,12 @@ class MikroTikClient:
         return await self.get("/interface/bridge/port")
 
     async def get_bridge_vlans(self, *, strict: bool = False) -> list[dict[str, Any]]:
-        """The bridge VLAN entries; ``[]`` when RouterOS does not answer, unless
+        """The bridge VLAN entries; ``[]`` when this RouterOS has no such menu, unless
         ``strict`` (a delete must not read a failed listing as "none")."""
         try:
             rows = await self.get("/interface/bridge/vlan")
-        except MikroTikAPIError:
-            if strict:
+        except MikroTikAPIError as exc:
+            if strict or not exc.missing_menu:
                 raise
             return []
         if strict and not isinstance(rows, list):
@@ -724,6 +976,20 @@ class MikroTikClient:
 
     async def delete_firewall_filter_rule(self, rid: str, *, force: bool = False) -> Any:
         return await self.delete("/ip/firewall/filter", rid, force=force)
+
+    async def unset_firewall_rule_property(
+        self, menu: str, rid: str, name: str, *, force: bool = False
+    ) -> Any:
+        """Clear one property of a filter, NAT or mangle rule (RouterOS ``unset``).
+
+        A PATCH cannot clear a match (see ``rule_clears``); ``unset`` takes one
+        property per call. Checked on RouterOS 7.25.2 (the lab CHR, 2026-12-10).
+        """
+        if menu not in _FIREWALL_RULE_MENUS:
+            raise ValueError(f"not a RouterOS firewall rule menu: {menu!r}")
+        return await self.post(
+            f"/ip/firewall/{menu}/unset", {".id": rid, "value-name": name}, force=force
+        )
 
     async def enable_firewall_filter_rule(self, rid: str, *, force: bool = False) -> Any:
         return await self.patch(f"/ip/firewall/filter/{rid}", {"disabled": "false"}, force=force)
@@ -965,24 +1231,22 @@ class MikroTikClient:
         return await self.get("/ip/dns/static")
 
     async def get_dns_cache(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/dns/cache")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/dns/cache", [])
 
     async def add_dns_static_entry(
         self,
         name: str,
-        address: str,
+        address: str | None = None,
         *,
         force: bool = False,
         **kw: Any,
     ) -> Any:
-        return await self.put(
-            "/ip/dns/static",
-            {"name": name, "address": address, **kw},
-            force=force,
-        )
+        # Only A and AAAA records have an address; a CNAME carries ``cname`` and a
+        # TXT record ``text`` (in ``kw``, with ``type``).
+        body: dict[str, Any] = {"name": name, **kw}
+        if address:
+            body["address"] = address
+        return await self.put("/ip/dns/static", body, force=force)
 
     async def update_dns_static_entry(
         self, eid: str, data: dict[str, Any], *, force: bool = False
@@ -1045,10 +1309,7 @@ class MikroTikClient:
     # ── Queue tree (HTB) ─────────────────────────────────────────────
 
     async def get_queue_tree(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/queue/tree")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/queue/tree", [])
 
     async def add_queue_tree(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/queue/tree", data, force=force)
@@ -1064,10 +1325,7 @@ class MikroTikClient:
     # ── Queue types (kind: pcq, sfq, red, fq-codec, …) ───────────────
 
     async def get_queue_types(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/queue/type")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/queue/type", [])
 
     async def add_queue_type(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/queue/type", data, force=force)
@@ -1089,10 +1347,7 @@ class MikroTikClient:
     # ── Peers ────────────────────────────────────────────────────────
 
     async def get_ipsec_peers(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/ipsec/peer")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/ipsec/peer", [])
 
     async def add_ipsec_peer(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/ipsec/peer", data, force=force)
@@ -1108,10 +1363,7 @@ class MikroTikClient:
     # ── Identities (peer credentials / auth-method binding) ──────────
 
     async def get_ipsec_identities(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/ipsec/identity")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/ipsec/identity", [])
 
     async def add_ipsec_identity(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/ipsec/identity", data, force=force)
@@ -1127,10 +1379,7 @@ class MikroTikClient:
     # ── Policies ─────────────────────────────────────────────────────
 
     async def get_ipsec_policies(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/ipsec/policy")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/ipsec/policy", [])
 
     async def add_ipsec_policy(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/ipsec/policy", data, force=force)
@@ -1146,10 +1395,7 @@ class MikroTikClient:
     # ── Profiles (IKE phase-1 parameters) ────────────────────────────
 
     async def get_ipsec_profiles(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/ipsec/profile")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/ipsec/profile", [])
 
     async def add_ipsec_profile(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/ipsec/profile", data, force=force)
@@ -1165,18 +1411,23 @@ class MikroTikClient:
     # ── Proposals (IKE phase-2 parameters) ───────────────────────────
 
     async def get_ipsec_proposals(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/ipsec/proposal")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/ipsec/proposal", [])
+
+    async def add_ipsec_proposal(self, data: dict[str, Any], *, force: bool = False) -> Any:
+        return await self.put("/ip/ipsec/proposal", data, force=force)
+
+    async def update_ipsec_proposal(
+        self, pid: str, data: dict[str, Any], *, force: bool = False
+    ) -> Any:
+        return await self.patch(f"/ip/ipsec/proposal/{pid}", data, force=force)
+
+    async def delete_ipsec_proposal(self, pid: str, *, force: bool = False) -> Any:
+        return await self.delete("/ip/ipsec/proposal", pid, force=force)
 
     # ── Active SAs (read-only operational state) ─────────────────────
 
     async def get_ipsec_active(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/ipsec/active-peers")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/ipsec/active-peers", [])
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN – WireGuard (RouterOS 7+)
@@ -1184,10 +1435,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_wireguard_interfaces(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/wireguard")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/wireguard", [])
 
     async def add_wireguard_interface(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/interface/wireguard", data, force=force)
@@ -1201,10 +1449,7 @@ class MikroTikClient:
         return await self.delete("/interface/wireguard", iid, force=force)
 
     async def get_wireguard_peers(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/wireguard/peers")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/wireguard/peers", [])
 
     async def add_wireguard_peer(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/interface/wireguard/peers", data, force=force)
@@ -1223,10 +1468,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_l2tp_server(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/interface/l2tp-server/server"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/interface/l2tp-server/server", {}))
 
     async def update_l2tp_server(self, data: dict[str, Any], *, force: bool = False) -> Any:
         # L2TP server is a singleton resource — RouterOS uses the
@@ -1236,10 +1478,7 @@ class MikroTikClient:
         return await self.patch("/interface/l2tp-server/server", data, force=force)
 
     async def get_pptp_server(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/interface/pptp-server/server"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/interface/pptp-server/server", {}))
 
     async def update_pptp_server(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.patch("/interface/pptp-server/server", data, force=force)
@@ -1250,6 +1489,10 @@ class MikroTikClient:
 
     async def get_users(self) -> list[dict[str, Any]]:
         return await self.get("/user")
+
+    async def get_active_sessions(self) -> list[dict[str, Any]]:
+        """Who is logged in now, and from where (``/user/active``: name, via, address)."""
+        return await self._optional_menu("/user/active", [])
 
     async def add_user(self, data: dict[str, Any], *, force: bool = False) -> Any:
         # Payload typically: {"name": "...", "password": "...",
@@ -1266,27 +1509,27 @@ class MikroTikClient:
     # Logs
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_logs(
-        self,
-        *,
-        limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        """Pull the RouterOS log. Bounded at 500 entries by default
-        (5000 max) — multi-year deployments have logs in the 100MB
-        range and the client holds the whole response in memory
-        before pydantic parses it. Caller can opt into a larger
-        window for forensic exports.
+    async def get_logs(self, *, limit: int = 500, topic: str | None = None) -> Any:
+        """The router log's newest ``limit`` entries (1-5,000), newest first as the other
+        gateways give theirs; with ``topic``, only entries that carry it (``firewall``: what
+        firewall rules with logging on write, RouterOS having no separate firewall log).
 
-        Uses ``?.proplist`` to return only the columns the UI
-        actually renders (time, topics, message) and ``?.query`` to
-        slice via RouterOS' own filter syntax (best-effort; older
-        RouterOS ignores).
+        RouterOS keeps its log in memory (1,000 lines by default) and lists it oldest
+        first. A GET takes no ``.query``: RouterOS 7.25 read the old ``.query=.id<=500`` as
+        a filter on a field of that name and answered nothing, so the log was always
+        empty (lab CHR, 2026-12-06).
         """
         bounded = max(1, min(int(limit), 5000))
-        return await self.get(
-            "/log",
-            params={".proplist": "time,topics,message", ".query": f".id<={bounded}"},
-        )
+        rows = await self.get("/log", params={".proplist": ".id,time,topics,message"})
+        if not isinstance(rows, list):
+            return rows
+        if topic:
+            rows = [
+                row
+                for row in rows
+                if isinstance(row, dict) and topic in str(row.get("topics", "")).split(",")
+            ]
+        return list(reversed(rows[-bounded:]))
 
     # ═══════════════════════════════════════════════════════════════════════
     # System utilities — reboot / shutdown
@@ -1305,16 +1548,10 @@ class MikroTikClient:
         return await self.post("/system/shutdown", force=force)
 
     async def get_packages(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/system/package")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/system/package", [])
 
     async def get_system_clock(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/system/clock"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/system/clock", {}))
 
     async def create_backup(
         self,
@@ -1348,35 +1585,38 @@ class MikroTikClient:
     ) -> list[dict[str, Any]]:
         # ``ping`` is non-mutating in spirit but RouterOS REST exposes
         # it as a POST, which the dual-gate refuses by default.
-        # Diagnostic adapter callers pass force=True to opt in.
-        try:
-            result = await self.post(
-                "/tool/ping",
-                {"address": address, "count": str(count)},
-                force=force,
-            )
-            return result if isinstance(result, list) else []
-        except MikroTikAPIError:
-            return []
+        # Diagnostic adapter callers pass force=True to opt in. A router error is
+        # raised (before 27.01 it read as a run with no replies).
+        result = await self.post(
+            "/tool/ping",
+            {"address": address, "count": str(count)},
+            force=force,
+        )
+        return result if isinstance(result, list) else []
 
     async def run_traceroute(self, address: str, *, force: bool = False) -> list[dict[str, Any]]:
-        try:
-            result = await self.post("/tool/traceroute", {"address": address}, force=force)
-            return result if isinstance(result, list) else []
-        except MikroTikAPIError:
-            return []
+        result = await self.post("/tool/traceroute", {"address": address}, force=force)
+        return result if isinstance(result, list) else []
 
     # ═══════════════════════════════════════════════════════════════════════
     # Services (IP → Services)
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_services(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/service")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/service", [])
+
+    async def get_service(self, sid: str) -> dict[str, Any]:
+        """One IP service by its ``.id`` or its name (``www-ssl``): RouterOS reads both."""
+        return self._first(await self.get(f"/ip/service/{sid}"))
 
     async def update_service(self, sid: str, data: dict[str, Any], *, force: bool = False) -> Any:
+        """Set an IP service, given its ``.id`` or its name. RouterOS sets one only by its
+        ``.id`` (a name answered "no such command prefix", lab CHR 7.25.2), so a name is
+        read first for it."""
+        if not sid.startswith("*"):
+            sid = str((await self.get_service(sid)).get(".id") or "")
+            if not sid.startswith("*"):
+                raise MikroTikAPIError("no such IP service", 404)
         return await self.patch(f"/ip/service/{sid}", data, force=force)
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1386,10 +1626,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_pppoe_servers(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/pppoe-server/server")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/pppoe-server/server", [])
 
     async def add_pppoe_server(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/interface/pppoe-server/server", data, force=force)
@@ -1403,16 +1640,10 @@ class MikroTikClient:
         return await self.delete("/interface/pppoe-server/server", sid, force=force)
 
     async def get_pppoe_server_sessions(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/pppoe-server")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/pppoe-server", [])
 
     async def get_pppoe_clients(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/pppoe-client")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/pppoe-client", [])
 
     async def add_pppoe_client(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/interface/pppoe-client", data, force=force)
@@ -1426,10 +1657,7 @@ class MikroTikClient:
         return await self.delete("/interface/pppoe-client", cid, force=force)
 
     async def get_ppp_secrets(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ppp/secret")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ppp/secret", [])
 
     async def add_ppp_secret(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ppp/secret", data, force=force)
@@ -1443,10 +1671,7 @@ class MikroTikClient:
         return await self.delete("/ppp/secret", sid, force=force)
 
     async def get_ppp_profiles(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ppp/profile")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ppp/profile", [])
 
     async def add_ppp_profile(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ppp/profile", data, force=force)
@@ -1460,10 +1685,40 @@ class MikroTikClient:
         return await self.delete("/ppp/profile", pid, force=force)
 
     async def get_ppp_active(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ppp/active")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ppp/active", [])
+
+    async def get_ovpn_servers(self) -> Any:
+        """OpenVPN servers: a list on RouterOS 7.17 and later, one object before."""
+        return await self._optional_menu("/interface/ovpn-server/server", [])
+
+    async def get_ovpn_clients(self) -> list[dict[str, Any]]:
+        """OpenVPN client interfaces. A row holds the client's ``password``: callers
+        build their rows from named fields (``openvpn.instances``)."""
+        return await self._optional_menu("/interface/ovpn-client", [])
+
+    async def end_ovpn_session(self, sid: str, *, force: bool = False) -> dict[str, Any]:
+        """End a connected OpenVPN client: remove its ``/ppp/active`` row (RouterOS
+        drops the session; a client set to reconnect comes back). The row is read
+        first and refused unless its service is ``ovpn``, so the OpenVPN page never
+        ends a PPPoE, L2TP or SSTP session. A session that is gone answers 404. The
+        read-only gate is checked first, so a refused end never reads the device.
+        Returns the session's name and address (read before it ended)."""
+        if read_only_refuses_write(_is_adapter_read_only()):
+            raise AdapterReadOnlyError(
+                "ADAPTER_READ_ONLY is set — MikroTik write refused. Set "
+                "ADAPTER_READ_ONLY=false in the environment AND pass "
+                "force=true to override." + (FORCE_DOES_NOT_LIFT_READ_ONLY if force else ""),
+                adapter_id="mikrotik",
+            )
+        row = self._first(await self.get(f"/ppp/active/{sid}"))
+        service = str(row.get("service") or "")
+        if service.lower() != "ovpn":
+            raise PPPServiceMismatch(
+                f"PPP session {sid} is not an OpenVPN session (its service is "
+                f"{service or 'unknown'}). Nothing was ended."
+            )
+        await self.delete("/ppp/active", sid, force=force)
+        return {"name": str(row.get("name") or ""), "address": str(row.get("caller-id") or "")}
 
     # ═══════════════════════════════════════════════════════════════════════
     # Hotspot (captive portal)
@@ -1473,10 +1728,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_hotspot_servers(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot", [])
 
     async def add_hotspot_server(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/hotspot", data, force=force)
@@ -1490,10 +1742,7 @@ class MikroTikClient:
         return await self.delete("/ip/hotspot", sid, force=force)
 
     async def get_hotspot_profiles(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot/profile")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot/profile", [])
 
     async def add_hotspot_profile(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/hotspot/profile", data, force=force)
@@ -1507,10 +1756,7 @@ class MikroTikClient:
         return await self.delete("/ip/hotspot/profile", pid, force=force)
 
     async def get_hotspot_users(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot/user")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot/user", [])
 
     async def add_hotspot_user(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/hotspot/user", data, force=force)
@@ -1524,10 +1770,7 @@ class MikroTikClient:
         return await self.delete("/ip/hotspot/user", uid, force=force)
 
     async def get_hotspot_user_profiles(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot/user/profile")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot/user/profile", [])
 
     async def add_hotspot_user_profile(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/ip/hotspot/user/profile", data, force=force)
@@ -1541,22 +1784,13 @@ class MikroTikClient:
         return await self.delete("/ip/hotspot/user/profile", pid, force=force)
 
     async def get_hotspot_active(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot/active")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot/active", [])
 
     async def get_hotspot_hosts(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot/host")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot/host", [])
 
     async def get_hotspot_walled_garden(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/ip/hotspot/walled-garden")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/hotspot/walled-garden", [])
 
     async def add_hotspot_walled_garden_entry(
         self, data: dict[str, Any], *, force: bool = False
@@ -1572,10 +1806,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_certificates(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/certificate")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/certificate", [])
 
     async def get_certificate(self, cid: str) -> dict[str, Any]:
         return self._first(await self.get(f"/certificate/{cid}"))
@@ -1610,7 +1841,9 @@ class MikroTikClient:
     # the request and add an explicit audit-log entry.
 
     async def revoke_certificate(self, cid: str, *, force: bool = False) -> Any:
-        return await self.post("/certificate/issued-revoke", {"number": cid}, force=force)
+        # RouterOS 7 takes the certificate as ``.id`` here; it refused ``number``
+        # ("unknown parameter number", 7.25), so no revoke ever applied.
+        return await self.post("/certificate/issued-revoke", {".id": cid}, force=force)
 
     # ═══════════════════════════════════════════════════════════════════════
     # SNMP
@@ -1618,19 +1851,13 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_snmp_settings(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/snmp"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/snmp", {}))
 
     async def update_snmp_settings(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.patch("/snmp", data, force=force)
 
     async def get_snmp_communities(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/snmp/community")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/snmp/community", [])
 
     async def add_snmp_community(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/snmp/community", data, force=force)
@@ -1649,10 +1876,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_radius_servers(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/radius")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/radius", [])
 
     async def add_radius_server(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/radius", data, force=force)
@@ -1666,10 +1890,7 @@ class MikroTikClient:
         return await self.delete("/radius", rid, force=force)
 
     async def get_radius_incoming_settings(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/radius/incoming"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/radius/incoming", {}))
 
     async def update_radius_incoming_settings(
         self, data: dict[str, Any], *, force: bool = False
@@ -1684,10 +1905,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_capsman_configurations(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/caps-man/configuration")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/caps-man/configuration", [])
 
     async def add_capsman_configuration(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/caps-man/configuration", data, force=force)
@@ -1701,10 +1919,7 @@ class MikroTikClient:
         return await self.delete("/caps-man/configuration", cid, force=force)
 
     async def get_capsman_datapaths(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/caps-man/datapath")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/caps-man/datapath", [])
 
     async def add_capsman_datapath(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/caps-man/datapath", data, force=force)
@@ -1718,10 +1933,7 @@ class MikroTikClient:
         return await self.delete("/caps-man/datapath", did, force=force)
 
     async def get_capsman_security(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/caps-man/security")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/caps-man/security", [])
 
     async def add_capsman_security_profile(
         self, data: dict[str, Any], *, force: bool = False
@@ -1737,19 +1949,13 @@ class MikroTikClient:
         return await self.delete("/caps-man/security", sid, force=force)
 
     async def get_capsman_manager(self) -> dict[str, Any]:
-        try:
-            return self._first(await self.get("/caps-man/manager"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/caps-man/manager", {}))
 
     async def update_capsman_manager(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.patch("/caps-man/manager", data, force=force)
 
     async def get_capsman_access_list(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/caps-man/access-list")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/caps-man/access-list", [])
 
     async def add_capsman_access_list_entry(
         self, data: dict[str, Any], *, force: bool = False
@@ -1760,16 +1966,10 @@ class MikroTikClient:
         return await self.delete("/caps-man/access-list", eid, force=force)
 
     async def get_capsman_registrations(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/caps-man/registration-table")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/caps-man/registration-table", [])
 
     async def get_capsman_interfaces(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/caps-man/interface")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/caps-man/interface", [])
 
     async def update_capsman_interface(
         self, iid: str, data: dict[str, Any], *, force: bool = False
@@ -1778,15 +1978,12 @@ class MikroTikClient:
 
     # ═══════════════════════════════════════════════════════════════════════
     # OSPF
-    # ─── /routing/ospf/instance, /routing/ospf/area, /routing/ospf/area-range,
+    # ─── /routing/ospf/instance, /routing/ospf/area, /routing/ospf/area/range,
     #     /routing/ospf/interface-template, /routing/ospf/neighbor ───
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_ospf_instances(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/ospf/instance")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/ospf/instance", [])
 
     async def add_ospf_instance(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/routing/ospf/instance", data, force=force)
@@ -1800,10 +1997,7 @@ class MikroTikClient:
         return await self.delete("/routing/ospf/instance", iid, force=force)
 
     async def get_ospf_areas(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/ospf/area")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/ospf/area", [])
 
     async def add_ospf_area(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/routing/ospf/area", data, force=force)
@@ -1814,23 +2008,20 @@ class MikroTikClient:
     async def delete_ospf_area(self, aid: str, *, force: bool = False) -> Any:
         return await self.delete("/routing/ospf/area", aid, force=force)
 
+    # Area ranges sit under the area menu (``/routing/ospf/area/range``). RouterOS has no
+    # ``/routing/ospf/area-range``: before 27.01 every range read was empty and every
+    # create or delete was refused with "no such command prefix".
     async def get_ospf_area_ranges(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/ospf/area-range")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/ospf/area/range", [])
 
     async def add_ospf_area_range(self, data: dict[str, Any], *, force: bool = False) -> Any:
-        return await self.put("/routing/ospf/area-range", data, force=force)
+        return await self.put("/routing/ospf/area/range", data, force=force)
 
     async def delete_ospf_area_range(self, rid: str, *, force: bool = False) -> Any:
-        return await self.delete("/routing/ospf/area-range", rid, force=force)
+        return await self.delete("/routing/ospf/area/range", rid, force=force)
 
     async def get_ospf_interface_templates(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/ospf/interface-template")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/ospf/interface-template", [])
 
     async def add_ospf_interface_template(
         self, data: dict[str, Any], *, force: bool = False
@@ -1846,10 +2037,7 @@ class MikroTikClient:
         return await self.delete("/routing/ospf/interface-template", tid, force=force)
 
     async def get_ospf_neighbors(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/ospf/neighbor")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/ospf/neighbor", [])
 
     # ═══════════════════════════════════════════════════════════════════════
     # BGP
@@ -1858,10 +2046,7 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_bgp_connections(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/bgp/connection")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/bgp/connection", [])
 
     async def add_bgp_connection(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/routing/bgp/connection", data, force=force)
@@ -1875,10 +2060,7 @@ class MikroTikClient:
         return await self.delete("/routing/bgp/connection", cid, force=force)
 
     async def get_bgp_templates(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/bgp/template")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/bgp/template", [])
 
     async def add_bgp_template(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/routing/bgp/template", data, force=force)
@@ -1891,11 +2073,25 @@ class MikroTikClient:
     async def delete_bgp_template(self, tid: str, *, force: bool = False) -> Any:
         return await self.delete("/routing/bgp/template", tid, force=force)
 
+    # Newer RouterOS 7 releases (the lab CHR runs 7.25.2) keep BGP instances, and a
+    # connection must name one: without it the router refuses the connection ("missing
+    # =instance="). A release without the menu answers none.
+    async def get_bgp_instances(self) -> list[dict[str, Any]]:
+        return await self._optional_menu("/routing/bgp/instance", [])
+
+    async def add_bgp_instance(self, data: dict[str, Any], *, force: bool = False) -> Any:
+        return await self.put("/routing/bgp/instance", data, force=force)
+
+    async def update_bgp_instance(
+        self, iid: str, data: dict[str, Any], *, force: bool = False
+    ) -> Any:
+        return await self.patch(f"/routing/bgp/instance/{iid}", data, force=force)
+
+    async def delete_bgp_instance(self, iid: str, *, force: bool = False) -> Any:
+        return await self.delete("/routing/bgp/instance", iid, force=force)
+
     async def get_bgp_sessions(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/routing/bgp/session")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/routing/bgp/session", [])
 
     # ═══════════════════════════════════════════════════════════════════════
     # Backup / Export
@@ -1913,9 +2109,10 @@ class MikroTikClient:
         # of the log stream regardless of operator log-level config.
         # This is per-call (not global) so other diagnostic logging
         # remains intact.
-        payload: dict[str, Any] = {"name": name}
-        if password is not None:
-            payload["password"] = password
+        # RouterOS 7.25 refuses a load without the field ("missing =password=", lab CHR
+        # 2026-12-08), so an unencrypted backup is loaded with an empty password, as the
+        # RouterOS console does.
+        payload: dict[str, Any] = {"name": name, "password": password or ""}
         httpx_logger = logging.getLogger("httpx")
         httpcore_logger = logging.getLogger("httpcore")
         prev_httpx = httpx_logger.disabled
@@ -1947,16 +2144,10 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_switch_chips(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/ethernet/switch")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/ethernet/switch", [])
 
     async def get_switch_ports(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/ethernet/switch/port")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/ethernet/switch/port", [])
 
     async def update_switch_port(
         self, pid: str, data: dict[str, Any], *, force: bool = False
@@ -1964,10 +2155,7 @@ class MikroTikClient:
         return await self.patch(f"/interface/ethernet/switch/port/{pid}", data, force=force)
 
     async def get_switch_vlans(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/ethernet/switch/vlan")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/ethernet/switch/vlan", [])
 
     async def add_switch_vlan(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/interface/ethernet/switch/vlan", data, force=force)
@@ -1976,10 +2164,7 @@ class MikroTikClient:
         return await self.delete("/interface/ethernet/switch/vlan", vid, force=force)
 
     async def get_switch_rules(self) -> list[dict[str, Any]]:
-        try:
-            return await self.get("/interface/ethernet/switch/rule")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/ethernet/switch/rule", [])
 
     async def add_switch_rule(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.put("/interface/ethernet/switch/rule", data, force=force)
@@ -1993,11 +2178,9 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def run_bandwidth_test(self, data: dict[str, Any], *, force: bool = False) -> Any:
-        try:
-            result = await self.post("/tool/bandwidth-test", data, force=force)
-            return result if isinstance(result, list) else result
-        except MikroTikAPIError:
-            return []
+        """A router error is raised: before 27.01 it read as a finished test with no
+        results, so the staged change was marked applied."""
+        return await self.post("/tool/bandwidth-test", data, force=force)
 
     async def fetch_url(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.post("/tool/fetch", data, force=force)
@@ -2008,70 +2191,18 @@ class MikroTikClient:
         duration: int = 10,
         *,
         force: bool = False,
-        timeout_override: float | None = None,
     ) -> Any:
-        # Torch streams traffic stats for the duration of the call;
-        # the client's read timeout (typically 30s) silently
-        # truncates a 60s torch capture. ``timeout_override`` lets
-        # the diagnostic adapter pass the torch duration as the read
-        # timeout so the operator sees the full window.
-        #
-        # Implementation note: httpx is a request-scoped client, so
-        # we override the timeout on the underlying client just for
-        # this call by setting the request's per-call timeout.
-        try:
-            if timeout_override is not None:
-                # Build a one-shot httpx.Timeout. Connect + pool keep
-                # the small caps; read/write get the override so the
-                # full torch can stream.
-                if self._client is None or self._client.is_closed:
-                    await self.connect()
-                assert self._client is not None
-                kw_timeout = httpx.Timeout(
-                    connect=5.0,
-                    read=float(timeout_override),
-                    write=float(timeout_override),
-                    pool=5.0,
-                )
-                # Path-traversal guard + dual-gate happen inside
-                # _request — fall through to the standard call but
-                # with a bumped session timeout. The read timeout is
-                # set on the request itself.
-                _validate_path("/tool/torch")
-                if read_only_refuses_write(_is_adapter_read_only()):
-                    raise AdapterError(
-                        "ADAPTER_READ_ONLY is set — MikroTik write refused. "
-                        "Set ADAPTER_READ_ONLY=false in the environment AND "
-                        "pass force=true to override."
-                        + (FORCE_DOES_NOT_LIFT_READ_ONLY if force else ""),
-                        adapter_id="mikrotik",
-                    )
-                resp = await self._client.request(
-                    "POST",
-                    "/rest/tool/torch",
-                    json={
-                        "interface": interface,
-                        "duration": str(duration),
-                    },
-                    timeout=kw_timeout,
-                )
-                if resp.status_code >= 400:
-                    return []
-                if not resp.text:
-                    return []
-                try:
-                    body = resp.json()
-                except (ValueError, UnicodeDecodeError):
-                    return []
-                return body if isinstance(body, list) else []
-            result = await self.post(
-                "/tool/torch",
-                {"interface": interface, "duration": str(duration)},
-                force=force,
-            )
-            return result if isinstance(result, list) else []
-        except MikroTikAPIError:
-            return []
+        """A traffic capture on ``interface``, through the client's own write path (the
+        write ledger, the redirect guard, read-only mode). A capture longer than the
+        client's read timeout is cut off by it. Its ``timeout_override`` sent the request
+        on the raw HTTP client, past that path, and nothing called it (SORT row 105).
+        A router error is raised (before 27.01 it read as a capture with no traffic)."""
+        result = await self.post(
+            "/tool/torch",
+            {"interface": interface, "duration": str(duration)},
+            force=force,
+        )
+        return result if isinstance(result, list) else []
 
     # ═══════════════════════════════════════════════════════════════════════
     # Firmware lifecycle (RouterOS package update channel)
@@ -2099,10 +2230,7 @@ class MikroTikClient:
         the endpoint is unavailable (some firmware images have the
         update worker disabled).
         """
-        try:
-            return self._first(await self.get("/system/package/update"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/system/package/update", {}))
 
     # Channel names RouterOS accepts. Anything else → 400 from the
     # router AND we reject early so the operator sees a clean error.
@@ -2153,10 +2281,7 @@ class MikroTikClient:
     async def get_installed_packages(self) -> list[dict[str, Any]]:
         """GET ``/system/package`` — list installed packages with
         their version, build, scheduled status and disabled flag."""
-        try:
-            return await self.get("/system/package")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/system/package", [])
 
     async def disable_package(self, pid: str, *, force: bool = False) -> Any:
         """POST ``/system/package/disable`` with ``.id`` in body.
@@ -2236,10 +2361,7 @@ class MikroTikClient:
         """Filtered view of ``/file`` → only backup / export / package
         artefacts. Each row has the RouterOS file metadata
         (``name``, ``size``, ``creation-time``, ``type``)."""
-        try:
-            rows = await self.get("/file")
-        except MikroTikAPIError:
-            return []
+        rows = await self._optional_menu("/file", [])
         if not isinstance(rows, list):
             return []
         return [
@@ -2254,38 +2376,95 @@ class MikroTikClient:
         """GET ``/file/<name>`` — single-row metadata for a named
         artefact. Returns ``{}`` if the file is absent."""
         self._validate_backup_name(name)
+        return await self._file_row(name)
+
+    async def _file_row(self, name: str) -> dict[str, Any]:
+        """``/file/<name>``, or ``{}`` when the router has no such file: RouterOS 7.25.2
+        answers an unknown name with 400 "no such command prefix" (lab CHR, 2026-12-10),
+        older ones with 404."""
         try:
             result = await self.get(f"/file/{name}")
-        except MikroTikAPIError:
-            return {}
+        except MikroTikAPIError as exc:
+            if exc.error_code == 404 or exc.missing_menu:
+                return {}
+            raise
         return self._first(result)
 
-    async def download_backup_content(self, name: str) -> str:
-        """GET the ``.contents`` field of a file row.
+    # ``/file/read`` takes at most 32 KiB a call (lab CHR 7.25.2 refuses 64 KiB).
+    _FILE_READ_CHUNK = 32 * 1024
+    # Larger files go off the router another way (Winbox Files, SFTP).
+    _DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024
 
-        RouterOS REST returns file contents on the row itself for
-        small files (the ``contents`` field). For larger binary
-        backups the operator should use the FTP/SCP service — this
-        helper is for the text exports and small backups the UI
-        typically deals with. Returns an empty string when the file
-        is absent or has no readable contents.
+    async def download_backup_file(self, name: str) -> bytes | None:
+        """A backup, export or package file's bytes, or ``None`` when the router has
+        no such file.
+
+        A text export carries its ``contents`` on its file row. A binary backup does
+        not (RouterOS's REST API leaves the field out), so its bytes come through
+        ``/file/read``. Before 27.01 a binary backup downloaded as an empty file with
+        a 200, and a missing file the same.
+
+        Raises ``ValueError`` for a name outside the backup extensions (checked
+        before any request: the name-validated ``/file/<name>`` could otherwise read
+        any file on the router) or a file above the download cap.
         """
         self._validate_backup_name(name)
-        # enforce the backup-extension whitelist on the DOWNLOAD
-        # path too (list_backups already filters by it). Without this, the
-        # name-validated GET /file/{name} could read the ``contents`` of ANY
-        # RouterOS file row, not just backup/export artifacts.
         if not name.endswith(self._BACKUP_EXTENSIONS):
-            return ""
+            raise ValueError(
+                "Only backup (.backup), export (.rsc) and package (.npk) files can be "
+                f"downloaded, not {name!r}."
+            )
+        row = await self._file_row(name)
+        if not row:
+            return None
+        contents = row.get("contents")
+        if isinstance(contents, str):
+            return contents.encode("utf-8")
         try:
-            result = await self.get(f"/file/{name}")
-        except MikroTikAPIError:
-            return ""
-        row = self._first(result)
-        contents = row.get("contents") if isinstance(row, dict) else None
-        if not isinstance(contents, str):
-            return ""
-        return contents
+            size = int(row.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if size > self._DOWNLOAD_MAX_BYTES:
+            raise ValueError(
+                f"{name} is {size} bytes, more than FreeSDN downloads through the "
+                "router's REST API; copy it off the router with Winbox (Files) or SFTP."
+            )
+        return await self.read_file_bytes(name, size)
+
+    async def read_file_bytes(self, name: str, size: int) -> bytes:
+        """A file's bytes through ``/file/read`` (``file``, ``chunk-size``, ``offset``).
+
+        RouterOS puts the raw bytes in the answer's JSON string, partly as they are
+        (the body is not valid UTF-8) and partly escaped, so the body is read as
+        Latin-1: one character per byte. Lab CHR 7.25.2 (2026-12-10): a 30,770-byte
+        backup read back byte for byte, in one 32 KiB chunk and in 8 KiB chunks, from
+        the backup header ``88 ac a1 b1``. A router without the command answers "no
+        such command", raised as a missing menu. Anything short of ``size`` bytes, or
+        a character above one byte, raises instead of handing over a damaged file.
+        """
+        self._validate_backup_name(name)
+        out = bytearray()
+        while len(out) < size:
+            answer = await self._request(
+                "POST",
+                "/file/read",
+                {"file": name, "chunk-size": str(self._FILE_READ_CHUNK), "offset": str(len(out))},
+                latin1=True,
+            )
+            data = self._first(answer).get("data")
+            if not isinstance(data, str) or not data:
+                break
+            try:
+                out += data.encode("latin-1")
+            except UnicodeEncodeError as exc:
+                raise MikroTikAPIError(
+                    f"the router's answer for {name} at byte {len(out)} is not one byte a character"
+                ) from exc
+        if len(out) != size:
+            raise MikroTikAPIError(
+                f"the router handed over {len(out)} of the {size} bytes of {name}"
+            )
+        return bytes(out)
 
     async def upload_backup_content(
         self,
@@ -2422,10 +2601,7 @@ class MikroTikClient:
         each LLDP / CDP / MNDP discovery (and OSPF/BGP-derived
         rows on routers with those daemons enabled).
         """
-        try:
-            return await self.get("/ip/neighbor")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/ip/neighbor", [])
 
     async def get_neighbor_discovery_settings(self) -> dict[str, Any]:
         """GET the discovery-settings singleton.
@@ -2435,10 +2611,7 @@ class MikroTikClient:
         in the bare ``/ip/neighbor`` row. We try the modern path first
         and fall through gracefully if the firmware doesn't have it.
         """
-        try:
-            return self._first(await self.get("/ip/neighbor/discovery-settings"))
-        except MikroTikAPIError:
-            return {}
+        return self._first(await self._optional_menu("/ip/neighbor/discovery-settings", {}))
 
     async def update_neighbor_discovery_settings(
         self, data: dict[str, Any], *, force: bool = False
@@ -2457,10 +2630,7 @@ class MikroTikClient:
         Returns an empty list when the LLDP package is absent or the
         endpoint is unavailable.
         """
-        try:
-            return await self.get("/interface/lldp")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/lldp", [])
 
     async def get_lldp_neighbours(self) -> list[dict[str, Any]]:
         """GET ``/interface/lldp/neighbor`` — discovered LLDP peers.
@@ -2474,10 +2644,7 @@ class MikroTikClient:
         RouterOS builds and `routerboard`-mini images don't ship LLDP
         by default.
         """
-        try:
-            return await self.get("/interface/lldp/neighbor")
-        except MikroTikAPIError:
-            return []
+        return await self._optional_menu("/interface/lldp/neighbor", [])
 
     async def build_topology(self) -> dict[str, Any]:
         """Compose a ``{nodes, edges}`` topology envelope from the
@@ -2491,7 +2658,10 @@ class MikroTikClient:
         - Each discovered neighbour contributes a node keyed by its
           MAC (deduplicated when LLDP and MNDP both report the same
           peer).
-        - One edge per (local-interface, neighbour-mac) pair.
+        - One edge per (local interface, neighbour MAC, protocol), with an
+          ``id`` made of the three: the response schema requires one, and
+          edges without it made the route 500 on any router that had a
+          neighbour (only a router with none got a graph).
 
         Walking ``/ip/neighbor`` only (CDP/MNDP/RouterOS-discovery) skips
         the LLDP feed entirely — peers reachable only via IEEE LLDP would be
@@ -2557,6 +2727,7 @@ class MikroTikClient:
         nodes.append(root)
 
         seen_macs: set[str] = set()
+        seen_edges: set[str] = set()
 
         def _ingest(row: Any, default_proto: str) -> None:
             """Merge a single neighbour row into nodes/edges. Used for
@@ -2571,6 +2742,7 @@ class MikroTikClient:
             # MNDP + LLDP can announce the same peer; dedupe by MAC.
             if mac not in seen_macs:
                 seen_macs.add(mac)
+                address = row.get("address")
                 nodes.append(
                     {
                         "id": f"neighbor:{mac}",
@@ -2579,14 +2751,23 @@ class MikroTikClient:
                         "platform": row.get("platform"),
                         "board": row.get("board"),
                         "version": (row.get("version") or row.get("system-description")),
+                        "address": address if address != mac else None,
                     }
                 )
+            interface = row.get("interface")
+            protocol = row.get("discovered-by") or default_proto
+            edge_id = f"{local_id}|{interface or ''}|{mac}|{protocol}"
+            if edge_id in seen_edges:
+                # The same exchange from both feeds (/ip/neighbor and LLDP).
+                return
+            seen_edges.add(edge_id)
             edges.append(
                 {
+                    "id": edge_id,
                     "source": local_id,
                     "target": f"neighbor:{mac}",
-                    "interface": row.get("interface"),
-                    "protocol": row.get("discovered-by") or default_proto,
+                    "interface": interface,
+                    "protocol": protocol,
                 }
             )
 
@@ -2607,14 +2788,14 @@ class MikroTikClient:
 
     # ═══════════════════════════════════════════════════════════════════════
     # SNMP — trap targets + SNMPv3 users
-    # ─── /snmp (singleton), /snmp/community, /snmp/users ───
+    # ─── /snmp (singleton), /snmp/community (SNMPv3 users are communities) ───
     # ═══════════════════════════════════════════════════════════════════════
     #
     # Parity gap G. The half already in place is the singleton get /
     # update plus full community CRUD. Adding:
     #   * trap target add/remove (operates on the singleton's
     #     comma-list field)
-    #   * SNMPv3 users CRUD
+    #   * SNMPv3 users CRUD (v3 communities; RouterOS has no user menu)
 
     @staticmethod
     def _snmp_targets_split(value: str | None) -> list[str]:
@@ -2673,36 +2854,103 @@ class MikroTikClient:
             {"trap-target": self._snmp_targets_join(filtered)}, force=force
         )
 
+    # RouterOS has no SNMPv3 user menu: an SNMPv3 user is an ``/snmp/community`` entry
+    # whose ``security`` is ``authorized`` (authentication) or ``private``
+    # (authentication and privacy), and its name is the user name. Before 27.01 these
+    # methods used ``/snmp/users``, which RouterOS 7.25 answers with 500: the table read
+    # as empty and every write failed.
+    _SNMP_V3_SECURITY = frozenset({"authorized", "private"})
+    _SNMP_V3_SHORT_KEYS = {
+        "auth-protocol": "authentication-protocol",
+        "auth-password": "authentication-password",
+    }
+    _SNMP_NO_PRIVACY = frozenset({"", "-", "none"})
+
+    @classmethod
+    def _snmp_v3_body(cls, data: dict[str, Any]) -> dict[str, Any]:
+        """A v3 user payload as community fields. ``security`` is never taken from the
+        caller (a v3 user turned into an unauthenticated community would publish its
+        name as a community string); it follows from the privacy password."""
+        body: dict[str, Any] = {}
+        for key, value in (data or {}).items():
+            key = cls._SNMP_V3_SHORT_KEYS.get(key, key)
+            if key in ("security", ".id"):
+                continue
+            body[key] = value
+        protocol = body.get("encryption-protocol")
+        if isinstance(protocol, str) and protocol.strip().lower() in cls._SNMP_NO_PRIVACY:
+            body.pop("encryption-protocol")
+        if body.get("encryption-password"):
+            body["security"] = "private"
+        return body
+
+    @classmethod
+    def _snmp_v3_row(cls, row: dict[str, Any]) -> dict[str, Any]:
+        """A v3 community as a user row: name and protocols, never a password."""
+        private = row.get("security") == "private"
+        return {
+            ".id": row.get(".id"),
+            "name": row.get("name"),
+            "auth-protocol": row.get("authentication-protocol"),
+            "encryption-protocol": row.get("encryption-protocol") if private else "-",
+        }
+
+    async def _snmp_v3_community(self, uid: str, force: bool) -> dict[str, Any]:
+        """The community a v3 user write targets, refused unless it is a v3 user (a
+        v1/v2c community's name is its secret, so it is never edited from here). The
+        read-only gate is checked first so a refused write never reads the device."""
+        if read_only_refuses_write(_is_adapter_read_only()):
+            raise AdapterReadOnlyError(
+                "ADAPTER_READ_ONLY is set — MikroTik write refused. Set "
+                "ADAPTER_READ_ONLY=false in the environment AND pass "
+                "force=true to override." + (FORCE_DOES_NOT_LIFT_READ_ONLY if force else ""),
+                adapter_id="mikrotik",
+            )
+        row = self._first(await self.get(f"/snmp/community/{uid}"))
+        if row.get("security") not in self._SNMP_V3_SECURITY:
+            raise AdapterError(
+                f"SNMP community {uid} is not an SNMPv3 user (its security is "
+                f"{row.get('security') or 'none'}); edit it as a community. Nothing was "
+                "changed.",
+                adapter_id="mikrotik",
+            )
+        return row
+
     async def get_snmp_users(self) -> list[dict[str, Any]]:
-        """GET ``/snmp/users`` — list of SNMPv3 users."""
-        try:
-            return await self.get("/snmp/users")
-        except MikroTikAPIError:
-            return []
+        """The SNMPv3 users: communities with ``security`` authorized or private."""
+        rows = await self.get_snmp_communities()
+        return [
+            self._snmp_v3_row(row)
+            for row in rows or []
+            if isinstance(row, dict) and row.get("security") in self._SNMP_V3_SECURITY
+        ]
 
     async def add_snmp_user(self, data: dict[str, Any], *, force: bool = False) -> Any:
-        """Add an SNMPv3 user. Payload is the RouterOS shape:
-        ``{"name": "...", "auth-protocol": "MD5"|"SHA1",
-        "auth-password": "...", "encryption-protocol": "DES"|"AES",
-        "encryption-password": "..."}``.
+        """Add an SNMPv3 user as a community: ``{"name", "authentication-protocol",
+        "authentication-password", "encryption-protocol", "encryption-password",
+        "addresses", "comment"}`` (the short ``auth-*`` keys are accepted too).
+        ``security`` is ``private`` with a privacy password, else ``authorized``.
 
-        The response is run through ``redact_secrets`` because
-        RouterOS sometimes echoes the password fields back in the
-        ``add`` response envelope; we don't want those landing in
-        ``adapter_pending_changes`` plaintext.
+        The response is run through ``redact_secrets`` because RouterOS may echo the
+        password fields back; they must not land in ``adapter_pending_changes``.
         """
-        result = await self.put("/snmp/users", data, force=force)
+        body = self._snmp_v3_body(data)
+        body.setdefault("security", "authorized")
+        result = await self.put("/snmp/community", body, force=force)
         from app.core.redaction import redact_secrets
 
         return redact_secrets(result)
 
     async def update_snmp_user(self, uid: str, data: dict[str, Any], *, force: bool = False) -> Any:
-        """Update an SNMPv3 user. Same payload as ``add_snmp_user``."""
-        result = await self.patch(f"/snmp/users/{uid}", data, force=force)
+        """Update an SNMPv3 user (a v3 community). A new privacy password makes it
+        ``private``; without one its security is left as it is."""
+        await self._snmp_v3_community(uid, force)
+        result = await self.patch(f"/snmp/community/{uid}", self._snmp_v3_body(data), force=force)
         from app.core.redaction import redact_secrets
 
         return redact_secrets(result)
 
     async def delete_snmp_user(self, uid: str, *, force: bool = False) -> Any:
-        """Delete an SNMPv3 user by RouterOS id."""
-        return await self.delete("/snmp/users", uid, force=force)
+        """Delete an SNMPv3 user (a v3 community) by RouterOS id."""
+        await self._snmp_v3_community(uid, force)
+        return await self.delete("/snmp/community", uid, force=force)

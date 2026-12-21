@@ -18,12 +18,13 @@ import { z } from 'zod';
 import { Cpu, Network, HardDrive, Info } from 'lucide-react';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Textarea } from '@/components/ui/textarea';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -33,6 +34,8 @@ import { hypervisorApi } from '@/lib/api';
 import { newHypervisorRequestId, reviewedGuestDigest } from '@/lib/api/hypervisor';
 import type { HypervisorVM, GuestAgentInfo } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDecimal } from '@/lib/number';
+import { guestTagsOk, splitGuestTags } from '../helpers';
 
 interface EditConfigDialogProps {
   open: boolean;
@@ -42,19 +45,22 @@ interface EditConfigDialogProps {
   vm: HypervisorVM | null;
 }
 
+/** Proxmox numbers its devices: net2 comes before net10, scsi9 before scsi10. */
+const byConfigKey = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+
 function parseDisks(config: Record<string, unknown>): { key: string; value: string }[] {
   const diskPrefixes = ['scsi', 'virtio', 'ide', 'sata', 'efidisk', 'rootfs', 'mp'];
   return Object.entries(config)
     .filter(([k]) => k === 'rootfs' || diskPrefixes.some((p) => k.startsWith(p) && /\d/.test(k.replace(p, ''))))
     .map(([key, value]) => ({ key, value: String(value) }))
-    .sort((a, b) => a.key.localeCompare(b.key));
+    .sort((a, b) => byConfigKey(a.key, b.key));
 }
 
 function parseNetworks(config: Record<string, unknown>): { key: string; value: string }[] {
   return Object.entries(config)
     .filter(([k]) => /^net\d+$/.test(k))
     .map(([key, value]) => ({ key, value: String(value) }))
-    .sort((a, b) => a.key.localeCompare(b.key));
+    .sort((a, b) => byConfigKey(a.key, b.key));
 }
 
 const schema = z.object({
@@ -62,7 +68,7 @@ const schema = z.object({
   memory: z.coerce.number().int().min(16),
   balloon: z.coerce.number().int().min(0),
   description: z.string(),
-  tags: z.string(),
+  tags: z.string().refine(guestTagsOk, 'Each tag uses letters, digits, "_", "-", "+" or "."'),
   onboot: z.boolean(),
 });
 type EditConfigFormValues = z.infer<typeof schema>;
@@ -78,7 +84,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
   // Keep the reviewed snapshot fixed throughout this dialog, including retries.
   // The parent remounts the dialog when another guest/review is opened.
   // Fetch current config
-  const { data: configResp, isLoading: configLoading } = useQuery({
+  const { data: configResp, isLoading: configLoading, error: configError, refetch: refetchConfig } = useQuery({
     queryKey: ['hypervisor', 'config-review', controllerId, vm?.node, vm?.vm_type, vm?.vmid, requestId],
     queryFn: async () => {
       if (!reviewed.current) reviewed.current = await hypervisorApi.getVMConfig(controllerId, vm!.node, vm!.vm_type, vm!.vmid);
@@ -120,7 +126,9 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
       if (values.memory !== Number(config.memory)) payload.memory = values.memory;
       if (vm.vm_type === 'qemu' && values.balloon !== Number(config.balloon || 0)) payload.balloon = values.balloon;
       if (values.description !== String(config.description || '')) payload.description = values.description;
-      if (values.tags !== String(config.tags || '')) payload.tags = values.tags;
+      // Sent as Proxmox lists them (";"-separated); spacing or a "," alone is not a change.
+      const tags = splitGuestTags(values.tags).join(';');
+      if (tags !== splitGuestTags(String(config.tags || '')).join(';')) payload.tags = tags;
       const configOnboot = config.onboot === 1 || config.onboot === true;
       if (values.onboot !== configOnboot) payload.onboot = values.onboot;
       if (Object.keys(payload).length === 0) throw new Error('No changes');
@@ -170,13 +178,15 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
     >
       {(form) => {
         if (configLoading) return <Skeleton className="h-64" />;
+        // A failed read must not show the guest's list values as its configuration.
+        if (configError) return <ErrorState variant="compact" error={configError} onRetry={() => void refetchConfig()} />;
         const memoryWatch = form.watch('memory');
         return (
           <Tabs defaultValue="general" className="flex-1 overflow-hidden">
             <TabsList className="w-full justify-start">
               <TabsTrigger value="general"><Cpu className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.general')}</TabsTrigger>
-              <TabsTrigger value="disks"><HardDrive className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.disks', { count: disks.length })}</TabsTrigger>
-              <TabsTrigger value="network"><Network className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.network', { count: networks.length })}</TabsTrigger>
+              <TabsTrigger value="disks"><HardDrive className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.disks')}<TabCount>{disks.length}</TabCount></TabsTrigger>
+              <TabsTrigger value="network"><Network className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.network')}<TabCount>{networks.length}</TabCount></TabsTrigger>
               {showAgentTab && (
                 <TabsTrigger value="agent"><Info className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.guestAgent')}</TabsTrigger>
               )}
@@ -207,7 +217,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                         <FormControl>
                           <Input type="number" min={16} step={256} {...field} />
                         </FormControl>
-                        <FormDescription>{t('EditConfigDialog.fields.memoryGb', { gb: (Number(memoryWatch) / 1024).toFixed(1) })}</FormDescription>
+                        <FormDescription>{t('EditConfigDialog.fields.memoryGb', { gb: formatDecimal((Number(memoryWatch) / 1024), 1) })}</FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}

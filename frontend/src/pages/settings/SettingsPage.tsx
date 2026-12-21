@@ -10,7 +10,9 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useQuery } from '@tanstack/react-query';
+import { useAdapterMaturity } from '@/hooks/useAdapterMaturity';
 import { SUPPORTED_LOCALES, changeLanguage, type SupportedLocale } from '@/lib/i18n';
 
 import {
@@ -63,6 +65,8 @@ import { useUIStore, ACCENT_PRESETS } from '@/stores';
 import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api';
 import { UserProfile } from '@/components/auth';
+import { formatSpan } from '@/lib/duration';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 // ---------------------------------------------------------------------------
 // Sidebar section / item types
@@ -217,7 +221,7 @@ function GeneralSettingsTab() {
           language: org.settings?.language ?? 'en',
         });
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : t('messages.loadFailed'));
+        setLoadError(getApiErrorMessage(err, t('messages.loadFailed')));
       }
     };
 
@@ -245,7 +249,7 @@ function GeneralSettingsTab() {
       });
       toast({ title: t('common:success') });
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : t('messages.saveFailed'));
+      setLoadError(getApiErrorMessage(err, t('messages.saveFailed')));
     } finally {
       setIsSaving(false);
     }
@@ -284,7 +288,7 @@ function GeneralSettingsTab() {
               value={settings.timezone}
               onValueChange={(value) => setSettings((prev) => ({ ...prev, timezone: value }))}
             >
-              <SelectTrigger>
+              <SelectTrigger id="timezone" aria-label={t('generalPage.regional.timezone')}>
                 <SelectValue placeholder={t('SettingsPage.regional.selectTimezonePlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -300,7 +304,7 @@ function GeneralSettingsTab() {
               value={settings.dateFormat}
               onValueChange={(value) => setSettings((prev) => ({ ...prev, dateFormat: value }))}
             >
-              <SelectTrigger>
+              <SelectTrigger id="dateFormat" aria-label={t('generalPage.regional.dateFormat')}>
                 <SelectValue placeholder={t('SettingsPage.regional.selectFormatPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -322,7 +326,7 @@ function GeneralSettingsTab() {
                 void changeLanguage(value as SupportedLocale);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="language" aria-label={t('generalPage.regional.language')}>
                 <SelectValue placeholder={t('SettingsPage.regional.selectLanguagePlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -348,7 +352,7 @@ function GeneralSettingsTab() {
         </Button>
       </div>
       {loadError && (
-        <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-500">
+        <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
           {loadError}
         </div>
       )}
@@ -376,6 +380,7 @@ function AppearanceSettingsTab() {
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           {themeOptions.map(option => (
             <button
+              aria-pressed={theme === option.value}
               key={option.value}
               onClick={() => setTheme(option.value)}
               className={cn(
@@ -400,6 +405,7 @@ function AppearanceSettingsTab() {
             const isActive = accentColor === preset.id;
             return (
               <button
+                aria-pressed={isActive}
                 key={preset.id}
                 onClick={() => setAccentColor(preset.id)}
                 className={cn(
@@ -412,7 +418,7 @@ function AppearanceSettingsTab() {
                 {/* Color swatch */}
                 <div className={cn('h-8 w-8 rounded-full ring-2 ring-offset-2 ring-offset-background transition-all', preset.swatch, isActive ? 'ring-primary scale-110' : 'ring-transparent group-hover:ring-muted-foreground/30')} />
                 <span className={cn('text-xs font-medium transition-colors', isActive ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground')}>
-                  {preset.label}
+                  {t(`SettingsPage.appearance.accent.presets.${preset.id}`, { defaultValue: preset.label })}
                 </span>
                 {/* Active indicator */}
                 {isActive && (
@@ -449,13 +455,13 @@ function AppearanceSettingsTab() {
           label={t('SettingsPage.appearance.display.animationsLabel')}
           description={t('SettingsPage.appearance.display.animationsDescription')}
         >
-          <Switch checked={animationsEnabled} onCheckedChange={setAnimationsEnabled} />
+          <Switch aria-label={t('SettingsPage.appearance.display.animationsLabel')} checked={animationsEnabled} onCheckedChange={setAnimationsEnabled} />
         </SettingRow>
       </SettingSection>
 
       {/* Saved automatically via Zustand persist */}
       <div className="flex items-center gap-2 text-xs text-muted-foreground mt-2">
-        <CheckCircle className="h-3.5 w-3.5 text-emerald-500" />
+        <CheckCircle className="h-3.5 w-3.5 text-success" />
         <span>{t('SettingsPage.appearance.autoSaveNote')}</span>
       </div>
     </div>
@@ -483,6 +489,21 @@ interface PlatformVersionInfo {
   node_version: string | null;
   redis_version: string | null;
   postgres_version: string | null;
+  /** "valkey" | "redis"; admins only. */
+  cache_server?: string | null;
+  /** The cache server's own version (Valkey's redis_version is a Redis-compat number). */
+  cache_version?: string | null;
+  /** Module ids this instance loaded; admins only. */
+  modules_loaded?: string[] | null;
+}
+
+/** InfraDatabaseInfo: pool and schema count are admin-only (null otherwise); LogDB fields always set. */
+interface InfraDatabaseInfo {
+  logdb_configured: boolean;
+  logdb_connected?: boolean | null;
+  pool_size?: number | null;
+  pool_max_overflow?: number | null;
+  schema_count?: number | null;
 }
 
 interface InfraHealthData {
@@ -490,26 +511,31 @@ interface InfraHealthData {
   uptime_seconds: number;
   components: InfraComponent[];
   platform: PlatformVersionInfo | null;
+  database?: InfraDatabaseInfo | null;
 }
+
+const CACHE_SERVER_NAMES: Record<string, string> = { valkey: 'Valkey', redis: 'Redis' };
 
 function StatusDot({ status }: { status: string }) {
   const color =
     status === 'healthy'
-      ? 'bg-emerald-500'
+      ? 'bg-success'
       : status === 'degraded'
-        ? 'bg-amber-500'
-        : 'bg-red-500';
+        ? 'bg-warning'
+        : 'bg-destructive';
   return <span className={cn('inline-block h-2.5 w-2.5 rounded-full shrink-0', color)} />;
 }
 
-function InfoRow({ label, value, icon }: { label: string; value: React.ReactNode; icon?: React.ReactNode }) {
+/** `detail` is a full-width second line under the row (for lists that would push the value down). */
+function InfoRow({ label, value, icon, detail }: { label: string; value: React.ReactNode; icon?: React.ReactNode; detail?: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between py-2.5 px-1">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 px-1">
       <span className="text-sm text-muted-foreground flex items-center gap-2">
         {icon}
         {label}
       </span>
-      <span className="text-sm font-medium text-right">{value}</span>
+      <span className="ml-auto min-w-0 text-sm font-medium text-right">{value}</span>
+      {detail && <span className="basis-full break-words text-right text-xs text-muted-foreground">{detail}</span>}
     </div>
   );
 }
@@ -542,15 +568,11 @@ function InfoCard({ title, icon, children, isLoading }: { title: string; icon: R
 }
 
 function formatUptime(seconds: number): string {
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
+  return formatSpan(seconds, { parts: 3 });
 }
 
 function SystemSettingsTab() {
+  const { map: adapterMaturity } = useAdapterMaturity();
   const { t } = useTranslation('settings');
   const { data: infraHealth, isLoading: infraLoading, isError: infraError } = useQuery<InfraHealthData>({
     queryKey: ['infra-health'],
@@ -566,7 +588,7 @@ function SystemSettingsTab() {
   return (
     <div className="space-y-6">
       {infraError && (
-        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-600 dark:text-amber-400 flex items-center gap-2">
+        <div className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning flex items-center gap-2">
           <AlertCircle className="h-4 w-4 shrink-0" />
           {t('SettingsPage.system.fetchError')}
         </div>
@@ -602,7 +624,7 @@ function SystemSettingsTab() {
             value={
               <span className="flex items-center gap-2">
                 <StatusDot status={dbComp?.status ?? 'unhealthy'} />
-                {dbComp?.status === 'healthy' ? t('SettingsPage.system.status.connected') : dbComp?.status ?? t('SettingsPage.system.status.unknown')}
+                {dbComp?.status === 'healthy' ? t('SettingsPage.system.status.connected') : dbComp?.status ? statusText(t, dbComp.status) : t('SettingsPage.system.status.unknown')}
                 {dbComp?.latency_ms != null && (
                   <span className="text-xs text-muted-foreground">({dbComp.latency_ms}ms)</span>
                 )}
@@ -612,21 +634,50 @@ function SystemSettingsTab() {
           {infraHealth?.platform?.postgres_version && (
             <InfoRow label={t('SettingsPage.system.database.postgresVersion')} value={infraHealth.platform.postgres_version} />
           )}
-          <InfoRow label={t('SettingsPage.system.database.connectionPool')} value={t('SettingsPage.system.database.connectionPoolValue')} />
-          <InfoRow label={t('SettingsPage.system.database.schemas')} value="18" />
-          <InfoRow label="TimescaleDB / LogDB" value={t('SettingsPage.system.database.enabled')} />
+          {infraHealth?.database?.pool_size != null && (
+            <InfoRow
+              label={t('SettingsPage.system.database.connectionPool')}
+              value={t('SettingsPage.system.database.connectionPoolValue', {
+                size: infraHealth.database.pool_size,
+                overflow: infraHealth.database.pool_max_overflow ?? 0,
+              })}
+            />
+          )}
+          {infraHealth?.database?.schema_count != null && (
+            <InfoRow label={t('SettingsPage.system.database.schemas')} value={infraHealth.database.schema_count} />
+          )}
+          {infraHealth?.database && (
+            <InfoRow
+              label="LogDB"
+              value={
+                !infraHealth.database.logdb_configured ? (
+                  <span className="text-muted-foreground">{t('SettingsPage.system.database.logdbNotInstalled')}</span>
+                ) : (
+                  <span className="flex items-center gap-2">
+                    <StatusDot status={infraHealth.database.logdb_connected ? 'healthy' : 'unhealthy'} />
+                    {infraHealth.database.logdb_connected
+                      ? t('SettingsPage.system.status.connected')
+                      : t('SettingsPage.system.database.logdbNotAnswering')}
+                  </span>
+                )
+              }
+            />
+          )}
         </InfoCard>
 
         {/* Cache & Queue */}
         <InfoCard title={t('SettingsPage.system.cacheQueue.title')} icon={<Layers className="h-4 w-4 text-primary" />} isLoading={infraLoading}>
           <InfoRow
-            label="Redis"
+            label={t('SettingsPage.system.cacheQueue.cache')}
             value={
-              <span className="flex items-center gap-2">
+              <span className="flex flex-wrap items-center gap-2">
                 <StatusDot status={redisComp?.status ?? 'unhealthy'} />
-                {redisComp?.status === 'healthy' ? t('SettingsPage.system.status.connected') : redisComp?.status ?? t('SettingsPage.system.status.unknown')}
-                {infraHealth?.platform?.redis_version && (
-                  <span className="text-xs text-muted-foreground">v{infraHealth.platform.redis_version}</span>
+                {redisComp?.status === 'healthy' ? t('SettingsPage.system.status.connected') : redisComp?.status ? statusText(t, redisComp.status) : t('SettingsPage.system.status.unknown')}
+                {infraHealth?.platform?.cache_server && (
+                  <span className="text-xs text-muted-foreground">
+                    {CACHE_SERVER_NAMES[infraHealth.platform.cache_server] ?? infraHealth.platform.cache_server}
+                    {infraHealth.platform.cache_version ? ` ${infraHealth.platform.cache_version}` : ''}
+                  </span>
                 )}
               </span>
             }
@@ -652,11 +703,21 @@ function SystemSettingsTab() {
           <InfoRow
             label={t('SettingsPage.system.runtime.uptime')}
             icon={<Clock className="h-3.5 w-3.5" />}
-            value={infraHealth?.uptime_seconds ? formatUptime(infraHealth.uptime_seconds) : '--'}
+            value={infraHealth?.uptime_seconds ? formatUptime(infraHealth.uptime_seconds) : '-'}
           />
-          <InfoRow label={t('SettingsPage.system.runtime.apiRoutes')} value="1,215+" />
-          <InfoRow label={t('SettingsPage.system.runtime.modulesLoaded')} icon={<Cpu className="h-3.5 w-3.5" />} value="9" />
-          <InfoRow label={t('SettingsPage.system.runtime.adapters')} value="11" />
+          {infraHealth?.platform?.modules_loaded != null && (
+            <InfoRow
+              label={t('SettingsPage.system.runtime.modulesLoaded')}
+              icon={<Cpu className="h-3.5 w-3.5" />}
+              value={infraHealth.platform.modules_loaded.length}
+              detail={
+                infraHealth.platform.modules_loaded.length > 0
+                  ? [...infraHealth.platform.modules_loaded].sort().join(', ')
+                  : undefined
+              }
+            />
+          )}
+          <InfoRow label={t('SettingsPage.system.runtime.adapters')} value={adapterMaturity ? Object.keys(adapterMaturity).length : '-'} />
         </InfoCard>
       </div>
     </div>
@@ -849,9 +910,10 @@ export function SettingsPage() {
           <nav className="flex lg:hidden gap-1 overflow-x-auto pb-2 -mx-1 px-1">
             {settingsSections.flatMap((section) =>
               section.items.map((item) => (
-                <button
+                <Link to={`/settings/${item.id}`} replace
+                  aria-current={currentTab === item.id ? 'page' : undefined}
                   key={item.id}
-                  onClick={() => navigate(`/settings/${item.id}`, { replace: true })}
+
                   className={cn(
                     'flex items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors',
                     currentTab === item.id
@@ -861,7 +923,7 @@ export function SettingsPage() {
                 >
                   <item.icon className="h-4 w-4 shrink-0" />
                   {item.label}
-                </button>
+                </Link>
               ))
             )}
           </nav>
@@ -870,14 +932,15 @@ export function SettingsPage() {
           <div className="hidden lg:block space-y-6">
             {settingsSections.map((section) => (
               <div key={section.category}>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-3">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-3">
                   {section.category}
-                </h4>
+                </h2>
                 <nav className="space-y-1">
                   {section.items.map((item) => (
-                    <button
+                    <Link to={`/settings/${item.id}`} replace
+                      aria-current={currentTab === item.id ? 'page' : undefined}
                       key={item.id}
-                      onClick={() => navigate(`/settings/${item.id}`, { replace: true })}
+
                       className={cn(
                         'w-full flex items-center gap-3 px-3 py-2 text-sm rounded-md transition-colors',
                         currentTab === item.id
@@ -887,7 +950,7 @@ export function SettingsPage() {
                     >
                       <item.icon className="h-4 w-4 shrink-0" />
                       {item.label}
-                    </button>
+                    </Link>
                   ))}
                 </nav>
               </div>

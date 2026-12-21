@@ -30,12 +30,19 @@ import collections
 import json as _json
 import logging
 import re
+from html.parser import HTMLParser
 from typing import Any
 
 import aiohttp
 
 from app.adapters import io_policy
+from app.adapters.apply_context import (
+    answered_as_refused,
+    count_device_read,
+    count_device_write,
+)
 from app.core.http_client import build_aiohttp_session, checked_connector
+from app.core.url_host import url_host
 
 from .constants import (
     FREEPBX_AJAX_ENDPOINTS,
@@ -48,12 +55,189 @@ from .exceptions import (
     FreePBXApiError,
     FreePBXAuthError,
     FreePBXConnectionError,
+    FreePBXUnsettledWriteError,
 )
 
 logger = logging.getLogger("freesdn.adapters.freepbx.rest")
 
 # Regex for extracting the CSRF token from the FreePBX login page
 _CSRF_RE = re.compile(r'name="__csrf_token"\s+value="([^"]+)"')
+
+# FreePBX's admin login form, and the first-run form that creates the first admin user:
+# `<form id="loginform">` in views/login.php, `id='loginform'` in views/obe.php and
+# views/oobe.php (FreePBX 17). An admin page served without a session is one of them.
+_LOGIN_FORM_RE = re.compile(r"""id=["']loginform["']""")
+# Form fields, feature codes and module rows on the admin pages, in either quote style.
+
+
+class _FormFields(HTMLParser):
+    """What an admin page's form holds, as a browser shows it and would submit it.
+
+    A regex (``name=... value=...``) read these pages before: a yes/no radio group came
+    out as its LAST button, checked or not (the lab PBX's strict RTP, RTP checksums, TLS
+    verification and UDP transport all read "No"/"off" while on, and four parking
+    options were wrong), every ``<select>`` and ``<textarea>`` was missed, so was an
+    input whose value comes before its name, and a filled-in password field (the TURN
+    password) would have been served as a setting.
+    """
+
+    #: Controls a browser never submits as a setting; a password is never read out.
+    _SKIP_TYPES = frozenset({"submit", "button", "reset", "image", "file", "password"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.fields: dict[str, str] = {}
+        self.options: dict[str, list[str]] = {}
+        self._select: str | None = None
+        self._multiple = False
+        self._picked: list[str] = []
+        self._first: str | None = None
+        self._option: dict[str, str] | None = None
+        self._option_text: list[str] = []
+        self._textarea: str | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k: v if v is not None else "" for k, v in attrs}
+        name = a.get("name")
+        if tag == "input" and name:
+            kind = a.get("type", "text").lower()
+            if kind in self._SKIP_TYPES:
+                return
+            if kind in ("radio", "checkbox"):
+                if "checked" in a:
+                    self.fields[name] = a.get("value") or "on"
+                return
+            self.fields[name] = a.get("value", "")
+        elif tag == "select" and name:
+            self._close_option()
+            self._select, self._multiple = name, "multiple" in a
+            self._picked, self._first = [], None
+            self.options[name] = []
+        elif tag == "option" and self._select is not None:
+            self._close_option()
+            self._option, self._option_text = a, []
+        elif tag == "textarea" and name:
+            self._textarea, self._text = name, []
+
+    def handle_data(self, data: str) -> None:
+        if self._option is not None:
+            self._option_text.append(data)
+        if self._textarea is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "option":
+            self._close_option()
+        elif tag == "select" and self._select is not None:
+            self._close_option()
+            if self._multiple:
+                picked = self._picked
+            else:
+                # The last selected option wins; none selected shows the first.
+                picked = self._picked[-1:] or ([self._first] if self._first is not None else [])
+            self.fields[self._select] = ",".join(picked)
+            self._select = None
+        elif tag == "textarea" and self._textarea is not None:
+            self.fields[self._textarea] = "".join(self._text)
+            self._textarea = None
+
+    def _close_option(self) -> None:
+        if self._option is None or self._select is None:
+            self._option = None
+            return
+        value = self._option.get("value")
+        if value is None:
+            value = "".join(self._option_text).strip()
+        self.options[self._select].append(value)
+        if self._first is None:
+            self._first = value
+        if "selected" in self._option:
+            self._picked.append(value)
+        self._option = None
+
+
+_GOTO_RE = re.compile(r"goto(\d+)")
+
+
+def _form_fields(html: str, skip: set[str]) -> dict[str, str]:
+    """The settings an admin page's form holds (see ``_FormFields``), empty ones left out.
+
+    FreePBX's destination picker is a ``goto<N>`` select naming a category plus one
+    ``<Category><N>`` select per category; only the named category's select is the
+    destination, so the others are dropped.
+    """
+    parser = _FormFields()
+    parser.feed(html)
+    parser.close()
+    fields = parser.fields
+    for name in list(fields):
+        match = _GOTO_RE.fullmatch(name)
+        if match is None:
+            continue
+        for category in parser.options.get(name, []):
+            if category and category != fields[name]:
+                fields.pop(f"{category}{match.group(1)}", None)
+    return {k: v for k, v in fields.items() if k not in skip and v}
+
+
+_FEATURE_CODE_RE = re.compile(r"""value=["'](\*\d+)["']""")
+_DATA_MODULE_RE = re.compile(r"""data-module=["']([^"']*)["']""")
+# Only the first-run form asks for the new admin's password twice.
+_FIRST_RUN_RE = re.compile(r"""name=["']password2["']""")
+# After the admin user exists, a module's first-run step (FreePBX's setup wizard, such as
+# Sound Languages) replaces every admin page until someone finishes it; its fields and
+# button are named ``oobe...`` (soundlang views/oobe.php, FreePBX 17, lab 2026-12-07).
+_WIZARD_STEP_RE = re.compile(r"""(?:id|name)=["'](?:submit)?oobe""", re.IGNORECASE)
+
+# FreePBX's GraphQL answers a list with nothing in it with HTTP 400 and a message such
+# as "Sorry unable to find the system recordings" (FreePBX 17.0.33, lab 2026-12-07).
+_GQL_NOTHING_FOUND = "sorry unable to find"
+
+#: Why a trunk, queue or IVR change cannot be applied: FreePBX 17's API (69 GraphQL
+#: mutations, lab FreePBX 17.0.33) writes extensions, ring groups and inbound routes, not
+#: these. The message used to ask for "the FreePBX REST API (OAuth2)" even with it set up.
+NO_API_WRITE = (
+    "FreePBX's API has no way to change {what} (it writes extensions, ring groups and "
+    "inbound routes); change {what} on the PBX's own admin pages."
+)
+
+#: Why an extension's SIP secret cannot be staged: FreePBX 17's addExtensionInput has no
+#: extPassword, and updateExtension takes one, answers success and keeps its own (lab
+#: FreePBX 17, 2026-12-08: the stored secret was unchanged after each). FreePBX makes the
+#: secret when the extension is created; FreeSDN reads it for a push to a phone.
+EXT_SECRET_NOT_SETTABLE = (
+    "FreePBX's API does not set an extension's SIP secret: FreePBX makes one when the "
+    "extension is created and keeps it (FreePBX 17 ignores one sent). Leave it out; to put "
+    "it on a phone, push the phone's SIP settings without a secret and FreeSDN reads "
+    "FreePBX's."
+)
+
+#: What a read that FreePBX offers only on its admin web pages answers when FreeSDN logs
+#: in with the API application and no web password is saved for the PBX.
+WEB_LOGIN_NEEDED = (
+    "FreePBX offers this only on its admin web pages, which need the web login (admin "
+    "user and password); the API application does not reach it. Save the web login for "
+    "this PBX in FreeSDN to read it."
+)
+
+#: What a read of an admin web page answers while FreePBX's setup wizard is unfinished.
+WIZARD_UNFINISHED = (
+    "FreePBX's first-run setup is not finished, so its admin pages show the setup instead "
+    "of the settings. Finish it in the FreePBX web interface, then read again."
+)
+
+
+def _is_login_page(html: str) -> bool:
+    """The admin login form (or the first-run form) instead of the page asked for."""
+    return bool(_LOGIN_FORM_RE.search(html)) or (
+        'name="username"' in html and 'name="password"' in html
+    )
+
+
+def _flag(value: Any) -> str:
+    """A GraphQL boolean in the "1"/"0" form FreePBX's AJAX grids use (the UI reads it)."""
+    return "1" if value else "0"
 
 
 class FreePBXRestClient:
@@ -129,7 +313,7 @@ class FreePBXRestClient:
         self._sent_secrets: collections.deque[str] = collections.deque(maxlen=256)
 
         self._scheme = "https" if use_ssl else "http"
-        self._base_url = f"{self._scheme}://{self.host}:{self.port}"
+        self._base_url = f"{self._scheme}://{url_host(self.host)}:{self.port}"
 
         self._session: aiohttp.ClientSession | None = None
         self._connected = False
@@ -145,6 +329,10 @@ class FreePBXRestClient:
         # endpoint and racing to overwrite _oauth2_token / _expires_at.
         self._oauth2_lock = asyncio.Lock()
         self._auth_mode: str = "session"  # "session" | "oauth2"
+        # The admin web session (PHPSESSID). In OAuth2 mode it is made on the first read
+        # that only the web pages offer, and only when a web password is saved.
+        self._web_session = False
+        self._web_login_lock = asyncio.Lock()
 
     # ── properties ─────────────────────────────────────────────────────
 
@@ -295,28 +483,83 @@ class FreePBXRestClient:
             ) as resp:
                 body = await resp.text()
 
-            # Step 3 — verify login succeeded
-            body_lower = body.lower()
-            if "logout" in body_lower or "dashboard" in body_lower:
-                logger.debug("FreePBX web login succeeded for %s", self.username)
-                return
-
-            # Check for common failure indicators
-            if "incorrect" in body_lower or "invalid" in body_lower:
+            # Step 3 - verify: after a good login FreePBX serves an admin page, which
+            # has no login form. Single words prove nothing: FreePBX 17's login and
+            # first-run pages both contain "dashboard" and "invalid" (lab, 2026-12-07),
+            # so a check for "dashboard" passed every failed login. FreePBX's own
+            # failed-login message (config.php) is still a failure on any page.
+            if "invalid username or password" in body.lower():
                 raise FreePBXAuthError("FreePBX web login failed: invalid credentials")
-
-            # If we land back on the login form, auth failed
-            if 'name="username"' in body and 'name="password"' in body:
+            if _is_login_page(body):
+                if _FIRST_RUN_RE.search(body):
+                    raise FreePBXAuthError(
+                        "FreePBX web login failed: FreePBX has no admin user yet "
+                        "(its first-run screen is showing)"
+                    )
                 raise FreePBXAuthError("FreePBX web login failed: still on the login page")
-
-            # Optimistic — session cookie obtained, assume logged in
-            logger.debug(
-                "FreePBX login response did not contain clear success markers "
-                "but session cookie was set; proceeding"
-            )
+            self._web_session = True
+            logger.debug("FreePBX web login succeeded for %s", self.username)
 
         except (TimeoutError, aiohttp.ClientError, OSError) as exc:
             raise FreePBXConnectionError(f"Cannot reach FreePBX at {self.host}: {exc}") from exc
+
+    async def _ensure_web_session(self) -> None:
+        """Log in to the admin web pages when the API application is the login in use.
+
+        FreePBX 17's GraphQL has no query for trunks, queues, IVRs, outbound routes,
+        paging, time conditions, AMI managers, feature codes, parking and more; its
+        AJAX endpoints and admin pages take only the web session. With a web password
+        saved next to the API application, log in once, on the first such read;
+        without one, say so instead of passing on FreePBX's 401 or an empty list.
+        """
+        if self._auth_mode != "oauth2" or self._web_session:
+            return
+        if not self.password:
+            raise FreePBXApiError(WEB_LOGIN_NEEDED)
+        async with self._web_login_lock:
+            if not self._web_session:
+                await self._web_login()
+
+    async def _admin_page(self, display: str) -> str:
+        """GET ``/admin/config.php?display=<display>`` with the web session.
+
+        Raises instead of returning a login page: the old scrapes parsed whatever came
+        back and reported a login page as "no settings" or "no modules".
+        """
+        if not self._session:
+            raise FreePBXConnectionError("FreePBX REST client not connected")
+        if not self._api_available:
+            raise FreePBXApiError("FreePBX REST API is not available on this system")
+        await self._ensure_web_session()
+        url = f"{self._base_url}/admin/config.php?display={display}"
+        for attempt in (1, 2):
+            try:
+                async with self._session.get(url, headers=self._ajax_headers()) as resp:
+                    status = resp.status
+                    html = await resp.text()
+            except (TimeoutError, aiohttp.ClientError, OSError) as exc:
+                raise FreePBXConnectionError(
+                    f"FreePBX admin page {display!r} request failed: {exc}"
+                ) from exc
+            logged_out = status in (401, 403) or (status == 200 and _is_login_page(html))
+            if logged_out and attempt == 1:
+                # The session expired: log in again once.
+                await self._web_login()
+                continue
+            if logged_out:
+                raise FreePBXAuthError(
+                    f"FreePBX admin page {display!r} still asks for the login after a fresh web login"
+                )
+            if status != 200:
+                raise FreePBXApiError(
+                    f"FreePBX admin page {display!r} returned HTTP {status}", status_code=status
+                )
+            if _WIZARD_STEP_RE.search(html):
+                # The page is the wizard, not the settings: parsing it read as "no
+                # settings" and "no feature codes" (lab FreePBX 17, 2026-12-07).
+                raise FreePBXApiError(WIZARD_UNFINISHED)
+            return html
+        raise FreePBXAuthError(f"FreePBX admin page {display!r} needs the web login")
 
     # ── OAuth2 authentication + REST request helper ────────────────────
 
@@ -340,7 +583,7 @@ class FreePBXRestClient:
                 body = await resp.text()
                 if resp.status == 401:
                     raise FreePBXAuthError(
-                        "FreePBX OAuth2 token request rejected: invalid client_id or client_secret"
+                        "FreePBX rejected the OAuth2 token request (invalid client_id or client_secret)"
                     )
                 if resp.status != 200:
                     # Not the body: a token endpoint's error page can echo the
@@ -368,7 +611,10 @@ class FreePBXRestClient:
                 self._oauth2_token = token
                 self._oauth2_expires_at = _time.monotonic() + max(expires_in - 60, 60)
         except (TimeoutError, aiohttp.ClientError, OSError) as exc:
-            raise FreePBXConnectionError(f"FreePBX OAuth2 token request failed: {exc}") from exc
+            # "token ...:" read as a credential and the reply hid the cause (12-19 review).
+            raise FreePBXConnectionError(
+                f"FreePBX could not be reached for its OAuth2 sign-in ({exc})"
+            ) from exc
 
     async def _ensure_oauth2_token(self) -> str:
         """Return a valid OAuth2 token, refreshing if expired.
@@ -390,6 +636,34 @@ class FreePBXRestClient:
         return self._oauth2_token
 
     async def _graphql(
+        self,
+        query: str,
+        variables: dict[str, Any] | None = None,
+        *,
+        operation_name: str | None = None,
+        idempotent: bool = False,
+    ) -> dict[str, Any]:
+        """``_graphql_uncounted``, a mutation counted for the staged apply that sends
+        it (``count_device_write``) and a query that fails before the apply sent any
+        write marked as such (``count_device_read``): FreePBX writes were not counted,
+        so an apply that failed after the PBX took a mutation (its ``doreload`` refused,
+        say) was recorded failed (row 142). The token a mutation needs is fetched
+        first, as a read: a login that fails sent nothing."""
+        if not query.lstrip().startswith("mutation"):
+            return await count_device_read(
+                self._graphql_uncounted(
+                    query, variables, operation_name=operation_name, idempotent=idempotent
+                )
+            )
+        if self._session:
+            await count_device_read(self._ensure_oauth2_token())
+        return await count_device_write(
+            self._graphql_uncounted(
+                query, variables, operation_name=operation_name, idempotent=idempotent
+            )
+        )
+
+    async def _graphql_uncounted(
         self,
         query: str,
         variables: dict[str, Any] | None = None,
@@ -450,6 +724,10 @@ class FreePBXRestClient:
         # server-side. A FreePBXApiError (HTTP!=200 / GraphQL errors array) is
         # a definitive server response and is never retried.
         attempts = REST_MAX_RETRIES if idempotent else 1
+        # A mutation answered with a server error, a redirect or a body that is not
+        # JSON may have been made: only a 4xx or the PBX's own error refuses it (SORT
+        # E80; ``http_answer_verdict``).
+        writes = query.lstrip().startswith("mutation")
         for attempt in range(1, attempts + 1):
             try:
                 status, text = await _do_request(token)
@@ -463,14 +741,14 @@ class FreePBXRestClient:
                     token = self._oauth2_token or ""
                     status, text = await _do_request(token)
                 if status != 200:
-                    raise FreePBXApiError(
-                        f"FreePBX GraphQL returned HTTP {status} ({len(text)} bytes; body not shown, it can hold credentials)",
-                        status_code=status,
+                    unsettled = writes and not 400 <= status < 500
+                    raise (FreePBXUnsettledWriteError if unsettled else FreePBXApiError)(
+                        self._gql_http_error(status, text), status_code=status
                     )
                 try:
                     payload = _json.loads(text)
                 except _json.JSONDecodeError as exc:
-                    raise FreePBXApiError(
+                    raise (FreePBXUnsettledWriteError if writes else FreePBXApiError)(
                         f"FreePBX GraphQL returned non-JSON ({len(text)} bytes; body not shown, it can hold credentials)"
                     ) from exc
 
@@ -500,6 +778,46 @@ class FreePBXRestClient:
                 raise FreePBXConnectionError(f"FreePBX GraphQL request failed: {exc}") from exc
         # Unreachable: the loop either returns or raises on the final attempt.
         raise FreePBXConnectionError("FreePBX GraphQL request failed")
+
+    def _gql_http_error(self, status: int, text: str) -> str:
+        """The error for a GraphQL answer that is not HTTP 200.
+
+        FreePBX sends its own GraphQL errors with HTTP 400 ("Sorry unable to find the
+        system recordings"): show that message, through :meth:`_shown`. Anything else
+        keeps only its length: a raw body can hold credentials.
+        """
+        try:
+            payload = _json.loads(text)
+        except ValueError:
+            payload = None
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        first = errors[0] if isinstance(errors, list) and errors else None
+        if isinstance(first, dict) and first.get("message"):
+            return f"FreePBX GraphQL returned HTTP {status}: {self._shown(first['message'])}"
+        return (
+            f"FreePBX GraphQL returned HTTP {status} ({len(text)} bytes; body not shown, "
+            "it can hold credentials)"
+        )
+
+    async def _gql_items(self, query: str, field: str, key: str) -> list[dict[str, Any]]:
+        """The ``key`` list inside the ``field`` block of a GraphQL read.
+
+        FreePBX answers "none" for some lists with HTTP 400 "Sorry unable to find ...":
+        that is an empty list, not an error. The ring groups' wording has a comma
+        ("Sorry, unable to find any ringgroup", FreePBX 17.0.33).
+        """
+        try:
+            data = await self._graphql(query, idempotent=True)
+        except FreePBXApiError as exc:
+            said = str(exc).lower().replace(",", "")
+            if exc.status_code == 400 and _GQL_NOTHING_FOUND in said:
+                return []
+            raise
+        block = data.get(field) or {}
+        items = block.get(key) if isinstance(block, dict) else None
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
 
     async def _rest_get(self, path: str) -> Any:
         """GET ``/admin/api/api/rest/<path>`` with Bearer auth.
@@ -568,9 +886,9 @@ class FreePBXRestClient:
         # Build origin without redundant default port
         default_port = 443 if self.use_ssl else 80
         if self.port == default_port:
-            origin = f"{self._scheme}://{self.host}"
+            origin = f"{self._scheme}://{url_host(self.host)}"
         else:
-            origin = f"{self._scheme}://{self.host}:{self.port}"
+            origin = f"{self._scheme}://{url_host(self.host)}:{self.port}"
 
         return {
             "Referer": f"{origin}/admin/config.php?display=extensions",
@@ -596,6 +914,7 @@ class FreePBXRestClient:
         if not self._api_available:
             raise FreePBXApiError("FreePBX REST API is not available on this system")
 
+        await self._ensure_web_session()
         url = f"{self._base_url}/admin/ajax.php?{params}"
         headers = self._ajax_headers()
 
@@ -608,14 +927,17 @@ class FreePBXRestClient:
                 ) as resp:
                     body_text = await resp.text()
 
-                    # Session expired — re-login once
-                    if resp.status == 403 and _retry:
-                        logger.debug("AJAX 403 — re-authenticating")
+                    # Session expired: re-login once. FreePBX 17 answers a request
+                    # without a session with 401 (403 on older releases).
+                    if resp.status in (401, 403) and _retry:
+                        logger.debug("AJAX %s: re-authenticating", resp.status)
                         await self._web_login()
                         return await self._ajax_get(params, _retry=False)
 
-                    if resp.status == 403:
-                        raise FreePBXAuthError("FreePBX AJAX request forbidden after re-auth")
+                    if resp.status in (401, 403):
+                        raise FreePBXAuthError(
+                            "FreePBX AJAX request refused after a fresh web login"
+                        )
 
                     if resp.status != 200:
                         raise FreePBXApiError(
@@ -823,6 +1145,8 @@ class FreePBXRestClient:
         """Unwrap a mutation payload, raising on ``status: false``."""
         payload = (data_block or {}).get(field) or {}
         if payload.get("status") is False:
+            # The PBX's own answer to the mutation just sent: it made nothing (row 142).
+            answered_as_refused()
             message = payload.get("message")
             raise FreePBXApiError(self._shown(message) if message else f"{field} failed")
         return payload
@@ -838,6 +1162,12 @@ class FreePBXRestClient:
         inp.setdefault("tech", "pjsip")
         inp.setdefault("name", str(ext_number))
         inp.setdefault("email", "")
+        # FreePBX 17's addExtensionInput has no extPassword: sent with the add,
+        # GraphQL refused the whole create, and its message (which repeats the
+        # input) was hidden. An update after the add answers success and keeps
+        # FreePBX's own secret (lab, 2026-12-08). Refused before anything is sent.
+        if "extPassword" in inp:
+            raise FreePBXApiError(EXT_SECRET_NOT_SETTABLE)
         result = await self._graphql(
             "mutation($input: addExtensionInput!){ addExtension(input:$input){ status message } }",
             variables={"input": inp},
@@ -851,11 +1181,35 @@ class FreePBXRestClient:
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Extension update requires the FreePBX Admin API (OAuth2)")
         inp = self._extension_input(ext_number, data)
+        # updateExtensionInput lists extPassword, but FreePBX 17 answers success
+        # and keeps its own secret (lab, 2026-12-08): never report it as set.
+        if "extPassword" in inp:
+            raise FreePBXApiError(EXT_SECRET_NOT_SETTABLE)
         result = await self._graphql(
             "mutation($input: updateExtensionInput!){ updateExtension(input:$input){ status message } }",
             variables={"input": inp},
         )
         return self._gql_write_result(result, "updateExtension")
+
+    async def get_extension_secret(self, ext_number: str) -> str | None:
+        """The extension's SIP secret as FreePBX holds it (``coreuser.extPassword``).
+
+        Read only for a push to a phone (``VoIPService.push_sip_config_to_phone``):
+        used once, server-side, never stored, logged or returned to a caller. The
+        value matches what FreePBX stores for the PJSIP device (lab, 2026-12-08).
+        """
+        if self._auth_mode != "oauth2":
+            raise FreePBXApiError(
+                "Reading an extension's SIP secret requires the FreePBX Admin API (OAuth2)"
+            )
+        data = await self._graphql(
+            "query($id: ID!){ fetchExtension(extensionId: $id){ status user { extPassword } } }",
+            variables={"id": str(ext_number)},
+            idempotent=True,
+        )
+        found = (data or {}).get("fetchExtension") or {}
+        value = (found.get("user") or {}).get("extPassword")
+        return value if isinstance(value, str) and value else None
 
     async def delete_extension(self, ext_number: str) -> None:
         """Delete an extension via the FreePBX Admin API (GraphQL deleteExtension)."""
@@ -1085,22 +1439,16 @@ class FreePBXRestClient:
         return detailed
 
     async def create_trunk(self, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Create a SIP trunk — not supported via AJAX (read-only)."""
-        raise FreePBXApiError(
-            "Trunk creation requires FreePBX REST API (OAuth2) or direct AMI access"
-        )
+        """Create a SIP trunk: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="trunks"))
 
     async def update_trunk(self, trunk_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Update a SIP trunk — not supported via AJAX (read-only)."""
-        raise FreePBXApiError(
-            "Trunk update requires FreePBX REST API (OAuth2) or direct AMI access"
-        )
+        """Update a SIP trunk: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="trunks"))
 
     async def delete_trunk(self, trunk_id: str) -> None:
-        """Delete a SIP trunk — not supported via AJAX (read-only)."""
-        raise FreePBXApiError(
-            "Trunk deletion requires FreePBX REST API (OAuth2) or direct AMI access"
-        )
+        """Delete a SIP trunk: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="trunks"))
 
     # ═══════════════════════════════════════════════════════════════════
     # Ring Groups
@@ -1115,13 +1463,16 @@ class FreePBXRestClient:
         """
         if self._auth_mode == "oauth2":
             try:
-                data = await self._graphql(
+                # No ring groups is HTTP 400 "Sorry, unable to find any ringgroup": it
+                # fell back to the web pages and read as "needs the web login" (lab
+                # FreePBX 17.0.33, 2026-12-07).
+                return await self._gql_items(
                     "{ fetchAllRingGroups { ringgroups { id groupNumber "
                     "description groupList groupTime strategy callRecording "
-                    "alertInfo ringingMusic } totalCount status message } }"
+                    "alertInfo ringingMusic } totalCount status message } }",
+                    "fetchAllRingGroups",
+                    "ringgroups",
                 )
-                wrapper = data.get("fetchAllRingGroups") or {}
-                return wrapper.get("ringgroups") or []
             except (FreePBXApiError, FreePBXConnectionError) as exc:
                 logger.debug(
                     "fetchAllRingGroups GraphQL failed (%s); falling back to AJAX",
@@ -1136,10 +1487,16 @@ class FreePBXRestClient:
         return []
 
     async def get_ring_group(self, grpnum: str) -> dict[str, Any] | None:
-        """Get a specific ring group."""
+        """Get a specific ring group.
+
+        The GraphQL list (API application) names the number ``groupNumber``; the AJAX
+        grid (web login) ``grpnum``. Matching ``grpnum`` only, the single read never
+        found a group over the API application (lab FreePBX 17.0.33, 2026-12-07).
+        """
         groups = await self.list_ring_groups()
         for rg in groups:
-            if str(rg.get("grpnum", "")) == str(grpnum):
+            number = rg.get("grpnum", rg.get("groupNumber", ""))
+            if number is not None and str(number) == str(grpnum):
                 return rg
         return None
 
@@ -1202,12 +1559,20 @@ class FreePBXRestClient:
         return self._gql_write_result(result, "updateRingGroup")
 
     async def delete_ring_group(self, grpnum: str) -> None:
-        """Delete a ring group via the FreePBX Admin API (GraphQL deleteRingGroup)."""
+        """Delete a ring group via the FreePBX Admin API (GraphQL deleteRingGroup).
+
+        Unlike add and update (``groupNumber: ID``), FreePBX 17 types this input's
+        ``groupNumber`` as ``Int!`` and refuses the string form ("Int cannot represent
+        non-integer value", lab FreePBX 17.0.33, 2026-12-07).
+        """
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Ring group deletion requires the FreePBX Admin API (OAuth2)")
+        number = str(grpnum).strip()
+        if not number.isdecimal() or not number.isascii():
+            raise FreePBXApiError("A ring group number is digits only")
         result = await self._graphql(
             "mutation($input: DeleteRingGroupInput!){ deleteRingGroup(input:$input){ status message } }",
-            variables={"input": {"groupNumber": str(grpnum)}},
+            variables={"input": {"groupNumber": int(number)}},
         )
         self._gql_write_result(result, "deleteRingGroup")
 
@@ -1233,16 +1598,16 @@ class FreePBXRestClient:
         return None
 
     async def create_queue(self, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Create a queue — requires the FreePBX REST API (OAuth2)."""
-        raise FreePBXApiError("Queue creation requires the FreePBX REST API (OAuth2)")
+        """Create a queue: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="queues"))
 
     async def update_queue(self, queue_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Update a queue — requires the FreePBX REST API (OAuth2)."""
-        raise FreePBXApiError("Queue update requires the FreePBX REST API (OAuth2)")
+        """Update a queue: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="queues"))
 
     async def delete_queue(self, queue_id: str) -> None:
-        """Delete a queue — requires the FreePBX REST API (OAuth2)."""
-        raise FreePBXApiError("Queue deletion requires the FreePBX REST API (OAuth2)")
+        """Delete a queue: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="queues"))
 
     # ═══════════════════════════════════════════════════════════════════
     # IVR
@@ -1266,16 +1631,16 @@ class FreePBXRestClient:
         return None
 
     async def create_ivr(self, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Create an IVR menu — requires the FreePBX REST API (OAuth2)."""
-        raise FreePBXApiError("IVR creation requires the FreePBX REST API (OAuth2)")
+        """Create an IVR menu: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="IVR menus"))
 
     async def update_ivr(self, ivr_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Update an IVR menu — requires the FreePBX REST API (OAuth2)."""
-        raise FreePBXApiError("IVR update requires the FreePBX REST API (OAuth2)")
+        """Update an IVR menu: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="IVR menus"))
 
     async def delete_ivr(self, ivr_id: str) -> None:
-        """Delete an IVR menu — requires the FreePBX REST API (OAuth2)."""
-        raise FreePBXApiError("IVR deletion requires the FreePBX REST API (OAuth2)")
+        """Delete an IVR menu: FreePBX's API offers no such write."""
+        raise FreePBXApiError(NO_API_WRITE.format(what="IVR menus"))
 
     # ═══════════════════════════════════════════════════════════════════
     # DIDs / Inbound Routes
@@ -1410,7 +1775,34 @@ class FreePBXRestClient:
     # ═══════════════════════════════════════════════════════════════════
 
     async def list_announcements(self) -> list[dict[str, Any]]:
-        """List all announcement recordings / destinations."""
+        """List all announcement recordings / destinations.
+
+        OAuth2 path: GraphQL ``allAnnouncements``, in the AJAX grid's shape (its
+        recording and destination are not in the GraphQL type). Session path: AJAX.
+        """
+        if self._auth_mode == "oauth2":
+            try:
+                rows = await self._gql_items(
+                    "{ allAnnouncements { announcements { announcement_id description "
+                    "allow_skip return_ivr noanswer repeat_msg } } }",
+                    "allAnnouncements",
+                    "announcements",
+                )
+                return [
+                    {
+                        "announcement_id": row.get("announcement_id"),
+                        "description": row.get("description") or "",
+                        "allow_skip": _flag(row.get("allow_skip")),
+                        "return_ivr": _flag(row.get("return_ivr")),
+                        "noanswer": _flag(row.get("noanswer")),
+                        "repeat_msg": row.get("repeat_msg"),
+                    }
+                    for row in rows
+                ]
+            except (FreePBXApiError, FreePBXConnectionError) as exc:
+                if not self.password:
+                    raise
+                logger.debug("allAnnouncements GraphQL failed (%s); trying AJAX", exc)
         result = await self._ajax_get(FREEPBX_AJAX_ENDPOINTS["announcements"])
         if isinstance(result, list):
             return result
@@ -1569,7 +1961,33 @@ class FreePBXRestClient:
     # ═══════════════════════════════════════════════════════════════════
 
     async def list_system_recordings(self) -> list[dict[str, Any]]:
-        """List system recordings (prompts, greetings, etc.)."""
+        """List system recordings (prompts, greetings, etc.).
+
+        OAuth2 path: GraphQL ``fetchAllRecordings``, in the AJAX grid's shape
+        (``displayname``, ``filename``, ``languages``). Session path: AJAX.
+        """
+        if self._auth_mode == "oauth2":
+            try:
+                rows = await self._gql_items(
+                    "{ fetchAllRecordings { recordings { id name description playback "
+                    "languages } } }",
+                    "fetchAllRecordings",
+                    "recordings",
+                )
+                return [
+                    {
+                        "id": row.get("id"),
+                        "displayname": row.get("name") or "",
+                        "description": row.get("description") or "",
+                        "filename": ", ".join(str(p) for p in row.get("playback") or []),
+                        "languages": ", ".join(str(lang) for lang in row.get("languages") or []),
+                    }
+                    for row in rows
+                ]
+            except (FreePBXApiError, FreePBXConnectionError) as exc:
+                if not self.password:
+                    raise
+                logger.debug("fetchAllRecordings GraphQL failed (%s); trying AJAX", exc)
         result = await self._ajax_get(FREEPBX_AJAX_ENDPOINTS["system_recordings"])
         if isinstance(result, list):
             return result
@@ -1634,7 +2052,30 @@ class FreePBXRestClient:
     # ═══════════════════════════════════════════════════════════════════
 
     async def list_backup_jobs(self) -> list[dict[str, Any]]:
-        """List configured backup jobs."""
+        """List configured backup jobs.
+
+        OAuth2 path: GraphQL ``fetchAllBackupConfigurations``. Session path: AJAX.
+        """
+        if self._auth_mode == "oauth2":
+            try:
+                rows = await self._gql_items(
+                    "{ fetchAllBackupConfigurations { backupConfigurations { id name "
+                    "description } } }",
+                    "fetchAllBackupConfigurations",
+                    "backupConfigurations",
+                )
+                return [
+                    {
+                        "id": row.get("id"),
+                        "name": row.get("name") or "",
+                        "description": row.get("description") or "",
+                    }
+                    for row in rows
+                ]
+            except (FreePBXApiError, FreePBXConnectionError) as exc:
+                if not self.password:
+                    raise
+                logger.debug("fetchAllBackupConfigurations GraphQL failed (%s); trying AJAX", exc)
         result = await self._ajax_get(FREEPBX_AJAX_ENDPOINTS["backup_jobs"])
         if isinstance(result, list):
             return result
@@ -1686,102 +2127,60 @@ class FreePBXRestClient:
     # ═══════════════════════════════════════════════════════════════════
 
     async def get_sip_settings(self) -> dict[str, Any]:
-        """Scrape SIP/PJSIP settings from the FreePBX settings page."""
-        if not self._session:
-            return {}
-        url = f"{self._base_url}/admin/config.php?display=sipsettings"
-        headers = self._ajax_headers()
-        try:
-            async with self._session.get(url, headers=headers) as resp:
-                if resp.status != 200:
-                    return {}
-                html = await resp.text()
-                import re as _re
+        """Scrape SIP/PJSIP settings from the FreePBX settings page.
 
-                fields = _re.findall(r'name="([^"]+)"[^>]*value="([^"]*)"', html)
-                sip_config: dict[str, Any] = {}
-                skip = {"Submit", "category", "__csrf_magic", "submit", "reset"}
-                for name, val in fields:
-                    if name not in skip and val:
-                        sip_config[name] = val
-                return sip_config
-        except Exception as exc:
-            logger.debug("SIP settings scrape failed: %s", exc)
-            return {}
+        Web pages only, in both modes: GraphQL's ``fetchSipNatNetworkSettings`` makes
+        the PBX ask myip.freepbx.org for its address on every call (sipsettings
+        Natget::getVisibleIP), which a read must not cause.
+        """
+        html = await self._admin_page("sipsettings")
+        return _form_fields(html, {"Submit", "category", "__csrf_magic", "submit", "reset"})
 
     # ═══════════════════════════════════════════════════════════════════
     # Parking Lots (HTML scrape)
     # ═══════════════════════════════════════════════════════════════════
 
     async def get_parking_config(self) -> dict[str, Any]:
-        """Scrape parking lot configuration from the settings page."""
-        if not self._session:
-            return {}
-        url = f"{self._base_url}/admin/config.php?display=parking"
-        headers = self._ajax_headers()
-        try:
-            async with self._session.get(url, headers=headers) as resp:
-                if resp.status != 200:
-                    return {}
-                html = await resp.text()
-                import re as _re
-
-                fields = _re.findall(r'name="([^"]+)"[^>]*value="([^"]*)"', html)
-                pk: dict[str, Any] = {}
-                skip = {"Submit", "display", "action", "__csrf_magic", "submit", "reset"}
-                for name, val in fields:
-                    if name not in skip and val:
-                        pk[name] = val
-                return pk
-        except Exception as exc:
-            logger.debug("Parking config scrape failed: %s", exc)
-            return {}
+        """Scrape parking lot configuration from the settings page (web pages only)."""
+        html = await self._admin_page("parking")
+        return _form_fields(
+            html, {"Submit", "display", "action", "__csrf_magic", "submit", "reset"}
+        )
 
     # ═══════════════════════════════════════════════════════════════════
     # Feature Codes (HTML scrape)
     # ═══════════════════════════════════════════════════════════════════
 
     async def get_feature_codes(self) -> list[str]:
-        """Scrape feature codes (star codes) from the admin page."""
-        if not self._session:
-            return []
-        url = f"{self._base_url}/admin/config.php?display=featurecodeadmin"
-        headers = self._ajax_headers()
-        try:
-            async with self._session.get(url, headers=headers) as resp:
-                if resp.status != 200:
-                    return []
-                html = await resp.text()
-                import re as _re
-
-                codes = _re.findall(r'value="(\*\d+)"', html)
-                return sorted(set(codes))
-        except Exception as exc:
-            logger.debug("Feature codes scrape failed: %s", exc)
-            return []
+        """Scrape feature codes (star codes) from the admin page (web pages only)."""
+        html = await self._admin_page("featurecodeadmin")
+        return sorted(set(_FEATURE_CODE_RE.findall(html)))
 
     # ═══════════════════════════════════════════════════════════════════
     # Installed Modules (HTML scrape)
     # ═══════════════════════════════════════════════════════════════════
 
     async def get_installed_modules(self) -> list[str]:
-        """Scrape list of installed FreePBX modules."""
-        if not self._session:
-            return []
-        url = f"{self._base_url}/admin/config.php?display=modules"
-        headers = self._ajax_headers()
-        try:
-            async with self._session.get(url, headers=headers) as resp:
-                if resp.status != 200:
-                    return []
-                html = await resp.text()
-                import re as _re
+        """The installed FreePBX modules, by raw name.
 
-                mods = _re.findall(r'data-module="([^"]*)"', html)
-                return sorted(set(mods))
-        except Exception as exc:
-            logger.debug("Module list scrape failed: %s", exc)
-            return []
+        OAuth2 path: GraphQL ``fetchInstalledModules`` (``fwconsole ma list``): its
+        ``name`` is the raw name, and its ``rawname`` is always empty (FreePBX 17.0.33,
+        lab 2026-12-07). Session path: the module admin page.
+        """
+        if self._auth_mode == "oauth2":
+            try:
+                rows = await self._gql_items(
+                    "{ fetchInstalledModules { modules { name } } }",
+                    "fetchInstalledModules",
+                    "modules",
+                )
+                return sorted({str(row["name"]) for row in rows if row.get("name")})
+            except (FreePBXApiError, FreePBXConnectionError) as exc:
+                if not self.password:
+                    raise
+                logger.debug("fetchInstalledModules GraphQL failed (%s); trying the web page", exc)
+        html = await self._admin_page("modules")
+        return sorted(set(_DATA_MODULE_RE.findall(html)))
 
     # ═══════════════════════════════════════════════════════════════════
     # CDR (Call Detail Records) — not available via AJAX
@@ -1809,25 +2208,40 @@ class FreePBXRestClient:
         bounded integer) rather than typed variables, so a schema that types an
         argument differently cannot reject the whole query.
 
-        NOT live-validated: written against the FreePBX 16 cdr module's GraphQL
-        type; a schema without these fields surfaces as ``FreePBXApiError``.
-        ``src`` / ``dst`` / ``disposition`` / ``offset`` filter client-side.
+        ``offset`` is the server's ``after``: a row offset within the date range,
+        newest first (FreePBX 16 and 17 type it Int; read on the lab's FreePBX 17,
+        2026-12-15, where ``endDate`` also counts its own day). ``src`` / ``dst`` /
+        ``disposition`` filter client-side, so with any of them the offset is applied
+        to the filtered rows, as before. A schema without these fields surfaces as
+        ``FreePBXApiError``.
         """
         if self._auth_mode != "oauth2":
             raise FreePBXApiError(
                 "Call records are only available through the FreePBX Admin API: "
                 "add an OAuth2 API application to this PBX's connection"
             )
-        args = [f"first: {max(1, min(int(limit) + max(int(offset), 0), 5000))}"]
+        skip = max(int(offset), 0)
+        filtered = bool(src or dst or disposition)
+        if filtered:
+            args = [f"first: {max(1, min(int(limit) + skip, 5000))}"]
+        else:
+            # Release gate 09: a day with more calls than one request returned was cut
+            # off at the cap; the server now pages it.
+            args = [f"first: {max(1, min(int(limit), 5000))}"]
+            if skip:
+                args.append(f"after: {skip}")
         for name, value in (("startDate", start_date), ("endDate", end_date)):
             if value:
                 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                     raise FreePBXApiError(f"{name} must be YYYY-MM-DD")
                 args.append(f'{name}: "{value}"')
+        # `calldate` is the PBX's local time with no zone (the lab PBX, US/Eastern, wrote
+        # 01:25:12 for a call at 06:25:12 UTC); `timestamp` is MySQL's UNIX_TIMESTAMP of
+        # it, the instant (FreePBX 15 to 17).
         data = await self._graphql(
-            "{ fetchAllCdrs(" + ", ".join(args) + ") { cdrs { uniqueid calldate clid src "
-            "dst disposition duration billsec recordingfile cnum } totalCount status "
-            "message } }",
+            "{ fetchAllCdrs(" + ", ".join(args) + ") { cdrs { uniqueid calldate timestamp "
+            "clid src dst disposition duration billsec recordingfile cnum } totalCount "
+            "status message } }",
             idempotent=True,
         )
         wrapper = data.get("fetchAllCdrs") or {}
@@ -1843,7 +2257,9 @@ class FreePBXRestClient:
             rows = [
                 r for r in rows if str(r.get("disposition") or "").lower() == disposition.lower()
             ]
-        return rows[max(int(offset), 0) : max(int(offset), 0) + int(limit)]
+        if not filtered:
+            return rows[: int(limit)]
+        return rows[skip : skip + int(limit)]
 
     # ═══════════════════════════════════════════════════════════════════
     # Voicemail — not available via AJAX
@@ -1882,20 +2298,22 @@ class FreePBXRestClient:
     async def get_system_status(self) -> dict[str, Any] | None:
         """Get system status / Asterisk details.
 
-        OAuth2 path: GraphQL ``fetchAsteriskDetails { ... }`` — returns
-        Asterisk version, status, AMI status, DB status, pending
-        reload + module/security update flags. Rich data for the
-        dashboard widgets.
+        OAuth2 path: GraphQL ``fetchAsteriskDetails``: FreePBX and Asterisk
+        versions, Asterisk and AMI status, pending reload.
+
+        Not asked for: ``id``, which this resolver never fills, so FreePBX 17 failed
+        the whole field with "Internal server error" and this always answered None;
+        and ``dbStatus``, ``guiMode`` and the update flags, which only their own
+        queries (``fetchDBStatus``, ``fetchGUIMode``, ``fetchAutomaticUpdate``) fill
+        (lab FreePBX 17.0.33, 2026-12-07).
 
         Session path: returns None (no AJAX equivalent exists).
         """
         if self._auth_mode == "oauth2":
             try:
                 data = await self._graphql(
-                    "{ fetchAsteriskDetails { id version engine needReload "
-                    "message status asteriskStatus asteriskVersion amiStatus "
-                    "dbStatus guiMode systemUpdates moduleUpdates "
-                    "moduleSecurityUpdates } }",
+                    "{ fetchAsteriskDetails { version engine needReload message status "
+                    "asteriskStatus asteriskVersion amiStatus } }",
                     idempotent=True,
                 )
                 return data.get("fetchAsteriskDetails")

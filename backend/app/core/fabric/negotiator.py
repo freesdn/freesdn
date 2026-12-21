@@ -40,6 +40,7 @@ from uuid import UUID
 from app.core.fabric.execution import OperationContext
 from app.core.fabric.operations import OperationTier
 from app.core.fabric.templating import resolve_template
+from app.core.url_secrets import reply_text
 
 if TYPE_CHECKING:
     from app.core.fabric.executor import OperationExecutor
@@ -53,6 +54,12 @@ _REDIS_UNSET: Any = object()
 #: ``(actor_id, permission, organization_id) -> bool`` — does the Connection
 #: author hold this permission? Injected so the engine stays decoupled from RBAC.
 PermissionChecker = Callable[["UUID | None", "str | None", UUID], Awaitable[bool]]
+
+
+#: How long a connection's claim on an event lasts: past the 12 hours the Omada monitor
+#: sends a queued event again under its own id and time (``_RESEND_FOR`` there), so a
+#: redelivery still finds it (:meth:`Negotiator._claim_event`).
+_CLAIM_SECONDS = 24 * 3600
 
 
 @dataclass
@@ -227,12 +234,18 @@ class Negotiator:
         return self._redis
 
     async def _claim_event(self, conn: Connection, event: Any) -> bool:
-        """Claim a stable event identity with shared SET NX and a 300-second TTL.
+        """Claim a stable event identity with shared SET NX for :data:`_CLAIM_SECONDS`.
 
         An absent identity, unavailable client or uncertain reply cannot authorize
         unattended effects. Keep the existing key namespace so upgrading workers
         coordinate with older workers. Claims are never released after an error:
         the server may have committed the claim even if its reply was lost.
+
+        A claim lasts a day: an event published again under its own id and time (the
+        Omada monitor's queue, for 12 hours) finds it. It lasted 300 seconds, and a
+        redelivery after that ran the connection again (OM-4). The event's
+        own time is not judged here: a live camera alert carries the device's clock
+        (OM-4).
         """
         event_id = getattr(event, "id", None)
         if not event_id:
@@ -242,7 +255,9 @@ class Negotiator:
             r = await self._get_redis()
             if r is None:
                 return False
-            acquired = await r.set(f"fabric:fired:{conn.id}:{event_id}", "1", nx=True, ex=300)
+            acquired = await r.set(
+                f"fabric:fired:{conn.id}:{event_id}", "1", nx=True, ex=_CLAIM_SECONDS
+            )
             if acquired is True:
                 return True
             if acquired is not None and acquired is not False:
@@ -533,7 +548,7 @@ class Negotiator:
         return {
             "operation_id": op.id,
             "success": result.success,
-            "error": result.error,
+            "error": reply_text(result.error),
             "error_code": result.error_code,
             "staged_change_id": result.staged_change_id,
             "artifact": artifact_dict,

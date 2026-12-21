@@ -23,6 +23,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -63,7 +64,10 @@ class Webhook(Base, UUIDMixin, AuditMixin):
     # Identity
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
-    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    # Sealed (``fernet:``, the field key): for most receivers the URL is the
+    # credential (SORT row 93, migration 066). Text: a sealed 2,048-character URL
+    # is about 2,800.
+    url: Mapped[str] = mapped_column(Text, nullable=False)
 
     # Config
     event_types: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
@@ -163,5 +167,5 @@ class WebhookDeadLetter(Base, UUIDMixin):
         ForeignKey("core.users.id", ondelete="SET NULL")
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default="now()"
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -1,0 +1,142 @@
+{
+  "FabricPage": {
+    "header": {
+      "title": "Fabric",
+      "description": "把任意应用连接到任意其他应用：一个模块中的事件触发另一个模块中的操作，全部通过配置完成，无需代码。",
+      "create": "创建连接"
+    },
+    "errors": {
+      "loadFailed": "无法加载 Fabric 连接。"
+    },
+    "tabs": {
+      "connections": "连接",
+      "catalog": "目录",
+      "catalogCounts": "{{sources}} · {{ops}}"
+    },
+    "columns": {
+      "connection": "连接",
+      "wire": "连线",
+      "status": "状态",
+      "runs": "运行"
+    },
+    "status": {
+      "enabled": "已启用",
+      "disabled": "已禁用"
+    },
+    "runCount_one": "{{n}} 次运行",
+    "runCount_other": "{{n}} 次运行",
+    "itemNamePlural": "连接",
+    "actions": {
+      "test": "测试",
+      "runs": "运行记录",
+      "edit": "编辑",
+      "enable": "启用",
+      "disable": "禁用",
+      "delete": "删除 {{name}}"
+    },
+    "empty": {
+      "title": "还没有连接",
+      "description": "把来源事件连接到步骤链，例如把摄像头移动事件连接到保存在 TrueNAS 上的快照。"
+    },
+    "catalog": {
+      "search": "搜索来源和操作…",
+      "eventsTitle": "事件来源",
+      "eventsSubtitle": "发生的事情；用作连接的触发器。",
+      "opsTitle": "操作",
+      "opsSubtitle": "可以执行的动作；用作连接的步骤。",
+      "writesStaged": "写入（待审批）",
+      "loading": "加载中…"
+    },
+    "toast": {
+      "created": "连接已创建",
+      "createdDescription": "它已在事件总线上生效。",
+      "createFailed": "无法创建连接",
+      "updated": "连接已更新",
+      "updatedDescription": "已刷新生效的连线。",
+      "updateFailed": "无法更新连接",
+      "toggleFailed": "更新失败",
+      "deleted": "连接已删除",
+      "deleteFailed": "删除失败",
+      "testSucceeded": "测试运行成功",
+      "testWithErrors": "测试运行完成，但有错误",
+      "testSteps_one": "已执行 {{count}} 个步骤。写入操作等待审批，不会自动应用。",
+      "testSteps_other": "已执行 {{count}} 个步骤。写入操作等待审批，不会自动应用。",
+      "testFailed": "测试失败",
+      "nameRequired": "名称为必填项",
+      "pickSource": "请选择来源事件",
+      "stepPickOperation": "步骤 {{n}}：请选择操作",
+      "stepParamsJson": "步骤 {{n}}：参数必须是有效的 JSON 对象",
+      "conditionsJson": "条件必须是有效的 JSON 对象"
+    },
+    "dialog": {
+      "createTitle": "创建连接",
+      "editTitle": "编辑连接",
+      "description": "来源事件触发时，步骤按顺序运行。写入设备的步骤会暂存变更，等待操作员审批，绝不会自动应用。",
+      "name": "名称",
+      "namePlaceholder": "移动 → 快照 → TrueNAS",
+      "descriptionLabel": "描述（可选）",
+      "sourceEvent": "来源事件",
+      "sourcePlaceholder": "选择事件来源…",
+      "compatible_one": "{{count}} 个兼容操作，其中 {{allowed}} 个可由你配置。",
+      "compatible_other": "{{count}} 个兼容操作，其中 {{allowed}} 个可由你配置。",
+      "produces": "产出 <code>{{media}}</code>。",
+      "flow": "流程",
+      "flowHelp": "点击节点编辑该步骤；虚线的<strong>添加步骤</strong>节点用于延长链条。蓝色 <clip/> 连线表示上游产物会传给下一个操作。",
+      "steps": "步骤",
+      "addStep": "添加步骤",
+      "stepNumber": "步骤 {{n}}",
+      "removeStep": "移除步骤 {{n}}",
+      "pickOperation": "选择操作…",
+      "writes": "写入",
+      "needsPermission": "需要 {{permission}}",
+      "notWirable": "不可连接",
+      "browseCompatible": "浏览兼容操作",
+      "stepParams": "步骤 {{n}} 参数（JSON）",
+      "continueOnError": "即使此步骤失败也继续执行链条",
+      "paramsHelp": "<clip/> = 来源的产物可以传给此操作。参数支持模板：<code>{{trigger}}</code> 和 <code>{{steps}}</code>。",
+      "conditions": "条件（可选）",
+      "conditionsHelp": "针对触发数据评估的 JSON 条件组。留空则每个匹配的事件都会触发。",
+      "cooldown": "冷却时间（秒）",
+      "cooldownHelp": "两次触发之间的最短秒数，防止事件洪泛和自我放大的循环。0 表示没有冷却。",
+      "enabled": "已启用",
+      "enableNow": "立即启用",
+      "cancel": "取消",
+      "save": "保存更改",
+      "create": "创建"
+    },
+    "deleteDialog": {
+      "title": "删除连接？",
+      "description": "“{{name}}”将停止触发，其运行历史也会被删除。此操作无法撤销。",
+      "cancel": "取消",
+      "confirm": "删除"
+    },
+    "runsDialog": {
+      "title": "运行历史：{{name}}",
+      "description": "此连接最近的触发记录。",
+      "loading": "加载中…",
+      "empty": "还没有运行记录。",
+      "success": "成功",
+      "failed": "失败",
+      "trigger": "触发器",
+      "step": "步骤 {{n}}",
+      "staged": "已暂存：{{id}}"
+    },
+    "flow": {
+      "trigger": "触发器",
+      "pickEvent": "选择事件…",
+      "pickOperation": "选择操作…",
+      "staged": "待审批",
+      "needs": "需要 <code>{{permission}}</code>",
+      "addStep": "添加步骤",
+      "data": "数据",
+      "searchCompatible": "搜索兼容操作…",
+      "noMatch": "没有匹配的兼容操作。",
+      "needsPermission": "需要 {{permission}}",
+      "notWirable": "不可连接",
+      "needsPlain": "需要 {{permission}}",
+      "requires": "此连接需要",
+      "writesStage": "设备写入需等待审批",
+      "blocked": "部分步骤需要你没有的权限。在替换这些步骤或获得授权之前，无法保存此连接。"
+    }
+  }
+}

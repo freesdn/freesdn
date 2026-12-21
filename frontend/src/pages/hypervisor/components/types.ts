@@ -39,6 +39,22 @@ export function vmKey(vm: { node: string; vm_type: string; vmid: number }): stri
   return `${vm.node}:${vm.vm_type}:${vm.vmid}`;
 }
 
+/**
+ * The selected guests that are still listed, as bulk targets. The selection keeps keys (node, type, id); until
+ * 2026-12-08 a guest deleted from its row menu, or moved to another node by HA or a migration, stayed selected: the
+ * bulk bar counted it and a bulk action was sent to a guest or a node that no longer held it.
+ */
+export function listedBulkTargets(
+  selected: Set<string>,
+  guests: ReadonlyArray<{ node: string; vm_type: string; vmid: number; name?: string | null }>,
+): Array<BulkTarget & { name?: string }> {
+  const byKey = new Map(guests.map((g) => [vmKey(g), g]));
+  return Array.from(selected).flatMap((key) => {
+    const guest = byKey.get(key);
+    return guest ? [{ node: guest.node, vm_type: guest.vm_type, vmid: guest.vmid, name: guest.name ?? undefined }] : [];
+  });
+}
+
 export interface BulkTarget {
   node: string;
   vm_type: string;

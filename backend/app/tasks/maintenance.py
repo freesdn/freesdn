@@ -99,62 +99,14 @@ def cleanup_webhook_deliveries(self: Any, days: int | None = None) -> dict[str, 
 
 @celery_app.task(bind=True, base=FreeSDNTask, soft_time_limit=60, time_limit=120)  # type: ignore[untyped-decorator]
 def reap_stuck_omada_pending_changes(self: Any, max_age_minutes: int = 5) -> dict[str, Any]:
-    """Recover ``adapter_pending_changes`` rows stuck in ``"applying"``.
+    """Kept for messages an older beat queued (``max_age_minutes`` is not used): runs
+    the one scheduled sweep of stale ``applying`` rows, :func:`cleanup_stale_applying_changes`.
 
-    The apply path flips a row to ``"applying"`` BEFORE invoking the
-    Omada client. If the worker process is killed mid-call (SIGKILL,
-    OOM, controller hang past request timeout), the row stays in
-    ``"applying"`` forever — operators can't discard it via the
-    normal endpoint and the apply endpoint refuses any non-pending
-    status.
-
-    This janitor flips ``"applying"`` rows older than
-    ``max_age_minutes`` (updated_at threshold) to ``"failed"`` so the
-    operator sees a clear failure and can re-stage. Default 5 min is
-    conservative — typical Omada applies finish in < 30 s.
-    """
-    from sqlalchemy import update
-
-    from app.models.staging import AdapterPendingChange
-    from app.services.adapter_staging import STATUS_RECONCILIATION_REQUIRED
-
-    cutoff = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
-
-    async def _run() -> int:
-        async with AsyncSessionLocal() as session:
-            stmt = (
-                update(AdapterPendingChange)
-                .where(
-                    AdapterPendingChange.status == "applying",
-                    AdapterPendingChange.updated_at < cutoff,
-                )
-                .values(
-                    # NOT ``failed``. The model defines that as "the controller
-                    # rejected it"; a row stranded in ``applying`` may instead
-                    # have been applied with the worker dying before the
-                    # terminal commit. Same reasoning -- and same state -- as
-                    # AdapterStagingService._recover_stale_applying, which this
-                    # beat task duplicates on a schedule.
-                    status=STATUS_RECONCILIATION_REQUIRED,
-                    failure_reason=(
-                        "janitor: apply timed out in the 'applying' state, so the "
-                        "outcome on the controller is UNKNOWN. Verify the device "
-                        "before re-staging - the change may already have been applied."
-                    ),
-                )
-            )
-            result = await session.execute(stmt)
-            await session.commit()
-            return int(cast(CursorResult[Any], result).rowcount or 0)
-
-    reaped = asyncio.run(_run())
-    if reaped:
-        logger.warning(
-            "Reaped %d stuck adapter_pending_changes (status=applying > %dm)",
-            reaped,
-            max_age_minutes,
-        )
-    return {"success": True, "reaped": reaped, "cutoff_minutes": max_age_minutes}
+    It swept the same rows itself every minute, with five minutes for every feature, so
+    it took over a Proxmox ISO upload that the shared sweep gives two hours
+    (``LONG_APPLYING_TTL_SECONDS``) and told the operator otherwise than the shared one
+    (SORT B45). It is no longer scheduled; remove in 27.02."""
+    return asyncio.run(_recover_stale_applying_rows())
 
 
 @celery_app.task(bind=True, base=FreeSDNTask, soft_time_limit=120, time_limit=180)  # type: ignore[untyped-decorator]
@@ -532,20 +484,23 @@ def cleanup_stale_applying_changes(self: Any) -> dict[str, Any]:
     Runs every minute via beat. The recovery is org-agnostic (passes
     ``organization_id=None``) so all tenants get swept in one call.
     """
+    return asyncio.run(_recover_stale_applying_rows())
 
-    async def _run() -> dict[str, Any]:
-        from app.services.adapter_staging import AdapterStagingService
 
-        async with AsyncSessionLocal() as session:
-            svc = AdapterStagingService(session)
-            recovered = await svc._recover_stale_applying(
-                organization_id=None,
-            )
-        if recovered:
-            logger.warning(
-                "Recovered %d stale 'applying' pending-change rows",
-                recovered,
-            )
-        return {"success": True, "recovered": recovered}
+async def _recover_stale_applying_rows() -> dict[str, Any]:
+    """The scheduled sweep of stale ``applying`` rows (and of stopped change groups),
+    every organization's, as ``AdapterStagingService._recover_stale_applying`` decides
+    it: run again, it finds nothing more to move."""
+    from app.services.adapter_staging import AdapterStagingService
 
-    return asyncio.run(_run())
+    async with AsyncSessionLocal() as session:
+        svc = AdapterStagingService(session)
+        recovered = await svc._recover_stale_applying(
+            organization_id=None,
+        )
+    if recovered:
+        logger.warning(
+            "Recovered %d stale 'applying' pending-change rows",
+            recovered,
+        )
+    return {"success": True, "recovered": recovered}

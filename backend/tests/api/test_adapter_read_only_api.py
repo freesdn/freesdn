@@ -32,7 +32,9 @@ class _Valkey:
     def mget(self, keys: list[str]) -> list[str | None]:
         return [self.data.get(k) for k in keys]
 
-    def eval(self, _script: str, _n: int, value_key: str, version_key: str, v: str, ver: str):
+    def eval(
+        self, _script: str, _n: int, value_key: str, version_key: str, v: str, ver: str, *_seen: str
+    ):
         if int(ver) > int(self.data.get(version_key, "-1")):
             self.data[value_key], self.data[version_key] = v, ver
             return 1

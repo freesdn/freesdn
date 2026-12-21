@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -19,7 +20,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.v1.deps import get_current_active_user
 from app.core.events import Event, EventType
@@ -48,6 +49,35 @@ __all__ = [
 
 # SECURITY: re-validate WebSocket sessions every 5 minutes
 _WS_REVALIDATION_INTERVAL_SECONDS = 300
+
+# The clock the check's deadline is measured on: monotonic, so a wall clock set back
+# (an NTP step, a host resumed) does not put a revoked session's check off (gate 01
+# follow-up: measured on the wall clock, an hour back meant an hour more).
+_monotonic = time.monotonic
+
+
+def _seconds_until_revalidation(conn_info: Any) -> float:
+    """How long the socket may wait for a frame before its session is checked again.
+
+    The wait ends at the connection's deadline, not a full interval after the last
+    frame: a client that sends a frame now and then must not push its check back.
+    """
+    if conn_info is None:
+        return float(_WS_REVALIDATION_INTERVAL_SECONDS)
+    elapsed = _monotonic() - conn_info.revalidated_monotonic
+    return max(0.0, _WS_REVALIDATION_INTERVAL_SECONDS - elapsed)
+
+
+def _revalidation_due(conn_info: Any) -> bool:
+    """The connection's session is due for its check now."""
+    return conn_info is not None and _seconds_until_revalidation(conn_info) <= 0
+
+
+def _mark_revalidated(conn_info: Any) -> None:
+    """The connection's session was checked now: its next check is one interval on."""
+    conn_info.last_revalidated = datetime.now(UTC)
+    conn_info.revalidated_monotonic = _monotonic()
+
 
 #: Upper bound on the site filter a client may request in one frame.
 #: Bounds both the IN (...) clause and the work done per message.
@@ -182,11 +212,14 @@ class ConnectionInfo(BaseModel):
     is_site_limited: bool = False
     accessible_site_ids: list[str] = []
     subscriptions: set[str] = set()
-    connected_at: datetime = datetime.now(UTC)
+    # Per connection: a plain default would be the time this module was imported.
+    connected_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     token_version: int = 0  # SECURITY: track for mid-session revocation
     access_jti: str | None = None  # SECURITY: per-device session revocation (W03/WS)
     role: str | None = None  # a super admin's socket outlives its home org's retirement
-    last_revalidated: datetime = datetime.now(UTC)
+    last_revalidated: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # The same moment on the monotonic clock: the next check's deadline is measured on it.
+    revalidated_monotonic: float = Field(default_factory=lambda: _monotonic())
 
     class Config:
         arbitrary_types_allowed = True
@@ -603,18 +636,24 @@ manager = ConnectionManager()
 async def handle_ws_control(payload: dict[str, Any]) -> None:
     """Carry out a control order another process published (websocket_pubsub).
 
-    Every API process holds its own sockets, so a retirement or a deletion
-    handled by one process has to reach the others to close theirs.
+    Every API process holds its own sockets, so a retirement, a deletion or an
+    agent's disable handled by one process has to reach the others to close theirs.
     """
     kind = payload.get("kind")
     if kind == "organization_retired" and payload.get("organization_id"):
         await manager.close_organization_local(str(payload["organization_id"]))
-    elif kind == "agent_deleted" and payload.get("agent_id"):
+    elif kind in ("agent_deleted", "agent_disabled") and payload.get("agent_id"):
         from app.api.v1.endpoints import agents as agents_endpoint
 
         registry = agents_endpoint._agent_registry
         if registry is not None:
             await registry.unregister_connection(str(payload["agent_id"]))
+    elif kind == "agent_command" and payload.get("agent_id") and payload.get("command"):
+        from app.api.v1.endpoints import agents as agents_endpoint
+
+        registry = agents_endpoint._agent_registry
+        if registry is not None:
+            await registry.run_relayed_command(payload)
 
 
 async def _revalidate_ws_session(info: ConnectionInfo) -> bool:
@@ -1224,6 +1263,7 @@ async def websocket_endpoint(
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             await manager.disconnect(connection_id)
             return
+        _mark_revalidated(_ci)
 
     # ── Phase 2: Message loop ─────────────────────────────────────
     # Build a lightweight principal for per-subscription RBAC checks.
@@ -1250,10 +1290,10 @@ async def websocket_endpoint(
         # Message loop with periodic session re-validation
         while True:
             try:
-                # Use timeout so we can periodically re-validate the session
+                # Wait at most until the session is due for its next check.
                 data = await asyncio.wait_for(
                     websocket.receive_json(),
-                    timeout=float(_WS_REVALIDATION_INTERVAL_SECONDS),
+                    timeout=_seconds_until_revalidation(manager._connections.get(connection_id)),
                 )
                 # SECURITY: rate-limit inbound messages.
                 if not rate_limiter.check():
@@ -1270,20 +1310,13 @@ async def websocket_endpoint(
                         )
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                     return
-                # Ignore duplicate auth messages after initial authentication
-                if data.get("type") == WSMessageType.AUTH:
-                    continue
                 # a client that keeps sending messages never
                 # reaches the TimeoutError branch below, so it would otherwise
                 # never re-validate — keeping a revoked session/site-grant alive
                 # for the life of a chatty connection. Re-validate on a wall-clock
                 # schedule here too (token_version + site-scope refresh).
                 _ci = manager._connections.get(connection_id)
-                if (
-                    _ci
-                    and (datetime.now(UTC) - _ci.last_revalidated).total_seconds()
-                    >= _WS_REVALIDATION_INTERVAL_SECONDS
-                ):
+                if _ci and _revalidation_due(_ci):
                     if not await _revalidate_ws_session(_ci):
                         await manager.send_personal(
                             connection_id,
@@ -1294,10 +1327,14 @@ async def websocket_endpoint(
                         )
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                         return
-                    _ci.last_revalidated = datetime.now(UTC)
+                    _mark_revalidated(_ci)
                     _limited, _sites = await _load_ws_site_scope(_ci.user_id, auth.get("role"))
                     _ci.is_site_limited = _limited
                     _ci.accessible_site_ids = _sites
+                # Ignore duplicate auth messages after initial authentication; only
+                # after the check above, so they cannot keep a revoked session open.
+                if data.get("type") == WSMessageType.AUTH:
+                    continue
                 await handle_message(connection_id, data, user=principal)
             except TimeoutError:
                 # No message received within the interval — re-validate session
@@ -1318,7 +1355,7 @@ async def websocket_endpoint(
                     return
                 # Update last revalidated timestamp
                 if conn_info:
-                    conn_info.last_revalidated = datetime.now(UTC)
+                    _mark_revalidated(conn_info)
                     # refresh the site scope too, so a grant
                     # revoked mid-session tightens the live socket within one
                     # revalidation interval (parity with token_version checks).

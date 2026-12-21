@@ -17,6 +17,8 @@ interface ToastOptions {
   description?: string;
   variant?: 'default' | 'destructive';
   duration?: number;
+  /** A button in the toast, e.g. a retry of what failed. */
+  action?: { label: string; onClick: () => void };
 }
 
 export function useToast() {
@@ -29,6 +31,7 @@ export function useToast() {
       description: options.description,
       type,
       duration: options.duration,
+      action: options.action,
     });
   }, [addToast]);
 

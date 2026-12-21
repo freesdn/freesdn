@@ -10,6 +10,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { hostUrl } from '@/lib/hostUrl';
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -26,12 +27,17 @@ import {
   CheckCircle, XCircle, RefreshCw,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { countSyncGaps, groupSyncGaps, joinLabels } from './pbxSyncGaps';
 import { SectionBoundary } from '@/components/SectionBoundary';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { type DataTableColumn } from '@/components/ui/data-table';
-import { InlineErrorBanner } from '@/components/ui/empty-state';
+import { ErrorState, InlineErrorBanner, StaleReadBanner } from '@/components/ui/empty-state';
+import { isNotFoundError } from '@/lib/api/errors';
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { PageHeader } from '@/components/layout';
 import { PendingChangesDrawer } from '@/components/gateways/PendingChangesDrawer';
 import { Breadcrumb } from '@/components/ui/breadcrumb';
@@ -47,9 +53,10 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
+import { vendorLabel } from '@/components/ui/type-badge';
 import { voipApi, stagePbxChange } from '@/lib/api';
 import { pendingChangesQueryKey } from '@/components/gateways/PendingChangesDrawer';
-import { cn } from '@/lib/utils';
+import { cn, trimFormText } from '@/lib/utils';
 import { PBXTypeBadge } from './components';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
@@ -69,8 +76,14 @@ import { PBXConfigTab } from './pbx-tabs/PBXConfigTab';
 import { PBXOverviewTab } from './pbx-tabs/PBXOverviewTab';
 import { PBXSettingsTab } from './pbx-tabs/PBXSettingsTab';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatClock, formatUnit } from '@/lib/duration';
+import { keyLabel } from '@/lib/statusText';
+import { formatPercent } from '@/lib/number';
+import { useUIStore } from '@/stores';
+import { ringStrategyLabel } from './ringStrategy';
 
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // =============================================================================
 // Main Page
 // =============================================================================
@@ -80,6 +93,10 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 // create/edit/delete UI would always fail at the transport. Keep trunks
 // read-only until a real write path exists; flip to true if one is added.
 const TRUNK_WRITE_SUPPORTED = false;
+
+// Each create opens clean: a Cancel used to keep what was typed for the next one.
+const EMPTY_RG_FORM = { groupNumber: '', description: '', strategy: 'ringall', extensionList: '' };
+const EMPTY_DID_FORM = { extension: '', cidnum: '', description: '', destination: '' };
 
 export default function PBXDetailPage() {
   const { t } = useTranslation('voip');
@@ -115,57 +132,57 @@ export default function PBXDetailPage() {
 
   // ── Queries ──
 
-  const { data: pbxRes, isError: pbxError } = useQuery({
+  const { data: pbxRes, isError: pbxError, error: pbxLoadError, refetch: refetchPbx } = useQuery({
     queryKey: ['pbx', pbxId],
     queryFn: () => voipApi.getPBXById(pbxId!),
     enabled: !!pbxId,
   });
   const pbx: PBXSystem | null = pbxRes?.data ?? null;
 
-  const { data: dashRes, isError: dashError } = useQuery({
+  const { data: dashRes, isError: dashError, refetch: refetchDash, dataUpdatedAt: dashUpdatedAt } = useQuery({
     queryKey: ['pbx-dashboard', pbxId],
     queryFn: () => voipApi.getPBXDashboard(pbxId!),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     enabled: !!pbxId,
   });
   const dash: PBXDashboard | null = dashRes?.data ?? null;
 
-  const { data: extRes, isLoading: extLoading, isError: extError, refetch: refetchExt } = useQuery({
+  const { data: extRes, isLoading: extLoading, isError: extError, error: extLoadError, refetch: refetchExt } = useQuery({
     queryKey: ['pbx-extensions', pbxId],
     queryFn: () => voipApi.getExtensions(pbxId!, { limit: 500 }),
     enabled: !!pbxId && (activeTab === 'extensions' || activeTab === 'overview'),
   });
   const extensions: Extension[] = extRes?.data?.items ?? [];
 
-  const { data: trunkRes, isLoading: trunkLoading, isError: trunkError, refetch: refetchTrunks } = useQuery({
+  const { data: trunkRes, isLoading: trunkLoading, isError: trunkError, error: trunkLoadError, refetch: refetchTrunks } = useQuery({
     queryKey: ['pbx-trunks', pbxId],
     queryFn: () => voipApi.getPBXTrunks(pbxId!),
     enabled: !!pbxId && (activeTab === 'trunks' || activeTab === 'overview'),
   });
   const trunks: Trunk[] = trunkRes?.data?.items ?? [];
 
-  const { data: rgRes, isLoading: rgLoading, isError: rgError } = useQuery({
+  const { data: rgRes, isLoading: rgLoading, isError: rgError, error: rgLoadError, refetch: refetchRg } = useQuery({
     queryKey: ['pbx-ring-groups', pbxId],
     queryFn: () => voipApi.getPBXRingGroups(pbxId!),
     enabled: !!pbxId && activeTab === 'ring-groups',
   });
   const ringGroups: RingGroup[] = rgRes?.data?.items ?? [];
 
-  const { data: queueRes, isLoading: queueLoading, isError: queueError } = useQuery({
+  const { data: queueRes, isLoading: queueLoading, isError: queueError, error: queueLoadError, refetch: refetchQueues } = useQuery({
     queryKey: ['pbx-queues', pbxId],
     queryFn: () => voipApi.getPBXQueues(pbxId!),
     enabled: !!pbxId && (activeTab === 'queues' || activeTab === 'overview'),
   });
   const queues: Queue[] = queueRes?.data?.items ?? [];
 
-  const { data: ivrRes, isLoading: ivrLoading, isError: ivrError } = useQuery({
+  const { data: ivrRes, isLoading: ivrLoading, isError: ivrError, error: ivrLoadError, refetch: refetchIvr } = useQuery({
     queryKey: ['pbx-ivrs', pbxId],
     queryFn: () => voipApi.getPBXIVRs(pbxId!),
     enabled: !!pbxId && activeTab === 'ivr',
   });
   const ivrs: IVR[] = ivrRes?.data?.items ?? [];
 
-  const { data: callsRes, isLoading: callsLoading, isError: callsError, refetch: refetchCalls } = useQuery({
+  const { data: callsRes, isLoading: callsLoading, isError: callsError, error: callsLoadError, refetch: refetchCalls } = useQuery({
     queryKey: ['pbx-active-calls', pbxId],
     queryFn: () => voipApi.getPBXActiveCalls(pbxId!),
     enabled: !!pbxId && activeTab === 'active-calls',
@@ -173,14 +190,14 @@ export default function PBXDetailPage() {
   });
   const activeCalls: ActiveCall[] = callsRes?.data?.items ?? [];
 
-  const { data: vmRes, isLoading: vmLoading, isError: vmError } = useQuery({
+  const { data: vmRes, isLoading: vmLoading, isError: vmError, error: vmLoadError, refetch: refetchVm } = useQuery({
     queryKey: ['pbx-voicemail-boxes', pbxId],
     queryFn: () => voipApi.getPBXVoicemailBoxes(pbxId!),
     enabled: !!pbxId && activeTab === 'voicemail',
   });
   const voicemailBoxes: VoicemailBox[] = vmRes?.data?.items ?? [];
 
-  const { data: didRes, isLoading: didLoading, isError: didError } = useQuery({
+  const { data: didRes, isLoading: didLoading, isError: didError, error: didLoadError, refetch: refetchDids } = useQuery({
     queryKey: ['pbx-dids', pbxId],
     queryFn: () => voipApi.getPBXDids(pbxId!),
     enabled: !!pbxId && activeTab === 'dids',
@@ -212,6 +229,8 @@ export default function PBXDetailPage() {
   } | null;
   const [syncProgress, setSyncProgress] = useState<SyncProgress>(null);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'running' | 'completed' | 'failed'>('idle');
+  // The finished-sync card closes itself after 5 s; a newer sync cancels that.
+  const settleSync = useTimeoutSlot();
   // Staged-write review/apply drawer (FreePBX config CRUD flows through it).
   const [pendingOpen, setPendingOpen] = useState(false);
   // Extension edit -> stages a pbx.extension.update change (never live-writes).
@@ -225,26 +244,17 @@ export default function PBXDetailPage() {
   const [editRgDesc, setEditRgDesc] = useState('');
   // Ring-group create -> stages a pbx.ring_group.create change.
   const [createRgOpen, setCreateRgOpen] = useState(false);
-  const [createRgForm, setCreateRgForm] = useState({
-    groupNumber: '',
-    description: '',
-    strategy: 'ringall',
-    extensionList: '',
-  });
+  const [createRgForm, setCreateRgForm] = useState(EMPTY_RG_FORM);
   // Inbound-route (DID) create -> stages a pbx.inbound_route.create change.
   const [createDidOpen, setCreateDidOpen] = useState(false);
-  const [createDidForm, setCreateDidForm] = useState({
-    extension: '',
-    cidnum: '',
-    description: '',
-    destination: '',
-  });
+  const [createDidForm, setCreateDidForm] = useState(EMPTY_DID_FORM);
 
   const syncMutation = useMutation({
     mutationFn: () => voipApi.syncPBX(pbxId!),
     onSuccess: (res) => {
       const d = res?.data;
       // 202 Accepted, task queued. Real progress arrives via WS.
+      settleSync.cancel();
       setSyncStatus('running');
       setSyncProgress({
         stage: 'queued',
@@ -257,6 +267,7 @@ export default function PBXDetailPage() {
       toast({ title: t('PBXDetailPage.sync.started'), description: d?.message ?? t('PBXDetailPage.sync.watchingProgress') });
     },
     onError: (err: unknown) => {
+      settleSync.cancel();
       setSyncStatus('failed');
       toast({ title: t('PBXDetailPage.sync.failed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
@@ -272,6 +283,8 @@ export default function PBXDetailPage() {
       if (String(data.pbx_id) !== String(pbxId)) return;
 
       const type = ce.detail.type;
+      // Any news of a sync drops the last one's pending auto-close.
+      settleSync.cancel();
       if (type === 'pbx.sync.started') {
         setSyncStatus('running');
         setSyncProgress({
@@ -288,15 +301,23 @@ export default function PBXDetailPage() {
           data: (data.data as Record<string, unknown>) ?? {},
         });
       } else if (type === 'pbx.sync.completed') {
+        const result = (data.result as Record<string, unknown>) ?? {};
+        // Reads the sync could not make (db506d619): the card stays until it is closed, so they can be read, and the
+        // toast does not claim everything is up to date.
+        const gaps = countSyncGaps(result.errors);
         setSyncStatus('completed');
         setSyncProgress({
           stage: 'done', current: 6, total: 6, percent: 100,
-          message: t('PBXDetailPage.sync.complete'),
-          data: (data.result as Record<string, unknown>) ?? {},
+          message: gaps ? t('PBXDetailPage.sync.gaps.message', { count: gaps }) : t('PBXDetailPage.sync.complete'),
+          data: result,
         });
-        toast({ title: t('PBXDetailPage.sync.complete'), description: t('PBXDetailPage.sync.completeDescription') });
-        // Auto-dismiss progress card after 5s.
-        window.setTimeout(() => { setSyncStatus('idle'); setSyncProgress(null); }, 5000);
+        if (gaps) {
+          toast({ title: t('PBXDetailPage.sync.gaps.title'), description: t('PBXDetailPage.sync.gaps.message', { count: gaps }) });
+        } else {
+          toast({ title: t('PBXDetailPage.sync.complete'), description: t('PBXDetailPage.sync.completeDescription') });
+          // Auto-dismiss progress card after 5s.
+          settleSync.schedule(() => { setSyncStatus('idle'); setSyncProgress(null); }, 5000);
+        }
         // Refresh all PBX-scoped queries.
         queryClient.invalidateQueries({ queryKey: ['pbx-dashboard', pbxId] });
         queryClient.invalidateQueries({ queryKey: ['pbx-extensions', pbxId] });
@@ -309,15 +330,17 @@ export default function PBXDetailPage() {
         queryClient.invalidateQueries({ queryKey: ['pbx-full-config', pbxId] });
       } else if (type === 'pbx.sync.failed') {
         setSyncStatus('failed');
+        // A failed sync sends what it could not read at the top level (data.errors), not under result.
         setSyncProgress((prev) => prev ? { ...prev, stage: 'failed',
-          message: (data.error as string) ?? t('PBXDetailPage.sync.failed') } : null);
+          message: (data.error as string) ?? t('PBXDetailPage.sync.failed'),
+          data: { ...prev.data, errors: data.errors } } : null);
         toast({ title: t('PBXDetailPage.sync.failed'), description: (data.error as string) ?? t('PBXDetailPage.sync.unknownError'),
                 variant: 'destructive' });
       }
     };
     window.addEventListener('freesdn:pbx-sync', handler);
     return () => window.removeEventListener('freesdn:pbx-sync', handler);
-  }, [pbxId, queryClient, toast, t]);
+  }, [pbxId, queryClient, toast, t, settleSync]);
 
   const connectMutation = useMutation({
     mutationFn: () => voipApi.connectPBX(pbxId!),
@@ -357,6 +380,8 @@ export default function PBXDetailPage() {
     mutationFn: () => voipApi.deletePBX(pbxId!),
     onSuccess: () => {
       toast({ title: t('PBXDetailPage.toast.pbxDeleted') });
+      // The list it returns to is cached for 5 minutes; without this it still showed the deleted PBX.
+      queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
       navigate('/voip/pbx');
     },
     onError: (err: unknown) =>
@@ -367,7 +392,11 @@ export default function PBXDetailPage() {
     mutationFn: (data: any) => voipApi.updatePBX(pbxId!, data),
     onSuccess: () => {
       toast({ title: t('PBXDetailPage.toast.settingsSaved') });
+      // The header's name and address come from the dashboard read, and the PBX lists are cached for 5 minutes:
+      // refresh all three so a rename shows at once.
       queryClient.invalidateQueries({ queryKey: ['pbx', pbxId] });
+      queryClient.invalidateQueries({ queryKey: ['pbx-dashboard', pbxId] });
+      queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
     },
     onError: (err: unknown) => toast({ title: t('PBXDetailPage.toast.settingsSaveFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
@@ -381,7 +410,7 @@ export default function PBXDetailPage() {
   const [selectedVoicemail, setSelectedVoicemail] = useState<VoicemailBox | null>(null);
 
   // Fetch live extension detail when selected
-  const { data: extDetailRes } = useQuery({
+  const { data: extDetailRes, isError: extDetailError, error: extDetailLoadError, refetch: refetchExtDetail } = useQuery({
     queryKey: ['pbx-extension-detail', pbxId, selectedExtension?.extension_number],
     queryFn: () => voipApi.getPBXExtensionDetail(pbxId!, selectedExtension!.extension_number),
     enabled: !!pbxId && !!selectedExtension,
@@ -392,7 +421,7 @@ export default function PBXDetailPage() {
   const [showExtDialog, setShowExtDialog] = useState(false);
   const [extForm, setExtForm] = useState({
     extension_number: '', display_name: '', caller_id_name: '',
-    caller_id_number: '', voicemail_enabled: true, voicemail_pin: '', password: '',
+    caller_id_number: '', voicemail_enabled: true, voicemail_pin: '',
   });
 
   const createExtMutation = useMutation({
@@ -416,7 +445,7 @@ export default function PBXDetailPage() {
     onSuccess: () => {
       toast({ title: t('PBXDetailPage.editExt.staged') });
       setShowExtDialog(false);
-      setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: true, voicemail_pin: '', password: '' });
+      setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: true, voicemail_pin: '' });
       queryClient.invalidateQueries({ queryKey: pendingChangesQueryKey('freepbx', pbxId!) });
       setPendingOpen(true);
     },
@@ -525,7 +554,7 @@ export default function PBXDetailPage() {
       toast({ title: t('PBXDetailPage.editExt.staged') });
       queryClient.invalidateQueries({ queryKey: pendingChangesQueryKey('freepbx', pbxId!) });
       setCreateRgOpen(false);
-      setCreateRgForm({ groupNumber: '', description: '', strategy: 'ringall', extensionList: '' });
+      setCreateRgForm(EMPTY_RG_FORM);
       setPendingOpen(true);
     },
     onError: (err: any) =>
@@ -562,26 +591,28 @@ export default function PBXDetailPage() {
 
   // Stage an inbound-route (DID) CREATE.
   const stageDidCreate = useMutation({
-    mutationFn: () =>
-      stagePbxChange({
+    mutationFn: () => {
+      const did = trimFormText(createDidForm);
+      return stagePbxChange({
         pbxId: pbxId!,
         domain: 'inbound-routes',
         feature: 'pbx.inbound_route.create',
         operation: 'create',
-        targetId: createDidForm.extension || undefined,
+        targetId: did.extension || undefined,
         payload: {
-          extension: createDidForm.extension || undefined,
-          cidnum: createDidForm.cidnum || undefined,
-          description: createDidForm.description || undefined,
-          destination: createDidForm.destination,
+          extension: did.extension || undefined,
+          cidnum: did.cidnum || undefined,
+          description: did.description || undefined,
+          destination: did.destination,
         },
         notes: 'Created via PBX UI',
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: t('PBXDetailPage.editExt.staged') });
       queryClient.invalidateQueries({ queryKey: pendingChangesQueryKey('freepbx', pbxId!) });
       setCreateDidOpen(false);
-      setCreateDidForm({ extension: '', cidnum: '', description: '', destination: '' });
+      setCreateDidForm(EMPTY_DID_FORM);
       setPendingOpen(true);
     },
     onError: (err: any) =>
@@ -623,7 +654,7 @@ export default function PBXDetailPage() {
 
   // ── Trunk Detail / Edit State ──
   const trunkId = selectedTrunk?.trunkid ?? selectedTrunk?.trunk_id ?? selectedTrunk?.channelid;
-  const { data: trunkDetailRes } = useQuery({
+  const { data: trunkDetailRes, isError: trunkDetailError, error: trunkDetailLoadError, refetch: refetchTrunkDetail } = useQuery({
     queryKey: ['pbx-trunk-detail', pbxId, trunkId],
     queryFn: () => voipApi.getPBXTrunkDetail(pbxId!, String(trunkId)),
     enabled: !!pbxId && !!trunkId,
@@ -632,12 +663,14 @@ export default function PBXDetailPage() {
 
   const [trunkEditMode, setTrunkEditMode] = useState(false);
   const [trunkEditForm, setTrunkEditForm] = useState<Record<string, any>>({});
+  // What the form held when the trunk loaded: Save waits until the form differs (it rewrote the trunk unchanged).
+  const [trunkSavedForm, setTrunkSavedForm] = useState<Record<string, any>>({});
 
   // Populate edit form when trunk detail loads
   useEffect(() => {
     if (trunkDetail && trunkEditMode) return; // don't overwrite while editing
     if (trunkDetail) {
-      setTrunkEditForm({
+      const form = {
         name: trunkDetail.name || '',
         outcid: trunkDetail.outcid || '',
         maxchans: trunkDetail.maxchans ?? trunkDetail.max_channels ?? '',
@@ -658,9 +691,12 @@ export default function PBXDetailPage() {
         sip_server: trunkDetail.sip_server || '',
         sip_server_port: trunkDetail.sip_server_port || '',
         provider: trunkDetail.provider || '',
-      });
+      };
+      setTrunkEditForm(form);
+      setTrunkSavedForm(form);
     }
   }, [trunkDetail, trunkEditMode]);
+  const trunkUnchanged = JSON.stringify(trunkEditForm) === JSON.stringify(trunkSavedForm);
 
   const updateTrunkMutation = useMutation({
     mutationFn: (data: Record<string, any>) => voipApi.updatePBXTrunk(pbxId!, String(trunkId), data),
@@ -719,6 +755,8 @@ export default function PBXDetailPage() {
   const [showCallDialog, setShowCallDialog] = useState(false);
   const [callForm, setCallForm] = useState({ extension: '', destination: '' });
 
+  // Read-only mode refuses placing and hanging up calls (owner 2026-12-12, S6): they act on the PBX at once.
+  const callsBlocked = useUIStore((s) => s.readOnlyMode) ? t('PBXDetailPage.readOnlyCalls') : undefined;
   const originateMutation = useMutation({
     mutationFn: (data: { extension: string; destination: string }) =>
       voipApi.originateCall(pbxId!, data),
@@ -733,6 +771,31 @@ export default function PBXDetailPage() {
   // ── Early return (after all hooks) ──
   if (!pbxId) return null;
 
+  // A 404 means the PBX is gone (deleted, or a stale link): say so, with the way back, not an endless retry.
+  if (!pbx && !dash && pbxError && isNotFoundError(pbxLoadError)) {
+    return (
+      <div className="flex flex-col items-center justify-center h-64 gap-4">
+        <p className="text-muted-foreground">{t('PBXDetailPage.notFound.title')}</p>
+        <Button variant="outline" onClick={() => navigate('/voip/pbx')}>
+          <ArrowLeft className="h-4 w-4 mr-2" /> {t('PBXDetailPage.notFound.back')}
+        </Button>
+      </div>
+    );
+  }
+
+  if (!pbx && !dash && pbxError && dashError) {
+    return (
+      <ErrorState
+        variant="card"
+        error={pbxLoadError}
+        onRetry={() => {
+          void refetchPbx();
+          void refetchDash();
+        }}
+      />
+    );
+  }
+
   if (!pbx && !dash) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -743,7 +806,9 @@ export default function PBXDetailPage() {
 
   const pbxName = dash?.name || pbx?.name || t('PBXDetailPage.pbxFallbackName');
   const pbxStatus = dash?.status || 'unknown';
-  const hasQueryError = pbxError || dashError || extError || trunkError || rgError || queueError || ivrError || callsError || vmError || didError || configError;
+  // The status badge comes from the 30 s dashboard read: when a refresh fails after it loaded, say how old it is.
+  const dashStale = dashError && !!dash;
+  const hasQueryError = pbxError || (dashError && !dashStale) || extError || trunkError || rgError || queueError || ivrError || callsError || vmError || didError || configError;
 
   // ── Column Definitions ──
 
@@ -812,7 +877,7 @@ export default function PBXDetailPage() {
               <span className="font-mono text-xs">{bound.ip_address}</span>
             </div>
             <span className="text-[10px] text-muted-foreground">
-              {bound.model || bound.vendor || bound.mac_address}
+              {bound.model || vendorLabel(bound.vendor) || bound.mac_address}
             </span>
           </button>
         );
@@ -849,8 +914,8 @@ export default function PBXDetailPage() {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button
-          variant="ghost" size="icon" className="h-8 w-8 text-red-500 hover:text-red-600"
+        <Button disabled={deleteExtMutation.isPending} aria-label={t('common:deleteNamed', { name: row.extension_number })} title={t('common:deleteNamed', { name: row.extension_number })}
+          variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive"
           onClick={async () => {
             if (await confirmStagedExtensionDelete(row)) {
               deleteExtMutation.mutate(row.extension_number);
@@ -872,10 +937,10 @@ export default function PBXDetailPage() {
         <div className="flex items-center gap-3">
           <div className={cn('w-3 h-3 rounded-full', (() => {
             const s = (row.status || '').toLowerCase();
-            if (s.includes('ok') || s.includes('registered') || s.includes('online')) return 'bg-emerald-500';
+            if (s.includes('ok') || s.includes('registered') || s.includes('online')) return 'bg-success';
             if (s.includes('disabled')) return 'bg-muted-foreground';
-            if (s.includes('configured')) return 'bg-amber-500';
-            return 'bg-red-500';
+            if (s.includes('configured')) return 'bg-warning';
+            return 'bg-destructive';
           })())} />
           <div>
             <p className="font-medium">{row.name}</p>
@@ -885,7 +950,7 @@ export default function PBXDetailPage() {
       ),
       sortable: true,
     },
-    { id: 'sip_server', header: t('PBXDetailPage.columns.sipServer'), cell: (row) => <span className="font-mono text-sm truncate max-w-[200px] block">{(row as any).sip_server || (row as any).host || '-'}</span> },
+    { id: 'sip_server', header: t('PBXDetailPage.columns.sipServer'), cell: (row) => <span title={(row as any).sip_server || (row as any).host || '-'} className="font-mono text-sm truncate max-w-[200px] block">{(row as any).sip_server || (row as any).host || '-'}</span> },
     { id: 'outcid', header: t('PBXDetailPage.columns.outboundCid'), cell: (row) => <span className="font-mono text-sm">{(row as any).outcid || '-'}</span> },
     {
       id: 'status',
@@ -893,13 +958,13 @@ export default function PBXDetailPage() {
       cell: (row) => {
         const s = (row.status || '').toLowerCase();
         if (s.includes('ok') || s.includes('registered') || s.includes('online')) {
-          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600">{t('PBXDetailPage.trunkStatus.registered')}</span>;
+          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXDetailPage.trunkStatus.registered')}</span>;
         }
         if (s.includes('disabled')) {
           return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{t('PBXDetailPage.trunkStatus.disabled')}</span>;
         }
         if (s.includes('configured')) {
-          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-amber-500/10 text-amber-600">{t('PBXDetailPage.trunkStatus.configured')}</span>;
+          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-warning/10 text-warning">{t('PBXDetailPage.trunkStatus.configured')}</span>;
         }
         return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{row.status || t('PBXDetailPage.common.unknown')}</span>;
       },
@@ -923,7 +988,7 @@ export default function PBXDetailPage() {
           </div>
           <div>
             <p className="font-medium">{row.display_name || row.name}</p>
-            <p className="text-xs text-muted-foreground">{row.strategy || 'ringall'}</p>
+            <p className="text-xs text-muted-foreground">{ringStrategyLabel(t, row.strategy)}</p>
           </div>
         </div>
       ),
@@ -934,13 +999,13 @@ export default function PBXDetailPage() {
       id: 'waiting',
       header: t('PBXDetailPage.columns.waiting'),
       cell: (row) => (
-        <span className={cn('font-medium', (row.callers_waiting ?? 0) > 0 ? 'text-amber-600' : 'text-muted-foreground')}>
+        <span className={cn('font-medium', (row.callers_waiting ?? 0) > 0 ? 'text-warning' : 'text-muted-foreground')}>
           {row.callers_waiting ?? 0}
         </span>
       ),
     },
     { id: 'completed', header: t('PBXDetailPage.columns.completed'), cell: (row) => <span className="text-sm">{row.completed ?? 0}</span> },
-    { id: 'abandoned', header: t('PBXDetailPage.columns.abandoned'), cell: (row) => <span className="text-sm text-red-500">{row.abandoned ?? 0}</span> },
+    { id: 'abandoned', header: t('PBXDetailPage.columns.abandoned'), cell: (row) => <span className="text-sm text-destructive">{row.abandoned ?? 0}</span> },
     {
       id: 'service_level',
       header: t('PBXDetailPage.columns.serviceLevel'),
@@ -955,8 +1020,8 @@ export default function PBXDetailPage() {
       accessorFn: (row) => (row.name || '').toLowerCase(),
       cell: (row) => (
         <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded bg-amber-100 dark:bg-amber-900/30">
-            <Layers className="h-3.5 w-3.5 text-amber-600" />
+          <div className="p-1.5 rounded bg-primary/10">
+            <Layers className="h-3.5 w-3.5 text-primary" />
           </div>
           <div>
             <p className="font-medium">{row.name}</p>
@@ -971,7 +1036,7 @@ export default function PBXDetailPage() {
       id: 'direct_dial',
       header: t('PBXDetailPage.columns.directDial'),
       cell: (row) => row.direct_dial
-        ? <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600">{t('PBXDetailPage.common.yes')}</span>
+        ? <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXDetailPage.common.yes')}</span>
         : <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{t('PBXDetailPage.common.no')}</span>,
     },
     {
@@ -1016,29 +1081,36 @@ export default function PBXDetailPage() {
       header: t('PBXDetailPage.columns.state'),
       cell: (row) => {
         const s = (row.state || '').toLowerCase();
-        if (s === 'up') return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600">{t('PBXDetailPage.callState.up')}</span>;
-        if (s === 'ringing') return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-amber-500/10 text-amber-600">{t('PBXDetailPage.callState.ringing')}</span>;
+        if (s === 'up') return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXDetailPage.callState.up')}</span>;
+        if (s === 'ringing') return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-warning/10 text-warning">{t('PBXDetailPage.callState.ringing')}</span>;
         return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{row.state || '-'}</span>;
       },
     },
     {
       id: 'duration',
       header: t('PBXDetailPage.columns.duration'),
-      cell: (row) => {
-        const d = row.duration ?? 0;
-        const min = Math.floor(d / 60);
-        const sec = d % 60;
-        return <span className="font-mono text-sm">{min}:{sec.toString().padStart(2, '0')}</span>;
-      },
+      cell: (row) => <span className="font-mono text-sm">{formatClock(row.duration)}</span>,
     },
     {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button
-          variant="ghost" size="icon" className="h-8 w-8 text-red-500 hover:text-red-600"
-          onClick={() => hangupMutation.mutate(row.channel)}
-          disabled={hangupMutation.isPending}
+        <Button aria-label={t('common:hangUp')} title={callsBlocked ?? t('common:hangUp')}
+          variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive"
+          onClick={async () => {
+            // Hanging up ends a live call on the PBX at once and cannot be undone, so it asks first.
+            const caller = row.caller_id_name || row.caller_id_num || '-';
+            const other = row.connected_line_name || row.connected_line_num || '-';
+            const ok = await confirm({
+              title: t('PBXDetailPage.confirm.hangUpTitle'),
+              description: t('PBXDetailPage.confirm.hangUpBody'),
+              items: [`${caller} / ${other}`, row.channel],
+              confirmLabel: t('common:hangUp'),
+              destructive: true,
+            });
+            if (ok) hangupMutation.mutate(row.channel);
+          }}
+          disabled={hangupMutation.isPending || !!callsBlocked}
         >
           <Square className="h-4 w-4" />
         </Button>
@@ -1053,8 +1125,8 @@ export default function PBXDetailPage() {
       accessorFn: (row) => parseInt(row.mailbox) || 0,
       cell: (row) => (
         <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded bg-blue-100 dark:bg-blue-900/30">
-            <Voicemail className="h-3.5 w-3.5 text-blue-600" />
+          <div className="p-1.5 rounded bg-primary/10">
+            <Voicemail className="h-3.5 w-3.5 text-primary" />
           </div>
           <span className="font-mono font-medium">{row.mailbox}</span>
         </div>
@@ -1067,7 +1139,7 @@ export default function PBXDetailPage() {
       id: 'new',
       header: t('PBXDetailPage.columns.new'),
       cell: (row) => (
-        <span className={cn('font-medium', (row.new_messages ?? 0) > 0 ? 'text-red-600' : 'text-muted-foreground')}>
+        <span className={cn('font-medium', (row.new_messages ?? 0) > 0 ? 'text-destructive' : 'text-muted-foreground')}>
           {row.new_messages ?? 0}
         </span>
       ),
@@ -1097,7 +1169,7 @@ export default function PBXDetailPage() {
     {
       id: 'destination',
       header: t('PBXDetailPage.columns.destination'),
-      cell: (row) => <span className="text-sm truncate max-w-[180px] block">{row.destination || '-'}</span>,
+      cell: (row) => <span title={row.destination || '-'} className="text-sm truncate max-w-[180px] block">{row.destination || '-'}</span>,
     },
     { id: 'grppre', header: t('PBXDetailPage.columns.cidPrefix'), cell: (row) => row.grppre ? <Badge variant="outline" className="text-xs font-mono">{row.grppre}</Badge> : <span className="text-muted-foreground text-xs">-</span> },
     { id: 'alertinfo', header: t('PBXDetailPage.columns.alertInfo'), cell: (row) => <span className="text-xs">{row.alertinfo || '-'}</span> },
@@ -1107,11 +1179,11 @@ export default function PBXDetailPage() {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button
+        <Button disabled={stageDidDelete.isPending}
           variant="ghost"
           size="sm"
           className="h-7 w-7 p-0 text-destructive"
-          aria-label={t('PBXDetailPage.common.delete')}
+          aria-label={t('PBXDetailPage.common.delete')} title={t('PBXDetailPage.common.delete')}
           onClick={async () => {
             const ext = String(row.extension ?? '');
             if (!ext) return;
@@ -1141,8 +1213,8 @@ export default function PBXDetailPage() {
       accessorFn: (row) => (row.name || '').toLowerCase(),
       cell: (row) => (
         <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded bg-amber-100 dark:bg-amber-900/30">
-            <Users className="h-3.5 w-3.5 text-amber-600" />
+          <div className="p-1.5 rounded bg-primary/10">
+            <Users className="h-3.5 w-3.5 text-primary" />
           </div>
           <div>
             <p className="font-medium">{row.name}</p>
@@ -1155,9 +1227,9 @@ export default function PBXDetailPage() {
     {
       id: 'strategy',
       header: t('PBXDetailPage.columns.strategy'),
-      cell: (row) => <Badge variant="outline" className="text-xs capitalize">{row.ring_strategy}</Badge>,
+      cell: (row) => <Badge variant="outline" className="text-xs">{row.ring_strategy ? ringStrategyLabel(t, row.ring_strategy) : '-'}</Badge>,
     },
-    { id: 'ring_time', header: t('PBXDetailPage.columns.ringTime'), cell: (row) => <span className="text-sm">{row.ring_time}s</span> },
+    { id: 'ring_time', header: t('PBXDetailPage.columns.ringTime'), cell: (row) => <span className="text-sm">{formatUnit(row.ring_time, 'second')}</span> },
     { id: 'members', header: t('PBXDetailPage.columns.members'), cell: (row) => <Badge variant="outline">{row.members?.length ?? 0}</Badge> },
     {
       id: 'status',
@@ -1218,7 +1290,9 @@ export default function PBXDetailPage() {
           syncStatus === 'failed'    ? 'destructive' :
           syncStatus === 'completed' ? 'success'     :
           'primary';
+        const gapGroups = syncStatus === 'completed' || syncStatus === 'failed' ? groupSyncGaps(syncProgress.data?.errors) : [];
         const headerLabel =
+          syncStatus === 'completed' && gapGroups.length ? t('PBXDetailPage.sync.gaps.title')       :
           syncStatus === 'completed' ? t('PBXDetailPage.sync.complete')                             :
           syncStatus === 'failed'    ? t('PBXDetailPage.sync.failed')                               :
           syncProgress.stage === 'queued' ? t('PBXDetailPage.sync.queuedWaiting')                    :
@@ -1241,18 +1315,18 @@ export default function PBXDetailPage() {
           for (const key of TILE_ORDER) {
             if (key in summary) {
               tiles.push({
-                label: key.replace(/_/g, ' '),
+                label: t(`PBXDetailPage.syncTiles.${key}`, { defaultValue: keyLabel(key) }),
                 value: Number(summary[key] ?? 0),
               });
               seen.add(key);
             }
           }
           for (const [k, v] of Object.entries(summary)) {
-            if (!seen.has(k)) tiles.push({ label: k.replace(/_/g, ' '), value: String(v) });
+            if (!seen.has(k)) tiles.push({ label: t(`PBXDetailPage.syncTiles.${k}`, { defaultValue: keyLabel(k) }), value: String(v) });
           }
         } else if ('count' in (syncProgress.data ?? {})) {
           tiles.push({
-            label: syncProgress.stage.replace(/_/g, ' '),
+            label: t(`PBXDetailPage.syncTiles.${syncProgress.stage}`, { defaultValue: keyLabel(syncProgress.stage) }),
             value: Number(syncProgress.data.count ?? 0),
           });
         }
@@ -1272,7 +1346,7 @@ export default function PBXDetailPage() {
                   ? <XCircle className="h-5 w-5 text-destructive shrink-0" />
                   : <RefreshCw className="h-5 w-5 text-primary animate-spin shrink-0" />}
               <div className="flex-1 min-w-0">
-                <div className="text-sm font-medium truncate">{headerLabel}</div>
+                <div title={headerLabel} className="text-sm font-medium truncate">{headerLabel}</div>
                 <div className="text-xs text-muted-foreground truncate" title={syncProgress.message ?? syncProgress.stage}>
                   {syncProgress.message ?? syncProgress.stage}
                 </div>
@@ -1283,7 +1357,7 @@ export default function PBXDetailPage() {
                   : accent === 'success' ? 'text-success'
                   : 'text-primary',
               )}>
-                {syncProgress.percent}%
+                {formatPercent(syncProgress.percent)}
               </div>
             </div>
 
@@ -1341,12 +1415,34 @@ export default function PBXDetailPage() {
                 {tiles.map((t) => (
                   <div key={t.label} className="rounded border bg-background/60 px-2 py-1.5 text-center">
                     <div className="text-base font-semibold tabular-nums">{t.value}</div>
-                    <div className="text-[10px] text-muted-foreground capitalize truncate" title={t.label}>
+                    <div className="text-[10px] text-muted-foreground truncate" title={t.label}>
                       {t.label}
                     </div>
                   </div>
                 ))}
               </div>
+            )}
+
+            {/* What the sync could not read, one reason with the parts it covers (a PBX with only the API
+                application gets about sixteen entries with the same reason). */}
+            {gapGroups.length > 0 && (
+              <section className="mt-3 rounded border border-warning/40 bg-warning/5 p-3 text-xs space-y-2" aria-label={t('PBXDetailPage.sync.gaps.heading')}>
+                <p className="flex items-center gap-1.5 text-sm font-medium">
+                  <AlertTriangle className="h-4 w-4 text-warning shrink-0" aria-hidden="true" />
+                  {t('PBXDetailPage.sync.gaps.heading')}
+                </p>
+                <ul className="space-y-2">
+                  {gapGroups.map((g) => (
+                    <li key={g.reason}>
+                      {g.labels.length > 0 && <p className="font-medium">{joinLabels(g.labels)}</p>}
+                      <p className="text-muted-foreground whitespace-pre-wrap break-words">{g.reason}</p>
+                    </li>
+                  ))}
+                </ul>
+                <Button size="sm" variant="outline" onClick={() => { settleSync.cancel(); setSyncStatus('idle'); setSyncProgress(null); }}>
+                  {t('PBXDetailPage.sync.gaps.dismiss')}
+                </Button>
+              </section>
             )}
           </div>
         );
@@ -1397,7 +1493,8 @@ export default function PBXDetailPage() {
             onClick: () => {
               const host = pbx?.ip_address || dash?.ip_address;
               const port = pbx?.api_port || dash?.api_port;
-              if (host) window.open(`https://${host}:${port}`, '_blank', 'noopener,noreferrer');
+              const url = hostUrl('https', host, port);
+              if (url) window.open(url, '_blank', 'noopener,noreferrer');
             },
           },
         ]}
@@ -1408,6 +1505,7 @@ export default function PBXDetailPage() {
           onClick: () => navigate('/voip/pbx'),
         }}
       />
+      <StaleReadBanner show={dashStale} updatedAt={dashUpdatedAt} onRetry={() => void refetchDash()} />
 
       {/* Staged config changes: stage -> review -> apply (dual-gated). */}
       {pbxId && (
@@ -1447,6 +1545,7 @@ export default function PBXDetailPage() {
             </DialogTitle>
             <DialogDescription>{t('PBXDetailPage.editExt.description')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); stageExtUpdate.mutate(); }}>
           <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <Label htmlFor="edit-ext-name">{t('PBXDetailPage.fields.displayName')}</Label>
@@ -1467,14 +1566,15 @@ export default function PBXDetailPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditExt(null)}>
+            <Button type="button" variant="outline" onClick={() => setEditExt(null)}>
               {t('PBXDetailPage.common.cancel')}
             </Button>
-            <Button onClick={() => stageExtUpdate.mutate()} disabled={stageExtUpdate.isPending}>
+            <Button type="submit" disabled={stageExtUpdate.isPending}>
               {stageExtUpdate.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               {t('PBXDetailPage.editExt.stageButton')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1489,6 +1589,7 @@ export default function PBXDetailPage() {
             </DialogTitle>
             <DialogDescription>{t('PBXDetailPage.editExt.description')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); stageRgUpdate.mutate(); }}>
           <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <Label htmlFor="edit-rg-desc">{t('PBXDetailPage.editRg.descLabel')}</Label>
@@ -1500,29 +1601,31 @@ export default function PBXDetailPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditRg(null)}>
+            <Button type="button" variant="outline" onClick={() => setEditRg(null)}>
               {t('PBXDetailPage.common.cancel')}
             </Button>
-            <Button onClick={() => stageRgUpdate.mutate()} disabled={stageRgUpdate.isPending}>
+            <Button type="submit" disabled={stageRgUpdate.isPending}>
               {stageRgUpdate.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               {t('PBXDetailPage.editExt.stageButton')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Create ring group -> stage a pbx.ring_group.create. */}
-      <Dialog open={createRgOpen} onOpenChange={setCreateRgOpen}>
+      <Dialog open={createRgOpen} onOpenChange={(o) => { if (!stageRgCreate.isPending) setCreateRgOpen(o); }}>
         <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle>{t('PBXDetailPage.createRg.title')}</DialogTitle>
             <DialogDescription>{t('PBXDetailPage.editExt.description')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); stageRgCreate.mutate(); }}>
           <div className="space-y-3 py-1">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="rg-num">{t('PBXDetailPage.createRg.groupNumber')}</Label>
-                <Input
+                <Label htmlFor="rg-num">{t('PBXDetailPage.createRg.groupNumber')}<RequiredMark /></Label>
+                <CheckedInput check="dialNumber" required inputMode="numeric"
                   id="rg-num"
                   value={createRgForm.groupNumber}
                   onChange={(e) => setCreateRgForm((f) => ({ ...f, groupNumber: e.target.value }))}
@@ -1548,7 +1651,7 @@ export default function PBXDetailPage() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="rg-list">{t('PBXDetailPage.createRg.members')}</Label>
-              <Input
+              <Input verbatim
                 id="rg-list"
                 value={createRgForm.extensionList}
                 onChange={(e) => setCreateRgForm((f) => ({ ...f, extensionList: e.target.value }))}
@@ -1557,32 +1660,34 @@ export default function PBXDetailPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateRgOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setCreateRgOpen(false)}>
               {t('PBXDetailPage.common.cancel')}
             </Button>
             <Button
-              onClick={() => stageRgCreate.mutate()}
-              disabled={stageRgCreate.isPending || !createRgForm.groupNumber}
+              type="submit"
+              disabled={stageRgCreate.isPending || !createRgForm.groupNumber || netProblem('dialNumber', createRgForm.groupNumber)}
             >
               {stageRgCreate.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               {t('PBXDetailPage.editExt.stageButton')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Create inbound route (DID) -> stage a pbx.inbound_route.create. */}
-      <Dialog open={createDidOpen} onOpenChange={setCreateDidOpen}>
+      <Dialog open={createDidOpen} onOpenChange={(o) => { if (!stageDidCreate.isPending) setCreateDidOpen(o); }}>
         <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle>{t('PBXDetailPage.createDid.title')}</DialogTitle>
             <DialogDescription>{t('PBXDetailPage.editExt.description')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); stageDidCreate.mutate(); }}>
           <div className="space-y-3 py-1">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="did-ext">{t('PBXDetailPage.createDid.did')}</Label>
-                <Input
+                <Input inputMode="tel" verbatim
                   id="did-ext"
                   value={createDidForm.extension}
                   onChange={(e) => setCreateDidForm((f) => ({ ...f, extension: e.target.value }))}
@@ -1591,7 +1696,7 @@ export default function PBXDetailPage() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="did-cid">{t('PBXDetailPage.createDid.cid')}</Label>
-                <Input
+                <Input inputMode="tel"
                   id="did-cid"
                   value={createDidForm.cidnum}
                   onChange={(e) => setCreateDidForm((f) => ({ ...f, cidnum: e.target.value }))}
@@ -1608,8 +1713,8 @@ export default function PBXDetailPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="did-dest">{t('PBXDetailPage.createDid.destination')}</Label>
-              <Input
+              <Label htmlFor="did-dest">{t('PBXDetailPage.createDid.destination')}<RequiredMark /></Label>
+              <Input required
                 id="did-dest"
                 value={createDidForm.destination}
                 onChange={(e) => setCreateDidForm((f) => ({ ...f, destination: e.target.value }))}
@@ -1621,17 +1726,18 @@ export default function PBXDetailPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateDidOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setCreateDidOpen(false)}>
               {t('PBXDetailPage.common.cancel')}
             </Button>
             <Button
-              onClick={() => stageDidCreate.mutate()}
-              disabled={stageDidCreate.isPending || !createDidForm.destination}
+              type="submit"
+              disabled={stageDidCreate.isPending || !createDidForm.destination.trim()}
             >
               {stageDidCreate.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               {t('PBXDetailPage.editExt.stageButton')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1645,9 +1751,9 @@ export default function PBXDetailPage() {
           not yet reloaded into the running Asterisk. Mirrors FreePBX's own
           "Apply Config" bar so the change isn't silently inert. */}
       {dash?.needs_reload && (
-        <div className="flex items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3">
+        <div className="flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-500 shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-warning shrink-0" />
             <p className="text-sm text-foreground">{t('PBXDetailPage.reloadBanner.message')}</p>
           </div>
           <Button
@@ -1667,10 +1773,13 @@ export default function PBXDetailPage() {
 
       {/* ── V1-style bottom-border tab navigation ── */}
       <div className="border-b border-border">
-        <nav className="flex gap-1 -mb-px overflow-x-auto">
+        <nav role="tablist" className="flex gap-1 -mb-px overflow-x-auto">
           {tabConfig.map(({ id, label, icon: TabIcon }) => (
             <button
               key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
               onClick={() => setActiveTab(id)}
               className={cn(
                 'flex items-center gap-2 py-3 px-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap',
@@ -1713,6 +1822,8 @@ export default function PBXDetailPage() {
             extensions={extensions}
             extensionColumns={extensionColumns}
             extLoading={extLoading}
+            loadError={extError ? extLoadError : undefined}
+            onRetryLoad={() => void refetchExt()}
             onRefresh={() => refetchExt()}
             onCreate={() => setShowExtDialog(true)}
             onSelectExtension={setSelectedExtension}
@@ -1726,6 +1837,8 @@ export default function PBXDetailPage() {
             trunks={trunks}
             trunkColumns={trunkColumns}
             trunkLoading={trunkLoading}
+            loadError={trunkError ? trunkLoadError : undefined}
+            onRetryLoad={() => void refetchTrunks()}
             onRefresh={() => refetchTrunks()}
             onCreate={TRUNK_WRITE_SUPPORTED ? () => setShowTrunkDialog(true) : undefined}
             onSelectTrunk={setSelectedTrunk}
@@ -1738,8 +1851,10 @@ export default function PBXDetailPage() {
             ringGroups={ringGroups}
             rgColumns={rgColumns}
             rgLoading={rgLoading}
+            loadError={rgError ? rgLoadError : undefined}
+            onRetryLoad={() => void refetchRg()}
             onSelectRingGroup={setSelectedRingGroup}
-            onCreate={() => setCreateRgOpen(true)}
+            onCreate={() => { setCreateRgForm(EMPTY_RG_FORM); setCreateRgOpen(true); }}
           />
         )}
 
@@ -1749,6 +1864,8 @@ export default function PBXDetailPage() {
             queues={queues}
             queueColumns={queueColumns}
             queueLoading={queueLoading}
+            loadError={queueError ? queueLoadError : undefined}
+            onRetryLoad={() => void refetchQueues()}
             onSelectQueue={setSelectedQueue}
           />
         )}
@@ -1759,6 +1876,8 @@ export default function PBXDetailPage() {
             ivrs={ivrs}
             ivrColumns={ivrColumns}
             ivrLoading={ivrLoading}
+            loadError={ivrError ? ivrLoadError : undefined}
+            onRetryLoad={() => void refetchIvr()}
             onSelectIVR={setSelectedIVR}
           />
         )}
@@ -1769,8 +1888,10 @@ export default function PBXDetailPage() {
             dids={dids}
             didColumns={didColumns}
             didLoading={didLoading}
+            loadError={didError ? didLoadError : undefined}
+            onRetryLoad={() => void refetchDids()}
             onSync={() => syncMutation.mutate()}
-            onCreate={() => setCreateDidOpen(true)}
+            onCreate={() => { setCreateDidForm(EMPTY_DID_FORM); setCreateDidOpen(true); }}
           />
         )}
 
@@ -1780,8 +1901,11 @@ export default function PBXDetailPage() {
             activeCalls={activeCalls}
             callColumns={callColumns}
             callsLoading={callsLoading}
+            loadError={callsError ? callsLoadError : undefined}
+            onRetryLoad={() => void refetchCalls()}
             onRefresh={() => refetchCalls()}
             onOriginate={() => setShowCallDialog(true)}
+            originateBlocked={callsBlocked}
           />
         )}
 
@@ -1791,6 +1915,8 @@ export default function PBXDetailPage() {
             voicemailBoxes={voicemailBoxes}
             vmColumns={vmColumns}
             vmLoading={vmLoading}
+            loadError={vmError ? vmLoadError : undefined}
+            onRetryLoad={() => void refetchVm()}
             onSelectVoicemail={setSelectedVoicemail}
           />
         )}
@@ -1819,7 +1945,7 @@ export default function PBXDetailPage() {
       </SectionBoundary>
 
       {/* ── Create Extension Dialog ── */}
-      <Dialog open={showExtDialog} onOpenChange={(v) => { setShowExtDialog(v); if (!v) setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: true, voicemail_pin: '', password: '' }); }}>
+      <Dialog open={showExtDialog} onOpenChange={(v) => { setShowExtDialog(v); if (!v) setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: true, voicemail_pin: '' }); }}>
         <DialogContent className="sm:max-w-[480px]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1829,48 +1955,48 @@ export default function PBXDetailPage() {
               {t('PBXDetailPage.extDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createExtMutation.mutate(trimFormText(extForm)); }}>
           <div className="grid gap-4 py-2">
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label>{t('PBXDetailPage.extDialog.extensionNumber')}</Label>
-                <Input placeholder="100" value={extForm.extension_number}
+                <Label>{t('PBXDetailPage.extDialog.extensionNumber')}<RequiredMark /></Label>
+                <CheckedInput check="dialNumber" required inputMode="numeric" aria-label={t('PBXDetailPage.extDialog.extensionNumber')} placeholder="100" value={extForm.extension_number}
                   onChange={(e) => setExtForm({ ...extForm, extension_number: e.target.value })} />
               </div>
               <div className="grid gap-2">
-                <Label>{t('PBXDetailPage.extDialog.displayName')}</Label>
-                <Input placeholder={t('PBXDetailPage.extDialog.namePlaceholder')} value={extForm.display_name}
+                <Label>{t('PBXDetailPage.extDialog.displayName')}<RequiredMark /></Label>
+                <Input required aria-label={t('PBXDetailPage.extDialog.displayName')} placeholder={t('PBXDetailPage.extDialog.namePlaceholder')} value={extForm.display_name}
                   onChange={(e) => setExtForm({ ...extForm, display_name: e.target.value })} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.extDialog.callerIdName')}</Label>
-                <Input placeholder={t('PBXDetailPage.extDialog.namePlaceholder')} value={extForm.caller_id_name}
+                <Input aria-label={t('PBXDetailPage.extDialog.callerIdName')} placeholder={t('PBXDetailPage.extDialog.namePlaceholder')} value={extForm.caller_id_name}
                   onChange={(e) => setExtForm({ ...extForm, caller_id_name: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.extDialog.callerIdNumber')}</Label>
-                <Input placeholder="100" value={extForm.caller_id_number}
+                <CheckedInput check="callerIdNumber" inputMode="tel" aria-label={t('PBXDetailPage.extDialog.callerIdNumber')} placeholder="100" value={extForm.caller_id_number}
                   onChange={(e) => setExtForm({ ...extForm, caller_id_number: e.target.value })} />
               </div>
             </div>
+            {/* FreePBX 17's API cannot set an extension's SIP secret (addExtensionInput has no extPassword; the main
+                agent proved it on the lab PBX), and this field was never sent: a typed secret was silently dropped.
+                FreePBX makes the secret itself, so say that instead of asking for one. */}
+            <p className="text-sm text-muted-foreground">{t('PBXDetailPage.extDialog.secretByPbx')}</p>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label>{t('PBXDetailPage.extDialog.sipPassword')}</Label>
-                <Input type="password" placeholder="••••••••" value={extForm.password}
-                  onChange={(e) => setExtForm({ ...extForm, password: e.target.value })} />
-              </div>
-              <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.extDialog.voicemailPin')}</Label>
-                <Input placeholder="1234" value={extForm.voicemail_pin}
+                <CheckedInput check="pin" inputMode="numeric" aria-label={t('PBXDetailPage.extDialog.voicemailPin')} placeholder="1234" value={extForm.voicemail_pin}
                   onChange={(e) => setExtForm({ ...extForm, voicemail_pin: e.target.value })} />
               </div>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowExtDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
-            <Button onClick={() => createExtMutation.mutate(extForm)}
-              disabled={!extForm.extension_number || !extForm.display_name || createExtMutation.isPending}
+            <Button type="button" variant="outline" onClick={() => setShowExtDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
+            <Button type="submit"
+              disabled={!extForm.extension_number.trim() || !extForm.display_name.trim() || netProblem('dialNumber', extForm.extension_number) || netProblem('callerIdNumber', extForm.caller_id_number) || netProblem('pin', extForm.voicemail_pin) || createExtMutation.isPending}
             >
               {createExtMutation.isPending
                 ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -1878,6 +2004,7 @@ export default function PBXDetailPage() {
               {t('PBXDetailPage.common.create')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1892,17 +2019,18 @@ export default function PBXDetailPage() {
               {t('PBXDetailPage.trunkDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createTrunkMutation.mutate(trimFormText(trunkForm)); }}>
           <div className="grid gap-4 py-2">
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label>{t('PBXDetailPage.trunkDialog.trunkName')}</Label>
-                <Input placeholder={t('PBXDetailPage.trunkDialog.trunkNamePlaceholder')} value={trunkForm.name}
+                <Label>{t('PBXDetailPage.trunkDialog.trunkName')}<RequiredMark /></Label>
+                <Input required aria-label={t('PBXDetailPage.trunkDialog.trunkName')} placeholder={t('PBXDetailPage.trunkDialog.trunkNamePlaceholder')} value={trunkForm.name}
                   onChange={(e) => setTrunkForm({ ...trunkForm, name: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.technology')}</Label>
                 <Select value={trunkForm.technology} onValueChange={(v) => setTrunkForm({ ...trunkForm, technology: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('PBXDetailPage.trunkDialog.technology')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="pjsip">PJSIP</SelectItem>
                     <SelectItem value="sip">{t('PBXDetailPage.trunkDialog.sipLegacy')}</SelectItem>
@@ -1914,50 +2042,50 @@ export default function PBXDetailPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               <div className="grid gap-2 col-span-2">
-                <Label>{t('PBXDetailPage.trunkDialog.hostSipServer')}</Label>
-                <Input placeholder="sip.provider.com" value={trunkForm.host}
+                <Label>{t('PBXDetailPage.trunkDialog.hostSipServer')}<RequiredMark /></Label>
+                <Input required verbatim aria-label={t('PBXDetailPage.trunkDialog.hostSipServer')} placeholder="sip.example.com" value={trunkForm.host}
                   onChange={(e) => setTrunkForm({ ...trunkForm, host: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.port')}</Label>
-                <Input placeholder="5060" value={trunkForm.port}
+                <CheckedInput check="singlePort" inputMode="numeric" aria-label={t('PBXDetailPage.trunkDialog.port')} placeholder="5060" value={trunkForm.port}
                   onChange={(e) => setTrunkForm({ ...trunkForm, port: e.target.value })} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.username')}</Label>
-                <Input placeholder="sip_user" value={trunkForm.username}
+                <Input verbatim aria-label={t('PBXDetailPage.trunkDialog.username')} placeholder="sip_user" value={trunkForm.username}
                   onChange={(e) => setTrunkForm({ ...trunkForm, username: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.secretPassword')}</Label>
-                <Input type="password" placeholder="••••••••" value={trunkForm.secret}
+                <Input aria-label={t('PBXDetailPage.trunkDialog.secretPassword')} type="password" autoComplete="new-password" placeholder="••••••••" value={trunkForm.secret}
                   onChange={(e) => setTrunkForm({ ...trunkForm, secret: e.target.value })} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.outboundCid')}</Label>
-                <Input placeholder='"Name" <number>' value={trunkForm.outcid}
+                <Input aria-label={t('PBXDetailPage.trunkDialog.outboundCid')} placeholder='"Name" <number>' value={trunkForm.outcid}
                   onChange={(e) => setTrunkForm({ ...trunkForm, outcid: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.maxChannels')}</Label>
-                <Input type="number" placeholder={t('PBXDetailPage.common.unlimited')} value={trunkForm.maxchans}
+                <Input aria-label={t('PBXDetailPage.trunkDialog.maxChannels')} type="number" min={1} placeholder={t('PBXDetailPage.common.unlimited')} value={trunkForm.maxchans}
                   onChange={(e) => setTrunkForm({ ...trunkForm, maxchans: e.target.value })} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.codecs')}</Label>
-                <Input placeholder="ulaw,alaw,g729" value={trunkForm.codecs}
+                <Input aria-label={t('PBXDetailPage.trunkDialog.codecs')} placeholder="ulaw,alaw,g729" value={trunkForm.codecs}
                   onChange={(e) => setTrunkForm({ ...trunkForm, codecs: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXDetailPage.trunkDialog.transport')}</Label>
                 <Select value={trunkForm.transport || 'auto'} onValueChange={(v) => setTrunkForm({ ...trunkForm, transport: v === 'auto' ? '' : v })}>
-                  <SelectTrigger><SelectValue placeholder={t('PBXDetailPage.common.auto')} /></SelectTrigger>
+                  <SelectTrigger aria-label={t('PBXDetailPage.trunkDialog.transport')}><SelectValue placeholder={t('PBXDetailPage.common.auto')} /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">{t('PBXDetailPage.common.auto')}</SelectItem>
                     <SelectItem value="udp">UDP</SelectItem>
@@ -1969,15 +2097,15 @@ export default function PBXDetailPage() {
             </div>
             <div className="grid gap-2">
               <Label>{t('PBXDetailPage.trunkDialog.provider')}</Label>
-              <Input placeholder={t('PBXDetailPage.trunkDialog.providerPlaceholder')} value={trunkForm.provider}
+              <Input aria-label={t('PBXDetailPage.trunkDialog.provider')} placeholder={t('PBXDetailPage.trunkDialog.providerPlaceholder')} value={trunkForm.provider}
                 onChange={(e) => setTrunkForm({ ...trunkForm, provider: e.target.value })} />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowTrunkDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
+            <Button type="button" variant="outline" onClick={() => setShowTrunkDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
             <Button
-              onClick={() => createTrunkMutation.mutate(trunkForm)}
-              disabled={!trunkForm.name || !trunkForm.host || createTrunkMutation.isPending}
+              type="submit"
+              disabled={!trunkForm.name.trim() || !trunkForm.host.trim() || netProblem('singlePort', trunkForm.port) || createTrunkMutation.isPending}
             >
               {createTrunkMutation.isPending
                 ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -1985,6 +2113,7 @@ export default function PBXDetailPage() {
               {t('PBXDetailPage.trunkDialog.createTrunk')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1999,22 +2128,23 @@ export default function PBXDetailPage() {
               {t('PBXDetailPage.callDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); originateMutation.mutate(trimFormText(callForm)); }}>
           <div className="grid gap-4 py-2">
             <div className="grid gap-2">
-              <Label>{t('PBXDetailPage.callDialog.fromExtension')}</Label>
-              <Input placeholder="100" value={callForm.extension}
+              <Label>{t('PBXDetailPage.callDialog.fromExtension')}<RequiredMark /></Label>
+              <CheckedInput check="callFrom" required inputMode="numeric" aria-label={t('PBXDetailPage.callDialog.fromExtension')} placeholder="100" value={callForm.extension}
                 onChange={(e) => setCallForm({ ...callForm, extension: e.target.value })} />
             </div>
             <div className="grid gap-2">
-              <Label>{t('PBXDetailPage.callDialog.destination')}</Label>
-              <Input placeholder={t('PBXDetailPage.callDialog.destinationPlaceholder')} value={callForm.destination}
+              <Label>{t('PBXDetailPage.callDialog.destination')}<RequiredMark /></Label>
+              <CheckedInput check="callTo" required inputMode="tel" aria-label={t('PBXDetailPage.callDialog.destination')} placeholder={t('PBXDetailPage.callDialog.destinationPlaceholder')} value={callForm.destination}
                 onChange={(e) => setCallForm({ ...callForm, destination: e.target.value })} />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowCallDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
-            <Button onClick={() => originateMutation.mutate(callForm)}
-              disabled={!callForm.extension || !callForm.destination || originateMutation.isPending}
+            <Button type="button" variant="outline" onClick={() => setShowCallDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
+            <Button type="submit"
+              disabled={!!callsBlocked || !callForm.extension.trim() || !callForm.destination.trim() || netProblem('callFrom', callForm.extension) || netProblem('callTo', callForm.destination) || originateMutation.isPending}
             >
               {originateMutation.isPending
                 ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -2022,6 +2152,7 @@ export default function PBXDetailPage() {
               {t('PBXDetailPage.callDialog.callButton')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -2057,16 +2188,16 @@ export default function PBXDetailPage() {
               <div className={cn(
                 'flex items-center gap-3 p-3 rounded-lg border',
                 selectedExtension.is_active
-                  ? 'bg-emerald-500/5 border-emerald-500/20'
-                  : 'bg-red-500/5 border-red-500/20',
+                  ? 'bg-success/5 border-success/20'
+                  : 'bg-destructive/5 border-destructive/20',
               )}>
                 <div className={cn(
                   'w-3 h-3 rounded-full',
-                  selectedExtension.is_active ? 'bg-emerald-500' : 'bg-red-500',
+                  selectedExtension.is_active ? 'bg-success' : 'bg-destructive',
                 )} />
                 <span className={cn(
                   'text-sm font-medium',
-                  selectedExtension.is_active ? 'text-emerald-600' : 'text-red-600',
+                  selectedExtension.is_active ? 'text-success' : 'text-destructive',
                 )}>
                   {selectedExtension.is_active ? t('PBXDetailPage.common.active') : t('PBXDetailPage.common.inactive')}
                 </span>
@@ -2082,7 +2213,7 @@ export default function PBXDetailPage() {
 
               {/* Identity */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.identity')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.identity')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.fields.extension')} value={s.extension || selectedExtension.extension_number} mono />
                   <DetailRow label={t('PBXDetailPage.fields.displayName')} value={s.name || selectedExtension.display_name} />
@@ -2098,7 +2229,7 @@ export default function PBXDetailPage() {
 
               {/* Credentials */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.credentials')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.credentials')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.fields.sipPassword')} value={s.password ? '••••••••' : '-'} />
                   <DetailRow label={t('PBXDetailPage.fields.voicemail')} value={s.voicemail || (selectedExtension.voicemail_enabled ? t('PBXDetailPage.common.enabled') : t('PBXDetailPage.common.disabled'))} />
@@ -2109,7 +2240,7 @@ export default function PBXDetailPage() {
 
               {/* Caller ID */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.callerId')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.callerId')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.fields.outboundCid')} value={s.outboundcid} mono />
                   <DetailRow label={t('PBXDetailPage.fields.emergencyCid')} value={s.emergency_cid} mono />
@@ -2123,9 +2254,9 @@ export default function PBXDetailPage() {
 
               {/* Call Routing */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.callRouting')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.callRouting')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
-                  <DetailRow label={t('PBXDetailPage.fields.ringTimer')} value={s.ringtimer ? `${s.ringtimer}s` : undefined} />
+                  <DetailRow label={t('PBXDetailPage.fields.ringTimer')} value={s.ringtimer ? formatUnit(s.ringtimer, 'second') : undefined} />
                   <DetailRow label={t('PBXDetailPage.fields.noAnswerDest')} value={s.noanswer_dest} mono />
                   <DetailRow label={t('PBXDetailPage.fields.busyDest')} value={s.busy_dest} mono />
                   <DetailRow label={t('PBXDetailPage.fields.unavailDest')} value={s.chanunavail_dest} mono />
@@ -2138,7 +2269,7 @@ export default function PBXDetailPage() {
 
               {/* Recording */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.recording')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.recording')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.fields.policy')} value={s.recording} />
                   <DetailRow label={t('PBXDetailPage.fields.onDemand')} value={s.recording_ondemand} />
@@ -2154,7 +2285,7 @@ export default function PBXDetailPage() {
 
               {/* Features */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.features')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.features')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.fields.answerMode')} value={s.answermode} />
                   <DetailRow label={t('PBXDetailPage.fields.intercom')} value={s.intercom} />
@@ -2175,18 +2306,23 @@ export default function PBXDetailPage() {
 
               <Separator />
 
-              {/* Live Data from Adapter */}
+              {/* Live Data from Adapter (a read that failed says so, instead of leaving the section out) */}
+              {extDetailError && (
+                <InlineErrorBanner onRetry={() => void refetchExtDetail()}>
+                  {t('PBXDetailPage.readFailed.extensionLive')} {getApiErrorMessage(extDetailLoadError)}
+                </InlineErrorBanner>
+              )}
               {extensionDetail?.live && (
                 <>
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                       {t('PBXDetailPage.sections.liveFreepbxData')}
-                    </h4>
+                    </h3>
                     <div className="bg-muted/50 rounded-lg p-3 space-y-2 text-sm">
                       {Object.entries(extensionDetail.live as Record<string, unknown>).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
-                          <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                          <span className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span className="text-muted-foreground">{keyLabel(key)}</span>
+                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
                         </div>
                       ))}
                     </div>
@@ -2225,7 +2361,7 @@ export default function PBXDetailPage() {
                 >
                   <Settings className="h-4 w-4 mr-2" /> {t('PBXDetailPage.editExt.button')}
                 </Button>
-                <Button
+                <Button disabled={deleteExtMutation.isPending}
                   variant="destructive"
                   size="sm"
                   onClick={async () => {
@@ -2236,7 +2372,7 @@ export default function PBXDetailPage() {
                     }
                   }}
                 >
-                  <Trash2 className="h-4 w-4 mr-2" /> {t('PBXDetailPage.common.delete')}
+                  {deleteExtMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Trash2 className="h-4 w-4 mr-2" />} {t('PBXDetailPage.common.delete')}
                 </Button>
               </div>
             </div>
@@ -2283,6 +2419,12 @@ export default function PBXDetailPage() {
             </SheetDescription>
           </SheetHeader>
 
+          {/* The sheet falls back to the list's row when the trunk's own read failed: say so. */}
+          {selectedTrunk && trunkDetailError && (
+            <InlineErrorBanner onRetry={() => void refetchTrunkDetail()} className="mt-4">
+              {t('PBXDetailPage.readFailed.trunkDetail')} {getApiErrorMessage(trunkDetailLoadError)}
+            </InlineErrorBanner>
+          )}
           {selectedTrunk && (() => {
             const trunkObj = trunkDetail ?? selectedTrunk;
             const s = (trunkObj.status || '').toLowerCase();
@@ -2292,14 +2434,14 @@ export default function PBXDetailPage() {
             const tech = trunkObj.technology || trunkObj.tech || trunkObj.trunk_type || 'SIP';
 
             const bannerClasses = isUp
-              ? 'bg-emerald-500/5 border-emerald-500/20'
+              ? 'bg-success/5 border-success/20'
               : isDisabled
                 ? 'bg-muted border-border'
                 : isConfigured
-                  ? 'bg-amber-500/5 border-amber-500/20'
-                  : 'bg-red-500/5 border-red-500/20';
-            const dotColor = isUp ? 'bg-emerald-500' : isDisabled ? 'bg-muted-foreground' : isConfigured ? 'bg-amber-500' : 'bg-red-500';
-            const textColor = isUp ? 'text-emerald-600' : isDisabled ? 'text-muted-foreground' : isConfigured ? 'text-amber-600' : 'text-red-600';
+                  ? 'bg-warning/5 border-warning/20'
+                  : 'bg-destructive/5 border-destructive/20';
+            const dotColor = isUp ? 'bg-success' : isDisabled ? 'bg-muted-foreground' : isConfigured ? 'bg-warning' : 'bg-destructive';
+            const textColor = isUp ? 'text-success' : isDisabled ? 'text-muted-foreground' : isConfigured ? 'text-warning' : 'text-destructive';
             const statusLabel = isUp ? t('PBXDetailPage.trunkStatus.registered') : isDisabled ? t('PBXDetailPage.trunkStatus.disabled') : isConfigured ? t('PBXDetailPage.trunkStatus.configured') : (trunkObj.status || t('PBXDetailPage.common.unknown'));
 
             // ── VIEW MODE ──
@@ -2320,7 +2462,7 @@ export default function PBXDetailPage() {
 
                   {/* Identity */}
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.identity')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.identity')}</h3>
                     <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                       <DetailRow label={t('PBXDetailPage.fields.trunkName')} value={trunkObj.name} />
                       <DetailRow label={t('PBXDetailPage.fields.trunkId')} value={String(trunkObj.trunkid ?? trunkObj.trunk_id ?? trunkObj.channelid ?? '-')} mono />
@@ -2338,7 +2480,7 @@ export default function PBXDetailPage() {
 
                   {/* Connection */}
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.connection')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.connection')}</h3>
                     <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                       <DetailRow label={t('PBXDetailPage.fields.sipServer')} value={trunkObj.sip_server || trunkObj.host} mono />
                       <DetailRow label={t('PBXDetailPage.fields.port')} value={String(trunkObj.sip_server_port || trunkObj.port || '5060')} mono />
@@ -2355,13 +2497,13 @@ export default function PBXDetailPage() {
 
                   {/* Authentication & Registration */}
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.authentication')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.authentication')}</h3>
                     <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                       <DetailRow label={t('PBXDetailPage.fields.authentication')} value={trunkObj.authentication} />
                       <DetailRow label={t('PBXDetailPage.fields.registration')} value={trunkObj.registration} />
                       <DetailRow label={t('PBXDetailPage.fields.pjsipLine')} value={trunkObj.pjsip_line === 'true' ? t('PBXDetailPage.common.yes') : trunkObj.pjsip_line === 'false' ? t('PBXDetailPage.common.no') : trunkObj.pjsip_line} />
                       <DetailRow label={t('PBXDetailPage.fields.authRejectionPermanent')} value={trunkObj.auth_rejection_permanent} />
-                      <DetailRow label={t('PBXDetailPage.fields.expiration')} value={trunkObj.expiration ? `${trunkObj.expiration}s` : undefined} />
+                      <DetailRow label={t('PBXDetailPage.fields.expiration')} value={trunkObj.expiration ? formatUnit(Number(trunkObj.expiration), 'second') : undefined} />
                       <DetailRow label={t('PBXDetailPage.fields.identifyBy')} value={trunkObj.identify_by} />
                     </div>
                   </div>
@@ -2370,7 +2512,7 @@ export default function PBXDetailPage() {
 
                   {/* Media & Codecs */}
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.mediaCodecs')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.mediaCodecs')}</h3>
                     <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                       <DetailRow label={t('PBXDetailPage.fields.codecs')} value={trunkObj.codecs} mono />
                       <DetailRow label={t('PBXDetailPage.fields.dtmfMode')} value={trunkObj.dtmfmode} />
@@ -2385,16 +2527,16 @@ export default function PBXDetailPage() {
 
                   {/* Advanced */}
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.advanced')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.advanced')}</h3>
                     <div className="grid grid-cols-2 gap-y-3 gap-x-4">
-                      <DetailRow label={t('PBXDetailPage.fields.qualifyFrequency')} value={trunkObj.qualify_frequency ? `${trunkObj.qualify_frequency}s` : undefined} />
+                      <DetailRow label={t('PBXDetailPage.fields.qualifyFrequency')} value={trunkObj.qualify_frequency ? formatUnit(Number(trunkObj.qualify_frequency), 'second') : undefined} />
                       <DetailRow label={t('PBXDetailPage.fields.sendConnectedLine')} value={trunkObj.send_connected_line} />
                       <DetailRow label={t('PBXDetailPage.fields.trustRpid')} value={trunkObj.trust_rpid} />
                       <DetailRow label={t('PBXDetailPage.fields.sendRpid')} value={trunkObj.sendrpid} />
                       <DetailRow label={t('PBXDetailPage.fields.faxDetect')} value={trunkObj.fax_detect} />
                       <DetailRow label={t('PBXDetailPage.fields.allowUnauthOptions')} value={trunkObj.allow_unauthenticated_options} />
                       <DetailRow label={t('PBXDetailPage.fields.maxRetries')} value={trunkObj.max_retries != null ? String(trunkObj.max_retries) : undefined} />
-                      <DetailRow label={t('PBXDetailPage.fields.retryInterval')} value={trunkObj.retry_interval ? `${trunkObj.retry_interval}s` : undefined} />
+                      <DetailRow label={t('PBXDetailPage.fields.retryInterval')} value={trunkObj.retry_interval ? formatUnit(Number(trunkObj.retry_interval), 'second') : undefined} />
                     </div>
                   </div>
 
@@ -2402,7 +2544,7 @@ export default function PBXDetailPage() {
 
                   {/* Channel Usage */}
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.channels')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.channels')}</h3>
                     <div className="p-4 bg-muted rounded-lg">
                       <div className="flex items-end gap-3">
                         <p className="text-3xl font-bold">{trunkObj.channels_used ?? 0}</p>
@@ -2417,7 +2559,7 @@ export default function PBXDetailPage() {
                             className={cn(
                               'h-full rounded-full transition-all',
                               ((trunkObj.channels_used ?? 0) / Number(trunkObj.max_channels || trunkObj.maxchans)) > 0.8
-                                ? 'bg-red-500' : 'bg-emerald-500',
+                                ? 'bg-destructive' : 'bg-success',
                             )}
                             style={{ width: `${Math.min(100, ((trunkObj.channels_used ?? 0) / Number(trunkObj.max_channels || trunkObj.maxchans)) * 100)}%` }}
                           />
@@ -2431,12 +2573,12 @@ export default function PBXDetailPage() {
                     <>
                       <Separator />
                       <div className="space-y-3">
-                        <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.rawSettings')}</h4>
+                        <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.rawSettings')}</h3>
                         <div className="bg-muted/50 rounded-lg p-3 space-y-2 text-sm max-h-[300px] overflow-y-auto">
                           {Object.entries(trunkObj.settings).map(([key, val]) => (
                             <div key={key} className="flex justify-between">
-                              <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                              <span className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                              <span className="text-muted-foreground">{keyLabel(key)}</span>
+                              <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
                             </div>
                           ))}
                         </div>
@@ -2495,21 +2637,21 @@ export default function PBXDetailPage() {
               <div className="space-y-5 mt-6">
                 {/* General */}
                 <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.general')}</h4>
+                  <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.general')}</h3>
                   <div className="grid gap-3">
                     <div className="grid gap-1.5">
-                      <Label className="text-xs">{t('PBXDetailPage.fields.trunkName')}</Label>
-                      <Input value={trunkEditForm.name} onChange={(e) => setTrunkEditForm({ ...trunkEditForm, name: e.target.value })} />
+                      <Label className="text-xs">{t('PBXDetailPage.fields.trunkName')}<RequiredMark /></Label>
+                      <Input required aria-label={t('PBXDetailPage.fields.trunkName')} value={trunkEditForm.name} onChange={(e) => setTrunkEditForm({ ...trunkEditForm, name: e.target.value })} />
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.outboundCid')}</Label>
-                        <Input placeholder='"Name" <number>' value={trunkEditForm.outcid}
+                        <Input aria-label={t('PBXDetailPage.fields.outboundCid')} placeholder='"Name" <number>' value={trunkEditForm.outcid}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, outcid: e.target.value })} />
                       </div>
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.trunkDialog.maxChannels')}</Label>
-                        <Input type="number" placeholder={t('PBXDetailPage.common.unlimited')} value={trunkEditForm.maxchans}
+                        <Input aria-label={t('PBXDetailPage.trunkDialog.maxChannels')} type="number" min={1} placeholder={t('PBXDetailPage.common.unlimited')} value={trunkEditForm.maxchans}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, maxchans: e.target.value })} />
                       </div>
                     </div>
@@ -2517,7 +2659,7 @@ export default function PBXDetailPage() {
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.keepCid')}</Label>
                         <Select value={trunkEditForm.keepcid} onValueChange={(v) => setTrunkEditForm({ ...trunkEditForm, keepcid: v })}>
-                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectTrigger aria-label={t('PBXDetailPage.fields.keepCid')}><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="off">{t('PBXDetailPage.common.no')}</SelectItem>
                             <SelectItem value="on">{t('PBXDetailPage.common.yes')}</SelectItem>
@@ -2528,7 +2670,7 @@ export default function PBXDetailPage() {
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.disabled')}</Label>
                         <Select value={trunkEditForm.disabled} onValueChange={(v) => setTrunkEditForm({ ...trunkEditForm, disabled: v })}>
-                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectTrigger aria-label={t('PBXDetailPage.fields.disabled')}><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="off">{t('PBXDetailPage.common.no')}</SelectItem>
                             <SelectItem value="on">{t('PBXDetailPage.trunkEdit.yesDisabled')}</SelectItem>
@@ -2539,18 +2681,18 @@ export default function PBXDetailPage() {
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.dialOutPrefix')}</Label>
-                        <Input placeholder={t('PBXDetailPage.trunkEdit.dialOutPrefixPlaceholder')} value={trunkEditForm.dialoutprefix}
+                        <Input aria-label={t('PBXDetailPage.fields.dialOutPrefix')} placeholder={t('PBXDetailPage.trunkEdit.dialOutPrefixPlaceholder')} value={trunkEditForm.dialoutprefix}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, dialoutprefix: e.target.value })} />
                       </div>
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.provider')}</Label>
-                        <Input placeholder={t('PBXDetailPage.trunkEdit.providerNamePlaceholder')} value={trunkEditForm.provider}
+                        <Input aria-label={t('PBXDetailPage.fields.provider')} placeholder={t('PBXDetailPage.trunkEdit.providerNamePlaceholder')} value={trunkEditForm.provider}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, provider: e.target.value })} />
                       </div>
                     </div>
                     <div className="grid gap-1.5">
                       <Label className="text-xs">{t('PBXDetailPage.fields.failoverTrunk')}</Label>
-                      <Input placeholder={t('PBXDetailPage.trunkEdit.failoverPlaceholder')} value={trunkEditForm.failover}
+                      <Input aria-label={t('PBXDetailPage.fields.failoverTrunk')} placeholder={t('PBXDetailPage.trunkEdit.failoverPlaceholder')} value={trunkEditForm.failover}
                         onChange={(e) => setTrunkEditForm({ ...trunkEditForm, failover: e.target.value })} />
                     </div>
                   </div>
@@ -2560,29 +2702,29 @@ export default function PBXDetailPage() {
 
                 {/* Connection / SIP */}
                 <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.connectionSip')}</h4>
+                  <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.connectionSip')}</h3>
                   <div className="grid gap-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                       <div className="grid gap-1.5 col-span-2">
-                        <Label className="text-xs">{t('PBXDetailPage.trunkDialog.hostSipServer')}</Label>
-                        <Input placeholder="sip.provider.com" value={trunkEditForm.host || trunkEditForm.sip_server}
+                        <Label className="text-xs">{t('PBXDetailPage.trunkDialog.hostSipServer')}<RequiredMark /></Label>
+                        <Input required verbatim aria-label={t('PBXDetailPage.trunkDialog.hostSipServer')} placeholder="sip.example.com" value={trunkEditForm.host || trunkEditForm.sip_server}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, host: e.target.value, sip_server: e.target.value })} />
                       </div>
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.port')}</Label>
-                        <Input placeholder="5060" value={trunkEditForm.port || trunkEditForm.sip_server_port}
+                        <CheckedInput check="singlePort" inputMode="numeric" aria-label={t('PBXDetailPage.fields.port')} placeholder="5060" value={trunkEditForm.port || trunkEditForm.sip_server_port}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, port: e.target.value, sip_server_port: e.target.value })} />
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.username')}</Label>
-                        <Input value={trunkEditForm.username}
+                        <Input aria-label={t('PBXDetailPage.fields.username')} value={trunkEditForm.username}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, username: e.target.value })} />
                       </div>
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.trunkDialog.secretPassword')}</Label>
-                        <Input type="password" placeholder="••••••••" value={trunkEditForm.secret}
+                        <Input aria-label={t('PBXDetailPage.trunkDialog.secretPassword')} type="password" autoComplete="new-password" placeholder="••••••••" value={trunkEditForm.secret}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, secret: e.target.value })} />
                       </div>
                     </div>
@@ -2590,7 +2732,7 @@ export default function PBXDetailPage() {
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.transport')}</Label>
                         <Select value={trunkEditForm.transport || 'auto'} onValueChange={(v) => setTrunkEditForm({ ...trunkEditForm, transport: v === 'auto' ? '' : v })}>
-                          <SelectTrigger><SelectValue placeholder={t('PBXDetailPage.common.auto')} /></SelectTrigger>
+                          <SelectTrigger aria-label={t('PBXDetailPage.fields.transport')}><SelectValue placeholder={t('PBXDetailPage.common.auto')} /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="auto">{t('PBXDetailPage.common.auto')}</SelectItem>
                             <SelectItem value="udp">UDP</SelectItem>
@@ -2603,7 +2745,7 @@ export default function PBXDetailPage() {
                       </div>
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.codecs')}</Label>
-                        <Input placeholder="ulaw,alaw,g729" value={trunkEditForm.codecs}
+                        <Input aria-label={t('PBXDetailPage.fields.codecs')} placeholder="ulaw,alaw,g729" value={trunkEditForm.codecs}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, codecs: e.target.value })} />
                       </div>
                     </div>
@@ -2614,27 +2756,27 @@ export default function PBXDetailPage() {
 
                 {/* PJSIP / Registration */}
                 <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.pjsipRegistration')}</h4>
+                  <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.pjsipRegistration')}</h3>
                   <div className="grid gap-3">
                     <div className="grid gap-1.5">
                       <Label className="text-xs">{t('PBXDetailPage.fields.registrationString')}</Label>
-                      <Input placeholder="user:pass@host/ext" value={trunkEditForm.registration}
+                      <Input aria-label={t('PBXDetailPage.fields.registrationString')} placeholder="user:pass@host/ext" value={trunkEditForm.registration}
                         onChange={(e) => setTrunkEditForm({ ...trunkEditForm, registration: e.target.value })} />
                     </div>
                     <div className="grid gap-1.5">
                       <Label className="text-xs">{t('PBXDetailPage.fields.aorContact')}</Label>
-                      <Input placeholder="sip:user@host:port" value={trunkEditForm.aor_contact}
+                      <Input aria-label={t('PBXDetailPage.fields.aorContact')} placeholder="sip:user@host:port" value={trunkEditForm.aor_contact}
                         onChange={(e) => setTrunkEditForm({ ...trunkEditForm, aor_contact: e.target.value })} />
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.matchIpCidr')}</Label>
-                        <Input placeholder="203.0.113.0/24" value={trunkEditForm.match}
+                        <CheckedInput check="addressList" aria-label={t('PBXDetailPage.fields.matchIpCidr')} placeholder="203.0.113.0/24" value={trunkEditForm.match}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, match: e.target.value })} />
                       </div>
                       <div className="grid gap-1.5">
                         <Label className="text-xs">{t('PBXDetailPage.fields.contactUser')}</Label>
-                        <Input value={trunkEditForm.contact_user}
+                        <Input aria-label={t('PBXDetailPage.fields.contactUser')} value={trunkEditForm.contact_user}
                           onChange={(e) => setTrunkEditForm({ ...trunkEditForm, contact_user: e.target.value })} />
                       </div>
                     </div>
@@ -2654,7 +2796,7 @@ export default function PBXDetailPage() {
                   <Button
                     size="sm"
                     className="flex-1"
-                    disabled={updateTrunkMutation.isPending}
+                    disabled={updateTrunkMutation.isPending || trunkUnchanged || !String(trunkEditForm.name ?? '').trim() || !String(trunkEditForm.host || trunkEditForm.sip_server || '').trim() || netProblem('addressList', trunkEditForm.match) || netProblem('singlePort', trunkEditForm.port || trunkEditForm.sip_server_port)}
                     onClick={() => updateTrunkMutation.mutate(trunkEditForm)}
                   >
                     {updateTrunkMutation.isPending
@@ -2680,7 +2822,7 @@ export default function PBXDetailPage() {
               <div>
                 <span>{selectedQueue?.display_name || selectedQueue?.name}</span>
                 <p className="text-sm font-normal text-muted-foreground mt-0.5">
-                  {t('PBXDetailPage.queueSheet.strategyLabel', { strategy: selectedQueue?.strategy || 'ringall' })}
+                  {t('PBXDetailPage.queueSheet.strategyLabel', { strategy: ringStrategyLabel(t, selectedQueue?.strategy) })}
                 </p>
               </div>
             </SheetTitle>
@@ -2700,14 +2842,14 @@ export default function PBXDetailPage() {
                 <div className="p-3 bg-muted rounded-lg text-center">
                   <p className={cn(
                     'text-2xl font-bold',
-                    (selectedQueue.callers_waiting ?? 0) > 0 ? 'text-amber-600' : 'text-muted-foreground',
+                    (selectedQueue.callers_waiting ?? 0) > 0 ? 'text-warning' : 'text-muted-foreground',
                   )}>
                     {selectedQueue.callers_waiting ?? 0}
                   </p>
                   <p className="text-xs text-muted-foreground">{t('PBXDetailPage.columns.waiting')}</p>
                 </div>
                 <div className="p-3 bg-muted rounded-lg text-center">
-                  <p className="text-2xl font-bold text-emerald-600">
+                  <p className="text-2xl font-bold text-success">
                     {selectedQueue.service_level != null ? `${Math.round(selectedQueue.service_level)}%` : '-'}
                   </p>
                   <p className="text-xs text-muted-foreground">{t('PBXDetailPage.columns.serviceLevel')}</p>
@@ -2718,12 +2860,12 @@ export default function PBXDetailPage() {
 
               {/* Performance Stats */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.performance')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.performance')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.columns.completed')} value={String(selectedQueue.completed ?? 0)} />
                   <DetailRow label={t('PBXDetailPage.columns.abandoned')} value={String(selectedQueue.abandoned ?? 0)} />
-                  <DetailRow label={t('PBXDetailPage.fields.avgHoldTime')} value={selectedQueue.holdtime != null ? `${selectedQueue.holdtime}s` : '-'} />
-                  <DetailRow label={t('PBXDetailPage.fields.avgTalkTime')} value={selectedQueue.talk_time != null ? `${selectedQueue.talk_time}s` : '-'} />
+                  <DetailRow label={t('PBXDetailPage.fields.avgHoldTime')} value={selectedQueue.holdtime != null ? formatUnit(selectedQueue.holdtime, 'second') : '-'} />
+                  <DetailRow label={t('PBXDetailPage.fields.avgTalkTime')} value={selectedQueue.talk_time != null ? formatUnit(selectedQueue.talk_time, 'second') : '-'} />
                   <DetailRow label={t('PBXDetailPage.fields.callsTaken')} value={String(selectedQueue.calls_taken ?? 0)} />
                   <DetailRow label={t('PBXDetailPage.columns.strategy')} value={selectedQueue.strategy || 'ringall'} />
                 </div>
@@ -2733,9 +2875,9 @@ export default function PBXDetailPage() {
 
               {/* Members List */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                   {t('PBXDetailPage.queueSheet.queueMembers', { count: selectedQueue.members?.length ?? 0 })}
-                </h4>
+                </h3>
                 {selectedQueue.members && selectedQueue.members.length > 0 ? (
                   <div className="space-y-2">
                     {selectedQueue.members.map((member: any, i: number) => {
@@ -2758,12 +2900,12 @@ export default function PBXDetailPage() {
                 <>
                   <Separator />
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.settings')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.settings')}</h3>
                     <div className="bg-muted/50 rounded-lg p-3 space-y-2 text-sm">
                       {Object.entries(selectedQueue.settings).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
-                          <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                          <span className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span className="text-muted-foreground">{keyLabel(key)}</span>
+                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
                         </div>
                       ))}
                     </div>
@@ -2780,8 +2922,8 @@ export default function PBXDetailPage() {
         <SheetContent className="sm:max-w-[520px] overflow-y-auto">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-amber-100 dark:bg-amber-900/30">
-                <Users className="h-5 w-5 text-amber-600" />
+              <div className="p-2 rounded-lg bg-primary/10">
+                <Users className="h-5 w-5 text-primary" />
               </div>
               <div>
                 <span>{selectedRingGroup?.name}</span>
@@ -2799,16 +2941,16 @@ export default function PBXDetailPage() {
               <div className={cn(
                 'flex items-center gap-3 p-3 rounded-lg border',
                 selectedRingGroup.is_active
-                  ? 'bg-emerald-500/5 border-emerald-500/20'
-                  : 'bg-red-500/5 border-red-500/20',
+                  ? 'bg-success/5 border-success/20'
+                  : 'bg-destructive/5 border-destructive/20',
               )}>
                 <div className={cn(
                   'w-3 h-3 rounded-full',
-                  selectedRingGroup.is_active ? 'bg-emerald-500' : 'bg-red-500',
+                  selectedRingGroup.is_active ? 'bg-success' : 'bg-destructive',
                 )} />
                 <span className={cn(
                   'text-sm font-medium',
-                  selectedRingGroup.is_active ? 'text-emerald-600' : 'text-red-600',
+                  selectedRingGroup.is_active ? 'text-success' : 'text-destructive',
                 )}>
                   {selectedRingGroup.is_active ? t('PBXDetailPage.common.active') : t('PBXDetailPage.common.inactive')}
                 </span>
@@ -2816,12 +2958,12 @@ export default function PBXDetailPage() {
 
               {/* Configuration */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.configuration')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.configuration')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.fields.groupNumber')} value={selectedRingGroup.group_number} mono />
                   <DetailRow label={t('PBXDetailPage.fields.extension')} value={selectedRingGroup.extension_number} mono />
-                  <DetailRow label={t('PBXDetailPage.columns.strategy')} value={selectedRingGroup.ring_strategy} />
-                  <DetailRow label={t('PBXDetailPage.columns.ringTime')} value={`${selectedRingGroup.ring_time}s`} />
+                  <DetailRow label={t('PBXDetailPage.columns.strategy')} value={ringStrategyLabel(t, selectedRingGroup.ring_strategy)} />
+                  <DetailRow label={t('PBXDetailPage.columns.ringTime')} value={formatUnit(selectedRingGroup.ring_time, 'second')} />
                 </div>
               </div>
 
@@ -2829,7 +2971,7 @@ export default function PBXDetailPage() {
                 <>
                   <Separator />
                   <div className="space-y-2">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.description')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.description')}</h3>
                     <p className="text-sm">{selectedRingGroup.description}</p>
                   </div>
                 </>
@@ -2839,9 +2981,9 @@ export default function PBXDetailPage() {
 
               {/* Members */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                   {t('PBXDetailPage.ringGroupSheet.membersCount', { count: selectedRingGroup.members?.length ?? 0 })}
-                </h4>
+                </h3>
                 {selectedRingGroup.members && selectedRingGroup.members.length > 0 ? (
                   <div className="space-y-2">
                     {selectedRingGroup.members.map((member, i) => {
@@ -2880,7 +3022,7 @@ export default function PBXDetailPage() {
                 >
                   <Settings className="h-4 w-4 mr-2" /> {t('PBXDetailPage.editExt.button')}
                 </Button>
-                <Button
+                <Button disabled={stageRgDelete.isPending}
                   variant="destructive"
                   size="sm"
                   onClick={async () => {
@@ -2900,7 +3042,7 @@ export default function PBXDetailPage() {
                     }
                   }}
                 >
-                  <Trash2 className="h-4 w-4 mr-2" /> {t('PBXDetailPage.common.delete')}
+                  {stageRgDelete.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Trash2 className="h-4 w-4 mr-2" />} {t('PBXDetailPage.common.delete')}
                 </Button>
               </div>
             </div>
@@ -2913,8 +3055,8 @@ export default function PBXDetailPage() {
         <SheetContent className="sm:max-w-[520px] overflow-y-auto">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-amber-100 dark:bg-amber-900/30">
-                <Layers className="h-5 w-5 text-amber-600" />
+              <div className="p-2 rounded-lg bg-primary/10">
+                <Layers className="h-5 w-5 text-primary" />
               </div>
               <div>
                 <span>{selectedIVR?.name}</span>
@@ -2932,9 +3074,9 @@ export default function PBXDetailPage() {
             <div className="space-y-6 mt-6">
               {/* Configuration */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.configuration')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.configuration')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
-                  <DetailRow label={t('PBXDetailPage.columns.timeout')} value={`${selectedIVR.timeout ?? 10}s`} />
+                  <DetailRow label={t('PBXDetailPage.columns.timeout')} value={formatUnit(selectedIVR.timeout ?? 10, 'second')} />
                   <DetailRow
                     label={t('PBXDetailPage.columns.directDial')}
                     value={selectedIVR.direct_dial ? t('PBXDetailPage.common.enabled') : t('PBXDetailPage.common.disabled')}
@@ -2949,9 +3091,9 @@ export default function PBXDetailPage() {
 
               {/* Menu Options */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                   {t('PBXDetailPage.ivrSheet.menuOptions', { count: selectedIVR.entries?.length ?? 0 })}
-                </h4>
+                </h3>
                 {selectedIVR.entries && selectedIVR.entries.length > 0 ? (
                   <div className="space-y-2">
                     {selectedIVR.entries.map((entry: any, i: number) => (
@@ -2980,12 +3122,12 @@ export default function PBXDetailPage() {
                 <>
                   <Separator />
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.settings')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.settings')}</h3>
                     <div className="bg-muted/50 rounded-lg p-3 space-y-2 text-sm">
                       {Object.entries(selectedIVR.settings).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
-                          <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                          <span className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span className="text-muted-foreground">{keyLabel(key)}</span>
+                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
                         </div>
                       ))}
                     </div>
@@ -3002,8 +3144,8 @@ export default function PBXDetailPage() {
         <SheetContent className="sm:max-w-[520px] overflow-y-auto">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-900/30">
-                <Voicemail className="h-5 w-5 text-blue-600" />
+              <div className="p-2 rounded-lg bg-primary/10">
+                <Voicemail className="h-5 w-5 text-primary" />
               </div>
               <div>
                 <span className="font-mono">{t('PBXDetailPage.columns.mailbox')} {selectedVoicemail?.mailbox}</span>
@@ -3022,7 +3164,7 @@ export default function PBXDetailPage() {
                 <div className="p-4 bg-muted rounded-lg text-center">
                   <p className={cn(
                     'text-3xl font-bold',
-                    (selectedVoicemail.new_messages ?? 0) > 0 ? 'text-red-600' : 'text-muted-foreground',
+                    (selectedVoicemail.new_messages ?? 0) > 0 ? 'text-destructive' : 'text-muted-foreground',
                   )}>
                     {selectedVoicemail.new_messages ?? 0}
                   </p>
@@ -3040,7 +3182,7 @@ export default function PBXDetailPage() {
 
               {/* Details */}
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.details')}</h4>
+                <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.details')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
                   <DetailRow label={t('PBXDetailPage.columns.mailbox')} value={selectedVoicemail.mailbox} mono />
                   <DetailRow label={t('PBXDetailPage.fields.context')} value={selectedVoicemail.context || t('PBXDetailPage.common.default')} />
@@ -3054,12 +3196,12 @@ export default function PBXDetailPage() {
                 <>
                   <Separator />
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.settings')}</h4>
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.settings')}</h3>
                     <div className="bg-muted/50 rounded-lg p-3 space-y-2 text-sm">
                       {Object.entries(selectedVoicemail.settings).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
-                          <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                          <span className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span className="text-muted-foreground">{keyLabel(key)}</span>
+                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
                         </div>
                       ))}
                     </div>

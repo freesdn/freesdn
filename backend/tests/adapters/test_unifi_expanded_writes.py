@@ -288,9 +288,13 @@ class TestExpandedWritesForceCallsClient:
         adapter = _make_adapter()
         _stub_owned_site(adapter)
         mock = _stub_client_method(adapter, "update_firewall_policy")
+        # Network 11's v2 PUT replaces the whole policy (a one-field body is a 400): the
+        # change goes out applied to the stored policy (test_unifi_v2_whole_updates.py).
+        stored = {"_id": _FAKE_OID, "name": "p", "action": "BLOCK", "schedule": {"mode": "ALWAYS"}}
+        _stub_client_method(adapter, "get_firewall_policies", return_value=[stored])
         payload = {"action": "ALLOW"}
         await adapter.update_firewall_policy("default", _FAKE_OID, payload, force=True)
-        mock.assert_awaited_once_with(_FAKE_OID, payload)
+        mock.assert_awaited_once_with(_FAKE_OID, {**stored, "action": "ALLOW"})
 
     @pytest.mark.asyncio
     @patch(_GATE, lambda: False)
@@ -354,7 +358,12 @@ class TestExpandedWritesForceCallsClient:
             "value": "10.77.0.5",
         }
         mock = _stub_client_method(adapter, "create_static_dns", _ok_envelope([created]))
-        payload = {"enabled": True, "key": "fsdn-cap.local", "record_type": "A", "value": "10.77.0.5"}
+        payload = {
+            "enabled": True,
+            "key": "fsdn-cap.local",
+            "record_type": "A",
+            "value": "10.77.0.5",
+        }
         await adapter.create_static_dns("default", payload, force=True)
         mock.assert_awaited_once_with(payload)
 
@@ -403,7 +412,11 @@ class TestExpandedWritesForceCallsClient:
         adapter = _make_adapter()
         _stub_owned_site(adapter)
         # Faithful shape from the real firewallgroup write capture.
-        payload = {"name": "fsdn-cap-grp", "group_type": "address-group", "group_members": ["10.99.99.0/24"]}
+        payload = {
+            "name": "fsdn-cap-grp",
+            "group_type": "address-group",
+            "group_members": ["10.99.99.0/24"],
+        }
         mock = _stub_client_method(adapter, "create_firewall_group")
         await adapter.create_firewall_group("default", payload, force=True)
         mock.assert_awaited_once_with(payload)

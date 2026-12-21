@@ -89,11 +89,29 @@ def _model_of_first_arg(call: ast.Call) -> str | None:
     return None
 
 
+def _model_in_aggregate(call: ast.Call) -> str | None:
+    """``select(func.count(Model.id))``: the model inside an aggregate."""
+    if not call.args:
+        return None
+    a = call.args[0]
+    if isinstance(a, ast.Call) and isinstance(a.func, ast.Attribute) and a.args:
+        inner = a.args[0]
+        if isinstance(inner, ast.Attribute) and isinstance(inner.value, ast.Name):
+            if inner.value.id in SOFT_DELETE_MODELS:
+                return inner.value.id
+    return None
+
+
 def _entry_point_model(call: ast.Call) -> str | None:
     f = call.func
     if isinstance(f, ast.Name) and f.id in ("select", "update", "delete"):
-        return _model_of_first_arg(call)
-    if isinstance(f, ast.Attribute) and f.attr == "get":
+        return _model_of_first_arg(call) or (
+            _model_in_aggregate(call) if f.id == "select" else None
+        )
+    # ``select(func.count()).select_from(Model)`` and ``select(func.count(Model.id))``
+    # counted deleted rows unseen: the Dashboard showed 14 devices on 9 sites for an
+    # organization with 9 on 3 (lab, 2026-12-10).
+    if isinstance(f, ast.Attribute) and f.attr in ("get", "select_from"):
         return _model_of_first_arg(call)
     return None
 

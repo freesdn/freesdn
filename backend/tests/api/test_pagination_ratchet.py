@@ -54,7 +54,6 @@ KNOWN_UNBOUNDED: dict[str, int] = {
     "app/api/v1/endpoints/adapter_mikrotik_ip.py": 3,
     "app/api/v1/endpoints/adapter_mikrotik_ppp.py": 5,
     "app/api/v1/endpoints/adapter_mikrotik_queues.py": 3,
-    "app/api/v1/endpoints/adapter_mikrotik_routing.py": 9,
     "app/api/v1/endpoints/adapter_mikrotik_security.py": 4,
     "app/api/v1/endpoints/adapter_mikrotik_system.py": 7,
     "app/api/v1/endpoints/adapter_mikrotik_vpn.py": 8,

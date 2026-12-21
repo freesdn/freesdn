@@ -36,8 +36,10 @@ from app.adapters.grandstream.constants import (
     P_AUTH_PASSWORD,
     P_DISPLAY_NAME,
     P_SIP_USER_ID,
+    sip_server_value,
 )
 from app.core.crypto import decrypt_credential
+from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -516,7 +518,7 @@ class ProvisioningService:
                     {
                         "phone_id": str(phone.id),
                         "mac": phone.mac_address or "unknown",
-                        "error": f"Config generation failed ({type(exc).__name__})",
+                        "error": reply_text(f"Config generation failed ({type(exc).__name__})"),
                     }
                 )
                 logger.warning("Config generation failed for %s: %s", phone.mac_address, exc)
@@ -617,14 +619,14 @@ class ProvisioningService:
             # SIP settings
             sip = template.sip_settings or {}
             if sip.get("server"):
-                p_values["P47"] = sip["server"]  # SIP Server
-            if sip.get("port"):
-                p_values["P48"] = str(sip["port"])  # SIP Port
+                # SIP Server, with the port when it is not 5060: P48 is the
+                # account's outbound proxy, never a port.
+                p_values["P47"] = sip_server_value(sip["server"], sip.get("port"))
             if sip.get("transport"):
                 transport_map = {"udp": "0", "tcp": "1", "tls": "2"}
                 p_values["P130"] = transport_map.get(sip["transport"], "0")
             if sip.get("outbound_proxy"):
-                p_values["P2327"] = sip["outbound_proxy"]
+                p_values["P48"] = sip["outbound_proxy"]  # Outbound Proxy (account 1)
             if sip.get("registration_expiry"):
                 p_values["P32"] = str(sip["registration_expiry"])
 

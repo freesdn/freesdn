@@ -3,5 +3,7 @@
 ARG PGBOUNCER_VERSION=v1.26.1-p0
 FROM edoburu/pgbouncer:${PGBOUNCER_VERSION}
 USER root
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache
 USER postgres

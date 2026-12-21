@@ -93,15 +93,46 @@ export function deviceBusyRetryDelay(error: unknown): number {
   return Math.min(DEVICE_BUSY_MAX_WAIT_MS, Math.max(DEVICE_BUSY_MIN_WAIT_MS, ms));
 }
 
+/** True for a 501: the device or its adapter cannot answer this at all. */
+export function isNotSupportedError(error: unknown): boolean {
+  return isDict(error) && isDict(error.response) && parseApiError(error).status === 501;
+}
+
 /**
- * A React Query ``retry`` function: wait out device-busy answers, and retry
+ * True for an answer that asking again cannot change: a 501, and a 4xx other
+ * than 408 (timeout), 425 (too early) and 429 (too many requests). A 403 or
+ * 404 was retried once after a 2 s wait, so "not found" and "no access" came
+ * late and cost a second request.
+ */
+export function isFinalAnswer(error: unknown): boolean {
+  if (!isDict(error) || !isDict(error.response)) return false;
+  const { status } = parseApiError(error);
+  if (status === 501) return true;
+  return typeof status === 'number' && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+}
+
+/**
+ * A React Query ``refetchInterval``: poll every ``ms`` until the read gets an
+ * answer that asking again cannot change (``isFinalAnswer``), then stop. A
+ * read the device does not offer (501) was asked again every 15-60 s for as
+ * long as the page stayed open. A later success, a window refocus or Retry
+ * starts it again.
+ */
+export function pollUntilFinal(ms: number) {
+  // Generic so the query's own data type still comes from queryFn, not from this callback.
+  return <Q extends { state: { error: unknown } }>(query: Q): number | false => (isFinalAnswer(query.state.error) ? false : ms);
+}
+
+/**
+ * A React Query ``retry`` function: wait out device-busy answers, never ask
+ * again after an answer that cannot change (a 501 or a final 4xx), and retry
  * any other failure ``otherRetries`` times (the app default is 1).
  */
 export function retryWhenDeviceBusy(otherRetries = 0) {
   return (failureCount: number, error: unknown): boolean =>
     isDeviceBusyError(error)
       ? failureCount < DEVICE_BUSY_RETRY_LIMIT
-      : failureCount < otherRetries;
+      : !isNotSupportedError(error) && !isFinalAnswer(error) && failureCount < otherRetries;
 }
 
 /**

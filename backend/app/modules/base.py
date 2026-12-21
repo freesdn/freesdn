@@ -73,6 +73,14 @@ class DeviceSource:
     default_status: str = "unknown"
     status_is_boolean: bool = False
     status_field: str = "status"
+    # The source row's ``last_seen`` is when its status was observed: an import does
+    # not let an older observation reverse a newer state of the device (B27).
+    status_dated_by_last_seen: bool = False
+    # Whether a task reads a source row's status. A row none reads is imported as
+    # "unknown" once its last reading is past the stale sweep's window, and the
+    # sweep leaves its device alone: no read failed, so its age says nothing (R13).
+    # None: a task reads every row.
+    status_read: Callable[[Any], bool] | None = None
 
     # Defaults
     default_manufacturer: str = "Unknown"
@@ -196,7 +204,7 @@ class BaseModule(ABC):
             def manifest(self) -> ModuleManifest:
                 return ModuleManifest(
                     id="network",
-                    name="Network Management",
+                    name="Network management",
                     ...
                 )
 

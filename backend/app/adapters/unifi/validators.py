@@ -21,16 +21,21 @@ import ipaddress
 import re
 from urllib.parse import urlparse
 
-from app.adapters.exceptions import AdapterError
+from app.adapters.unifi.exceptions import UniFiInputError
 
 # UniFi internal site names are short slugs (``default``, ``a1b2c3d4``).
 # The controller normalises display names into a 1–32 char slug of
 # lowercase alphanumerics + hyphen/underscore.
 _SITE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
-# MongoDB ObjectID — 24 lowercase hex chars. UniFi uses this for
-# every internal record ID (network, WLAN, firewall rule, port profile).
-_MONGO_ID_RE = re.compile(r"^[a-f0-9]{24}$")
+# A record id: a MongoDB ObjectID (24 lowercase hex chars) or a lowercase UUID.
+# Network 10 gives every record an ObjectID; Network 11 (UniFi OS Server 11.1.61, lab
+# 2026-12-15) gives new records, networks, settings, zones and the site itself UUIDs,
+# and keeps ObjectIDs on older kinds (WLAN groups). Both are hex and dashes only.
+# Matched whole (fullmatch): "$" alone also matches before a trailing newline.
+_MONGO_ID_RE = re.compile(
+    r"[a-f0-9]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
 
 # MAC address — accept colon, dash, or dot separators; canonicalise
 # to lowercase colon-form for the wire (UniFi expects ``aa:bb:cc:dd:ee:ff``).
@@ -49,15 +54,12 @@ _VALID_POE_MODES = frozenset({"auto", "off", "passive24", "passthrough", "pasv24
 def validate_site(site: str) -> str:
     """Reject anything that isn't a canonical UniFi site name.
 
-    Raises :class:`AdapterError` (subclass of ``AdapterError`` so
-    upstream handlers normalise to 400). Returns the input unchanged
+    Raises :class:`UniFiInputError` (an ``AdapterError`` the API answers
+    400). Returns the input unchanged
     on success so callers can chain: ``site = validate_site(site)``.
     """
-    if not isinstance(site, str) or not _SITE_RE.match(site):
-        raise AdapterError(
-            f"invalid UniFi site name: {site!r}",
-            adapter_id="unifi",
-        )
+    if not isinstance(site, str) or not _SITE_RE.fullmatch(site):
+        raise UniFiInputError(f"invalid UniFi site name: {site!r}")
     return site
 
 
@@ -69,36 +71,24 @@ def validate_mac(mac: str) -> str:
     method produces an identical wire value.
     """
     if not isinstance(mac, str) or not _MAC_LOOSE_RE.match(mac):
-        raise AdapterError(
-            f"invalid UniFi MAC address: {mac!r}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"invalid UniFi MAC address: {mac!r}")
     digits = re.sub(r"[^0-9A-Fa-f]", "", mac).lower()
     if len(digits) != 12:
-        raise AdapterError(
-            f"invalid UniFi MAC address: {mac!r}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"invalid UniFi MAC address: {mac!r}")
     canon = ":".join(digits[i : i + 2] for i in range(0, 12, 2))
     if not _MAC_STRICT_RE.match(canon):
-        raise AdapterError(
-            f"invalid UniFi MAC address: {mac!r}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"invalid UniFi MAC address: {mac!r}")
     return canon
 
 
 def validate_object_id(value: str, *, label: str = "id") -> str:
-    """Reject anything that isn't a 24-char hex MongoDB ObjectID.
+    """Reject anything that isn't a UniFi record id (an ObjectID or a UUID).
 
     ``label`` is echoed in the error so the operator knows which
     field rejected (``network_id``, ``wlan_id``, ``rule_id``, etc.).
     """
-    if not isinstance(value, str) or not _MONGO_ID_RE.match(value):
-        raise AdapterError(
-            f"invalid UniFi {label}: {value!r}",
-            adapter_id="unifi",
-        )
+    if not isinstance(value, str) or not _MONGO_ID_RE.fullmatch(value):
+        raise UniFiInputError(f"invalid UniFi {label}: {value!r}")
     return value
 
 
@@ -107,24 +97,17 @@ def validate_port_idx(port_idx: int) -> int:
     try:
         idx = int(port_idx)
     except (TypeError, ValueError) as exc:
-        raise AdapterError(
-            f"invalid UniFi port index: {port_idx!r}",
-            adapter_id="unifi",
-        ) from exc
+        raise UniFiInputError(f"invalid UniFi port index: {port_idx!r}") from exc
     if not (_PORT_MIN <= idx <= _PORT_MAX):
-        raise AdapterError(
-            f"UniFi port index out of range (1..{_PORT_MAX}): {idx}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi port index out of range (1..{_PORT_MAX}): {idx}")
     return idx
 
 
 def validate_poe_mode(mode: str) -> str:
     """Reject any PoE mode the UniFi controller does not understand."""
     if not isinstance(mode, str) or mode.lower() not in _VALID_POE_MODES:
-        raise AdapterError(
-            f"invalid UniFi PoE mode: {mode!r} (expected one of {sorted(_VALID_POE_MODES)})",
-            adapter_id="unifi",
+        raise UniFiInputError(
+            f"invalid UniFi PoE mode: {mode!r} (expected one of {sorted(_VALID_POE_MODES)})"
         )
     return mode.lower()
 
@@ -162,10 +145,7 @@ def validate_controller_host(
     it as an assignment-chain validator.
     """
     if not isinstance(host, str) or not host.strip():
-        raise AdapterError(
-            "UniFi controller host cannot be empty",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError("UniFi controller host cannot be empty")
 
     # Strip scheme + port if the caller handed us a full URL.
     clean = host.strip()
@@ -184,10 +164,7 @@ def validate_controller_host(
         clean = clean[1:-1]
 
     if clean.lower() in _ALWAYS_BLOCKED_HOSTNAMES:
-        raise AdapterError(
-            f"UniFi controller host blocked: {clean}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi controller host blocked: {clean}")
 
     # IP-address path: walk every blocked range.
     try:
@@ -207,44 +184,25 @@ def validate_controller_host(
     from app.core.security_utils import is_ssrf_blocked_ip
 
     if is_ssrf_blocked_ip(clean):
-        raise AdapterError(
-            f"UniFi controller host blocked (SSRF-unsafe): {addr}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi controller host blocked (SSRF-unsafe): {addr}")
 
     if addr.is_loopback:
-        raise AdapterError(
-            f"UniFi controller host blocked (loopback): {addr}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi controller host blocked (loopback): {addr}")
     if addr.is_link_local:
-        raise AdapterError(
-            f"UniFi controller host blocked (link-local): {addr}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi controller host blocked (link-local): {addr}")
     if addr.is_multicast:
-        raise AdapterError(
-            f"UniFi controller host blocked (multicast): {addr}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi controller host blocked (multicast): {addr}")
     if addr.is_unspecified:
-        raise AdapterError(
-            f"UniFi controller host blocked (unspecified): {addr}",
-            adapter_id="unifi",
-        )
+        raise UniFiInputError(f"UniFi controller host blocked (unspecified): {addr}")
     # IPv6 Unique Local Address (fc00::/7) is the IPv6 RFC1918 equivalent.
     if isinstance(addr, ipaddress.IPv6Address) and addr.is_private and not addr.is_loopback:
         # ``is_private`` for IPv6 covers ULA + a few odd ranges.
         if not allow_private:
-            raise AdapterError(
-                f"UniFi controller host blocked (IPv6 ULA): {addr}",
-                adapter_id="unifi",
-            )
+            raise UniFiInputError(f"UniFi controller host blocked (IPv6 ULA): {addr}")
     if not allow_private and addr.is_private:
-        raise AdapterError(
+        raise UniFiInputError(
             f"UniFi controller host blocked (RFC1918 private "
-            f"address, ALLOW_PRIVATE_CONTROLLER_HOSTS=false): {addr}",
-            adapter_id="unifi",
+            f"address, ALLOW_PRIVATE_CONTROLLER_HOSTS=false): {addr}"
         )
 
     return host

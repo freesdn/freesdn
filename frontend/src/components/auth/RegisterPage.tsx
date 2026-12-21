@@ -2,17 +2,19 @@
 // Copyright (C) 2024-2026 FreeSDN
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Card, CardContent } from '../ui/card';
 import { Network, Eye, EyeOff, Loader2, AlertCircle, Check } from 'lucide-react';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export function RegisterPage() {
   const { t } = useTranslation('common');
-  const navigate = useNavigate();
+  // The page names itself in the browser tab and history (it sits outside MainLayout).
+  useDocumentTitle(t('RegisterPage.heading'));
   const { register, isLoading, error, clearError } = useAuthStore();
 
   const [formData, setFormData] = useState({
@@ -86,16 +88,16 @@ export function RegisterPage() {
           <Card className="border-border/40 shadow-xl">
             <CardContent noOffset>
               <div className="text-center space-y-4">
-                <div className="mx-auto w-12 h-12 rounded-full bg-green-500/10 flex items-center justify-center">
-                  <Check className="h-6 w-6 text-green-500" />
+                <div className="mx-auto w-12 h-12 rounded-full bg-success/10 flex items-center justify-center">
+                  <Check className="h-6 w-6 text-success" />
                 </div>
-                <h2 className="text-xl font-semibold">{t('RegisterPage.success.title')}</h2>
+                <h1 className="text-xl font-semibold">{t('RegisterPage.success.title')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('RegisterPage.success.description')}
                 </p>
-                <Button onClick={() => navigate('/login')} className="w-full">
+                <Button asChild className="w-full"><Link to="/login">
                   {t('RegisterPage.success.goToLogin')}
-                </Button>
+                </Link></Button>
               </div>
             </CardContent>
           </Card>
@@ -122,7 +124,7 @@ export function RegisterPage() {
           <CardContent noOffset>
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="space-y-2 text-center">
-                <h2 className="text-2xl font-semibold tracking-tight">{t('RegisterPage.heading')}</h2>
+                <h1 className="text-2xl font-semibold tracking-tight">{t('RegisterPage.heading')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('RegisterPage.subheading')}
                 </p>
@@ -185,6 +187,7 @@ export function RegisterPage() {
                   </Label>
                   <Input
                     id="organization_name"
+                    autoComplete="organization"
                     type="text"
                     placeholder={t('RegisterPage.placeholders.organizationName')}
                     value={formData.organization_name}
@@ -196,7 +199,7 @@ export function RegisterPage() {
                 <div className="space-y-2">
                   <Label htmlFor="password">{t('RegisterPage.fields.password')}</Label>
                   <div className="relative">
-                    <Input
+                    <Input className="pr-10"
                       id="password"
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••••••"
@@ -207,8 +210,10 @@ export function RegisterPage() {
                     />
                     <button
                       type="button"
+                      aria-pressed={showPassword}
+                      aria-label={showPassword ? t('common:hidePassword') : t('common:showPassword')}
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {showPassword ? (
                         <EyeOff className="h-4 w-4" />
@@ -231,7 +236,7 @@ export function RegisterPage() {
                         <div
                           key={i}
                           className={`flex items-center gap-1 ${
-                            req.valid ? 'text-green-500' : 'text-muted-foreground'
+                            req.valid ? 'text-success' : 'text-muted-foreground'
                           }`}
                         >
                           <Check className={`h-3 w-3 ${req.valid ? 'opacity-100' : 'opacity-30'}`} />

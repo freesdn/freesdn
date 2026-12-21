@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type WANDeviceHealth } from '@/lib/api';
 import { HealthGauge } from './HealthGauge';
 import { cn } from '@/lib/utils';
+import { typeLabel } from '@/components/ui/type-badge';
 
 interface WANHealthPanelProps {
   siteId?: string;
@@ -14,10 +15,10 @@ interface WANHealthPanelProps {
 
 function scoreColor(score: number | null): string {
   if (score === null || score === undefined) return 'text-muted-foreground';
-  if (score >= 90) return 'text-green-600 dark:text-green-400';
-  if (score >= 70) return 'text-amber-600 dark:text-amber-400';
-  if (score >= 50) return 'text-orange-600 dark:text-orange-400';
-  return 'text-red-600 dark:text-red-400';
+  if (score >= 90) return 'text-success';
+  if (score >= 70) return 'text-warning';
+  if (score >= 50) return 'text-degraded';
+  return 'text-destructive';
 }
 
 function MiniScoreBar({ label, score }: { label: string; score: number | null }) {
@@ -30,10 +31,10 @@ function MiniScoreBar({ label, score }: { label: string; score: number | null })
     );
   }
   const color =
-    score >= 90 ? 'bg-green-500' :
-    score >= 70 ? 'bg-amber-500' :
-    score >= 50 ? 'bg-orange-500' :
-    'bg-red-500';
+    score >= 90 ? 'bg-success' :
+    score >= 70 ? 'bg-warning' :
+    score >= 50 ? 'bg-degraded' :
+    'bg-destructive';
 
   return (
     <div className="space-y-0.5">
@@ -101,7 +102,7 @@ export function WANHealthPanel({ siteId }: WANHealthPanelProps) {
                     <td className="py-2 pr-3">
                       <div>
                         <span className="font-medium">{device.device_name}</span>
-                        <span className="ml-2 text-xs text-muted-foreground capitalize">{device.device_type}</span>
+                        <span className="ml-2 text-xs text-muted-foreground">{typeLabel(device.device_type)}</span>
                       </div>
                     </td>
                     <td className="py-2 pr-3 text-muted-foreground">{device.site_name}</td>

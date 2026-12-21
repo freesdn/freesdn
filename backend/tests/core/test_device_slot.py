@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 import pytest
 
@@ -226,6 +227,9 @@ def test_the_lease_lasts_what_was_asked_and_valkey_keeps_it_one_heartbeat_ahead(
         ("OPNsense.LAN.", "opnsense.lan"),
         ("[fe80::1]:443", "fe80::1"),
         ("fe80::1", "fe80::1"),
+        ("fd00:0:0:0:0:0:0:10", "fd00::10"),
+        ("[FD00:0::10]:443", "fd00::10"),
+        ("::ffff:192.168.1.1", "192.168.1.1"),
         ("admin@10.0.0.5", "10.0.0.5"),
         ("", None),
         (None, None),
@@ -243,3 +247,155 @@ def test_a_gateway_and_a_controller_row_for_one_box_share_its_slot() -> None:
     assert gateway_slot_key(gw) == controller_slot_key(ctrl) == "host:192.168.1.1"
     cloud = SimpleNamespace(id="c2", host="aps1-omada.example.com", connection_mode="cloud")
     assert controller_slot_key(cloud) == "controller:c2"
+
+
+# ── E50 (12-18 security review): a cleanup asks whether its turn is still its own ──
+
+
+class _Owner:
+    def __init__(self, answer: bool | None) -> None:
+        self.answer = answer
+        self.asked: list[float] = []
+
+    def _renew(self, lease: Any, seconds: float) -> bool | None:
+        self.asked.append(seconds)
+        return self.answer
+
+
+def _lease_here(answer: bool | None, *, ahead: float = 60.0, guarded: bool = True) -> Any:
+    import time as _time
+
+    from app.core import device_slot as ds
+
+    lease = ds.SlotLease(
+        key="gw:192.0.2.1",
+        token="t",
+        mode=ds.EXCLUSIVE,
+        holder="tunnel push",
+        guarded=guarded,
+        deadline=_time.time() + ahead,
+        heartbeat=30.0,
+        owner=_Owner(answer),
+    )
+    ds._leases_here.set({lease.key: lease})
+    return lease
+
+
+@pytest.mark.parametrize(
+    ("answer", "ahead", "guarded", "held"),
+    [
+        (True, 60.0, True, True),
+        (False, 60.0, True, False),  # another holder has the device
+        (None, 60.0, True, False),  # Valkey cannot say: counted as lost
+        (True, -1.0, True, False),  # past its deadline
+        (False, 60.0, False, True),  # taken unguarded: nothing to ask
+    ],
+)
+async def test_a_turn_is_still_held_only_while_valkey_says_so(answer, ahead, guarded, held):
+    from app.core import device_slot as ds
+
+    lease = _lease_here(answer, ahead=ahead, guarded=guarded)
+
+    assert await ds.turn_still_held() is held
+    if guarded and ahead > 0:
+        # Renewed for at least twice the step's margin, never past its deadline.
+        # What is left of the deadline is read a moment after the lease was made.
+        expected = min(2 * ds.TURN_STEP_SECONDS, ahead)
+        assert lease.owner.asked and lease.owner.asked[0] == pytest.approx(expected, abs=1.0)
+
+
+async def test_no_turn_held_here_has_nothing_to_ask() -> None:
+    from app.core import device_slot as ds
+
+    ds._leases_here.set({})
+    assert await ds.turn_still_held() is True
+
+
+async def test_a_turn_too_near_its_deadline_is_not_held() -> None:
+    """12-18 recheck (High): a turn with 10 ms left was renewed for 10 ms and read as held,
+    and the delete after it ran with no turn."""
+    from app.core import device_slot as ds
+
+    lease = _lease_here(True, ahead=0.5)
+
+    assert await ds.turn_still_held() is False
+    assert lease.owner.asked == []
+
+
+async def test_a_renewal_answered_too_late_is_not_held(monkeypatch) -> None:
+    """12-18 recheck (High): held was judged by the time the renewal was asked, so an
+    answer that came back after the turn had all but lapsed still read as held."""
+    from types import SimpleNamespace
+
+    from app.core import device_slot as ds
+
+    clock = {"now": 1000.0}
+
+    class _SlowOwner(_Owner):
+        def _renew(self, lease: Any, seconds: float) -> bool | None:
+            self.asked.append(seconds)
+            # The answer arrives when less than the step's margin of it is left.
+            clock["now"] += seconds - ds.TURN_STEP_SECONDS + 1.0
+            return True
+
+    monkeypatch.setattr(ds, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock["now"]))
+    lease = _lease_here(True, ahead=600.0)
+    lease.owner = _SlowOwner(True)
+
+    assert await ds.turn_still_held() is False
+    assert lease.owner.asked == [2 * ds.TURN_STEP_SECONDS]
+
+
+async def test_a_turn_that_lapsed_before_the_caller_ran_again_is_not_held(
+    monkeypatch,
+) -> None:
+    """(High)the margin was judged inside the worker thread; renewed with time
+    to spare, a turn read as held even when the event loop resumed the caller after it
+    had lapsed."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.core import device_slot as ds
+
+    clock = {"now": 1000.0}
+
+    class _QuickOwner(_Owner):
+        def _renew(self, lease: Any, seconds: float) -> bool | None:
+            self.asked.append(seconds)
+            return True
+
+    real_to_thread = asyncio.to_thread
+
+    async def _late_loop(func: Any, *args: Any, **kwargs: Any) -> Any:
+        answer = await real_to_thread(func, *args, **kwargs)
+        # The loop resumes the caller only after the renewed turn has lapsed.
+        clock["now"] += 2 * ds.TURN_STEP_SECONDS + 1.0
+        return answer
+
+    monkeypatch.setattr(ds, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(ds.asyncio, "to_thread", _late_loop)
+    lease = _lease_here(True, ahead=600.0)
+    lease.owner = _QuickOwner(True)
+
+    assert await ds.turn_still_held() is False
+    assert lease.owner.asked == [2 * ds.TURN_STEP_SECONDS]
+
+
+async def test_a_renewal_answered_in_time_is_held(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.core import device_slot as ds
+
+    clock = {"now": 1000.0}
+
+    class _QuickOwner(_Owner):
+        def _renew(self, lease: Any, seconds: float) -> bool | None:
+            self.asked.append(seconds)
+            clock["now"] += seconds - ds.TURN_STEP_SECONDS - 1.0
+            return True
+
+    monkeypatch.setattr(ds, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock["now"]))
+    lease = _lease_here(True, ahead=600.0)
+    lease.owner = _QuickOwner(True)
+
+    assert await ds.turn_still_held() is True

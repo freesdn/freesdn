@@ -196,7 +196,7 @@ export function FormFieldArray<
             >
               {Number.isFinite(maxItems)
                 ? t('FormFieldArray.itemCount.ofMax', { n: count, max: maxItems })
-                : t('FormFieldArray.itemCount.items', { n: count })}
+                : t('FormFieldArray.itemCount.items', { count })}
             </span>
           )}
         </div>

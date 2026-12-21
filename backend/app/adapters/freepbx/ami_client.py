@@ -524,13 +524,15 @@ class AMIClient:
         )
 
     async def get_extension_states(
-        self, extensions: list[str] | None = None, context: str = "default"
+        self, extensions: list[str] | None = None, context: str = "ext-local"
     ) -> list[AMIMessage]:
         """
         Get extension state(s).
 
         If ``extensions`` is None, queries all hints via ``ExtensionStateList``.
-        Otherwise queries each extension individually.
+        Otherwise queries each extension individually, in ``context``: FreePBX
+        keeps every extension's hint in ``ext-local`` (Asterisk's ``default``
+        context has none, so every extension there reads -1, unknown).
         """
         if extensions is None:
             return await self.send_action_collect(

@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.url_secrets import reply_text
 from app.models.devices import Device, DeviceStatus
 from app.models.enterprise import LifecycleState
 from app.models.ztp import (
@@ -565,7 +566,7 @@ class AdoptionOrchestrator:
             }
         except HTTPException as exc:
             # Read-only mode, or the staging chokepoint refused the write.
-            return {"success": False, "error": str(exc.detail)}
+            return {"success": False, "error": reply_text(str(exc.detail))}
         except Exception:
             logger.exception("Adapter adopt_device failed for device %s", device.id)
             return {"success": False, "error": "Device adoption failed"}
@@ -738,7 +739,7 @@ class AdoptionOrchestrator:
                 "error": _result_field(result, "error") or "Config push failed",
             }
         except HTTPException as exc:
-            return {"success": False, "error": str(exc.detail)}
+            return {"success": False, "error": reply_text(str(exc.detail))}
         except Exception:
             logger.exception("Provisioning failed for device %s", device.id)
             return {"success": False, "error": "Provisioning failed"}

@@ -51,7 +51,9 @@ fi
 export WEB_CONCURRENCY="${WEB_CONCURRENCY:-2}"
 export GUNICORN_MAX_REQUESTS="${GUNICORN_MAX_REQUESTS:-1000}"
 export GUNICORN_MAX_REQUESTS_JITTER="${GUNICORN_MAX_REQUESTS_JITTER:-50}"
-export GUNICORN_GRACEFUL_TIMEOUT="${GUNICORN_GRACEFUL_TIMEOUT:-30}"
+# 62 s: requests in flight get 30 s (app/server_worker.py), then the application's
+# teardown, whose automation stop is bounded to fit what is left.
+export GUNICORN_GRACEFUL_TIMEOUT="${GUNICORN_GRACEFUL_TIMEOUT:-62}"
 export GUNICORN_TIMEOUT="${GUNICORN_TIMEOUT:-120}"
 export GUNICORN_KEEP_ALIVE="${GUNICORN_KEEP_ALIVE:-5}"
 
@@ -73,7 +75,7 @@ echo "[entrypoint] Gunicorn: workers=$WEB_CONCURRENCY, max-requests=$GUNICORN_MA
 echo "[entrypoint] Trusting X-Forwarded-* from: $FORWARDED_ALLOW_IPS"
 echo "[entrypoint] Starting application..."
 exec gunicorn app.main:app \
-    -k uvicorn.workers.UvicornWorker \
+    -k app.server_worker.UvicornWorker \
     -b 0.0.0.0:8000 \
     --workers "$WEB_CONCURRENCY" \
     --max-requests "$GUNICORN_MAX_REQUESTS" \

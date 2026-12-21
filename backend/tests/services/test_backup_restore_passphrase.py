@@ -84,6 +84,8 @@ class _Backup:
     name = "nightly vault"
     # Persisted pre-identity Backup rows have this required JSONB field.
     metadata_json: dict[str, Any] = {}
+    # 048: a complete backup omits nothing.
+    omitted_contributors: list[str] | None = None
 
 
 class _Session:

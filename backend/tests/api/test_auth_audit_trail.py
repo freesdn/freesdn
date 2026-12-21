@@ -33,6 +33,8 @@ class _FakeSession:
     def __init__(self) -> None:
         self.commit = AsyncMock()
         self.rollback = AsyncMock()
+        # _audit_auth_event bounds its lock waits first (SET LOCAL lock_timeout).
+        self.execute = AsyncMock()
 
     async def __aenter__(self) -> _FakeSession:
         return self

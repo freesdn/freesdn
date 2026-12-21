@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import GatewayDetailPage from '../GatewayDetailPage';
 import { renderWithProviders } from '@/test-utils';
+import { formatDateTime } from '@/lib/formatLocale';
 
 const state = vi.hoisted(() => ({ system: vi.fn(), firewall: vi.fn() }));
 const ID = '12345678-1234-4123-8123-123456789abc';
@@ -12,7 +13,7 @@ const body = { gateway_id: ID, vendor: 'opnsense', logs: [row] };
 const unavailable = /Logs are unavailable/;
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
-  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned log gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, capabilities: [], settings: {} } }));
+  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned log gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, settings: {} } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   return { ...actual, gatewayApi: new Proxy({ getById, getSystemLog: state.system, getFirewallLog: state.firewall }, { get: (target, name) => name in target ? target[name as keyof typeof target] : empty }), sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) } };
 });
@@ -60,7 +61,8 @@ for (const kind of ['system', 'firewall'] as const) describe(kind+' gateway log 
   it('renders current rows and the OPNsense timestamp', async () => {
     await show(kind);
     expect(await screen.findByText(row.message)).toBeInTheDocument();
-    expect(screen.getByText(row.__timestamp__)).toBeInTheDocument();
+    // A time that names its zone is shown in the reader's time (lib/zonedTime).
+    expect(screen.getByText(formatDateTime(new Date(row.__timestamp__)))).toBeInTheDocument();
     expect(screen.getByText(row.process_name)).toBeInTheDocument();
   });
   it('renders returned log text as text, never as HTML', async () => {

@@ -22,6 +22,7 @@ from app.modules.firewall import gateway_api
 from app.modules.firewall.schemas import (
     DHCPStaticMappingRequest,
     GatewayRulePushRequest,
+    GatewayRuleUpdateRequest,
     GatewayWriteRequest,
 )
 
@@ -83,6 +84,8 @@ def _minimal(model: type[BaseModel]) -> dict[str, Any]:
             if field not in samples:
                 pytest.fail(f"no sample value for required field {model.__name__}.{field}")
             body[field] = samples[field]
+    if model is GatewayRuleUpdateRequest:
+        body["action"] = samples["action"]  # an edit must name something to change
     model.model_validate(body)  # the sample itself is valid
     return body
 

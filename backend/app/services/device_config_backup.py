@@ -314,6 +314,24 @@ class DeviceConfigBackupService:
         now = now or datetime.now(UTC)
         if target.last_status == "source_removed":
             raise CaptureRefused(409, "The device behind this backup target no longer exists")
+        if target.source_kind == SOURCE_GATEWAY:
+            from app.modules.firewall.models import GatewayConnection
+
+            polled = (
+                await self.session.execute(
+                    select(GatewayConnection.sync_enabled).where(
+                        GatewayConnection.id == target.source_id,
+                        GatewayConnection.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if polled is False:
+                # The capture would stop at "paused" without contacting the device;
+                # "queued" then nothing was all the button showed (lab, 2026-12-07).
+                raise CaptureRefused(
+                    409,
+                    "Polling of this gateway is paused; resume it to export its configuration",
+                )
         if target.last_attempt_at and (now - target.last_attempt_at).total_seconds() < (
             MANUAL_MIN_SECONDS
         ):

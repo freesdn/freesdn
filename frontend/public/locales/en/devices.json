@@ -5,9 +5,9 @@
   "deviceCount": "{{count}} device",
   "deviceCount_other": "{{count}} devices",
   "noDevices": "No devices found",
-  "addDevice": "Add Device",
-  "adoptDevice": "Adopt Device",
-  "discoverDevices": "Discover Devices",
+  "addDevice": "Add device",
+  "adoptDevice": "Adopt device",
+  "discoverDevices": "Discover devices",
   "status": {
     "online": "Online",
     "offline": "Offline",
@@ -21,13 +21,13 @@
   "types": {
     "switch": "Switch",
     "router": "Router",
-    "accessPoint": "Access Point",
+    "accessPoint": "Access point",
     "camera": "Camera",
     "gateway": "Gateway",
     "controller": "Controller",
     "firewall": "Firewall",
     "server": "Server",
-    "phone": "VoIP Phone",
+    "phone": "VoIP phone",
     "unknown": "Unknown"
   },
   "actions": {
@@ -36,29 +36,29 @@
     "provision": "Provision",
     "locate": "Locate",
     "locateDescription": "Flash the device LEDs to help locate it",
-    "upgrade": "Upgrade Firmware",
+    "upgrade": "Upgrade firmware",
     "upgradeConfirm": "Upgrade to version {{version}}?",
-    "backup": "Backup Configuration",
-    "restore": "Restore Configuration",
+    "backup": "Backup configuration",
+    "restore": "Restore configuration",
     "adopt": "Adopt",
     "forget": "Forget",
     "forgetConfirm": "Are you sure you want to forget this device?"
   },
   "properties": {
     "name": "Name",
-    "ipAddress": "IP Address",
-    "macAddress": "MAC Address",
+    "ipAddress": "IP address",
+    "macAddress": "MAC address",
     "model": "Model",
     "manufacturer": "Manufacturer",
     "firmware": "Firmware",
     "uptime": "Uptime",
-    "lastSeen": "Last Seen",
+    "lastSeen": "Last seen",
     "site": "Site",
     "location": "Location",
-    "serialNumber": "Serial Number",
+    "serialNumber": "Serial number",
     "temperature": "Temperature",
-    "cpuUsage": "CPU Usage",
-    "memoryUsage": "Memory Usage"
+    "cpuUsage": "CPU usage",
+    "memoryUsage": "Memory usage"
   },
   "tabs": {
     "overview": "Overview",
@@ -69,15 +69,16 @@
     "statistics": "Statistics"
   },
   "filters": {
-    "allDevices": "All Devices",
-    "onlineOnly": "Online Only",
-    "offlineOnly": "Offline Only",
-    "byType": "By Type",
-    "bySite": "By Site"
+    "allDevices": "All devices",
+    "onlineOnly": "Online only",
+    "offlineOnly": "Offline only",
+    "byType": "By type",
+    "bySite": "By site"
   },
   "DevicesPage": {
     "title": "Device Inventory",
     "description": "Real-time infrastructure overview · {{n}} devices across your network",
+    "description_one": "Real-time infrastructure overview · {{n}} device across your network",
     "descriptionShort": "Real-time infrastructure overview",
     "noData": "No data",
     "unknownVendor": "Unknown",
@@ -93,9 +94,9 @@
     "actions": {
       "exportCsv": "Export CSV",
       "actionsFor": "Actions for {{name}}",
-      "viewDetails": "View Details",
+      "viewDetails": "View details",
       "reboot": "Reboot",
-      "exportConfig": "Export Config"
+      "exportConfig": "Export config"
     },
     "badges": {
       "unmanaged": "Unmanaged"
@@ -104,12 +105,12 @@
       "device": "Device",
       "type": "Type",
       "vendor": "Vendor",
-      "modelFirmware": "Model / Firmware",
+      "modelFirmware": "Model / firmware",
       "uptime": "Uptime",
       "cpu": "CPU",
       "memory": "Memory",
       "ports": "Ports",
-      "lastSeen": "Last Seen"
+      "lastSeen": "Last seen"
     },
     "lastSeen": {
       "never": "Never",
@@ -124,12 +125,12 @@
       "degraded": "Degraded",
       "adopting": "Adopting",
       "provisioning": "Provisioning",
-      "adoptionFailed": "Adoption Failed",
+      "adoptionFailed": "Adoption failed",
       "unknown": "Unknown"
     },
     "stats": {
       "total": {
-        "title": "Total Devices"
+        "title": "Total devices"
       },
       "online": {
         "title": "Online",
@@ -148,9 +149,9 @@
       "managedUnmanaged": "{{managed}} managed · {{unmanaged}} unmanaged"
     },
     "cards": {
-      "healthOverview": "Health Overview",
-      "byType": "By Type",
-      "byVendor": "By Vendor"
+      "healthOverview": "Health overview",
+      "byType": "By type",
+      "byVendor": "By vendor"
     },
     "metrics": {
       "online": "Online",
@@ -158,7 +159,7 @@
       "degraded": "Degraded",
       "pending": "Pending",
       "avgCpu": "Avg CPU",
-      "avgMemory": "Avg Memory"
+      "avgMemory": "Avg memory"
     },
     "filters": {
       "searchPlaceholder": "Search by name, IP, MAC, model, or vendor…",
@@ -166,14 +167,15 @@
       "byStatusAria": "Filter by status",
       "byVendorAria": "Filter by vendor",
       "byManagementAria": "Filter by management status",
-      "allTypes": "All Types",
-      "allStatuses": "All Statuses",
-      "allVendors": "All Vendors",
+      "allTypes": "All types",
+      "allStatuses": "All statuses",
+      "allVendors": "All vendors",
       "all": "All",
       "managed": "Managed",
       "unmanaged": "Unmanaged",
       "clear": "Clear",
       "countAll": "{{n}} devices",
+      "countAll_one": "{{n}} device",
       "countFiltered": "Showing {{shown}} of {{total}}"
     },
     "toasts": {
@@ -183,11 +185,13 @@
       },
       "rebootInitiated": {
         "title": "Reboot initiated",
-        "description": "Rebooting {{n}} device(s)."
+        "description_one": "Rebooting {{count}} device.",
+        "description_other": "Rebooting {{count}} devices."
       },
       "exportQueued": {
         "title": "Export queued",
-        "description": "Exporting {{n}} device record(s)."
+        "description_one": "Exporting {{count}} device record.",
+        "description_other": "Exporting {{count}} device records."
       },
       "bulkDelete": {
         "title": "Bulk delete",
@@ -200,29 +204,34 @@
       "delete": "Delete"
     },
     "bulkReboot": {
-      "confirm": "Reboot {{n}} online devices? Each one drops its clients and links until it is back up."
+      "confirm": "Reboot {{n}} online devices? Each one drops its clients and links until it is back up.",
+      "confirm_one": "Reboot {{n}} online device? It drops its clients and links until it is back up."
     },
     "bulkDelete": {
       "confirmTitle": "Remove {{n}} devices?",
+      "confirmTitle_one": "Remove {{n}} device?",
       "confirmDescription": "FreeSDN removes these {{n}} devices from its inventory. Nothing is changed on the devices themselves, and a device that a controller still reports comes back on the next sync.",
+      "confirmDescription_one": "FreeSDN removes this device from its inventory. Nothing is changed on the device itself, and a device that a controller still reports comes back on the next sync.",
       "doneTitle": "Removed {{n}} devices",
+      "doneTitle_one": "Removed {{n}} device",
       "partialTitle": "{{failed}} of {{total}} devices could not be removed",
+      "partialTitle_one": "{{failed}} of {{total}} device could not be removed",
       "resyncNote": "Devices a controller still reports come back on the next sync."
     }
   },
   "DeviceDetailPage": {
     "deviceTypes": {
       "switch": "Switch",
-      "access_point": "Access Point",
+      "access_point": "Access point",
       "router": "Router",
       "gateway": "Gateway",
       "firewall": "Firewall",
       "camera": "Camera",
       "nvr": "NVR",
       "dvr": "DVR",
-      "access_control": "Access Control",
+      "access_control": "Access control",
       "intercom": "Intercom",
-      "voip_phone": "VoIP Phone",
+      "voip_phone": "VoIP phone",
       "pbx": "PBX",
       "server": "Server",
       "iot": "IoT",
@@ -235,7 +244,7 @@
       "degraded": "Degraded",
       "adopting": "Adopting",
       "provisioning": "Provisioning",
-      "adoption_failed": "Adoption Failed",
+      "adoption_failed": "Adoption failed",
       "unknown": "Unknown"
     },
     "detailRow": {
@@ -255,13 +264,13 @@
     },
     "manage": {
       "nvr": "Manage NVR",
-      "camera": "Manage Camera",
-      "switch": "Manage Switch",
+      "camera": "Manage camera",
+      "switch": "Manage switch",
       "accessPoint": "Manage AP",
-      "phone": "Manage Phone",
+      "phone": "Manage phone",
       "pbx": "Manage PBX",
-      "firewall": "Manage Firewall",
-      "gateway": "Manage Gateway",
+      "firewall": "Manage firewall",
+      "gateway": "Manage gateway",
       "default": "Manage"
     },
     "common": {
@@ -271,7 +280,7 @@
     "error": {
       "title": "Failed to load device",
       "notFound": "Device not found or network error",
-      "backToInventory": "Back to Inventory",
+      "backToInventory": "Back to inventory",
       "retry": "Retry"
     },
     "toast": {
@@ -288,13 +297,13 @@
       "more": "More actions"
     },
     "menu": {
-      "editDevice": "Edit Device",
-      "changeCredential": "Change Credential",
-      "assignCredential": "Assign Credential",
+      "editDevice": "Edit device",
+      "changeCredential": "Change credential",
+      "assignCredential": "Assign credential",
       "reprobe": "Re-probe (sync now)",
-      "backupConfig": "Backup Config",
-      "upgradeFirmware": "Upgrade Firmware",
-      "removeDevice": "Remove Device"
+      "backupConfig": "Backup config",
+      "upgradeFirmware": "Upgrade firmware",
+      "removeDevice": "Remove device"
     },
     "banner": {
       "adoptionInProgress": {
@@ -310,49 +319,49 @@
     "stats": {
       "uptime": "Uptime",
       "sinceLastReboot": "Since last reboot",
-      "activePorts": "Active Ports",
-      "connectedClients": "Connected Clients",
+      "activePorts": "Active ports",
+      "connectedClients": "Connected clients",
       "activeConnections": "Active connections"
     },
     "tabs": {
       "overview": "Overview",
       "network": "Network",
-      "ports": "Ports ({{count}})",
+      "ports": "Ports",
       "system": "System"
     },
     "identity": {
-      "title": "Device Identity",
+      "title": "Device identity",
       "name": "Name",
       "type": "Type",
       "manufacturer": "Manufacturer",
       "model": "Model",
-      "serialNumber": "Serial Number",
-      "macAddress": "MAC Address",
+      "serialNumber": "Serial number",
+      "macAddress": "MAC address",
       "firmware": "Firmware"
     },
     "location": {
-      "title": "Location & Management",
+      "title": "Location & management",
       "status": "Status",
       "managed": "Managed",
       "active": "Active",
       "location": "Location",
       "floor": "Floor",
       "room": "Room",
-      "lastSeen": "Last Seen",
+      "lastSeen": "Last seen",
       "notes": "Notes"
     },
     "networkConfig": {
-      "title": "Network Configuration",
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
-      "connectionType": "Connection Type",
+      "title": "Network configuration",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
+      "connectionType": "Connection type",
       "vlanId": "VLAN ID",
       "controllerId": "Controller ID",
       "siteId": "Site ID",
       "externalId": "External ID"
     },
     "portSummary": {
-      "title": "Port Summary",
+      "title": "Port summary",
       "utilization": "Port utilization",
       "total": "Total",
       "active": "Active",
@@ -360,26 +369,27 @@
       "noData": "No port data available"
     },
     "portManagement": {
-      "title": "Port Management",
+      "title": "Port management",
       "description": "{{active}} of {{total}} ports active ({{pct}}% utilization)",
+      "description_one": "{{active}} of {{total}} port active ({{pct}}% utilization)",
       "portTooltip": "Port {{n}} · {{state}}",
       "active": "Active",
       "inactive": "Inactive"
     },
     "systemHealth": {
-      "title": "System Health",
+      "title": "System health",
       "cpu": "CPU",
       "memory": "Memory",
       "uptime": "Uptime",
-      "connectedClients": "Connected Clients"
+      "connectedClients": "Connected clients"
     },
     "metadata": {
-      "title": "Metadata & Timestamps",
+      "title": "Metadata & timestamps",
       "deviceId": "Device ID",
       "created": "Created",
-      "lastUpdated": "Last Updated",
-      "lastSeen": "Last Seen",
-      "connectionType": "Connection Type",
+      "lastUpdated": "Last updated",
+      "lastSeen": "Last seen",
+      "connectionType": "Connection type",
       "vlan": "VLAN",
       "capabilities": "Capabilities",
       "metadataHeading": "Metadata"
@@ -388,6 +398,7 @@
       "titleChange": "Change credential",
       "titleAssign": "Assign credential",
       "description": "Attach a stored credential so adapters can authenticate to {{name}}. Required for config backup, reboot, and other managed operations on standalone devices.",
+      "credentialLabel": "Credential",
       "selectPlaceholder": "Select a credential…",
       "noCredentials": "No credentials found. Create one on the Credentials page first.",
       "cancel": "Cancel",

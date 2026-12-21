@@ -22,6 +22,8 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -57,7 +59,7 @@ class InAppNotification(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -71,6 +73,11 @@ class NotificationDelivery(Base, UUIDMixin):
             ``max_retries`` and given up. Ops dashboards filter on this
             flag to surface stuck deliveries.
         last_error: most recent error string from the channel's send().
+        retry_due_at, retry_payload: a retry handed to the queue, recorded with its
+            delivery: when its next attempt is due and what it sends (recipient,
+            body, provider). A sweep sends again the ones whose attempt never came
+            (a task lost by the broker or a stopped worker); both are cleared once
+            the delivery is made or given up.
     """
 
     __tablename__ = "notification_deliveries"
@@ -79,6 +86,11 @@ class NotificationDelivery(Base, UUIDMixin):
         Index("ix_notif_delivery_channel", "channel"),
         Index("ix_notif_delivery_status", "status"),
         Index("ix_notif_delivery_dead_letter", "retry_dead_letter"),
+        Index(
+            "ix_notif_delivery_retry_due",
+            "retry_due_at",
+            postgresql_where=text("retry_due_at IS NOT NULL"),
+        ),
         {"schema": "core"},
     )
 
@@ -100,7 +112,7 @@ class NotificationDelivery(Base, UUIDMixin):
     sent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
     # Retry queue fields. ``attempt`` starts at 1 (initial send), increments
     # on each retry. ``retry_dead_letter`` flips True once max_retries is
@@ -119,6 +131,10 @@ class NotificationDelivery(Base, UUIDMixin):
         server_default="false",
     )
     last_error: Mapped[str | None] = mapped_column(Text)
+    # A retry handed to the queue, durably: its due time and what it sends (G11-1:
+    # a task the broker lost was never sent again).
+    retry_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class NotificationPreference(Base, UUIDMixin):
@@ -144,7 +160,7 @@ class NotificationPreference(Base, UUIDMixin):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
 
 
@@ -164,8 +180,9 @@ class NotificationProviderRecord(Base, UUIDMixin):
         {"schema": "core"},
     )
 
+    # Null is a platform provider: a deleted organization's go with it (056, G11-10).
     organization_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("core.organizations.id", ondelete="SET NULL"),
+        ForeignKey("core.organizations.id", ondelete="CASCADE"),
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     provider_type: Mapped[str] = mapped_column(
@@ -181,6 +198,14 @@ class NotificationProviderRecord(Base, UUIDMixin):
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # A provider with no organization at the 077 upgrade may be a deleted organization's
+    # (before 056): it keeps working until a super administrator confirms or removes it.
+    owner_check_pending: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
     config: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,
@@ -194,10 +219,10 @@ class NotificationProviderRecord(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )

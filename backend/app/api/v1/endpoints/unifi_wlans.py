@@ -79,8 +79,6 @@ async def list_wlans(
 ) -> UniFiWlansResponse:
     try:
         wlans = await adapter.list_wlans(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiWlansResponse(site=site, wlans=wlans, count=len(wlans))
@@ -103,8 +101,6 @@ async def get_wlan(
 ) -> UniFiWlanResponse:
     try:
         wlan = await adapter.get_wlan(site, wlan_id)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     # surface a clean 404 rather than 200 + ``wlan: null``.
@@ -148,10 +144,6 @@ async def update_wlan_password(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     # Strip the PSK from the audit trail (it never reaches the
@@ -193,10 +185,6 @@ async def enable_wlan(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiWlanWriteResponse(

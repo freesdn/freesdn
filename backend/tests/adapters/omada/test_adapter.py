@@ -121,6 +121,23 @@ class TestDiscovery:
         status = await adapter.get_device_status("AA-BB-CC-DD-EE-02")
         assert status["status"] == "online"
 
+    async def test_statuses_of_many_devices_come_from_one_inventory_read(
+        self, adapter: OmadaAdapter, mock_client: MagicMock
+    ):
+        """Baseline review B35: each status lookup read and normalized the whole
+        inventory. Many at once answer what each answers alone, by a MAC in any spelling
+        or a serial, and unknown for a device the controller does not list."""
+        ids = ["AA-BB-CC-DD-EE-01", "aa:bb:cc:dd:ee:02", "SN-GW-001", "FF-FF-FF-FF-FF-FF"]
+        alone = {device_id: await adapter.get_device_status(device_id) for device_id in ids}
+        mock_client.get_devices.reset_mock()
+
+        many = await adapter.get_device_statuses(ids)
+
+        assert many == alone
+        assert many["FF-FF-FF-FF-FF-FF"] == {"status": "unknown"}
+        assert many["SN-GW-001"]["mac_address"] == "AA:BB:CC:DD:EE:03"
+        assert mock_client.get_devices.await_count == 1
+
 
 # ============================================================================
 # Switch Ports

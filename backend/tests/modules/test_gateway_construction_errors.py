@@ -81,11 +81,12 @@ def service_logs():
 
 
 def credentials(vendor):
-    return (
-        {"api_key": "owned-key", "api_secret": "owned-secret"}
-        if vendor in {"opnsense", "pfsense"}
-        else {"username": "owned-user", "password": "owned-secret"}
-    )
+    # pfSense REST API v2 takes a key alone (no secret); OPNsense a key and secret.
+    if vendor == "opnsense":
+        return {"api_key": "owned-key", "api_secret": "owned-secret"}
+    if vendor == "pfsense":
+        return {"api_key": "owned-key"}
+    return {"username": "owned-user", "password": "owned-secret"}
 
 
 async def request_test(client, db_session, org, vendor, saved, settings=None):

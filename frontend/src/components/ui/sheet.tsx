@@ -5,6 +5,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useDialogBehaviour } from '@/hooks/useDialogBehaviour';
 import { cn } from '../../lib/utils';
 
 const Sheet = DialogPrimitive.Root;
@@ -58,8 +59,10 @@ interface SheetContentProps
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   SheetContentProps
->(({ side = 'right', className, children, ...props }, ref) => {
+>(({ side = 'right', className, children, onInputCapture, onInteractOutside, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
   const { t } = useTranslation('common');
+  // Typed work survives a stray click outside; focus returns to the row menu button it came from.
+  const behaviour = useDialogBehaviour({ onInputCapture, onInteractOutside, onOpenAutoFocus, onCloseAutoFocus });
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -67,6 +70,7 @@ const SheetContent = React.forwardRef<
         ref={ref}
         className={cn(sheetVariants({ side }), className)}
         {...props}
+        {...behaviour}
       >
         {children}
         <DialogPrimitive.Close

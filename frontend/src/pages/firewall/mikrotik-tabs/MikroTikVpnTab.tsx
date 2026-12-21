@@ -57,7 +57,11 @@ import {
   type MikroTikL2TPServer,
   type MikroTikPPTPServer,
 } from '@/lib/api';
+import { flagOn } from '@/lib/vendorFlag';
+import { Checkbox } from '@/components/ui/checkbox';
+import { NativeSelect } from '@/components/ui/native-select';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikVpnTabProps {
   controllerId: string;
   isActive: boolean;
@@ -72,15 +76,27 @@ type ServerForm = {
   enabled: boolean;
   defaultProfile: string;
   authentication: string;
-  useIpsec: boolean;
+  useIpsec: IpsecMode;
   ipsecSecret: string;
 };
+
+/**
+ * RouterOS's L2TP `use-ipsec`: no, yes or required. Until 2026-12-08 the dialog read it as a yes/no flag, so a
+ * server set to "required" opened with IPsec unticked and any save from the dialog sent "no", switching IPsec off;
+ * the card also called it disabled.
+ */
+type IpsecMode = 'no' | 'yes' | 'required';
+const IPSEC_MODES: IpsecMode[] = ['no', 'yes', 'required'];
+function ipsecMode(value: unknown): IpsecMode {
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'required') return 'required';
+  return flagOn(value) ? 'yes' : 'no';
+}
 
 const BLANK_FORM: ServerForm = {
   enabled: false,
   defaultProfile: '',
   authentication: '',
-  useIpsec: false,
+  useIpsec: 'no',
   ipsecSecret: '',
 };
 
@@ -89,12 +105,6 @@ function asStr(value: unknown): string {
   if (typeof value === 'string') return value || '-';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
 }
 
 export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTikVpnTabProps) {
@@ -110,14 +120,14 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
     queryKey: L2TP_KEY(controllerId),
     queryFn: () => mikrotikApi.getL2TPServer(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const pptpQuery = useQuery({
     queryKey: PPTP_KEY(controllerId),
     queryFn: () => mikrotikApi.getPPTPServer(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const l2tp: MikroTikL2TPServer | undefined = l2tpQuery.data?.data.item;
@@ -162,33 +172,33 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
   // it from the read response, even if the backend regresses and starts
   // returning the secret. The operator must explicitly type a new
   // secret to rotate it; an empty submission is a no-op (the
-  // `if (form.useIpsec && form.ipsecSecret.trim())` guard in `submit()`
+  // `if (form.useIpsec !== 'no' && form.ipsecSecret.trim())` guard in `submit()`
   // already drops the field). This keeps the live secret out of any
   // DOM `value=""` attribute that DevTools could inspect.
   useEffect(() => {
     if (editing === 'l2tp' && l2tp) {
       setForm({
-        enabled: asBool(l2tp.enabled),
+        enabled: flagOn(l2tp.enabled),
         defaultProfile:
           typeof l2tp['default-profile'] === 'string'
             ? l2tp['default-profile']
             : '',
         authentication:
           typeof l2tp.authentication === 'string' ? l2tp.authentication : '',
-        useIpsec: asBool(l2tp['use-ipsec']),
+        useIpsec: ipsecMode(l2tp['use-ipsec']),
         // do not seed from server response, write-only field.
         ipsecSecret: '',
       });
     } else if (editing === 'pptp' && pptp) {
       setForm({
-        enabled: asBool(pptp.enabled),
+        enabled: flagOn(pptp.enabled),
         defaultProfile:
           typeof pptp['default-profile'] === 'string'
             ? pptp['default-profile']
             : '',
         authentication:
           typeof pptp.authentication === 'string' ? pptp.authentication : '',
-        useIpsec: false,
+        useIpsec: 'no',
         ipsecSecret: '',
       });
     }
@@ -201,8 +211,8 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
       };
       if (form.defaultProfile.trim()) payload['default-profile'] = form.defaultProfile.trim();
       if (form.authentication.trim()) payload.authentication = form.authentication.trim();
-      payload['use-ipsec'] = form.useIpsec ? 'yes' : 'no';
-      if (form.useIpsec && form.ipsecSecret.trim()) {
+      payload['use-ipsec'] = form.useIpsec;
+      if (form.useIpsec !== 'no' && form.ipsecSecret.trim()) {
         payload['ipsec-secret'] = form.ipsecSecret.trim();
       }
       updateL2TPMut.mutate(payload);
@@ -286,8 +296,8 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
               <dt className="text-muted-foreground">{t('MikroTikVpnTab.fields.enabled')}</dt>
               <dd>
-                <Badge variant={asBool(l2tp.enabled) ? 'default' : 'secondary'}>
-                  {asBool(l2tp.enabled) ? t('MikroTikVpnTab.common.yes') : t('MikroTikVpnTab.common.no')}
+                <Badge variant={flagOn(l2tp.enabled) ? 'default' : 'secondary'}>
+                  {flagOn(l2tp.enabled) ? t('MikroTikVpnTab.common.yes') : t('MikroTikVpnTab.common.no')}
                 </Badge>
               </dd>
               <dt className="text-muted-foreground">{t('MikroTikVpnTab.fields.defaultProfile')}</dt>
@@ -296,8 +306,8 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
               <dd className="font-mono text-xs">{asStr(l2tp.authentication)}</dd>
               <dt className="text-muted-foreground">{t('MikroTikVpnTab.fields.ipsec')}</dt>
               <dd>
-                <Badge variant={asBool(l2tp['use-ipsec']) ? 'default' : 'secondary'}>
-                  {asBool(l2tp['use-ipsec']) ? t('MikroTikVpnTab.common.enabled') : t('MikroTikVpnTab.common.disabled')}
+                <Badge variant={ipsecMode(l2tp['use-ipsec']) !== 'no' ? 'default' : 'secondary'}>
+                  {t(`MikroTikVpnTab.ipsecModes.${ipsecMode(l2tp['use-ipsec'])}`)}
                 </Badge>
               </dd>
               <dt className="text-muted-foreground">{t('MikroTikVpnTab.fields.maxMtu')}</dt>
@@ -350,8 +360,8 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
               <dt className="text-muted-foreground">{t('MikroTikVpnTab.fields.enabled')}</dt>
               <dd>
-                <Badge variant={asBool(pptp.enabled) ? 'default' : 'secondary'}>
-                  {asBool(pptp.enabled) ? t('MikroTikVpnTab.common.yes') : t('MikroTikVpnTab.common.no')}
+                <Badge variant={flagOn(pptp.enabled) ? 'default' : 'secondary'}>
+                  {flagOn(pptp.enabled) ? t('MikroTikVpnTab.common.yes') : t('MikroTikVpnTab.common.no')}
                 </Badge>
               </dd>
               <dt className="text-muted-foreground">{t('MikroTikVpnTab.fields.defaultProfile')}</dt>
@@ -406,18 +416,18 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
                 : t('MikroTikVpnTab.dialog.descriptionPptp')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
           <div className="space-y-3">
             <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={form.enabled}
-                onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
+                onCheckedChange={(v) => setForm((f) => ({ ...f, enabled: v === true }))}
               />
               {t('MikroTikVpnTab.dialog.enableServer')}
             </label>
             <div className="space-y-2">
               <Label htmlFor="mtk-vpn-profile">{t('MikroTikVpnTab.fields.defaultProfile')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-vpn-profile"
                 value={form.defaultProfile}
                 onChange={(e) =>
@@ -439,17 +449,19 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             </div>
             {editing === 'l2tp' && (
               <>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={form.useIpsec}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, useIpsec: e.target.checked }))
-                    }
-                  />
-                  {t('MikroTikVpnTab.dialog.useIpsec')}
-                </label>
-                {form.useIpsec && (
+                <div className="space-y-2">
+                  <Label htmlFor="mtk-vpn-use-ipsec">{t('MikroTikVpnTab.dialog.useIpsec')}</Label>
+                  <NativeSelect
+                    id="mtk-vpn-use-ipsec"
+                    value={form.useIpsec}
+                    onChange={(e) => setForm((f) => ({ ...f, useIpsec: e.target.value as IpsecMode }))}
+                  >
+                    {IPSEC_MODES.map((mode) => (
+                      <option key={mode} value={mode}>{t(`MikroTikVpnTab.ipsecModes.${mode}`)}</option>
+                    ))}
+                  </NativeSelect>
+                </div>
+                {form.useIpsec !== 'no' && (
                   <div className="space-y-2">
                     <Label htmlFor="mtk-vpn-ipsec">{t('MikroTikVpnTab.dialog.ipsecSecretLabel')}</Label>
                     <Input
@@ -471,11 +483,11 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditing(null)}>
+            <Button type="button" variant="outline" onClick={() => setEditing(null)}>
               {t('MikroTikVpnTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submit}
+              type="submit"
               disabled={updateL2TPMut.isPending || updatePPTPMut.isPending}
             >
               {(updateL2TPMut.isPending || updatePPTPMut.isPending) && (
@@ -484,6 +496,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
               {t('MikroTikVpnTab.actions.stageUpdate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

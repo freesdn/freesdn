@@ -15,6 +15,7 @@
  *   <ErrorState>      from @/components/ui/empty-state
  */
 
+import { hostPort } from '@/lib/hostUrl';
 import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -83,6 +84,11 @@ import {
 } from '@/components/controllers';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatUnit } from '@/lib/duration';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 // ───────────────────────────────────────────────────────────────────
 // Types
@@ -126,6 +132,8 @@ const CONTROLLER_STATUS_VARIANT: Record<Controller['status'], StatusVariant> = {
 // ───────────────────────────────────────────────────────────────────
 
 export default function ControllersPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('controllers');
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -139,8 +147,8 @@ export default function ControllersPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
 
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
@@ -224,7 +232,7 @@ export default function ControllersPage() {
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       const details = data.details;
-      const latency = details?.latency_ms != null ? `${details.latency_ms}ms` : '';
+      const latency = details?.latency_ms != null ? formatUnit(details.latency_ms, 'millisecond') : '';
       const version = details?.controller_version ? ` | v${details.controller_version}` : '';
 
       if (data.success) {
@@ -342,12 +350,6 @@ export default function ControllersPage() {
       'online_device_count',
       'last_sync',
     ];
-    const escape = (v: unknown) => {
-      let s = v == null ? '' : String(v);
-      // neutralize spreadsheet formula injection (=,+,-,@,tab,CR).
-      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
     const rows = controllers.map((c) =>
       [
         c.name,
@@ -360,25 +362,17 @@ export default function ControllersPage() {
         c.online_device_count ?? 0,
         c.last_sync ?? '',
       ]
-        .map(escape)
+        .map(escapeCell)
         .join(','),
     );
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `controllers-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const csv = [headers.map(escapeCell).join(','), ...rows].join('\n');
+    downloadCsv(`controllers-${localDate()}.csv`, csv);
   }, [controllers]);
   const handleClearFilters = useCallback(() => {
     setSearchQuery('');
     setTypeFilter('all');
     setStatusFilter('all');
-  }, []);
+  }, [setStatusFilter, setTypeFilter]);
 
   const hasActiveFilters = searchQuery !== '' || typeFilter !== 'all' || statusFilter !== 'all';
 
@@ -411,7 +405,7 @@ export default function ControllersPage() {
               {row.name}
             </button>
             <span className="text-xs text-muted-foreground font-mono truncate">
-              {row.port ? `${row.host}:${row.port}` : row.host}
+              {hostPort(row.host, row.port)}
             </span>
           </div>
         </div>
@@ -521,8 +515,8 @@ export default function ControllersPage() {
                 {t('ControllersPage.lastSync.took', {
                   duration:
                     syncDuration < 60
-                      ? `${syncDuration.toFixed(0)}s`
-                      : `${(syncDuration / 60).toFixed(1)}m`,
+                      ? formatUnit(syncDuration, 'second', 0)
+                      : formatUnit((syncDuration / 60), 'minute', 1),
                 })}
               </span>
             )}
@@ -582,7 +576,7 @@ export default function ControllersPage() {
                 <RefreshCw className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.syncNow')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => testMutation.mutate(row.id)}>
+              <DropdownMenuItem disabled={testMutation.isPending} onClick={() => testMutation.mutate(row.id)}>
                 <TestTube className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.testConnection')}
               </DropdownMenuItem>
@@ -610,7 +604,7 @@ export default function ControllersPage() {
           description={t('ControllersPage.header.description')}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('ControllersPage.error.loadFailed')}
+          message={getApiErrorMessage(error, t('ControllersPage.error.loadFailed'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -681,12 +675,13 @@ export default function ControllersPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={controllers.length}
           onChange={setSearchQuery}
           placeholder={t('ControllersPage.filters.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[180px]">
             <SelectValue placeholder={t('ControllersPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -702,7 +697,7 @@ export default function ControllersPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('ControllersPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -723,7 +718,7 @@ export default function ControllersPage() {
 
       {/* Data Table · self-wraps in Card */}
       <DataTable
-        data={controllers}
+        data={controllers} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable

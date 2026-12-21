@@ -121,6 +121,21 @@ def get_adapter(
     return adapter_class(host=host, username=username, password=password, **kwargs)
 
 
+def unifi_settings(controller: Any) -> dict[str, Any]:
+    """The site and login kind a UniFi controller is configured for (its ``config``),
+    as the UniFi routes build their sessions (``unifi_deps``). Built without them, an
+    adapter wrote to the site ``default`` of a controller configured for another
+    (12-17 evening logic review, High). Empty for every other controller."""
+    kind = str(getattr(controller, "controller_type", "") or "").lower()
+    config = getattr(controller, "config", None)
+    if kind not in ("unifi", "ubiquiti") or not isinstance(config, dict):
+        return {}
+    settings: dict[str, Any] = {"site": config.get("site", "default")}
+    if "is_unifi_os" in config:
+        settings["is_unifi_os"] = bool(config["is_unifi_os"])
+    return settings
+
+
 def build_adapter_for_controller(controller: Any) -> "BaseAdapter":
     """
     Build a configured adapter from a ``Controller`` ROW.
@@ -180,6 +195,7 @@ def build_adapter_for_controller(controller: Any) -> "BaseAdapter":
         verify_ssl=getattr(controller, "verify_ssl", False),
         mode=getattr(controller, "connection_mode", None) or "local",
         **cloud_kwargs,
+        **unifi_settings(controller),
     )
 
 
@@ -225,7 +241,10 @@ def adapter_device_id(device: Any, controller_type: str | None) -> str | None:
     """
     kind = DEVICE_ID_KIND.get(str(controller_type or "").lower(), "mac")
     if kind == "node_name":
-        return getattr(device, "name", None) or None
+        # The node's own name, as the module import last had it: the device's name is
+        # the operator's to change (B28), and Proxmox knows the node only by its own.
+        source_name = (getattr(device, "discovery_data", None) or {}).get("source_name")
+        return source_name or getattr(device, "name", None) or None
     ident = getattr(device, "mac_address", None) or getattr(device, "serial_number", None)
     if ident:
         return str(ident)

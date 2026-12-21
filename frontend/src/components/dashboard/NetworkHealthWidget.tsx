@@ -6,6 +6,7 @@
  * Network performance metrics with mini sparklines
  */
 
+import { useId } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import {
@@ -21,6 +22,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { formatDecimal } from '@/lib/number';
 
 interface NetworkMetric {
   label: string;
@@ -39,17 +41,17 @@ interface NetworkHealthWidgetProps {
   className?: string;
 }
 
-// stroke hex values are required by Recharts; bg/text use semantic tokens
+// stroke uses the theme tokens too (Recharts takes any CSS colour); bg/text use semantic tokens
 const statusColors = {
-  unknown: { bg: 'bg-muted', text: 'text-muted-foreground', stroke: '#94a3b8' },
-  good: { bg: 'bg-success/10', text: 'text-success', stroke: '#10b981' },
-  warning: { bg: 'bg-warning/10', text: 'text-warning', stroke: '#f59e0b' },
-  critical: { bg: 'bg-destructive/10', text: 'text-destructive', stroke: '#ef4444' },
+  unknown: { bg: 'bg-muted', text: 'text-muted-foreground', stroke: 'hsl(var(--muted-foreground))' },
+  good: { bg: 'bg-success/10', text: 'text-success', stroke: 'hsl(var(--success))' },
+  warning: { bg: 'bg-warning/10', text: 'text-warning', stroke: 'hsl(var(--warning))' },
+  critical: { bg: 'bg-destructive/10', text: 'text-destructive', stroke: 'hsl(var(--destructive))' },
 };
 
 function MiniSparkline({ 
   data, 
-  color = '#3b82f6',
+  color = 'hsl(var(--primary))',
   height = 32 
 }: { 
   data: number[]; 
@@ -57,13 +59,15 @@ function MiniSparkline({
   height?: number;
 }) {
   const chartData = data.map((value, index) => ({ value, index }));
+  // One gradient per sparkline: the id used to embed the colour, which is no longer id-safe.
+  const gradientId = `gradient-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   
   return (
     <div style={{ height, width: '100%' }}>
       <ResponsiveContainer>
         <AreaChart data={chartData} margin={{ top: 0, right: 0, left: 0, bottom: 0 }}>
           <defs>
-            <linearGradient id={`gradient-${color}`} x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={color} stopOpacity={0.3} />
               <stop offset="100%" stopColor={color} stopOpacity={0} />
             </linearGradient>
@@ -73,7 +77,7 @@ function MiniSparkline({
             dataKey="value"
             stroke={color}
             strokeWidth={1.5}
-            fill={`url(#gradient-${color})`}
+            fill={`url(#${gradientId})`}
             animationDuration={500}
           />
         </AreaChart>
@@ -138,13 +142,28 @@ export function NetworkHealthWidget({
     return 'critical';
   };
 
+  // Nothing measured: one honest sentence instead of four rows of dashes.
+  if (
+    latency.value == null &&
+    packetLoss.value == null &&
+    throughput.download == null &&
+    throughput.upload == null &&
+    uptime.value == null
+  ) {
+    return (
+      <p className={cn('text-sm text-muted-foreground', className)}>
+        {t('NetworkHealthWidget.notMeasured')}
+      </p>
+    );
+  }
+
   return (
     <div className={cn('space-y-4', className)}>
       {/* Main metrics grid */}
       <div className="grid gap-4">
         <MetricCard
           label={t('NetworkHealthWidget.metrics.latency')}
-          value={latency.value?.toString() ?? '—'}
+          value={latency.value?.toString() ?? '-'}
           unit={latency.value == null ? '' : 'ms'}
           trend={latency.history}
           status={latency.value == null ? 'unknown' : getLatencyStatus(latency.value)}
@@ -154,7 +173,7 @@ export function NetworkHealthWidget({
         
         <MetricCard
           label={t('NetworkHealthWidget.metrics.packetLoss')}
-          value={packetLoss.value?.toFixed(2) ?? '—'}
+          value={packetLoss.value == null ? '-' : formatDecimal(packetLoss.value, 2)}
           unit={packetLoss.value == null ? '' : '%'}
           trend={packetLoss.history}
           status={packetLoss.value == null ? 'unknown' : getPacketLossStatus(packetLoss.value)}
@@ -177,14 +196,14 @@ export function NetworkHealthWidget({
           <div className="flex items-center gap-2">
             <Download className="h-4 w-4 text-success" />
             <div>
-              <p className="text-sm font-semibold">{throughput.download == null ? '—' : `${throughput.download.toFixed(1)} Mbps`}</p>
+              <p className="text-sm font-semibold">{throughput.download == null ? '-' : `${formatDecimal(throughput.download, 1)} Mbps`}</p>
               <p className="text-xs text-muted-foreground">{t('NetworkHealthWidget.throughput.download')}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <Upload className="h-4 w-4 text-info" />
             <div>
-              <p className="text-sm font-semibold">{throughput.upload == null ? '—' : `${throughput.upload.toFixed(1)} Mbps`}</p>
+              <p className="text-sm font-semibold">{throughput.upload == null ? '-' : `${formatDecimal(throughput.upload, 1)} Mbps`}</p>
               <p className="text-xs text-muted-foreground">{t('NetworkHealthWidget.throughput.upload')}</p>
             </div>
           </div>
@@ -205,7 +224,7 @@ export function NetworkHealthWidget({
           <span className="text-xs font-medium text-muted-foreground">{t('NetworkHealthWidget.uptime.title')}</span>
         </div>
         <div className="text-right">
-          <p className="text-sm font-semibold">{uptime.value == null ? '—' : `${uptime.value.toFixed(2)}%`}</p>
+          <p className="text-sm font-semibold">{uptime.value == null ? '-' : `${formatDecimal(uptime.value, 2)}%`}</p>
           <p className="text-xs text-muted-foreground">{uptime.label}</p>
         </div>
       </motion.div>

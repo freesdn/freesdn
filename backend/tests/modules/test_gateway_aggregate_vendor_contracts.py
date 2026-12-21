@@ -46,6 +46,8 @@ async def test_actual_openwrt_summary_is_not_rejected(
     f.gateway.vendor = "openwrt"
     adapter = OpenWRTAdapter(host="owned.invalid", username="owned", password="synthetic")
     adapter._capabilities = capabilities
+    # what the router has, already read (the adapter reads its package list once)
+    adapter._capabilities_checked = True
     adapter._api.get_board_info = AsyncMock(
         return_value={
             "hostname": "owned-openwrt",

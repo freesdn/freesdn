@@ -7,10 +7,12 @@ import { AxiosHeaders } from 'axios';
 import { ClusterOperationDialog } from '../ClusterOperationDialog';
 import { hypervisorApi } from '@/lib/api';
 import type { ClusterOperationAction, ClusterOperationSpec } from '@/lib/api/hypervisor';
+import { listChangesForGateway } from '@/lib/api/pendingChanges';
 import { useUIStore } from '@/stores';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
-vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewClusterOperation: vi.fn(), rebootNode: vi.fn(), shutdownNode: vi.fn(), createHAResource: vi.fn(), deleteHAResource: vi.fn(), createHAGroup: vi.fn(), deleteHAGroup: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewClusterOperation: vi.fn(), rebootNode: vi.fn(), shutdownNode: vi.fn(), createHAResource: vi.fn(), deleteHAResource: vi.fn(), createHAGroup: vi.fn(), deleteHAGroup: vi.fn(), createHARule: vi.fn(), updateHARule: vi.fn(), deleteHARule: vi.fn() } }));
+vi.mock('@/lib/api/pendingChanges', () => ({ listChangesForGateway: vi.fn() }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 const review = (action: ClusterOperationAction = 'node.reboot', target = 'pve1') => ({ expected_digest: 'a'.repeat(64), snapshot: { action, target, selected_group: '', cluster: { name: 'test-cluster', quorate: 1 }, nodes: [{ name: 'pve1', online: 1 }], guests: [{ vmid: 101, type: 'qemu', node: 'pve1', status: 'running', name: 'database', template: 0 }], resources: [], groups: [] } });
 const intent: ClusterOperationSpec = { action: 'node.reboot', target: 'pve1' };
@@ -34,9 +36,22 @@ describe('cluster operation review', () => {
     await user.type(screen.getByLabelText('Type the exact target to confirm: pve1'), 'pve1');
     await user.click(button);
     expect(await screen.findByText(/Request recorded/)).toBeInTheDocument();
-    expect(screen.getByText(/applied · receipt · unknown/)).toBeInTheDocument();
+    expect(screen.getByText(/^receipt$/).parentElement).toHaveTextContent('Applied · receipt · Unknown');
+    expect(screen.getByText('Reboot node', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(/pve1 · Online/)).toBeInTheDocument();
     expect(button).toBeDisabled();
     expect(hypervisorApi.rebootNode).toHaveBeenCalledWith('controller', 'pve1', expect.objectContaining({ expected_digest: 'a'.repeat(64), force: true, confirmed: true, request_id: expect.any(String) }));
+  });
+  // Since 5849b2be3 the 202 carries provider_task pending with a detail code; until 2026-12-08 the receipt showed only
+  // "Pending", not what FreeSDN is waiting for or that the change cannot be discarded meanwhile.
+  it('says what an accepted node reboot is waiting for', async () => {
+    vi.mocked(hypervisorApi.rebootNode).mockResolvedValue(ok({ action: 'node.reboot', target: 'pve1', request_id: 'id', change_id: 'receipt', status: 'applied', message: 'Recorded', provider_task: { status: 'pending', detail: 'node_power_awaiting_readback' } }));
+    const { user } = setup();
+    await screen.findByText(/qemu 101 database/);
+    await user.type(screen.getByLabelText('Type the exact target to confirm: pve1'), 'pve1');
+    await user.click(screen.getByRole('button', { name: 'Submit reviewed operation' }));
+    expect(await screen.findByText(/^Proxmox accepted the request\. FreeSDN is waiting to see it happen/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot be discarded/)).toBeInTheDocument();
   });
   it('does not automatically retry and manual retry preserves the entire intent', async () => {
     vi.mocked(hypervisorApi.rebootNode).mockRejectedValue(new Error('lost'));
@@ -85,5 +100,51 @@ describe('cluster operation review', () => {
     rerender(<ClusterOperationDialog controllerId="controller" intent={{ ...selected, options: { ...selected.options, group: 'other' } }} onClose={vi.fn()} onTracked={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Submit reviewed operation' })).toBeDisabled();
     expect(hypervisorApi.createHAResource).not.toHaveBeenCalled();
+  });
+  it('sends a reviewed HA rule edit as the whole rule to its own path and warns that it acts at once', async () => {
+    const selected: ClusterOperationSpec = { action: 'ha.rule.update', target: 'prefer-pve1', options: { rule: 'prefer-pve1', type: 'node-affinity', resources: ['vm:101'], nodes: [{ node: 'pve1', priority: 2 }], affinity: 'positive', strict: true, disabled: false, comment: '' } };
+    vi.mocked(hypervisorApi.reviewClusterOperation).mockResolvedValue(ok(review(selected.action, selected.target)));
+    vi.mocked(hypervisorApi.updateHARule).mockResolvedValue(ok({ action: 'ha.rule.update', target: 'prefer-pve1', request_id: 'id', change_id: 'receipt', status: 'applied', message: 'Recorded', provider_task: null }));
+    const { user } = setup(selected);
+    await screen.findByText(/qemu 101 database/);
+    expect(screen.getByText(/can move running guests/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Type the exact target to confirm: prefer-pve1'), 'prefer-pve1');
+    await user.click(screen.getByRole('button', { name: 'Submit reviewed operation' }));
+    await screen.findByText(/Request recorded/);
+    expect(hypervisorApi.updateHARule).toHaveBeenCalledWith('controller', 'prefer-pve1', expect.objectContaining({ ...selected.options, force: true, confirmed: true, expected_digest: 'a'.repeat(64) }));
+  });
+  it('a 202 whose change failed reads as refused, with the reason the change recorded', async () => {
+    const selected: ClusterOperationSpec = { action: 'ha.rule.create', target: 'pin', options: { rule: 'pin', type: 'node-affinity', resources: ['vm:999'], nodes: [{ node: 'pve1', priority: null }], affinity: 'positive', strict: false, disabled: false, comment: '' } };
+    vi.mocked(hypervisorApi.reviewClusterOperation).mockResolvedValue(ok(review(selected.action, selected.target)));
+    vi.mocked(hypervisorApi.createHARule).mockResolvedValue(ok({ action: 'ha.rule.create', target: 'pin', request_id: 'id', change_id: 'change-1', status: 'failed', message: 'Recorded', provider_task: null }));
+    vi.mocked(listChangesForGateway).mockResolvedValue([{ id: 'change-1', failure_reason: 'An HA rule may only name HA resources; add the guest to HA first' }] as never);
+    const { user } = setup(selected);
+    await screen.findByText(/qemu 101 database/);
+    await user.type(screen.getByLabelText('Type the exact target to confirm: pin'), 'pin');
+    await user.click(screen.getByRole('button', { name: 'Submit reviewed operation' }));
+    expect(await screen.findByText('This change failed.')).toBeInTheDocument();
+    expect(await screen.findByText('An HA rule may only name HA resources; add the guest to HA first')).toBeInTheDocument();
+    expect(screen.queryByText(/Request recorded/)).not.toBeInTheDocument();
+    expect(listChangesForGateway).toHaveBeenCalledWith('proxmox', 'controller', { status: 'failed' });
+  });
+  it('a disabled rule does not warn; the server says why a review or a write was refused', async () => {
+    const selected: ClusterOperationSpec = { action: 'ha.rule.create', target: 'apart', options: { rule: 'apart', type: 'resource-affinity', resources: ['vm:101', 'vm:102'], nodes: [], affinity: 'negative', strict: false, disabled: true, comment: '' } };
+    const refusal = (detail: string) => Object.assign(new Error('refused'), { isAxiosError: true, response: { status: 409, data: { detail } } });
+    vi.mocked(hypervisorApi.reviewClusterOperation).mockRejectedValue(refusal('This Proxmox VE has HA groups, not HA rules (rules came with VE 9)'));
+    setup(selected);
+    expect(await screen.findByText('This Proxmox VE has HA groups, not HA rules (rules came with VE 9)')).toBeInTheDocument();
+    expect(screen.queryByText(/can move running guests/)).not.toBeInTheDocument();
+  });
+  it('shows a refused HA change in the server\'s words (a missing Proxmox privilege)', async () => {
+    const selected: ClusterOperationSpec = { action: 'ha.rule.delete', target: 'apart' };
+    vi.mocked(hypervisorApi.reviewClusterOperation).mockResolvedValue(ok(review(selected.action, selected.target)));
+    const reason = 'The API token lacks Sys.Console on /. Grant it in Proxmox under Datacenter, Permissions.';
+    vi.mocked(hypervisorApi.deleteHARule).mockRejectedValue(Object.assign(new Error('refused'), { isAxiosError: true, response: { status: 502, data: { detail: reason } } }));
+    const { user } = setup(selected);
+    await screen.findByText(/qemu 101 database/);
+    await user.type(screen.getByLabelText('Type the exact target to confirm: apart'), 'apart');
+    await user.click(screen.getByRole('button', { name: 'Submit reviewed operation' }));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(hypervisorApi.deleteHARule).toHaveBeenCalledWith('controller', 'apart', expect.objectContaining({ force: true, confirmed: true }));
   });
 });

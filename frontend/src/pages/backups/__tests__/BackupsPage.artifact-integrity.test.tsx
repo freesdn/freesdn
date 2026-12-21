@@ -46,7 +46,7 @@ async function openRestore() {
   render(<QueryClientProvider client={client}><MemoryRouter><BackupsPage /></MemoryRouter></QueryClientProvider>);
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Select ' + backup.name }));
   fireEvent.click(screen.getByRole('button', { name: /^Restore$/ }));
-  const dialog = await screen.findByRole('dialog', { name: 'Restore from Backup' });
+  const dialog = await screen.findByRole('dialog', { name: 'Restore from backup' });
   await waitFor(() => expect(network.manifest).toHaveBeenCalledWith(backup.id));
   return dialog;
 }

@@ -150,7 +150,9 @@ async def test_bad_control_messages_are_bounded_fixed_refusals(root, payload):
     try:
         writer.write(payload)
         await writer.drain()
-        response = json.loads(await asyncio.wait_for(reader.readline(), timeout=HARNESS_WAIT_SECONDS))
+        response = json.loads(
+            await asyncio.wait_for(reader.readline(), timeout=HARNESS_WAIT_SECONDS)
+        )
         assert response["ok"] is False and response["error"] in ["invalid_request", "unavailable"]
         assert set(response) == {"ok", "error"} and not HLSStreamService._sessions
     finally:
@@ -259,7 +261,7 @@ async def test_shutdown_cancels_inflight_response_and_reaps_spawned_child(root, 
     monkeypatch.setattr(
         HLSStreamService,
         "_build_ffmpeg_args",
-        staticmethod(lambda *_args: [sys.executable, "-c", "import time;time.sleep(180)"]),
+        staticmethod(lambda *_args, **_kw: [sys.executable, "-c", "import time;time.sleep(180)"]),
     )
     original = HLSStreamService.start_session
     ready = asyncio.Event()
@@ -301,7 +303,7 @@ async def test_session_info_waits_for_stop_to_finish(root, monkeypatch):
     monkeypatch.setattr(
         HLSStreamService,
         "_build_ffmpeg_args",
-        staticmethod(lambda *_args: [sys.executable, "-c", "import time;time.sleep(180)"]),
+        staticmethod(lambda *_args, **_kw: [sys.executable, "-c", "import time;time.sleep(180)"]),
     )
     row = await c.request(
         "start", camera_id=str(uuid4()), quality="source", rtsp_url="rtsp://owned.invalid/live"

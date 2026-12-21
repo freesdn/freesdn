@@ -110,9 +110,11 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { escapeCell } from '@/lib/csv';
-import { getApiErrorMessage } from '@/lib/api/errors';
-import { readControllerDelete } from '@/lib/api/controllerSync';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { getApiErrorMessage, isOutcomeUnknown } from '@/lib/api/errors';
+import { readControllerDelete, readControllerWrite } from '@/lib/api/controllerSync';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
@@ -159,6 +161,12 @@ const SECURITY_CONFIG: Record<
     color: 'bg-info/10 text-info border-info/20',
   },
 };
+
+// FreeSDN cannot write a PPSK network (the SSID write has no PPSK mode), and the form has no PPSK option, so a save
+// would be refused or change the security. Edit stays off for one; it is changed on the controller.
+export function isEditableSecurity(sec: string | null | undefined): boolean {
+  return sec !== 'ppsk';
+}
 
 function getSecurityInfo(sec: string, t: TFunction) {
   const cfg = SECURITY_CONFIG[sec];
@@ -243,7 +251,7 @@ function SecurityBadge({ security }: { security: string }) {
       )}
     >
       <Lock className="h-3 w-3" />
-      {info.short}
+      {security === 'open' ? t('WifiNetworksPage.security.openShort') : info.short}
     </span>
   );
 }
@@ -306,6 +314,8 @@ function WifiFormDialog({
 }: WifiFormDialogProps) {
   const { t } = useTranslation('network');
   const isEditing = !!network;
+  // An SSID on a controller: the backend refuses a change to these before saving (422); shown read-only instead.
+  const controllerFieldsLocked = isEditing && !!network?.controller_id;
   const [showPassword, setShowPassword] = useState(false);
 
   const defaultData: WifiNetworkCreate = {
@@ -384,7 +394,7 @@ function WifiFormDialog({
                         setFormData({ ...formData, band: v })
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger id="band" aria-label={t('WifiNetworksPage.form.fields.band')}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -422,7 +432,7 @@ function WifiFormDialog({
                       <div className="space-y-0.5">
                         <Label className="text-sm">{t('WifiNetworksPage.form.fields.enabled')}</Label>
                       </div>
-                      <Switch
+                      <Switch aria-label={t('WifiNetworksPage.form.fields.enabled')}
                         checked={formData.enabled}
                         onCheckedChange={(c) =>
                           setFormData({ ...formData, enabled: c })
@@ -443,7 +453,7 @@ function WifiFormDialog({
                       setFormData({ ...formData, security: v })
                     }
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('WifiNetworksPage.form.fields.securityMode')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -474,6 +484,7 @@ function WifiFormDialog({
                         <Input
                           id="password"
                           type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
                           value={formData.password}
                           onChange={(e) =>
                             setFormData({
@@ -516,7 +527,7 @@ function WifiFormDialog({
                       {t('WifiNetworksPage.form.help.hiddenNetwork')}
                     </p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('WifiNetworksPage.form.fields.hiddenNetwork')}
                     checked={formData.hidden}
                     onCheckedChange={(c) =>
                       setFormData({ ...formData, hidden: c })
@@ -527,6 +538,9 @@ function WifiFormDialog({
 
               {/* ── Advanced ─────────────────────────── */}
               <TabsContent value="advanced" className="space-y-4 mt-0">
+                {controllerFieldsLocked && (
+                  <p role="note" className="text-xs text-muted-foreground">{t('WifiNetworksPage.form.controllerFieldsReadOnly')}</p>
+                )}
                 <div className="grid grid-cols-1 gap-3">
                   {[
                     {
@@ -562,6 +576,8 @@ function WifiFormDialog({
                         </div>
                       </div>
                       <Switch
+                        aria-label={opt.label}
+                        disabled={controllerFieldsLocked}
                         checked={
                           formData[opt.key] as boolean | undefined
                         }
@@ -576,6 +592,9 @@ function WifiFormDialog({
 
               {/* ── QoS / Rate Limiting ──────────────── */}
               <TabsContent value="qos" className="space-y-4 mt-0">
+                {controllerFieldsLocked && (
+                  <p role="note" className="text-xs text-muted-foreground">{t('WifiNetworksPage.form.controllerFieldsReadOnly')}</p>
+                )}
                 <div className="flex items-center justify-between rounded-lg border p-3">
                   <div className="space-y-0.5">
                     <Label className="text-sm">{t('WifiNetworksPage.form.qos.enableRateLimiting')}</Label>
@@ -583,7 +602,8 @@ function WifiFormDialog({
                       {t('WifiNetworksPage.form.qos.capBandwidth')}
                     </p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('WifiNetworksPage.form.qos.enableRateLimiting')}
+                    disabled={controllerFieldsLocked}
                     checked={formData.rate_limit_enabled}
                     onCheckedChange={(c) =>
                       setFormData({ ...formData, rate_limit_enabled: c })
@@ -598,7 +618,8 @@ function WifiFormDialog({
                         boundary: kbps→Mbps on display, Mbps→kbps on change. */}
                     <div className="space-y-2">
                       <Label>{t('WifiNetworksPage.form.qos.downloadLimit')}</Label>
-                      <Input
+                      <Input aria-label={t('WifiNetworksPage.form.qos.downloadLimit')}
+                        disabled={controllerFieldsLocked}
                         type="number"
                         min={1}
                         value={kbpsToMbps(formData.rate_limit_down)}
@@ -613,7 +634,8 @@ function WifiFormDialog({
                     </div>
                     <div className="space-y-2">
                       <Label>{t('WifiNetworksPage.form.qos.uploadLimit')}</Label>
-                      <Input
+                      <Input aria-label={t('WifiNetworksPage.form.qos.uploadLimit')}
+                        disabled={controllerFieldsLocked}
                         type="number"
                         min={1}
                         value={kbpsToMbps(formData.rate_limit_up)}
@@ -694,7 +716,7 @@ function WifiDetailPanel({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" onClick={onClose}>
+          <Button aria-label={t('common:back')} variant="ghost" size="icon" onClick={onClose}>
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div
@@ -719,7 +741,7 @@ function WifiDetailPanel({
                 ? t('WifiNetworksPage.detail.wlanGroup', { name: network.wlan_group_name })
                 : t('WifiNetworksPage.detail.wifiNetwork')}
               {network.external_id && (
-                <span className="ml-2 text-xs opacity-60">
+                <span className="ml-2 text-xs text-muted-foreground">
                   {t('WifiNetworksPage.detail.idLabel', { id: network.external_id })}
                 </span>
               )}
@@ -738,11 +760,20 @@ function WifiDetailPanel({
               </>
             )}
           </Button>
-          <Button size="sm" onClick={onEdit}>
+          <Button
+            size="sm"
+            onClick={onEdit}
+            disabled={!isEditableSecurity(network.security)}
+            title={isEditableSecurity(network.security) ? undefined : t('WifiNetworksPage.ppskEditOnController')}
+          >
             <Pencil className="mr-2 h-4 w-4" /> {t('WifiNetworksPage.actions.edit')}
           </Button>
         </div>
       </div>
+      {/* Why Edit is off, where everyone sees it: a disabled button shows no hover text (review 2026-12-19). */}
+      {!isEditableSecurity(network.security) && (
+        <p className="text-sm text-muted-foreground">{t('WifiNetworksPage.ppskEditOnController')}</p>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -898,8 +929,8 @@ export default function WifiNetworksPage() {
 
   // ── State ──────────────────────────────────────
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [bandFilter, setBandFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
+  const [bandFilter, setBandFilter] = useRememberedState<string>('bandFilter', 'all');
   const [searchParams, setSearchParams] = useSearchParams();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editingNetwork, setEditingNetwork] = useState<WifiNetwork | undefined>();
@@ -952,24 +983,64 @@ export default function WifiNetworksPage() {
       variant: 'destructive',
     });
 
+  // A create, edit or toggle is kept in FreeSDN even when the controller did not confirm it
+  // (controller_synced: false). Say so, with the controller's reason.
+  const warnUnconfirmed = (res: { data?: WifiNetwork }) => {
+    const warning = readControllerWrite(res);
+    if (warning === null) return;
+    toast({
+      title: t('WifiNetworksPage.toast.savedUnconfirmedTitle'),
+      description: t('WifiNetworksPage.toast.savedUnconfirmed', {
+        name: res.data?.ssid ?? '',
+        warning: warning || t('WifiNetworksPage.toast.noReason'),
+      }),
+      variant: 'destructive',
+    });
+  };
+
+  // 502 outcome_unknown: the controller's answer was lost, but FreeSDN saved its record. Shown as saved with a
+  // warning, the list read again and the dialog closed, so a second submit does not make the SSID twice.
+  const savedButUnknown = (err: unknown, ssid: string | undefined) => {
+    queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
+    toast({
+      title: t('WifiNetworksPage.toast.savedUnconfirmedTitle'),
+      description: t('WifiNetworksPage.toast.savedOutcomeUnknown', {
+        name: ssid ?? '',
+        warning: getApiErrorMessage(err, t('WifiNetworksPage.toast.noReason')),
+      }),
+      variant: 'destructive',
+    });
+  };
+
   const createMutation = useMutation({
     mutationFn: (d: WifiNetworkCreate) =>
       networkApi.wifi.create({ ...d, site_id: d.site_id ?? selectedSiteId ?? undefined }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
       setCreateDialogOpen(false);
+      warnUnconfirmed(res);
     },
-    onError: onMutationError,
+    onError: (err: unknown, d) => {
+      if (!isOutcomeUnknown(err)) return onMutationError(err);
+      setCreateDialogOpen(false);
+      savedButUnknown(err, d.ssid);
+    },
   });
 
   const updateMutation = useMutation({
     mutationFn: ({ id, data: d }: { id: string; data: WifiNetworkUpdate }) =>
       networkApi.wifi.update(id, d),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
       setEditingNetwork(undefined);
+      warnUnconfirmed(res);
     },
-    onError: onMutationError,
+    onError: (err: unknown, { data: d }) => {
+      if (!isOutcomeUnknown(err)) return onMutationError(err);
+      const ssid = d.ssid ?? editingNetwork?.ssid;
+      setEditingNetwork(undefined);
+      savedButUnknown(err, ssid);
+    },
   });
 
   const deleteMutation = useMutation({
@@ -1000,10 +1071,26 @@ export default function WifiNetworksPage() {
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       networkApi.wifi.toggle(id, enabled),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
+      warnUnconfirmed(res);
     },
-    onError: onMutationError,
+    // 502 outcome_unknown: the controller may have switched the SSID, and FreeSDN left its record as it was. Not a
+    // failed toggle: the list is read again and the message says to check before switching it again (row F13).
+    onError: (err: unknown, { id, enabled }) => {
+      if (!isOutcomeUnknown(err)) return onMutationError(err);
+      queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
+      const items: WifiNetwork[] = data?.data?.items ?? [];
+      const name = items.find((n) => n.id === id)?.ssid ?? '';
+      toast({
+        title: t('WifiNetworksPage.toast.toggleOutcomeUnknownTitle'),
+        description: t(enabled ? 'WifiNetworksPage.toast.toggleOnOutcomeUnknown' : 'WifiNetworksPage.toast.toggleOffOutcomeUnknown', {
+          name,
+          warning: getApiErrorMessage(err, t('WifiNetworksPage.toast.noReason')),
+        }),
+        variant: 'destructive',
+      });
+    },
   });
 
   // ── Dedup: group by external_id ────────────────
@@ -1116,7 +1203,7 @@ export default function WifiNetworksPage() {
               )}
               {n.wlan_group_name && (
                 <>
-                  <span className="text-muted-foreground/40">·</span>
+                  <span className="text-muted-foreground/40" aria-hidden="true">·</span>
                   <span>{n.wlan_group_name}</span>
                 </>
               )}
@@ -1188,7 +1275,7 @@ export default function WifiNetworksPage() {
               {t('WifiNetworksPage.actions.viewDetails')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
+            <DropdownMenuItem disabled={toggleMutation.isPending}
               onClick={() =>
                 toggleMutation.mutate({
                   id: n.id,
@@ -1207,8 +1294,20 @@ export default function WifiNetworksPage() {
               )}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setEditingNetwork(n)}>
-              <Pencil className="mr-2 h-4 w-4" /> {t('WifiNetworksPage.actions.edit')}
+            <DropdownMenuItem
+              onClick={() => isEditableSecurity(n.security) && setEditingNetwork(n)}
+              disabled={!isEditableSecurity(n.security)}
+            >
+              <Pencil className="mr-2 h-4 w-4" />
+              {isEditableSecurity(n.security) ? (
+                t('WifiNetworksPage.actions.edit')
+              ) : (
+                // A disabled menu item shows no hover text: the reason is part of the item.
+                <span className="flex flex-col">
+                  {t('WifiNetworksPage.actions.edit')}
+                  <span className="text-xs text-muted-foreground">{t('WifiNetworksPage.ppskEditShort')}</span>
+                </span>
+              )}
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => setDeletingNetwork(n)}
@@ -1277,15 +1376,7 @@ export default function WifiNetworksPage() {
           .join(','),
       ),
     ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `wifi-networks-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`wifi-networks-${localDate()}.csv`, csv);
   }, [filteredNetworks]);
 
   // ── Render ──────────────────────────────────────
@@ -1379,12 +1470,13 @@ export default function WifiNetworksPage() {
         <PageToolbar>
           <SearchBar
             value={searchQuery}
+            resultCount={filteredNetworks.length}
             onChange={setSearchQuery}
             placeholder={t('WifiNetworksPage.filters.searchPlaceholder')}
             className="w-full sm:w-auto"
           />
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="w-full sm:w-[160px]">
+            <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
               <SelectValue placeholder={t('WifiNetworksPage.filters.allStatuses')} />
             </SelectTrigger>
             <SelectContent>
@@ -1395,7 +1487,7 @@ export default function WifiNetworksPage() {
             </SelectContent>
           </Select>
           <Select value={bandFilter} onValueChange={setBandFilter}>
-            <SelectTrigger className="w-full sm:w-[160px]">
+            <SelectTrigger aria-label={t('common:filterLabels.band')} className="w-full sm:w-[160px]">
               <SelectValue placeholder={t('WifiNetworksPage.filters.allBands')} />
             </SelectTrigger>
             <SelectContent>
@@ -1421,7 +1513,7 @@ export default function WifiNetworksPage() {
         </PageToolbar>
 
         <DataTable
-          data={filteredNetworks}
+          data={filteredNetworks} searchQuery={searchQuery}
           columns={columns}
           isLoading={isLoading}
           selectable

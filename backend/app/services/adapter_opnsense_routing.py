@@ -36,7 +36,7 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_redaction import redact_secrets
+from app.services.adapter_opnsense_firewall import search_rows
 
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada services use.
@@ -54,6 +54,9 @@ class GatewayOpnsenseRoutingService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense routing config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -70,7 +73,7 @@ class GatewayOpnsenseRoutingService(GatewayServiceBase):
         # operators paste credentials into.
         return {
             "controller_id": controller_id,
-            "items": ([redact_secrets(r) for r in routes] if isinstance(routes, list) else routes),
+            "items": search_rows(routes),
             "fetched_at": datetime.now(UTC),
         }
 

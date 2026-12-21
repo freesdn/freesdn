@@ -6,7 +6,7 @@
  * Live camera thumbnails with status
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { 
@@ -17,6 +17,9 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { camerasApi } from '@/lib/api/cameras';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { Skeleton } from '@/components/ui/skeleton';
 
 interface CameraPreview {
   id: string;
@@ -29,6 +32,10 @@ interface CameraPreview {
 
 interface CameraPreviewWidgetProps {
   cameras: CameraPreview[];
+  /** The camera list has not arrived yet: show placeholders, not "No cameras configured". */
+  isLoading?: boolean;
+  /** The camera list could not be read: say so, not "No cameras configured". */
+  isError?: boolean;
   maxDisplay?: number;
   onViewCamera?: (cameraId: string) => void;
   onViewAll?: () => void;
@@ -44,6 +51,8 @@ const statusColors = {
 
 export function CameraPreviewWidget({
   cameras,
+  isLoading = false,
+  isError = false,
   maxDisplay = 4,
   onViewCamera,
   onViewAll,
@@ -53,12 +62,31 @@ export function CameraPreviewWidget({
   const displayCameras = cameras.slice(0, maxDisplay);
   const remainingCount = cameras.length - maxDisplay;
 
+  if (cameras.length === 0 && isLoading) {
+    return (
+      <div className={cn('grid grid-cols-2 gap-3 py-4', className)} aria-busy="true">
+        {Array.from({ length: maxDisplay }).map((_, i) => (
+          <Skeleton key={i} className="aspect-video w-full" />
+        ))}
+      </div>
+    );
+  }
+
+  if (cameras.length === 0 && isError) {
+    return (
+      <div className={cn('flex flex-col items-center justify-center py-12', className)} role="alert">
+        <Camera className="h-12 w-12 text-muted-foreground/30" />
+        <p className="mt-4 text-sm text-muted-foreground">{t('CameraPreviewWidget.loadFailed')}</p>
+      </div>
+    );
+  }
+
   if (cameras.length === 0) {
     return (
       <div className={cn('flex flex-col items-center justify-center py-12', className)}>
         <Camera className="h-12 w-12 text-muted-foreground/30" />
         <p className="mt-4 text-sm text-muted-foreground">{t('CameraPreviewWidget.empty.title')}</p>
-        <Button variant="outline" size="sm" className="mt-4">
+        <Button variant="outline" size="sm" className="mt-4" onClick={onViewAll} disabled={!onViewAll}>
           {t('CameraPreviewWidget.actions.addCamera')}
         </Button>
       </div>
@@ -106,19 +134,33 @@ function CameraThumb({
   const { t } = useTranslation('common');
   const [imageError, setImageError] = useState(false);
   const isOnline = camera.status === 'online' || camera.status === 'recording';
+  // No thumbnail given: fetch one snapshot through the short-lived stream
+  // token, as the Cameras page does. Offline cameras keep the placeholder.
+  const [snapshot, setSnapshot] = useState<string | undefined>();
+  useEffect(() => {
+    if (camera.thumbnail || !isOnline) return;
+    let cancelled = false;
+    camerasApi
+      .getSnapshotUrlAsync(camera.id)
+      .then((url) => { if (!cancelled) setSnapshot(`${url}&_t=${Date.now()}`); })
+      .catch(() => { if (!cancelled) setImageError(true); });
+    return () => { cancelled = true; };
+  }, [camera.id, camera.thumbnail, isOnline]);
+  const thumbnail = camera.thumbnail ?? snapshot;
 
   return (
     <motion.div
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ delay: index * 0.05 }}
-      className="group relative aspect-video overflow-hidden rounded-lg bg-muted cursor-pointer"
+      className={cn('group relative aspect-video overflow-hidden rounded-lg bg-muted cursor-pointer', PRESSABLE_FOCUS)}
       onClick={onClick}
+      {...pressable(onClick)}
     >
       {/* Thumbnail or placeholder */}
-      {camera.thumbnail && !imageError ? (
+      {thumbnail && !imageError ? (
         <img
-          src={camera.thumbnail}
+          src={thumbnail}
           alt={camera.name}
           className="h-full w-full object-cover"
           onError={() => setImageError(true)}
@@ -135,7 +177,12 @@ function CameraThumb({
 
       {/* Status indicator */}
       <div className="absolute top-2 left-2 flex items-center gap-1.5">
-        <span className={cn('h-2 w-2 rounded-full', statusColors[camera.status])} />
+        {/* The dot's colour is the camera's state; say it for screen readers and on hover. */}
+        <span
+          className={cn('h-2 w-2 rounded-full', statusColors[camera.status])}
+          title={t(`statusValues.${camera.status}`)}
+        />
+        <span className="sr-only">{t(`statusValues.${camera.status}`)}</span>
         {camera.isRecording && (
           <span className="text-[10px] font-medium text-destructive-foreground bg-destructive px-1 rounded">
             {t('CameraPreviewWidget.recording')}
@@ -146,9 +193,9 @@ function CameraThumb({
       {/* Overlay on hover */}
       <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
         <div className="absolute bottom-0 left-0 right-0 p-2">
-          <p className="text-xs font-medium text-white truncate">{camera.name}</p>
+          <p title={camera.name} className="text-xs font-medium text-white truncate">{camera.name}</p>
           {camera.location && (
-            <p className="text-[10px] text-white/70 truncate">{camera.location}</p>
+            <p title={camera.location} className="text-[10px] text-white/70 truncate">{camera.location}</p>
           )}
         </div>
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
@@ -158,7 +205,7 @@ function CameraThumb({
 
       {/* Name label (always visible) */}
       <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent p-2 group-hover:opacity-0 transition-opacity">
-        <p className="text-[10px] font-medium text-white truncate">{camera.name}</p>
+        <p title={camera.name} className="text-[10px] font-medium text-white truncate">{camera.name}</p>
       </div>
     </motion.div>
   );

@@ -30,12 +30,29 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from app.adapters.opnsense.client import (
+    ConfigRestorePoint,
+    FirewallLockoutReverted,
+    FirewallRestoreFailed,
+    FirewallRollbackPending,
+    FirewallSavepointError,
+    OPNsenseAPIError,
+    SourceNatModeError,
+)
 from app.services.adapter_opnsense_firewall import (
     _APPLY as FW_APPLY,
 )
 from app.services.adapter_opnsense_firewall import (
+    RESTORE_POINT_KEY,
     GatewayOpnsenseFirewallService,
 )
+from app.services.adapter_opnsense_nat import _APPLY as NAT_APPLY
+from app.services.adapter_opnsense_nat import (
+    GatewayOpnsenseNatService,
+    refuse_unknown_nat_fields,
+)
+
+POINT = ConfigRestorePoint(backup_id="config-1764835100.5306.xml", revision="1764835100.5306")
 
 
 def _make_change(
@@ -57,9 +74,11 @@ def _make_service() -> tuple[GatewayOpnsenseFirewallService, MagicMock]:
     for name in (
         "add_firewall_rule", "update_firewall_rule", "delete_firewall_rule",
         "add_alias", "update_alias", "delete_alias",
-        "apply_firewall_changes",
+        "apply_firewall_changes", "apply_alias_changes",
     ):
         setattr(mock_client, name, AsyncMock(return_value={"ok": True}))
+    # The configuration history entry each staged rule/alias write records.
+    mock_client.config_restore_point = AsyncMock(return_value=POINT)
     # close() is invoked in the try/finally even on the happy path —
     # AsyncMock keeps it awaitable.
     mock_client.close = AsyncMock(return_value=None)
@@ -72,6 +91,8 @@ def _make_service() -> tuple[GatewayOpnsenseFirewallService, MagicMock]:
 
     svc._resolve_controller_or_gateway = _resolve  # type: ignore[assignment]
     svc._get_client = _get_client  # type: ignore[assignment]
+    # The load looks up the first unloaded write in the database.
+    svc._restore_point_for_load = AsyncMock(return_value=None)  # type: ignore[method-assign]
     return svc, mock_client
 
 
@@ -195,7 +216,21 @@ class TestApplyFeature:
         change = _make_change("opnsense.firewall.apply", "create")
         applier = svc.build_applier(change)
         await applier(change)
-        client.apply_firewall_changes.assert_awaited_once_with(force=True)
+        client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=None)
+
+    @pytest.mark.asyncio
+    async def test_apply_loads_aliases_before_the_rules(self) -> None:
+        """filter/apply does not load alias tables: a staged alias edit never
+        reached pf. The commit reconfigures aliases first (a new rule may name
+        a new alias), then loads the rules."""
+        svc, client = _make_service()
+        order: list[str] = []
+        client.apply_alias_changes.side_effect = lambda **_k: order.append("aliases")
+        client.apply_firewall_changes.side_effect = lambda **_k: order.append("rules")
+        change = _make_change("opnsense.firewall.apply", "create")
+        await svc.build_applier(change)(change)
+        assert order == ["aliases", "rules"]
+        client.apply_alias_changes.assert_awaited_once_with(force=True)
 
     @pytest.mark.asyncio
     async def test_apply_invalidates_cache(self) -> None:
@@ -215,6 +250,168 @@ class TestApplyFeature:
         applier = svc.build_applier(change)
         await applier(change)
         assert f"{ctrl_id}:list_rules" not in mod._LIST_CACHE
+
+
+# ─── restore point for a lockout (OPNsense 26.7 has no savepoint) ───
+
+
+class TestStagedRestorePoint:
+    """A staged write records the configuration from just before it; the load
+    puts back the one of the first write since the last load."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("feature", "operation", "method", "target"),
+        [
+            ("opnsense.firewall.rule", "create", "add_firewall_rule", None),
+            ("opnsense.firewall.rule", "update", "update_firewall_rule", "r-1"),
+            ("opnsense.firewall.rule", "delete", "delete_firewall_rule", "r-1"),
+            ("opnsense.firewall.alias", "create", "add_alias", None),
+            ("opnsense.firewall.alias", "update", "update_alias", "blocked"),
+            ("opnsense.firewall.alias", "delete", "delete_alias", "blocked"),
+        ],
+    )
+    async def test_each_write_records_the_entry_from_before_it(
+        self, feature: str, operation: str, method: str, target: str | None
+    ) -> None:
+        svc, client = _make_service()
+        order: list[str] = []
+        client.config_restore_point.side_effect = lambda: order.append("history") or POINT
+        getattr(client, method).side_effect = lambda *_a, **_k: (
+            order.append("write") or {"result": "saved"}
+        )
+        payload = {"action": "pass"} if feature.endswith("rule") else {"content": "192.0.2.1"}
+        change = _make_change(feature, operation, payload=payload, target_id=target)
+
+        out = await svc.build_applier(change)(change)
+
+        assert order == ["history", "write"]
+        assert out == {"result": "saved", RESTORE_POINT_KEY: POINT.backup_id}
+
+    @pytest.mark.asyncio
+    async def test_no_readable_history_still_writes(self) -> None:
+        svc, client = _make_service()
+        client.config_restore_point.side_effect = FirewallSavepointError("no entry")
+        change = _make_change("opnsense.firewall.rule", "create", payload={"action": "pass"})
+
+        out = await svc.build_applier(change)(change)
+
+        assert out == {"ok": True}
+        client.add_firewall_rule.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_history_error_stops_the_write_before_it_is_made(self) -> None:
+        svc, client = _make_service()
+        client.config_restore_point.side_effect = OPNsenseAPIError("boom", status_code=500)
+        change = _make_change("opnsense.firewall.rule", "create", payload={"action": "pass"})
+
+        with pytest.raises(OPNsenseAPIError):
+            await svc.build_applier(change)(change)
+
+        client.add_firewall_rule.assert_not_awaited()
+        client.close.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_load_puts_back_the_first_unloaded_write(self) -> None:
+        svc, client = _make_service()
+        svc._restore_point_for_load = AsyncMock(return_value=POINT)  # type: ignore[method-assign]
+        change = _make_change("opnsense.firewall.apply", "create")
+
+        await svc.build_applier(change)(change)
+
+        svc._restore_point_for_load.assert_awaited_once_with(change.controller_id)
+        client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=POINT)
+
+    @pytest.mark.asyncio
+    async def test_a_lockout_put_back_marks_the_undone_writes(self) -> None:
+        """26.7: FreeSDN restored config.xml from before the first staged write,
+        so every rule and alias write since the last load is gone from the box."""
+        svc, client = _make_service()
+        svc._restore_point_for_load = AsyncMock(return_value=POINT)  # type: ignore[method-assign]
+        svc._mark_undone = AsyncMock(return_value=2)  # type: ignore[method-assign]
+        # config.xml went back whole: other kinds of staged writes saved since too.
+        svc._mark_also_undone = AsyncMock(return_value=3)  # type: ignore[method-assign]
+        client.apply_firewall_changes.side_effect = FirewallLockoutReverted(
+            "put back", adapter_id="opnsense"
+        )
+        change = _make_change("opnsense.firewall.apply", "create")
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        # The guard's own text, not only the class name.
+        assert caught.value.status_code == 502
+        assert caught.value.detail.startswith("put back ")
+        assert "applied since the last load (2); they are marked failed" in caught.value.detail
+        assert "It also took out 3 other staged OPNsense changes" in caught.value.detail
+        svc._mark_undone.assert_awaited_once_with(change.controller_id, POINT)
+        svc._mark_also_undone.assert_awaited_once_with(change.controller_id, POINT)
+
+    @pytest.mark.asyncio
+    async def test_the_26_1_timer_says_alias_changes_stay(self) -> None:
+        """Up to 26.1 OPNsense's timer restores the Filter section only: the
+        staged alias tables stay loaded, so nothing is marked."""
+        svc, client = _make_service()
+        svc._restore_point_for_load = AsyncMock(return_value=POINT)  # type: ignore[method-assign]
+        svc._mark_undone = AsyncMock(return_value=0)  # type: ignore[method-assign]
+        client.apply_firewall_changes.side_effect = FirewallRollbackPending(
+            "restores within 60 seconds", adapter_id="opnsense"
+        )
+        change = _make_change("opnsense.firewall.apply", "create")
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        # The Filter model holds the rules and source NAT; aliases and port
+        # forwards live elsewhere.
+        assert (
+            "staged rule and source NAT changes applied since then are undone"
+            in caught.value.detail
+        )
+        assert "staged alias changes and port forwards stay saved and loaded" in caught.value.detail
+        svc._mark_undone.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_lockout_without_a_restore_point_marks_nothing(self) -> None:
+        svc, client = _make_service()
+        svc._mark_undone = AsyncMock(return_value=0)  # type: ignore[method-assign]
+        client.apply_firewall_changes.side_effect = FirewallRollbackPending(
+            "restores within 60 seconds", adapter_id="opnsense"
+        )
+        change = _make_change("opnsense.firewall.apply", "create")
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        assert caught.value.detail == "restores within 60 seconds"
+        svc._mark_undone.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            FirewallSavepointError("no savepoint; nothing loaded"),
+            FirewallRestoreFailed("restore it by hand", adapter_id="opnsense"),
+        ],
+    )
+    async def test_other_guard_errors_show_their_own_text(self, error: Exception) -> None:
+        svc, client = _make_service()
+        client.apply_firewall_changes.side_effect = error
+        change = _make_change("opnsense.firewall.apply", "create")
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        assert caught.value.detail == str(error)
+
+    @pytest.mark.asyncio
+    async def test_a_device_error_is_not_shown_as_text(self) -> None:
+        svc, client = _make_service()
+        client.apply_firewall_changes.side_effect = OPNsenseAPIError("device text")
+        change = _make_change("opnsense.firewall.apply", "create")
+
+        with pytest.raises(OPNsenseAPIError):
+            await svc.build_applier(change)(change)
 
 
 # ─── target_id validation ───────────────────────────────────────────
@@ -252,3 +449,221 @@ class TestUnknownFeatures:
             await applier(change)
         assert exc.value.status_code == 400
         assert "no applier" in exc.value.detail.lower()
+
+
+# ─── NAT (lab finding, 27.01) ───────────────────────────────────────
+# A NAT load is the same ``filter reload`` as a rule load: NAT writes record
+# the entry from before them and NAT loads go through the same guard.
+
+
+def _make_nat_service() -> tuple[GatewayOpnsenseNatService, MagicMock]:
+    svc = GatewayOpnsenseNatService(MagicMock())
+    client = MagicMock()
+    for name in set(NAT_APPLY.values()):
+        setattr(client, name, AsyncMock(return_value={"result": "saved"}))
+    client.config_restore_point = AsyncMock(return_value=POINT)
+    client.close = AsyncMock(return_value=None)
+
+    async def _resolve(*_a: Any, **_kw: Any) -> Any:
+        return MagicMock()
+
+    async def _get_client(*_a: Any, **_kw: Any) -> Any:
+        return client
+
+    svc._resolve_controller_or_gateway = _resolve  # type: ignore[assignment]
+    svc._get_client = _get_client  # type: ignore[assignment]
+    svc._restore_point_for_load = AsyncMock(return_value=POINT)  # type: ignore[method-assign]
+    svc._mark_undone = AsyncMock(return_value=2)  # type: ignore[method-assign]
+    svc._mark_also_undone = AsyncMock(return_value=0)  # type: ignore[method-assign]
+    return svc, client
+
+
+NAT_ID = "0b5cc7a0-6e15-4c5a-9a59-7f2a1c3d4e5f"
+
+
+class TestNatStagedWrites:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("feature", "operation", "method", "target"),
+        [
+            ("opnsense.nat.source_rule", "create", "add_source_nat_rule", None),
+            ("opnsense.nat.source_rule", "update", "update_source_nat_rule", NAT_ID),
+            ("opnsense.nat.source_rule", "delete", "delete_source_nat_rule", NAT_ID),
+            ("opnsense.nat.port_forward", "create", "add_port_forward_rule", None),
+            ("opnsense.nat.port_forward", "update", "update_port_forward_rule", NAT_ID),
+            ("opnsense.nat.port_forward", "delete", "delete_port_forward_rule", NAT_ID),
+        ],
+    )
+    async def test_each_nat_write_records_the_entry_from_before_it(
+        self, feature: str, operation: str, method: str, target: str | None
+    ) -> None:
+        svc, client = _make_nat_service()
+        order: list[str] = []
+        client.config_restore_point.side_effect = lambda: order.append("history") or POINT
+        getattr(client, method).side_effect = lambda *_a, **_k: (
+            order.append("write") or {"result": "saved"}
+        )
+        # Source NAT names its text ``description``, a port forward ``descr``.
+        label = "descr" if feature == "opnsense.nat.port_forward" else "description"
+        change = _make_change(feature, operation, payload={label: "t"}, target_id=target)
+
+        out = await svc.build_applier(change)(change)
+
+        assert order == ["history", "write"]
+        assert out == {"result": "saved", RESTORE_POINT_KEY: POINT.backup_id}
+        assert getattr(client, method).await_args.kwargs == {"force": True}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("feature", "method"),
+        [
+            ("opnsense.nat.source_apply", "apply_source_nat_changes"),
+            ("opnsense.nat.port_forward_apply", "apply_port_forward_changes"),
+        ],
+    )
+    async def test_a_nat_load_takes_the_way_back(self, feature: str, method: str) -> None:
+        svc, client = _make_nat_service()
+        change = _make_change(feature, "create")
+
+        await svc.build_applier(change)(change)
+
+        getattr(client, method).assert_awaited_once_with(force=True, restore_to=POINT)
+        svc._restore_point_for_load.assert_awaited_once_with(change.controller_id)
+
+    @pytest.mark.asyncio
+    async def test_a_port_forward_that_cut_freesdn_off_fails_with_the_guards_text(self) -> None:
+        svc, client = _make_nat_service()
+        client.apply_port_forward_changes.side_effect = FirewallLockoutReverted(
+            "put the configuration from before the change back", adapter_id="opnsense"
+        )
+        change = _make_change("opnsense.nat.port_forward_apply", "create")
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        assert caught.value.status_code == 502
+        assert caught.value.detail.startswith("put the configuration from before")
+        assert "rule, alias and NAT changes" in caught.value.detail
+        assert "since the last load (2)" in caught.value.detail
+        svc._mark_undone.assert_awaited_once_with(change.controller_id, POINT)
+        client.close.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_no_port_forward_load_without_a_way_back(self) -> None:
+        svc, client = _make_nat_service()
+        svc._restore_point_for_load = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        client.apply_port_forward_changes.side_effect = FirewallSavepointError(
+            "The change is saved but not active"
+        )
+        change = _make_change("opnsense.nat.port_forward_apply", "create")
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        assert caught.value.status_code == 502
+        assert caught.value.detail == "The change is saved but not active"
+        svc._mark_undone.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_source_nat_rule_opnsense_would_not_use_is_refused_with_why(self) -> None:
+        svc, client = _make_nat_service()
+        client.add_source_nat_rule.side_effect = SourceNatModeError(
+            "This OPNsense's source NAT is automatic", status_code=409
+        )
+        change = _make_change("opnsense.nat.source_rule", "create", payload={"description": "t"})
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        assert caught.value.status_code == 409
+        assert caught.value.detail == "This OPNsense's source NAT is automatic"
+        client.close.assert_awaited()
+
+
+class TestNatFieldAllowList:
+    """OPNsense drops a name its NAT models lack without an error: refused, unwritten."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("feature", "operation", "method", "target", "payload", "named"),
+        [
+            # FreeSDN's own name for a source restriction: OPNsense would drop it
+            # and the rule would translate every source.
+            (
+                "opnsense.nat.source_rule",
+                "create",
+                "add_source_nat_rule",
+                None,
+                {"source_address": "192.0.2.10", "target": "wanip"},
+                "source_address",
+            ),
+            ("opnsense.nat.source_rule", "update", "update_source_nat_rule", NAT_ID,
+             {"descr": "t"}, "descr"),
+            (
+                "opnsense.nat.port_forward",
+                "create",
+                "add_port_forward_rule",
+                None,
+                {"destination": {"network": "wanip", "ports": "8443"}, "target": "10.0.0.5"},
+                "destination.ports",
+            ),
+            # A port forward is switched off with ``disabled``, not ``enabled``.
+            ("opnsense.nat.port_forward", "update", "update_port_forward_rule", NAT_ID,
+             {"enabled": "0"}, "enabled"),
+        ],
+    )
+    async def test_an_unknown_field_is_refused_before_anything_is_written(
+        self,
+        feature: str,
+        operation: str,
+        method: str,
+        target: str | None,
+        payload: dict[str, Any],
+        named: str,
+    ) -> None:
+        svc, client = _make_nat_service()
+        change = _make_change(feature, operation, payload=payload, target_id=target)
+
+        with pytest.raises(HTTPException) as caught:
+            await svc.build_applier(change)(change)
+
+        assert caught.value.status_code == 400
+        assert f"have no field {named}; nothing was written" in caught.value.detail
+        getattr(client, method).assert_not_called()
+        client.config_restore_point.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_names_the_lab_box_took_pass(self) -> None:
+        # The names write_port_forward_lifecycle sent to the lab OPNsense 26.7.
+        svc, client = _make_nat_service()
+        payload = {
+            "descr": "t",
+            "destination": {"network": "wanip", "port": "8443"},
+            "disabled": "0",
+            "interface": "wan",
+            "ipprotocol": "inet",
+            "local-port": "443",
+            "log": "0",
+            "pass": "",
+            "protocol": "tcp",
+            "source": {"network": "any", "not": "0"},
+            "target": "10.0.0.5",
+        }
+        change = _make_change("opnsense.nat.port_forward", "create", payload=payload)
+
+        await svc.build_applier(change)(change)
+
+        client.add_port_forward_rule.assert_awaited_once_with(payload, force=True)
+
+    def test_a_refusal_at_stage_time_says_nothing_was_staged(self) -> None:
+        with pytest.raises(HTTPException) as caught:
+            refuse_unknown_nat_fields(
+                "opnsense.nat.source_rule", {"source_address": "192.0.2.10"}, staged=True
+            )
+        assert caught.value.detail == (
+            "OPNsense source NAT rules have no field source_address; nothing was staged"
+        )
+        # The staging layer's own confirmation flag is not a rule field.
+        refuse_unknown_nat_fields(
+            "opnsense.nat.source_rule", {"description": "t", "confirmed": True}, staged=True
+        )

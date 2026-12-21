@@ -220,7 +220,9 @@ class TestUpdateInteractiveTaskHandler:
         assert refreshed.result["total"] == 2
         assert len(refreshed.result["devices"]) == 2
 
-        assert str(task.id) not in registry._interactive_tasks
+        # The id leaves the set in _update_interactive_task, after its commit succeeded
+        # (baseline review 19); called directly, the set is left as it was.
+        assert str(task.id) in registry._interactive_tasks
 
     @pytest.mark.asyncio
     async def test_action_result_terminal_fallback(
@@ -290,7 +292,7 @@ class TestUpdateInteractiveTaskHandler:
         assert refreshed.status == "failed"
         assert refreshed.error_message == "scapy not available"
         assert refreshed.completed_at is not None
-        assert str(task.id) not in registry._interactive_tasks
+        assert str(task.id) in registry._interactive_tasks  # left to the caller's commit
 
     @pytest.mark.asyncio
     async def test_progress_doesnt_clobber_terminal(

@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { fillIn } from '@/test-utils';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TopBar } from '../TopBar';
@@ -57,10 +58,10 @@ async function submitPasswordChange() {
   const user = userEvent.setup();
   renderTopBar();
   await user.click(screen.getByLabelText('User menu'));
-  await user.click(await screen.findByText('Change Password'));
-  await user.type(screen.getByLabelText('Current Password'), 'old-password');
-  await user.type(screen.getByLabelText('New Password'), 'new-password-1');
-  await user.type(screen.getByLabelText('Confirm New Password'), 'new-password-1');
+  await user.click(await screen.findByText('Change password'));
+  await fillIn(user, screen.getByLabelText('Current password'), 'old-password');
+  await fillIn(user, screen.getByLabelText('New password'), 'new-password-1');
+  await fillIn(user, screen.getByLabelText('Confirm new password'), 'new-password-1');
   await user.click(screen.getByRole('button', { name: /change password/i }));
 }
 

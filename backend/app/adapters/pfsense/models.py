@@ -1,50 +1,38 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
 """
-FreeSDN — pfSense Normalized Models
+FreeSDN — pfSense REST API v2 models
 =======================================
 
-Pydantic models that normalize pfSense REST API v2 responses into
-the same shape used by OPNsense, OpenWRT, and MikroTik adapters.
+Pydantic models of the objects the pfSense REST API package v2 (pfrest 2.x)
+returns, with the field names of the package's OpenAPI schemas (release
+2.11.1). The client unwraps the ``{code, status, response_id, message, data}``
+envelope, so these describe ``data`` items.
 
-pfSense uses ISC-DHCPD (not KEA) and Unbound for DNS.
-API responses are unwrapped from the ``"data"`` envelope by the client.
+* ``id`` on a list item is its position in the config array (interfaces and
+  DHCP servers: the config key, such as ``lan`` or ``opt1``). It is NOT a
+  stable identity: the client resolves it from a stable key right before
+  every update or delete.
+* Unknown fields are ignored, so a package release that adds fields still
+  parses.
+* Secrets the API can return (WireGuard private and pre-shared keys, IPsec
+  pre-shared keys) are deliberately not modelled.
+* pfSense v2 names some fields ``if``; the models expose them as ``if_``
+  (populated from ``if``).
 """
 
 from __future__ import annotations
 
-from enum import StrEnum
+from pydantic import BaseModel, ConfigDict, Field
 
-from pydantic import BaseModel, Field
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Enums
-# ═══════════════════════════════════════════════════════════════════════════════
+#: A v2 object id: a config-array position, or a config key (``lan``).
+ObjectId = int | str | None
 
 
-class InterfaceStatus(StrEnum):
-    UP = "up"
-    DOWN = "down"
-    UNKNOWN = "unknown"
+class PfSenseModel(BaseModel):
+    """Base: ignore unknown fields, accept ``if_`` or ``if``."""
 
-
-class FirewallAction(StrEnum):
-    PASS = "pass"
-    BLOCK = "block"
-    REJECT = "reject"
-    MATCH = "match"
-
-
-class ServiceStatus(StrEnum):
-    RUNNING = "running"
-    STOPPED = "stopped"
-    UNKNOWN = "unknown"
-
-
-class DHCPLeaseStatus(StrEnum):
-    ACTIVE = "active"
-    EXPIRED = "expired"
-    STATIC = "static"
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -52,21 +40,42 @@ class DHCPLeaseStatus(StrEnum):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedSystemInfo(BaseModel):
-    """System info from /status/system + /system/hostname."""
+class SystemStatus(PfSenseModel):
+    """GET /status/system (usage fields are percentages)."""
+
+    platform: str | None = None
+    serial: str | None = None
+    netgate_id: str | None = None
+    uptime: str | None = None
+    bios_vendor: str | None = None
+    bios_version: str | None = None
+    bios_date: str | None = None
+    cpu_model: str | None = None
+    cpu_count: int | None = None
+    cpu_load_avg: list[float] = Field(default_factory=list)
+    cpu_usage: float | None = None
+    mbuf_usage: float | None = None
+    mem_usage: float | None = None
+    swap_usage: float | None = None
+    disk_usage: float | None = None
+    temp_c: float | None = None
+    temp_f: float | None = None
+
+
+class SystemVersion(PfSenseModel):
+    """GET /system/version."""
+
+    version: str | None = None
+    base: str | None = None
+    patch: str | None = None
+    buildtime: str | None = None
+
+
+class SystemHostname(PfSenseModel):
+    """GET /system/hostname."""
 
     hostname: str = ""
-    version: str = ""
-    platform: str = ""
-    netgate_id: str = ""
-    uptime: str = ""
-    cpu_type: str = ""
-    cpu_count: int = 0
-    memory_total: int = 0
-    memory_used: int = 0
-    disk_total: int = 0
-    disk_used: int = 0
-    load_average: list[float] = Field(default_factory=list)
+    domain: str = ""
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -74,28 +83,76 @@ class NormalizedSystemInfo(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedInterface(BaseModel):
-    """Network interface from /interface."""
+class NetworkInterface(PfSenseModel):
+    """GET /interfaces item: an interface assignment (``id`` = wan/lan/optN)."""
 
-    id: str = ""  # pfSense interface name (e.g. "opt1")
-    descr: str = ""  # User-friendly name
-    if_name: str = ""  # Physical interface (e.g. "igb0")
-    status: InterfaceStatus = InterfaceStatus.DOWN
-    enabled: bool = True
-    ipaddr: str = ""
-    subnet: str = ""
-    gateway: str = ""
-    mac_address: str = ""
+    id: ObjectId = None
+    if_: str = Field(default="", alias="if")  # the real interface, e.g. igb0.100
+    enable: bool = False
+    descr: str = ""
+    spoofmac: str = ""
     mtu: int | None = None
+    mss: int | None = None
     media: str = ""
-    # VLAN-specific
-    vlan_tag: int | None = None
-    parent_if: str | None = None
-    # Stats
+    blockpriv: bool = False
+    blockbogons: bool = False
+    typev4: str = ""  # static | dhcp | none
+    ipaddr: str = ""
+    subnet: int | None = None
+    gateway: str | None = None
+    typev6: str | None = None  # staticv6 | dhcp6 | slaac | 6rd | track6 | 6to4 | none
+    ipaddrv6: str = ""
+    subnetv6: int | None = None
+    gatewayv6: str | None = None
+
+
+class InterfaceStats(PfSenseModel):
+    """GET /status/interfaces item."""
+
+    name: str | None = None
+    descr: str | None = None
+    hwif: str | None = None
+    macaddr: str | None = None
+    mtu: str | None = None
+    enable: bool = False
+    status: str | None = None
+    ipaddr: str | None = None
+    subnet: str | None = None
+    ipaddrv6: str | None = None
+    subnetv6: str | None = None
+    media: str | None = None
+    gateway: str | None = None
+    gatewayv6: str | None = None
+    inerrs: int = 0
+    outerrs: int = 0
+    collisions: int = 0
     inbytes: int = 0
     outbytes: int = 0
     inpkts: int = 0
     outpkts: int = 0
+
+
+class InterfaceVLAN(PfSenseModel):
+    """GET /interface/vlans item; addressed by ``if`` + ``tag``."""
+
+    id: ObjectId = None
+    if_: str = Field(default="", alias="if")  # parent interface
+    tag: int = 0
+    vlanif: str | None = None  # read-only, e.g. igb0.100
+    pcp: int | None = None
+    descr: str = ""
+
+
+class ARPEntry(PfSenseModel):
+    """GET /diagnostics/arp_table item."""
+
+    hostname: str | None = None
+    ip_address: str | None = None
+    mac_address: str | None = None
+    interface: str | None = None
+    type: str | None = None
+    permanent: bool | None = None
+    expires: str | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -103,47 +160,97 @@ class NormalizedInterface(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedFirewallRule(BaseModel):
-    """Firewall filter rule from /firewall/rule."""
+class FirewallRule(PfSenseModel):
+    """GET /firewall/rules item; addressed by ``tracker``."""
 
-    id: int = 0
-    tracker: int = 0
-    type: str = "pass"  # pass, block, reject, match
-    interface: str = ""
-    ipprotocol: str = "inet"  # inet, inet6, inet46
-    protocol: str = ""
+    id: ObjectId = None
+    tracker: int | None = None
+    type: str = ""  # pass | block | reject
+    interface: list[str] = Field(default_factory=list)
+    ipprotocol: str = ""  # inet | inet6 | inet46
+    protocol: str | None = None  # null = any
     source: str = ""
+    source_port: str | None = None
     destination: str = ""
-    src_port: str = ""
-    dst_port: str = ""
+    destination_port: str | None = None
     descr: str = ""
     disabled: bool = False
     log: bool = False
+    statetype: str = ""
+    gateway: str | None = None
+    sched: str | None = None
     floating: bool = False
+    quick: bool = False
+    direction: str = ""  # any | in | out (floating rules)
+    associated_rule_id: str | None = None
+    created_time: int | None = None
+    updated_time: int | None = None
 
 
-class NormalizedNATRule(BaseModel):
-    """NAT rule from /firewall/nat/port_forward or /firewall/nat/outbound."""
+class FirewallAlias(PfSenseModel):
+    """GET /firewall/aliases item; addressed by ``name``."""
 
-    id: int = 0
+    id: ObjectId = None
+    name: str = ""
+    type: str = ""  # host | network | port
+    descr: str = ""
+    address: list[str] = Field(default_factory=list)
+    detail: list[str] = Field(default_factory=list)
+
+
+class PortForward(PfSenseModel):
+    """GET /firewall/nat/port_forwards item."""
+
+    id: ObjectId = None
     interface: str = ""
+    ipprotocol: str = ""
     protocol: str = ""
     source: str = ""
+    source_port: str | None = None
     destination: str = ""
-    target: str = ""  # redirect target
+    destination_port: str | None = None
+    target: str = ""
     local_port: str = ""
-    descr: str = ""
     disabled: bool = False
-
-
-class NormalizedAlias(BaseModel):
-    """Firewall alias from /firewall/alias."""
-
-    name: str = ""
-    type: str = ""  # host, network, port, url
-    address: list[str] = Field(default_factory=list)
+    nordr: bool = False
+    nosync: bool = False
     descr: str = ""
-    detail: list[str] = Field(default_factory=list)
+    natreflection: str | None = None
+    associated_rule_id: str = ""
+
+
+class OutboundNATMapping(PfSenseModel):
+    """GET /firewall/nat/outbound/mappings item."""
+
+    id: ObjectId = None
+    interface: str = ""
+    protocol: str | None = None
+    disabled: bool = False
+    nonat: bool = False
+    source: str = ""
+    source_port: str | None = None
+    destination: str = ""
+    destination_port: str | None = None
+    target: str = ""
+    target_subnet: int | None = None
+    nat_port: str = ""
+    static_nat_port: bool = False
+    descr: str = ""
+
+
+class OneToOneNATMapping(PfSenseModel):
+    """GET /firewall/nat/one_to_one/mappings item."""
+
+    id: ObjectId = None
+    interface: str = ""
+    disabled: bool = False
+    nobinat: bool = False
+    natreflection: str | None = None
+    ipprotocol: str = ""
+    external: str = ""
+    source: str = ""
+    destination: str = ""
+    descr: str = ""
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -151,72 +258,112 @@ class NormalizedAlias(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedDHCPLease(BaseModel):
-    """DHCP lease from /services/dhcpd/lease."""
+class DHCPServer(PfSenseModel):
+    """GET /services/dhcp_servers item (``id`` = interface id, e.g. ``lan``)."""
 
-    ip: str = ""
-    mac: str = ""
-    hostname: str = ""
-    start: str = ""
-    end: str = ""
-    status: DHCPLeaseStatus = DHCPLeaseStatus.ACTIVE
-    online: bool = False
-    descr: str = ""
-
-
-class NormalizedDHCPServer(BaseModel):
-    """DHCP server config per interface from /services/dhcpd."""
-
+    id: ObjectId = None
     interface: str = ""
-    enabled: bool = False
+    enable: bool = False
     range_from: str = ""
     range_to: str = ""
-    gateway: str = ""
     domain: str = ""
-    dns_servers: list[str] = Field(default_factory=list)
-    default_lease_time: int = 7200
-    max_lease_time: int = 86400
+    gateway: str = ""
+    dnsserver: list[str] = Field(default_factory=list)
+    ntpserver: list[str] = Field(default_factory=list)
+    defaultleasetime: int | None = None
+    maxleasetime: int | None = None
+    staticarp: bool = False
+    denyunknown: str | None = None  # enabled | class
 
 
-class NormalizedDHCPStaticMapping(BaseModel):
-    """Static DHCP mapping from /services/dhcpd/static_mapping."""
+class DHCPServerStaticMapping(PfSenseModel):
+    """GET /services/dhcp_server/static_mappings item; addressed by ``mac``
+    within its DHCP server (``parent_id``)."""
 
-    id: int = 0
+    id: ObjectId = None
+    parent_id: ObjectId = None
     mac: str = ""
-    ipaddr: str = ""
-    hostname: str = ""
+    ipaddr: str | None = None
+    cid: str | None = None
+    hostname: str | None = None
+    domain: str = ""
+    gateway: str = ""
+    dnsserver: list[str] = Field(default_factory=list)
+    arp_table_static_entry: bool = False
     descr: str = ""
-    interface: str = ""
+
+
+class DHCPServerLease(PfSenseModel):
+    """GET /status/dhcp_server/leases item."""
+
+    ip: str | None = None
+    mac: str | None = None
+    hostname: str | None = None
+    if_: str | None = Field(default=None, alias="if")
+    starts: str | None = None
+    ends: str | None = None
+    active_status: str | None = None
+    online_status: str | None = None
+    descr: str | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# DNS
+# DNS resolver (Unbound)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedDNSOverride(BaseModel):
-    """DNS host override from /services/unbound/host_override."""
+class DNSResolverHostOverride(PfSenseModel):
+    """GET /services/dns_resolver/host_overrides item; addressed by
+    ``host`` + ``domain``."""
 
-    id: int = 0
+    id: ObjectId = None
     host: str = ""
     domain: str = ""
-    ip: str = ""
+    ip: list[str] = Field(default_factory=list)
     descr: str = ""
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Routes
+# Routing
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedStaticRoute(BaseModel):
-    """Static route from /routing/static_route."""
+class StaticRoute(PfSenseModel):
+    """GET /routing/static_routes item."""
 
-    id: int = 0
+    id: ObjectId = None
     network: str = ""
     gateway: str = ""
     descr: str = ""
     disabled: bool = False
+
+
+class RoutingGateway(PfSenseModel):
+    """GET /routing/gateways item."""
+
+    id: ObjectId = None
+    name: str = ""
+    descr: str = ""
+    disabled: bool = False
+    ipprotocol: str = ""
+    interface: str = ""
+    gateway: str = ""
+    monitor: str | None = None
+    monitor_disable: bool = False
+    weight: int | None = None
+
+
+class RoutingGatewayStatus(PfSenseModel):
+    """GET /status/gateways item."""
+
+    name: str | None = None
+    srcip: str | None = None
+    monitorip: str | None = None
+    delay: float | None = None
+    stddev: float | None = None
+    loss: float | None = None
+    status: str | None = None
+    substatus: str | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -224,46 +371,86 @@ class NormalizedStaticRoute(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedWireGuardTunnel(BaseModel):
-    """WireGuard tunnel from /vpn/wireguard/tunnel."""
+class WireGuardTunnel(PfSenseModel):
+    """GET /vpn/wireguard/tunnels item (private key not modelled)."""
 
-    name: str = ""
-    listenport: int = 0
+    id: ObjectId = None
+    name: str | None = None
+    enabled: bool = False
+    descr: str = ""
+    listenport: str = ""
+    publickey: str | None = None
+    mtu: int | None = None
+
+
+class WireGuardPeer(PfSenseModel):
+    """GET /vpn/wireguard/peers item (pre-shared key not modelled)."""
+
+    id: ObjectId = None
+    enabled: bool = False
+    tun: str = ""
+    endpoint: str | None = None
+    port: str = ""
+    descr: str = ""
+    persistentkeepalive: int | None = None
     publickey: str = ""
-    privatekey: str = ""
-    enabled: bool = True
+
+
+class IPsecPhase1(PfSenseModel):
+    """GET /vpn/ipsec/phase1s item (pre-shared key not modelled)."""
+
+    id: ObjectId = None
+    ikeid: int | None = None
     descr: str = ""
-
-
-class NormalizedWireGuardPeer(BaseModel):
-    """WireGuard peer from /vpn/wireguard/peer."""
-
-    publickey: str = ""
-    endpoint: str = ""
-    allowedips: str = ""
-    descr: str = ""
-    enabled: bool = True
-
-
-class NormalizedIPsecTunnel(BaseModel):
-    """IPsec tunnel from /vpn/ipsec/phase1."""
-
-    ikeid: int = 0
-    descr: str = ""
-    remote_gateway: str = ""
-    protocol: str = ""
     disabled: bool = False
+    iketype: str = ""
+    mode: str = ""
+    protocol: str = ""
+    interface: str = ""
+    remote_gateway: str = ""
+    authentication_method: str = ""
+
+
+class OpenVPNServerStatus(PfSenseModel):
+    """GET /status/openvpn/servers item."""
+
+    name: str | None = None
+    mode: str | None = None
+    port: str | None = None
+    vpnid: int | None = None
+
+
+class OpenVPNClientStatus(PfSenseModel):
+    """GET /status/openvpn/clients item."""
+
+    name: str | None = None
+    port: str | None = None
+    vpnid: int | None = None
+    status: str | None = None
+    state: str | None = None
+    connect_time: str | None = None
+    virtual_addr: str | None = None
+    remote_host: str | None = None
+    remote_port: str | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Services
+# Services and logs
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class NormalizedService(BaseModel):
-    """Service from /status/service."""
+class Service(PfSenseModel):
+    """GET /status/services item; addressed by ``name``."""
 
+    id: ObjectId = None
     name: str = ""
-    description: str = ""
-    status: ServiceStatus = ServiceStatus.UNKNOWN
-    enabled: bool = True
+    description: str | None = None
+    enabled: bool | None = None
+    status: bool | None = None  # True = running
+
+
+class LogEntry(PfSenseModel):
+    """GET /status/logs/system or /status/logs/firewall item."""
+
+    id: ObjectId = None
+    text: str = ""

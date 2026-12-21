@@ -3,15 +3,15 @@
     "header": {
       "title": "Automation",
       "description": "Manage automation rules and workflows",
-      "createRule": "Create Rule"
+      "createRule": "Create rule"
     },
     "tabs": {
-      "rules": "Rules ({{n}})",
-      "history": "Execution History"
+      "rules": "Rules",
+      "history": "Execution history"
     },
     "filters": {
-      "allTriggers": "All Triggers",
-      "allStatus": "All Status",
+      "allTriggers": "All triggers",
+      "allStatus": "All status",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "refresh": "Refresh"
@@ -24,45 +24,49 @@
       "webhook": "Webhook"
     },
     "actionTypes": {
-      "deviceReboot": "Reboot Device",
-      "devicePoeCycle": "PoE Cycle",
-      "deviceLocate": "Locate Device",
-      "deviceConfig": "Apply Config",
-      "networkBlockClient": "Block Client",
-      "networkUnblockClient": "Unblock Client",
+      "deviceReboot": "Reboot device",
+      "devicePoeCycle": "PoE cycle",
+      "deviceLocate": "Locate device",
+      "deviceConfig": "Apply config",
+      "networkBlockClient": "Block client",
+      "networkUnblockClient": "Unblock client",
       "networkQuarantine": "Quarantine",
-      "alertCreate": "Create Alert",
-      "alertResolve": "Resolve Alert",
-      "notifyEmail": "Send Email",
-      "notifyWebhook": "Send Webhook",
+      "alertCreate": "Create alert",
+      "alertResolve": "Resolve alert",
+      "notifyEmail": "Send email",
+      "notifyWebhook": "Send webhook",
       "notifySlack": "Notify Slack",
-      "notifyInApp": "In-App Notification",
-      "scriptRun": "Run Script",
-      "apiCall": "API Call"
+      "notifyInApp": "In-app notification",
+      "scriptRun": "Run script",
+      "apiCall": "API call"
     },
     "status": {
-      "active": "active",
-      "paused": "paused",
-      "error": "error",
-      "disabled": "disabled"
+      "active": "Active",
+      "paused": "Paused",
+      "error": "Error",
+      "disabled": "Disabled"
     },
     "ruleCard": {
       "noDescription": "No description",
-      "actionsCount": "{{n}} actions",
-      "executionsCount": "{{n}} executions",
+      "actionsCount_one": "{{n}} action",
+      "actionsCount_other": "{{n}} actions",
+      "executionsCount_one": "{{n}} execution",
+      "executionsCount_other": "{{n}} executions",
       "lastTriggered": "Last: {{date}}",
       "priority": "Priority: {{value}}",
       "cooldown": "• Cooldown: {{value}}s",
       "actions": {
         "edit": "Edit",
-        "runNow": "Run Now",
+        "runNow": "Run now",
         "delete": "Delete"
       }
     },
     "executionRow": {
       "success": "success",
       "failed": "failed",
-      "actionsCount": "{{n}} actions"
+      "deletedRule": "Deleted rule",
+      "actionsCount_one": "{{n}} action",
+      "actionsCount_other": "{{n}} actions"
     },
     "historyTable": {
       "rule": "Rule",
@@ -76,7 +80,7 @@
       "rules": {
         "title": "No automation rules",
         "description": "Get started by creating your first automation rule. Rules trigger actions automatically when events match your conditions.",
-        "action": "Create Rule"
+        "action": "Create rule"
       },
       "history": {
         "title": "No execution history yet",
@@ -84,11 +88,11 @@
       }
     },
     "createModal": {
-      "title": "Create Automation Rule",
-      "submitLabel": "Create Rule",
+      "title": "Create automation rule",
+      "submitLabel": "Create rule",
       "fields": {
         "name": {
-          "label": "Rule Name *",
+          "label": "Rule name *",
           "placeholder": "e.g. Reboot offline APs"
         },
         "description": {
@@ -96,16 +100,46 @@
           "placeholder": "Optional description of what this rule does"
         },
         "triggerType": {
-          "label": "Trigger Type *"
+          "label": "Trigger type *"
         },
         "action": {
-          "label": "Action *"
+          "label": "Actions *"
         },
         "priority": {
           "label": "Priority"
         },
         "cooldown": {
           "label": "Cooldown (seconds)"
+        },
+        "eventPattern": {
+          "label": "Trigger event",
+          "placeholder": "Choose the event that fires this rule",
+          "advanced": "Advanced",
+          "all": "* (every event, high volume)"
+        }
+      },
+      "actions": {
+        "typeLabel": "Action {{n}} type",
+        "remove": "Remove action {{n}}",
+        "removeLast": "A rule needs at least one action.",
+        "removeBlocked": "An action after this one holds a hidden setting, which must stay in its place. Type its hidden value again, or remove the actions after it first.",
+        "add": "Add action",
+        "target": {
+          "url": "Webhook URL",
+          "to": "Send to (email)",
+          "channel": "Slack channel"
+        },
+        "placeholder": {
+          "url": "https://hooks.example.com/…",
+          "to": "ops@example.com",
+          "channel": "#network-alerts"
+        },
+        "hiddenPlaceholder": "Hidden. Leave it empty to keep it.",
+        "hiddenHint": "The stored value is hidden because it works like a key. Type a new one to replace it.",
+        "inAppHint": "Notifies the rule's author in FreeSDN.",
+        "optionalHint": {
+          "url": "Optional. Left empty, the webhook channel set up under Notifications is used.",
+          "channel": "Optional. Left empty, the Slack channel set up under Notifications is used."
         }
       }
     },
@@ -124,6 +158,14 @@
     },
     "errors": {
       "loadFailed": "Failed to load automation data"
+    },
+    "paused": {
+      "badge": "Paused",
+      "reasons": {
+        "author_cannot_edit": "its author can no longer edit automation rules"
+      },
+      "banner": "Paused: {{reason}}. It does not run until someone who can edit automation rules saves it.",
+      "runNowOff": "A paused rule cannot run. Edit and save it to run it again."
     }
   }
 }

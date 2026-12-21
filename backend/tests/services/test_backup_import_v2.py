@@ -1466,3 +1466,52 @@ async def test_import_json_shapes_are_checked_in_preview_and_apply(
         assert row is not None and getattr(row, field) == value
     else:
         assert row is None
+
+
+async def test_a_controller_being_written_to_refuses_the_import_with_503(monkeypatch) -> None:
+    """a controller's new settings, refused because a
+    write was being sent to it (503), came back from the import as a 400 asking to
+    check the configuration. The import answers the 503 now, with nothing applied."""
+    import app.services.backup_import as backup_import
+    from app.core.controller_reach import ControllerSaveBusyError
+
+    class _BusyPlan:
+        new_disabled_users: list[Any] = []
+        summary: dict[str, Any] = {}
+
+        def apply(self, _db: Any) -> None:
+            raise ControllerSaveBusyError(
+                "A change is being sent to the controller, so its settings were not saved"
+            )
+
+    async def _busy_plan(*_args: Any, **_kwargs: Any) -> _BusyPlan:
+        return _BusyPlan()
+
+    monkeypatch.setattr(backup_import, "plan_config_import", _busy_plan)
+    service = _service()
+    service.db.commit = AsyncMock()
+    with pytest.raises(ControllerSaveBusyError) as refused:
+        await service.import_config(_fsdn(_v2_archive()), dry_run=False, organization_id=ORG)
+    assert refused.value.status_code == 503
+    service.db.rollback.assert_awaited()
+    service.db.commit.assert_not_awaited()
+
+    # Through the endpoint too, which answered any failure with a 500.
+    from app.api.v1.endpoints import backups as backups_api
+
+    session = MagicMock()
+    empty = MagicMock()
+    empty.scalars.return_value.first.return_value = None
+    session.execute = AsyncMock(return_value=empty)
+    session.rollback = AsyncMock()
+    session.commit = AsyncMock()
+    with pytest.raises(ControllerSaveBusyError) as answered:
+        await backups_api.import_config(
+            session,
+            _Principal(),
+            file=_UploadFile(_fsdn(_v2_archive())),
+            dry_run=False,
+            overwrite_existing=False,
+        )
+    assert answered.value.status_code == 503
+    assert answered.value.headers == {"Retry-After": "5"}

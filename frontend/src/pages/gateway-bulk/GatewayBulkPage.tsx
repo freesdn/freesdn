@@ -9,7 +9,6 @@
  * force=true AND OMADA_READ_ONLY is off.
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -50,19 +49,23 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayBulkApi } from '@/lib/api/gatewayBulk';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { humanizeValue } from '@/lib/statusText';
+
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = ['templates', 'pending'] as const;
 
 export default function GatewayBulkPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
+  const { controllerId, setControllerId, siteId, setSiteId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const ready = controllerId && siteId;
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-bulk', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined),
+    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -102,6 +105,9 @@ export default function GatewayBulkPage() {
         </CardHeader>
         <CardContent>
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={
               controllers as Array<{ id: string; name: string; site_id?: string }>
             }
@@ -113,7 +119,7 @@ export default function GatewayBulkPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={Layers}
           title={t('GatewayBulkPage.notReady.title')}
@@ -122,7 +128,7 @@ export default function GatewayBulkPage() {
       )}
 
       {ready && (
-        <Tabs defaultValue="templates" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList>
             <TabsTrigger value="templates">
               <ClipboardCopy className="mr-2 h-4 w-4" />{' '}
@@ -186,7 +192,7 @@ export default function GatewayBulkPage() {
                     {t('GatewayBulkPage.pending.description')}
                   </CardDescription>
                 </div>
-                <Button
+                <Button aria-label={t('common:refresh')}
                   variant="ghost"
                   size="sm"
                   onClick={() => pendingQuery.refetch()}
@@ -287,8 +293,8 @@ function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.feature ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant="outline" className="capitalize">
-                {String(it.operation ?? '-')}
+              <Badge variant="outline">
+                {it.operation ? humanizeValue(String(it.operation)) : '-'}
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">

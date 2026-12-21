@@ -25,6 +25,7 @@ import {
   Loader2,
   ArrowRightLeft,
   Download,
+  Link2,
 } from 'lucide-react';
 import { DataTable, DataTableColumn } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
@@ -32,6 +33,9 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -83,9 +87,13 @@ import {
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { escapeCell } from '@/lib/csv';
-import { getApiErrorMessage } from '@/lib/api/errors';
-import { readControllerDelete } from '@/lib/api/controllerSync';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { getApiErrorMessage, isOutcomeUnknown } from '@/lib/api/errors';
+import { readControllerDelete, readControllerWarningCode, readControllerWrite, NOT_CREATED_BY_FREESDN } from '@/lib/api/controllerSync';
+import { VlanManageDialog } from './VlanManageDialog';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { formatPercent } from '@/lib/number';
+import { localDate } from '@/lib/localInput';
 
 // DHCP Status badge · uses canonical StatusBadge
 function DhcpBadge({ enabled }: { enabled: boolean }) {
@@ -165,13 +173,12 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="vlan_id">{t('VlansPage.form.vlanId')}</Label>
-                <Input
+                <IntegerInput
                   id="vlan_id"
-                  type="number"
                   min={1}
                   max={4094}
-                  value={formData.vlan_id}
-                  onChange={(e) => setFormData({ ...formData, vlan_id: parseInt(e.target.value) })}
+                  value={formData.vlan_id || null}
+                  onValueChange={(n) => setFormData({ ...formData, vlan_id: n })}
                   disabled={isEditing}
                   required
                 />
@@ -200,7 +207,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
 
             <div className="space-y-2">
               <Label htmlFor="gateway">{t('VlansPage.form.gateway')}</Label>
-              <Input
+              <CheckedInput check="address"
                 id="gateway"
                 value={formData.gateway}
                 onChange={(e) => setFormData({ ...formData, gateway: e.target.value })}
@@ -225,7 +232,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
                   {t('VlansPage.form.dhcpServerHelp')}
                 </p>
               </div>
-              <Switch
+              <Switch aria-label={t('VlansPage.form.dhcpServer')}
                 checked={formData.dhcp_enabled}
                 onCheckedChange={(checked) => setFormData({ ...formData, dhcp_enabled: checked })}
               />
@@ -235,7 +242,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="dhcp_start">{t('VlansPage.form.dhcpStart')}</Label>
-                  <Input
+                  <CheckedInput check="address"
                     id="dhcp_start"
                     value={formData.dhcp_start}
                     onChange={(e) => setFormData({ ...formData, dhcp_start: e.target.value })}
@@ -244,7 +251,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="dhcp_end">{t('VlansPage.form.dhcpEnd')}</Label>
-                  <Input
+                  <CheckedInput check="address"
                     id="dhcp_end"
                     value={formData.dhcp_end}
                     onChange={(e) => setFormData({ ...formData, dhcp_end: e.target.value })}
@@ -258,7 +265,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {t('VlansPage.form.cancel')}
             </Button>
-            <Button type="submit" disabled={isLoading}>
+            <Button type="submit" disabled={isLoading || netProblem('address', formData.gateway) || (formData.dhcp_enabled && (netProblem('address', formData.dhcp_start) || netProblem('address', formData.dhcp_end)))}>
               {isLoading ? (
                 <>
                   <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
@@ -282,10 +289,12 @@ export default function VlansPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editingVlan, setEditingVlan] = useState<Vlan | undefined>();
+  // The step "manage this VLAN"; notCreated when an edit was just saved only in FreeSDN.
+  const [managing, setManaging] = useState<{ vlan: Vlan; notCreated: boolean } | null>(null);
   const [deletingVlan, setDeletingVlan] = useState<Vlan | undefined>();
   const [selected, setSelected] = useState<Vlan[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [dhcpFilter, setDhcpFilter] = useState<string>('all');
+  const [dhcpFilter, setDhcpFilter] = useRememberedState<string>('dhcpFilter', 'all');
 
   // Fetch VLANs
   const { data, isLoading, isError, refetch } = useQuery({
@@ -305,13 +314,46 @@ export default function VlansPage() {
     return true;
   });
   const hasActiveFilters = searchQuery !== '' || dhcpFilter !== 'all';
+  // A create or edit is kept in FreeSDN even when the controller did not confirm it (controller_synced: false).
+  // Say so, with the controller's reason, instead of closing the dialog as if the controller had it.
+  const warnUnconfirmed = (res: { data?: Vlan }) => {
+    const warning = readControllerWrite(res);
+    if (warning === null) return;
+    toast({
+      title: t('VlansPage.toast.savedUnconfirmedTitle'),
+      description: t('VlansPage.toast.savedUnconfirmed', {
+        name: `${res.data?.vlan_id ?? ''} ${res.data?.name ?? ''}`.trim(),
+        warning: warning || t('VlansPage.toast.noReason'),
+      }),
+      variant: 'destructive',
+    });
+  };
+  // 502 outcome_unknown: the controller's answer was lost, but FreeSDN saved its record. Shown as saved with a
+  // warning, the list read again and the dialog closed, so a second submit does not make the VLAN twice.
+  const savedButUnknown = (err: unknown, vlan: { vlan_id?: number; name?: string } | undefined) => {
+    queryClient.invalidateQueries({ queryKey: ['vlans'] });
+    toast({
+      title: t('VlansPage.toast.savedUnconfirmedTitle'),
+      description: t('VlansPage.toast.savedOutcomeUnknown', {
+        name: `${vlan?.vlan_id ?? ''} ${vlan?.name ?? ''}`.trim(),
+        warning: getApiErrorMessage(err, t('VlansPage.toast.noReason')),
+      }),
+      variant: 'destructive',
+    });
+  };
   const createMutation = useMutation({
     mutationFn: (data: VlanCreate) => networkApi.vlans.create(data),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['vlans'] });
       setCreateDialogOpen(false);
+      warnUnconfirmed(res);
     },
-    onError: (err: any) => {
+    onError: (err: any, data) => {
+      if (isOutcomeUnknown(err)) {
+        setCreateDialogOpen(false);
+        savedButUnknown(err, data);
+        return;
+      }
       toast({ title: t('VlansPage.toast.errorTitle'), description: getApiErrorMessage(err, t('VlansPage.toast.operationFailed')), variant: 'destructive' });
     },
   });
@@ -320,11 +362,28 @@ export default function VlansPage() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: VlanUpdate }) =>
       networkApi.vlans.update(id, data),
-    onSuccess: () => {
+    onSuccess: (res, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['vlans'] });
+      const edited = editingVlan;
       setEditingVlan(undefined);
+      // FreeSDN has no record of creating this VLAN on the controller, so the edit stayed in FreeSDN: say so in
+      // the step that lets it go there, rather than a toast that closes on its own.
+      if (readControllerWarningCode(res) === NOT_CREATED_BY_FREESDN) {
+        const saved = res.data ?? edited;
+        if (saved) {
+          setManaging({ vlan: { ...(edited ?? saved), ...saved, id }, notCreated: true });
+          return;
+        }
+      }
+      warnUnconfirmed(res);
     },
-    onError: (err: any) => {
+    onError: (err: any, { data }) => {
+      if (isOutcomeUnknown(err)) {
+        const edited = editingVlan;
+        setEditingVlan(undefined);
+        savedButUnknown(err, { vlan_id: edited?.vlan_id, name: data.name ?? edited?.name });
+        return;
+      }
       toast({ title: t('VlansPage.toast.errorTitle'), description: getApiErrorMessage(err, t('VlansPage.toast.operationFailed')), variant: 'destructive' });
     },
   });
@@ -393,7 +452,7 @@ export default function VlansPage() {
       toast({
         title: t('VlansPage.toast.errorTitle'),
         description: succeeded > 0
-          ? t('VlansPage.toast.distributePartial', { succeeded, failed: failed.length, error })
+          ? t('VlansPage.toast.distributePartial', { count: succeeded, failed: failed.length, error })
           : t('VlansPage.toast.distributeFailed', { error }),
         variant: 'destructive',
       });
@@ -479,6 +538,10 @@ export default function VlansPage() {
               <Pencil className="mr-2 h-4 w-4" />
               {t('VlansPage.actions.edit')}
             </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setManaging({ vlan, notCreated: false })}>
+              <Link2 className="mr-2 h-4 w-4" />
+              {t('VlansPage.manage.action')}
+            </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => setDeletingVlan(vlan)}
               className="text-destructive focus:text-destructive"
@@ -547,15 +610,7 @@ export default function VlansPage() {
           .join(','),
       ),
     ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `vlans-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`vlans-${localDate()}.csv`, csv);
   };
 
   return (
@@ -624,12 +679,13 @@ export default function VlansPage() {
           <PageToolbar>
             <SearchBar
               value={searchQuery}
+              resultCount={vlans.length}
               onChange={setSearchQuery}
               placeholder={t('VlansPage.toolbar.searchPlaceholder')}
               className="w-full sm:w-auto"
             />
             <Select value={dhcpFilter} onValueChange={setDhcpFilter}>
-              <SelectTrigger className="w-full sm:w-[160px]">
+              <SelectTrigger aria-label={t('common:filterLabels.dhcp')} className="w-full sm:w-[160px]">
                 <SelectValue placeholder={t('VlansPage.toolbar.allDhcp')} />
               </SelectTrigger>
               <SelectContent>
@@ -653,7 +709,7 @@ export default function VlansPage() {
           </PageToolbar>
 
           <DataTable
-            data={vlans}
+            data={vlans} searchQuery={searchQuery}
             columns={columns}
             isLoading={isLoading}
             selectable
@@ -701,7 +757,7 @@ export default function VlansPage() {
             badge:
               alignment && alignment.alignment_score < 1.0 ? (
                 <Badge variant="destructive" className="text-xs">
-                  {Math.round(alignment.alignment_score * 100)}%
+                  {formatPercent(alignment.alignment_score * 100, 0)}
                 </Badge>
               ) : undefined,
             content: (
@@ -720,7 +776,7 @@ export default function VlansPage() {
                         <div>
                           <h3 className="text-lg font-semibold">{t('VlansPage.alignment.scoreTitle')}</h3>
                           <p className="text-muted-foreground text-sm">
-                            {t('VlansPage.alignment.scoreSummary', { vlans: alignment.total_vlans, controllers: alignment.total_controllers })}
+                            {t('VlansPage.alignment.scoreSummary', { vlans: t('common:Counted.vlans', { count: alignment.total_vlans }), controllers: t('common:Counted.controllers', { count: alignment.total_controllers }) })}
                           </p>
                         </div>
                         <div
@@ -733,7 +789,7 @@ export default function VlansPage() {
                                 : 'text-destructive',
                           )}
                         >
-                          {Math.round(alignment.alignment_score * 100)}%
+                          {formatPercent(alignment.alignment_score * 100, 0)}
                         </div>
                       </div>
                     </Card>
@@ -916,6 +972,12 @@ export default function VlansPage() {
           });
         }}
         isLoading={createMutation.isPending}
+      />
+
+      <VlanManageDialog
+        vlan={managing?.vlan ?? null}
+        notCreated={managing?.notCreated ?? false}
+        onOpenChange={(open) => { if (!open) setManaging(null); }}
       />
 
       {/* Edit Dialog */}

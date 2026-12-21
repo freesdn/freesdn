@@ -129,7 +129,7 @@ export function SiteSelector() {
       <DropdownMenuTrigger asChild>
         <button
           className={cn(
-            'flex items-center gap-2 px-2 sm:px-3 py-1.5 rounded-lg border transition-colors',
+            'flex min-w-0 items-center gap-2 px-2 sm:px-3 py-1.5 rounded-lg border transition-colors',
             'bg-secondary/50 border-border hover:bg-secondary hover:border-border/80',
             'focus:outline-none focus:ring-2 focus:ring-primary/30',
             // Tighter cap on phones so the TopBar gutter has room for icons
@@ -149,14 +149,14 @@ export function SiteSelector() {
                   )
                 )}
               />
-              <span className="text-sm font-medium truncate">
+              <span title={currentSite.name} className="text-sm font-medium truncate">
                 {currentSite.name}
               </span>
             </>
           ) : (
             <>
               <Globe className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-              <span className="text-sm font-medium">{t('SiteSelector.allSites')}</span>
+              <span className="text-sm font-medium truncate">{t('SiteSelector.allSites')}</span>
             </>
           )}
           <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -193,18 +193,12 @@ export function SiteSelector() {
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium">{t('SiteSelector.allSites')}</div>
             <div className="text-[11px] text-muted-foreground">
-              {t(
-                apiSites.length !== 1
-                  ? 'SiteSelector.allSitesSummary'
-                  : 'SiteSelector.allSitesSummary_one',
-                {
-                  count: apiSites.length,
-                  devices: apiSites.reduce(
-                    (sum, s) => sum + s.device_count,
-                    0
-                  ),
-                }
-              )}
+              {t('SiteSelector.allSitesSummary', {
+                sites: t('Counted.sites', { count: apiSites.length }),
+                devices: t('Counted.devices', {
+                  count: apiSites.reduce((sum, s) => sum + s.device_count, 0),
+                }),
+              })}
             </div>
           </div>
           {selectedSiteId === null && (
@@ -244,7 +238,7 @@ export function SiteSelector() {
                   )}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium truncate">
+                  <div title={site.name} className="text-sm font-medium truncate">
                     {site.name}
                   </div>
                   <div className="text-[11px] text-muted-foreground">
@@ -255,7 +249,7 @@ export function SiteSelector() {
                       { count: site.device_count }
                     )}
                     {site.online_device_count < site.device_count && (
-                      <span className="text-yellow-600 dark:text-yellow-400">
+                      <span className="text-warning">
                         {' '}
                         &middot;{' '}
                         {t('SiteSelector.offline', {

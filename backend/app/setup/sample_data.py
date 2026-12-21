@@ -35,6 +35,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import encrypt_credential
+from app.core.url_secrets import reply_text
 from app.models.alert_rules import Alert, AlertRule
 from app.models.core import (
     Controller,
@@ -390,7 +391,7 @@ async def install_sample_data(
     except Exception as exc:
         logger.exception("Sample data installation failed")
         await db.rollback()
-        return SampleDataResponse(success=False, error=str(exc))
+        return SampleDataResponse(success=False, error=reply_text(str(exc)))
 
 
 # ---------------------------------------------------------------------------

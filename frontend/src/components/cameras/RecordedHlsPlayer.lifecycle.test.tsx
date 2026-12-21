@@ -191,6 +191,17 @@ describe('recorded HLS ownership and terminal failure', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('names the missing video relay on a start 503 and still lets the parent fall back', async () => {
+    fixture.startPlayback.mockRejectedValue({ response: { status: 503 } });
+    const unavailable = vi.fn();
+    render(<RecordedHlsPlayer {...props} onUnavailable={unavailable} />);
+    await settle();
+    expect(unavailable).toHaveBeenCalledTimes(1);
+    expect(unavailable.mock.calls[0][0]).toMatch(/relay/i);
+    expect(fixture.stop).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each([422, 501])('preserves recorded-source refusal semantics %i', async (status) => {
     fixture.startPlayback.mockRejectedValue({ response: { status } });
     const unavailable = vi.fn();
@@ -200,5 +211,17 @@ describe('recorded HLS ownership and terminal failure', () => {
     expect(fixture.stop).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(fixture.heartbeat).not.toHaveBeenCalled();
+  });
+
+  it('shows the recorder clock refusal (409) with the clocks the backend names, without falling back', async () => {
+    const detail = 'The recorder has no footage from 2026-12-07 09:51:17 UTC yet: its clock reads 2026-12-07 09:38:49 UTC, 809 s behind.';
+    fixture.startPlayback.mockRejectedValue({ response: { status: 409, data: { detail } } });
+    const unavailable = vi.fn();
+    const view = render(<RecordedHlsPlayer {...props} onUnavailable={unavailable} />);
+    await settle();
+    expect(view.container.textContent).toContain(detail);
+    expect(unavailable).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fixture.stop).not.toHaveBeenCalled();
   });
 });

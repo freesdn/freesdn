@@ -356,6 +356,7 @@ async def test_target_move_between_stage_and_apply_blocks_network(power, monkeyp
     monkeypatch.setattr(AdapterStagingService, "stage_change", move)
     receipt = await submit(power)
     assert receipt.status == "failed" and not power.calls
+    assert receipt.failure_reason
 
 
 async def test_bulk_power_has_per_target_receipts_and_safe_partial_retry(power):

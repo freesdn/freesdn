@@ -25,6 +25,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.core.private_files import PrivateFileError, private_directory
+from app.modules.cameras import restream
 from app.modules.cameras.service import HLSStreamService
 
 _MAX_MESSAGE = 16384
@@ -121,9 +122,16 @@ async def _dispatch(owner: _Owner, operation: str, params: dict[str, Any]) -> An
             "source_codec",
             "session_key",
             "is_recorded",
+            "restream",
+            "duration_s",
         }
         if set(params) - allowed:
             raise ValueError("Invalid fields")
+        relay, duration = params.get("restream", False), params.get("duration_s")
+        if not isinstance(relay, bool) or (
+            duration is not None and (type(duration) is not int or not 10 <= duration <= 3600)
+        ):
+            raise ValueError("Invalid media request")
         camera = UUID(params["camera_id"])
         org = params.get("organization_id")
         org = UUID(org) if org is not None else None
@@ -144,7 +152,9 @@ async def _dispatch(owner: _Owner, operation: str, params: dict[str, Any]) -> An
             or not isinstance(recorded, bool)
         ):
             raise ValueError("Invalid media request")
-        return await service.start_session(camera, quality, url, codec, org, key, recorded)
+        return await service.start_session(
+            camera, quality, url, codec, org, key, recorded, restream=relay, duration_s=duration
+        )
     sid = _session_id(params)
     if set(params) != ({"session_id", "segment"} if operation == "segment" else {"session_id"}):
         raise ValueError("Invalid fields")
@@ -342,6 +352,8 @@ def _validate_result(operation: str, params: dict[str, Any], result: Any) -> Non
             raise ValueError("Invalid session mode")
         codec = result["source_codec"]
     elif operation == "start":
+        if result == {"error": restream.UNAVAILABLE}:
+            return  # recorded playback without go2rtc: the API answers 503 with it
         expected = {"session_id", "playlist_url", "codec", "quality", "viewers"}
         if set(result) != expected:
             raise ValueError("Invalid session start result")

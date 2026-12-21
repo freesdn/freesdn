@@ -37,7 +37,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, SearchEmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -78,6 +78,10 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuthStore } from '@/stores/authStore';
 import { beginStorageProbe, StorageProbeError } from '@/lib/api/storageProbeTransport';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale } from '@/lib/formatLocale';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { changedDescription } from '@/lib/changedDescription';
 
 // ─── Icon map for storage types ─────────────────────────────────────────────
 const STORAGE_ICONS: Record<string, React.ElementType> = {
@@ -97,7 +101,7 @@ function getStorageIcon(type: string) {
 // ─── Format timestamp ───────────────────────────────────────────────────────
 function formatDate(iso: string | null | undefined, neverLabel = 'Never') {
   if (!iso) return neverLabel;
-  return new Date(iso).toLocaleString(undefined, {
+  return new Date(iso).toLocaleString(formatLocale(), {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -261,7 +265,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
 
   // ── State ───────────────────────────────────────────────────────────────
   const [search, setSearch] = useState('');
-  const [filterType, setFilterType] = useState<string>('all');
+  const [filterType, setFilterType] = useRememberedState<string>('filterType', 'all');
 
   // Dialogs
   const [createOpen, setCreateOpen] = useState(false);
@@ -437,7 +441,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
       if (!mounted.current || probe.current !== owned) return;
       clearProbe();
       toast({ title: t('StorageLocationsPage.notifications.testFailed.title'),
-        description: error instanceof StorageProbeError ? error.message
+        description: error instanceof StorageProbeError
+          ? t(`StorageLocationsPage.notifications.testFailed.${error.outcome === 'not-issued' ? 'notIssued' : 'unconfirmed'}`,
+            { defaultValue: error.message })
           : t('StorageLocationsPage.notifications.testFailed.message'),
         variant: 'destructive' });
     }
@@ -496,11 +502,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
         title={t('StorageLocationsPage.header.title')}
         subtitle={t('StorageLocationsPage.header.subtitle')}
         breadcrumbs={
-          <Link to="/backups">
-            <Button variant="ghost" size="sm" className="gap-2">
-              <ArrowLeft className="h-4 w-4" />
-              {t('StorageLocationsPage.header.backToBackups')}
-            </Button>
+          <Link to="/backups" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {t('StorageLocationsPage.header.backToBackups')}
           </Link>
         }
         actions={
@@ -512,14 +516,15 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
       />
 
       {/* Filters bar */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <SearchBar
           value={search}
+          resultCount={filteredLocations.length}
           onChange={setSearch}
           placeholder={t('StorageLocationsPage.filters.searchPlaceholder')}
         />
         <Select value={filterType} onValueChange={setFilterType}>
-          <SelectTrigger className="w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-[200px]">
             <SelectValue placeholder={t('StorageLocationsPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -531,7 +536,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
             ))}
           </SelectContent>
         </Select>
-        <Button variant="outline" size="icon" onClick={() => refetch()} title={t('StorageLocationsPage.filters.refresh')}>
+        <Button variant="outline" size="icon" onClick={() => refetch()} aria-label={t('StorageLocationsPage.filters.refresh')} title={t('StorageLocationsPage.filters.refresh')}>
           <RefreshCw className="h-4 w-4" />
         </Button>
       </div>
@@ -546,13 +551,17 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
       ) : isError ? (
         <ErrorState onRetry={() => refetch()} />
       ) : filteredLocations.length === 0 ? (
-        <EmptyState
-          icon={FolderSync}
-          title={t('StorageLocationsPage.empty.title')}
-          description={t('StorageLocationsPage.empty.description')}
-          action={{ label: t('StorageLocationsPage.empty.action'), onClick: () => openCreate(), icon: Plus }}
-          variant="card"
-        />
+        search.trim() ? (
+          <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+        ) : (
+          <EmptyState
+            icon={FolderSync}
+            title={t('StorageLocationsPage.empty.title')}
+            description={t('StorageLocationsPage.empty.description')}
+            action={{ label: t('StorageLocationsPage.empty.action'), onClick: () => openCreate(), icon: Plus }}
+            variant="card"
+          />
+        )
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredLocations.map((loc: StorageLocation) => {
@@ -566,7 +575,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                 key={loc.id}
                 className={cn(
                   'relative transition-all hover:shadow-md',
-                  !loc.is_active && 'opacity-60',
+                  !loc.is_active && 'border-dashed bg-muted/30',
                   loc.is_default && 'ring-2 ring-primary/50'
                 )}
               >
@@ -589,9 +598,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <h3 className="font-semibold truncate">{loc.name}</h3>
+                          <h2 title={loc.name} className="font-semibold truncate">{loc.name}</h2>
                           {loc.is_default && (
-                            <Badge variant="outline" className="text-xs shrink-0 gap-1 border-amber-500 text-amber-600">
+                            <Badge variant="outline" className="text-xs shrink-0 gap-1 border-warning text-warning">
                               <Star className="h-3 w-3" />
                               {t('StorageLocationsPage.badges.default')}
                             </Badge>
@@ -602,7 +611,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0">
+                        <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
                           <MoreHorizontal className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -635,13 +644,13 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                       {loc.is_active ? t('StorageLocationsPage.status.active') : t('StorageLocationsPage.status.inactive')}
                     </Badge>
                     {loc.last_test_status === 'success' && !needsSecurityReview && (
-                      <Badge variant="outline" className="text-xs gap-1 text-green-600 border-green-300">
+                      <Badge variant="outline" className="text-xs gap-1 text-success border-success/30">
                         <CheckCircle2 className="h-3 w-3" />
                         {t('StorageLocationsPage.status.connected')}
                       </Badge>
                     )}
                     {loc.last_test_status === 'failed' && (
-                      <Badge variant="outline" className="text-xs gap-1 text-red-600 border-red-300">
+                      <Badge variant="outline" className="text-xs gap-1 text-destructive border-destructive/30">
                         <XCircle className="h-3 w-3" />
                         {t('StorageLocationsPage.status.failed')}
                       </Badge>
@@ -682,8 +691,8 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
               return (
                 <div
                   key={type.id}
-                  className="border rounded-lg p-4 hover:bg-accent/50 cursor-pointer transition-colors"
-                  onClick={() => openCreate(type.id)}
+                  className={cn('border rounded-lg p-4 hover:bg-accent/50 cursor-pointer transition-colors', PRESSABLE_FOCUS)}
+                  onClick={() => openCreate(type.id)} {...pressable(() => openCreate(type.id))}
                 >
                   <div className="flex items-center gap-3 mb-2">
                     <div className="flex items-center justify-center h-9 w-9 rounded-md bg-primary/10 text-primary">
@@ -744,7 +753,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
           if (!selectedLocation) return;
           const updateData: StorageLocationUpdate = {
             name: values.name || undefined,
-            description: values.description || undefined,
+            // Sent when it changed, emptied included: the server keeps a field left out, so an emptied description
+            // used to stay while the dialog said saved.
+            description: changedDescription(values.description, selectedLocation.description),
             is_default: values.is_default,
           };
           // Only include what the operator actually filled in. Secrets go to
@@ -803,9 +814,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               {testResult?.success ? (
-                <CheckCircle2 className="h-5 w-5 text-green-600" />
+                <CheckCircle2 className="h-5 w-5 text-success" />
               ) : (
-                <XCircle className="h-5 w-5 text-red-600" />
+                <XCircle className="h-5 w-5 text-destructive" />
               )}
               {testResult?.success
                 ? t('StorageLocationsPage.testResult.titlePassed')
@@ -944,7 +955,7 @@ function StorageLocationFormDialog({
                 <FormItem>
                   <FormLabel>{t('StorageLocationsPage.form.name')} {mode === 'create' && '*'}</FormLabel>
                   <FormControl>
-                    <Input placeholder={t('StorageLocationsPage.form.namePlaceholder')} {...field} />
+                    <Input aria-required={mode === 'create' || undefined} placeholder={t('StorageLocationsPage.form.namePlaceholder')} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -983,7 +994,7 @@ function StorageLocationFormDialog({
                       }}
                     >
                       <FormControl>
-                        <SelectTrigger>
+                        <SelectTrigger aria-required="true">
                           <SelectValue placeholder={t('StorageLocationsPage.form.storageTypePlaceholder')} />
                         </SelectTrigger>
                       </FormControl>
@@ -1165,6 +1176,7 @@ function DynamicConfigField({ field, mode, idPrefix, showSecrets, form }: Dynami
                       ? 'number'
                       : 'text'
                   }
+                  autoComplete="new-password"
                   placeholder={placeholder}
                   value={value}
                   onChange={(e) => rhfField.onChange(e.target.value)}

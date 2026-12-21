@@ -15,6 +15,8 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { RefreshCw, Radar } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import i18next from 'i18next';
+import { typeLabel } from '@/components/ui/type-badge';
 
 import AdoptDeviceDialog from '@/components/discovery/AdoptDeviceDialog';
 import DiscoveredDeviceCard, {
@@ -39,7 +41,7 @@ function toDiscoveredDevice(d: OverlayDiscoveredDevice): DiscoveredDevice {
     hostname: d.hostname || d.magic_dns || undefined,
     device_type:
       d.suggested_type && d.suggested_type !== 'unknown' ? d.suggested_type : undefined,
-    vendor: d.online ? d.source : `${d.source} (offline)`,
+    vendor: d.online ? typeLabel(d.source) : i18next.t('common:FlowLabels.overlayOffline', { provider: typeLabel(d.source) }),
     confidence: CONFIDENCE_SCORE[d.confidence] ?? 40,
     is_adopted: d.already_adopted ?? false,
     adopted_device_id: d.adopted_device_id ?? undefined,
@@ -99,11 +101,11 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="flex items-center gap-2 text-lg font-semibold">
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
             <Radar className="h-5 w-5 text-primary" />
             {t('VPNPage.overlayDiscovery.heading')}
             {devices.length > 0 && <Badge variant="secondary">{devices.length}</Badge>}
-          </h3>
+          </h2>
           <p className="text-sm text-muted-foreground">
             {t('VPNPage.overlayDiscovery.subtitle')}
           </p>

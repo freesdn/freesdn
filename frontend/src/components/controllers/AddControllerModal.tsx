@@ -22,9 +22,12 @@
  * entry per remote site, populated post-probe).
  */
 
-import { useMemo, useState } from 'react';
+import { distinctLabel } from '@/lib/distinctLabel';
+import { asClause, humanizeValue } from '@/lib/statusText';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useSiteStore } from '@/stores/siteStore';
 import type { TFunction } from 'i18next';
 import { z } from 'zod';
 import {
@@ -189,6 +192,8 @@ const STEP1_FIELDS = [
 
 export function AddControllerModal({ open, onOpenChange }: AddControllerModalProps) {
   const { t } = useTranslation('common');
+  // Start on the site picked in the header (All Sites leaves it to the user).
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   // Mirror of form's controller_type so the parent (outside the render-prop)
@@ -292,7 +297,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
             return t('AddControllerModal.probe.networkError');
           }
           return t('AddControllerModal.probe.failed', {
-            message: errObj.message || t('AddControllerModal.probe.unknownError'),
+            message: asClause(errObj.message || t('AddControllerModal.probe.unknownError')),
           });
         }
       },
@@ -340,7 +345,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
           : t('AddControllerModal.description.default')
       }
       schema={schema}
-      defaultValues={defaultValues}
+      defaultValues={{ ...defaultValues, site_id: selectedSiteId ?? '' }}
       submitLabel={t('AddControllerModal.submitLabel')}
       contentClassName="sm:max-w-[560px] max-h-[85vh] overflow-y-auto"
       steps={steps}
@@ -414,11 +419,12 @@ function ConnectionDetailsStep({
   const omadaId = form.watch('omada_id');
   const cloudRegion = form.watch('cloud_region');
 
-  // Sync the type mirror to the parent so it can recompute the steps array.
-  // (setState during render with the same value is a no-op in React.)
-  if (controllerType !== undefined) {
-    setCurrentType(controllerType);
-  }
+  // Sync the type mirror to the parent so it can recompute the steps array. In an effect: setting the parent's
+  // state while this step renders is an error in React ("Cannot update a component while rendering a different
+  // component"), whatever the value.
+  useEffect(() => {
+    if (controllerType !== undefined) setCurrentType(controllerType);
+  }, [controllerType, setCurrentType]);
 
   const { maturityFor } = useAdapterMaturity();
   const selectedType = CONTROLLER_TYPES.find((t) => t.value === controllerType);
@@ -518,7 +524,7 @@ function ConnectionDetailsStep({
           <FormItem>
             <FormLabel>{t('AddControllerModal.fields.name.label')}</FormLabel>
             <FormControl>
-              <Input placeholder={t('AddControllerModal.fields.name.placeholder')} {...field} />
+              <Input aria-required="true" placeholder={t('AddControllerModal.fields.name.placeholder')} {...field} />
             </FormControl>
             <FormMessage />
           </FormItem>
@@ -535,7 +541,7 @@ function ConnectionDetailsStep({
               <FormLabel>{t('AddControllerModal.fields.site.label')}</FormLabel>
               <Select value={field.value} onValueChange={field.onChange}>
                 <FormControl>
-                  <SelectTrigger>
+                  <SelectTrigger aria-required="true">
                     <SelectValue placeholder={t('AddControllerModal.fields.site.placeholder')} />
                   </SelectTrigger>
                 </FormControl>
@@ -562,7 +568,7 @@ function ConnectionDetailsStep({
             <FormLabel>{t('AddControllerModal.fields.controllerType.label')}</FormLabel>
             <Select value={field.value} onValueChange={handleTypeChange}>
               <FormControl>
-                <SelectTrigger>
+                <SelectTrigger aria-required="true">
                   <SelectValue placeholder={t('AddControllerModal.fields.controllerType.placeholder')} />
                 </SelectTrigger>
               </FormControl>
@@ -592,6 +598,7 @@ function ConnectionDetailsStep({
               <FormLabel>{t('AddControllerModal.connectionMode.label')}</FormLabel>
               <div className="grid grid-cols-2 gap-2">
                 <button
+                  aria-pressed={field.value === 'local'}
                   type="button"
                   className={`flex items-center justify-center gap-2 rounded-md border p-3 text-sm transition-colors ${
                     field.value === 'local'
@@ -604,6 +611,7 @@ function ConnectionDetailsStep({
                   {t('AddControllerModal.connectionMode.local')}
                 </button>
                 <button
+                  aria-pressed={field.value === 'cloud'}
                   type="button"
                   className={`flex items-center justify-center gap-2 rounded-md border p-3 text-sm transition-colors ${
                     field.value === 'cloud'
@@ -639,7 +647,7 @@ function ConnectionDetailsStep({
                   <FormItem>
                     <FormLabel>{t('AddControllerModal.fields.host.label')}</FormLabel>
                     <FormControl>
-                      <Input placeholder={t('AddControllerModal.fields.host.placeholder')} {...field} />
+                      <Input aria-required="true" placeholder={t('AddControllerModal.fields.host.placeholder')} {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -653,7 +661,7 @@ function ConnectionDetailsStep({
                 <FormItem>
                   <FormLabel>{t('AddControllerModal.fields.port.label')}</FormLabel>
                   <FormControl>
-                    <Input type="number" min={1} max={65535} {...field} />
+                    <Input aria-required="true" type="number" min={1} max={65535} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -668,7 +676,7 @@ function ConnectionDetailsStep({
               <FormItem>
                 <FormLabel>{t('AddControllerModal.fields.username.label')}</FormLabel>
                 <FormControl>
-                  <Input placeholder={t('AddControllerModal.fields.username.placeholder')} {...field} />
+                  <Input aria-required="true" placeholder={t('AddControllerModal.fields.username.placeholder')} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -681,26 +689,28 @@ function ConnectionDetailsStep({
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('AddControllerModal.fields.password.label')}</FormLabel>
-                <FormControl>
-                  <div className="relative">
+                <div className="relative">
+                  <FormControl>
                     <Input
+                      aria-required="true"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
                       placeholder="••••••••"
                       {...field}
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-                      onClick={() => setShowPassword(!showPassword)}
-                    >
-                      {showPassword
-                        ? <EyeOff className="h-4 w-4 text-muted-foreground" />
-                        : <Eye className="h-4 w-4 text-muted-foreground" />}
-                    </Button>
-                  </div>
-                </FormControl>
+                  </FormControl>
+                  <Button aria-label={showPassword ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showPassword}
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                    onClick={() => setShowPassword(!showPassword)}
+                  >
+                    {showPassword
+                      ? <EyeOff className="h-4 w-4 text-muted-foreground" />
+                      : <Eye className="h-4 w-4 text-muted-foreground" />}
+                  </Button>
+                </div>
                 <FormMessage />
               </FormItem>
             )}
@@ -719,7 +729,7 @@ function ConnectionDetailsStep({
                 <FormLabel>{t('AddControllerModal.fields.cloudRegion.label')}</FormLabel>
                 <Select value={field.value} onValueChange={field.onChange}>
                   <FormControl>
-                    <SelectTrigger>
+                    <SelectTrigger aria-required="true">
                       <SelectValue placeholder={t('AddControllerModal.fields.cloudRegion.placeholder')} />
                     </SelectTrigger>
                   </FormControl>
@@ -744,6 +754,7 @@ function ConnectionDetailsStep({
                 <FormLabel>{t('AddControllerModal.fields.clientId.label')}</FormLabel>
                 <FormControl>
                   <Input
+                    aria-required="true"
                     placeholder={t('AddControllerModal.fields.clientId.placeholder')}
                     {...field}
                   />
@@ -759,26 +770,28 @@ function ConnectionDetailsStep({
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('AddControllerModal.fields.clientSecret.label')}</FormLabel>
-                <FormControl>
-                  <div className="relative">
+                <div className="relative">
+                  <FormControl>
                     <Input
+                      aria-required="true"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
                       placeholder="••••••••"
                       {...field}
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-                      onClick={() => setShowPassword(!showPassword)}
-                    >
-                      {showPassword
-                        ? <EyeOff className="h-4 w-4 text-muted-foreground" />
-                        : <Eye className="h-4 w-4 text-muted-foreground" />}
-                    </Button>
-                  </div>
-                </FormControl>
+                  </FormControl>
+                  <Button aria-label={showPassword ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showPassword}
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                    onClick={() => setShowPassword(!showPassword)}
+                  >
+                    {showPassword
+                      ? <EyeOff className="h-4 w-4 text-muted-foreground" />
+                      : <Eye className="h-4 w-4 text-muted-foreground" />}
+                  </Button>
+                </div>
                 <FormMessage />
               </FormItem>
             )}
@@ -791,7 +804,7 @@ function ConnectionDetailsStep({
               <FormItem>
                 <FormLabel>{t('AddControllerModal.fields.omadaId.label')}</FormLabel>
                 <FormControl>
-                  <Input placeholder={t('AddControllerModal.fields.omadaId.placeholder')} {...field} />
+                  <Input aria-required="true" placeholder={t('AddControllerModal.fields.omadaId.placeholder')} {...field} />
                 </FormControl>
                 <FormDescription>
                   {t('AddControllerModal.fields.omadaId.descriptionPrefix')}{' '}
@@ -889,14 +902,14 @@ function ConnectionDetailsStep({
         {testResult && (
           <div className={`rounded-md p-3 text-sm space-y-2 ${
             testResult.success
-              ? 'bg-emerald-500/10 border border-emerald-500/20'
+              ? 'bg-success/10 border border-success/20'
               : 'bg-destructive/10 border border-destructive/20'
           }`}>
             <div className="flex items-center gap-2 font-medium">
               {testResult.success ? (
                 <>
-                  <CheckCircle className="h-4 w-4 text-emerald-500" />
-                  <span className="text-emerald-700 dark:text-emerald-400">{t('AddControllerModal.test.successTitle')}</span>
+                  <CheckCircle className="h-4 w-4 text-success" />
+                  <span className="text-success">{t('AddControllerModal.test.successTitle')}</span>
                 </>
               ) : (
                 <>
@@ -923,7 +936,7 @@ function ConnectionDetailsStep({
                 {testResult.details.mode && (
                   <>
                     <span className="flex items-center gap-1"><Server className="h-3 w-3" /> {t('AddControllerModal.test.details.mode')}</span>
-                    <span className="font-medium text-foreground capitalize">{testResult.details.mode}</span>
+                    <span className="font-medium text-foreground">{humanizeValue(String(testResult.details.mode))}</span>
                   </>
                 )}
               </div>
@@ -981,7 +994,7 @@ function SiteBindingStep({
             <div className="flex items-center gap-2">
               <MapPin className="h-4 w-4 text-primary" />
               <span className="font-medium text-sm">{rs.name}</span>
-              <span className="text-xs text-muted-foreground">({rs.id})</span>
+              {distinctLabel(rs.name, rs.id) && <span className="text-xs text-muted-foreground">({rs.id})</span>}
             </div>
             <Select
               value={siteMappings[rs.id] || '__skip__'}
@@ -992,7 +1005,7 @@ function SiteBindingStep({
                 }))
               }
             >
-              <SelectTrigger className="h-9">
+              <SelectTrigger aria-label={t('common:filterLabels.site')} className="h-9">
                 <SelectValue placeholder={t('AddControllerModal.siteBinding.selectPlaceholder')} />
               </SelectTrigger>
               <SelectContent>

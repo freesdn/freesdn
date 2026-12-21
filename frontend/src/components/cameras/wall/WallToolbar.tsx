@@ -62,6 +62,7 @@ import {
   getRefreshLabel,
   getBandwidthWarning,
 } from './types';
+import { formatUnit } from '@/lib/duration';
 
 interface WallToolbarProps {
   state: WallState;
@@ -120,7 +121,7 @@ export const WallToolbar = memo(function WallToolbar({
       {/* Sidebar toggle */}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
+          <Button aria-pressed={state.showSidebar} aria-label={t('common:toggleSidebar')}
             variant={state.showSidebar ? 'default' : 'outline'}
             size="icon"
             className="h-8 w-8"
@@ -134,7 +135,7 @@ export const WallToolbar = memo(function WallToolbar({
 
       {/* Layout selector */}
       <Select value={state.layout} onValueChange={(v) => onLayoutChange(v as WallLayout)}>
-        <SelectTrigger className="w-[85px] h-8 text-xs">
+        <SelectTrigger aria-label={t('WallToolbar.layout')} className="w-[85px] h-8 text-xs">
           <LayoutGrid className="h-3.5 w-3.5 mr-1.5" />
           <SelectValue />
         </SelectTrigger>
@@ -159,6 +160,7 @@ export const WallToolbar = memo(function WallToolbar({
       {/* Stream mode toggle: Snapshots / Live */}
       <div className="flex items-center rounded-md border border-input">
         <button
+          aria-pressed={state.streamMode === 'snapshot'}
           className={cn(
             'px-2.5 py-1 text-xs flex items-center gap-1 rounded-l-md transition-colors',
             state.streamMode === 'snapshot' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent',
@@ -169,6 +171,7 @@ export const WallToolbar = memo(function WallToolbar({
           {t('WallToolbar.streamMode.snapshots')}
         </button>
         <button
+          aria-pressed={state.streamMode === 'live'}
           className={cn(
             'px-2.5 py-1 text-xs flex items-center gap-1 rounded-r-md transition-colors',
             state.streamMode === 'live' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent',
@@ -186,12 +189,12 @@ export const WallToolbar = memo(function WallToolbar({
           variant="outline"
           className={cn(
             'text-[10px] px-1.5',
-            bandwidthWarning.level === 'moderate' && 'border-yellow-500 text-yellow-600',
-            bandwidthWarning.level === 'high' && 'border-orange-500 text-orange-600',
-            bandwidthWarning.level === 'very-high' && 'border-red-500 text-red-600',
+            bandwidthWarning.level === 'moderate' && 'border-warning/50 text-warning/80',
+            bandwidthWarning.level === 'high' && 'border-warning text-warning',
+            bandwidthWarning.level === 'very-high' && 'border-destructive text-destructive',
           )}
         >
-          {bandwidthWarning.message}
+          {t(`WallToolbar.bandwidth.${bandwidthWarning.level}`, { defaultValue: bandwidthWarning.message })}
         </Badge>
       )}
 
@@ -199,13 +202,13 @@ export const WallToolbar = memo(function WallToolbar({
       {nvrLoadStats && state.streamMode === 'live' && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Badge
+            <Badge tabIndex={0}
               variant="outline"
               className={cn(
                 'text-[10px] px-1.5 gap-1 cursor-default',
                 nvrLoadStats.overloaded_nvrs.length > 0
-                  ? 'border-red-500 text-red-600'
-                  : 'border-emerald-500 text-emerald-600',
+                  ? 'border-destructive text-destructive'
+                  : 'border-success text-success',
               )}
             >
               <Server className="h-2.5 w-2.5" />
@@ -213,7 +216,7 @@ export const WallToolbar = memo(function WallToolbar({
                 ? t('WallToolbar.nvrLoad.streamCount_one', { count: nvrLoadStats.active_streams })
                 : t('WallToolbar.nvrLoad.streamCount_other', { count: nvrLoadStats.active_streams })}
               {nvrLoadStats.overloaded_nvrs.length > 0 && (
-                <span className="text-red-600 font-bold ml-0.5">
+                <span className="text-destructive font-bold ml-0.5">
                   {nvrLoadStats.overloaded_nvrs.length === 1
                     ? t('WallToolbar.nvrLoad.overloaded_one', { count: nvrLoadStats.overloaded_nvrs.length })
                     : t('WallToolbar.nvrLoad.overloaded_other', { count: nvrLoadStats.overloaded_nvrs.length })}
@@ -226,10 +229,10 @@ export const WallToolbar = memo(function WallToolbar({
               <div className="font-medium">{t('WallToolbar.nvrLoad.title')}</div>
               {Object.entries(nvrLoadStats.per_nvr).map(([nvr, stats]) => (
                 <div key={nvr} className="flex justify-between gap-3">
-                  <span className="truncate">{nvr}</span>
+                  <span title={nvr} className="truncate">{nvr}</span>
                   <span className={cn(
                     'font-mono',
-                    stats.available === 0 ? 'text-red-500' : stats.available <= 2 ? 'text-amber-500' : 'text-emerald-500',
+                    stats.available === 0 ? 'text-destructive' : stats.available <= 2 ? 'text-warning' : 'text-success',
                   )}>
                     {stats.active}/{stats.max}
                   </span>
@@ -252,7 +255,7 @@ export const WallToolbar = memo(function WallToolbar({
             className="h-7 w-7"
             onClick={() => onPageChange(Math.max(0, state.page - 1))}
             disabled={state.page === 0}
-            aria-label={t('WallToolbar.pagination.previous')}
+            aria-label={t('WallToolbar.pagination.previous')} title={t('WallToolbar.pagination.previous')}
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </Button>
@@ -265,7 +268,7 @@ export const WallToolbar = memo(function WallToolbar({
             className="h-7 w-7"
             onClick={() => onPageChange(Math.min(pageCount - 1, state.page + 1))}
             disabled={state.page >= pageCount - 1}
-            aria-label={t('WallToolbar.pagination.next')}
+            aria-label={t('WallToolbar.pagination.next')} title={t('WallToolbar.pagination.next')}
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </Button>
@@ -304,12 +307,13 @@ export const WallToolbar = memo(function WallToolbar({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            aria-pressed={state.autoCycle}
             variant={state.autoCycle ? 'default' : 'outline'}
             size="sm"
             className="h-8 gap-1.5 text-xs"
           >
             <RefreshCw className={cn('h-3.5 w-3.5', state.autoCycle && 'animate-spin')} />
-            {state.autoCycle ? `${state.autoCycleInterval}s` : t('WallToolbar.autoCycle.button')}
+            {state.autoCycle ? formatUnit(state.autoCycleInterval, 'second') : t('WallToolbar.autoCycle.button')}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-40">
@@ -378,7 +382,7 @@ export const WallToolbar = memo(function WallToolbar({
       {/* Alert sound toggle */}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
+          <Button aria-label={state.alertSoundEnabled ? t('common:muteAlertSound') : t('common:unmuteAlertSound')} aria-pressed={state.alertSoundEnabled}
             variant="outline"
             size="icon"
             className="h-8 w-8"
@@ -404,7 +408,7 @@ export const WallToolbar = memo(function WallToolbar({
       {/* Pop-out wall */}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="outline" size="icon" className="h-8 w-8" onClick={onPopOut} title={t('WallToolbar.popOut.title')}>
+          <Button variant="outline" size="icon" className="h-8 w-8" onClick={onPopOut} aria-label={t('WallToolbar.popOut.title')} title={t('WallToolbar.popOut.title')}>
             <ExternalLink className="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>

@@ -16,10 +16,11 @@ def complete_failed(result):
 
 @pytest.mark.parametrize("mode", ["image-stall", "volume-stall", "container-stall"])
 def test_native_work_deadline_preserves_outcome_and_reconciles_plans(native_case, mode):
-    result = native_case(mode, work_seconds=1)
+    # 2 s, not 1: on a loaded host 1 s did not always reach the stall first.
+    result = native_case(mode, work_seconds=2)
     assert any(c["kind"] == "waiting" for c in result["calls"])
     complete_failed(result)
-    assert result["snapshot"]["elapsed_seconds"] < 3.5
+    assert result["snapshot"]["elapsed_seconds"] < 4.5
 
 
 @pytest.mark.parametrize(

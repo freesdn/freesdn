@@ -21,7 +21,8 @@
     },
     "actions": {
       "syncNow": "Sincronizar ahora",
-      "testConnection": "Probar conexión"
+      "testConnection": "Probar conexión",
+      "openWebUi": "Abrir la interfaz web del controlador"
     },
     "test": {
       "successful": "Conexión exitosa",
@@ -67,9 +68,13 @@
       "online": "En línea",
       "offline": "Fuera de línea",
       "switches": "{{count}} switches",
+      "switches_one": "{{count}} switch",
       "accessPoints": "{{count}} APs",
+      "accessPoints_one": "{{count}} AP",
       "gateways": "{{count}} gateways",
-      "clients": "{{count}} clientes"
+      "gateways_one": "{{count}} gateway",
+      "clients": "{{count}} clientes",
+      "clients_one": "{{count}} cliente"
     },
     "poe": {
       "title": "Presupuesto de energía PoE",
@@ -151,6 +156,7 @@
       "title": "Zona de peligro",
       "description": "Eliminar este controlador también eliminará todos los dispositivos asociados de FreeSDN.",
       "confirm": "¿Eliminar el controlador \"{{name}}\"? Esto también eliminará los {{count}} dispositivos gestionados.",
+      "confirm_one": "¿Eliminar el controlador \"{{name}}\"? Esto también eliminará su {{count}} dispositivo gestionado.",
       "delete": "Eliminar controlador",
       "confirmTitle": "¿Eliminar el controlador \"{{name}}\"?",
       "confirmBody_one": "FreeSDN deja de gestionarlo y elimina de FreeSDN su {{count}} dispositivo. No se cambia nada en el propio controlador.",
@@ -255,7 +261,8 @@
       },
       "bulkSyncStarted": {
         "title": "Sincronización masiva iniciada",
-        "description": "Sincronización iniciada para {{count}} controlador(es)."
+        "description_one": "Sincronización iniciada para {{count}} controlador.",
+        "description_other": "Sincronización iniciada para {{count}} controladores."
       },
       "bulkSyncFailed": {
         "title": "Error de sincronización masiva",

@@ -23,10 +23,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.adapters.openwrt.adapter import (
-    OPENWRT_POSITIONAL_PAUSED,
-    is_positional_uci_name,
-)
+from app.adapters.openwrt.adapter import is_positional_uci_name
 from app.services.adapter_base import GatewayServiceBase
 
 _APPLY: dict[tuple[str, str], str] = {
@@ -93,18 +90,18 @@ async def _verify_target_owned(
     for item in items:
         if not isinstance(item, dict):
             continue
-        if str(item.get("id")) == target_str or str(item.get("uci_name")) == target_str:
+        # A section name is a target only for a named section: an anonymous
+        # section's name is its position and names the next row after a delete.
+        by_name = not is_positional_uci_name(target_str) and (
+            str(item.get("uci_name")) == target_str
+        )
+        if str(item.get("id")) == target_str or by_name:
             uci_name = item.get("uci_name")
             if not isinstance(uci_name, str) or not uci_name:
                 raise HTTPException(
                     500,
                     detail=(f"target {target_id!r} matched but is missing a uci_name field"),
                 )
-            # 26.12.0: an anonymous section's name is its position (see
-            # ``is_positional_uci_name``); an edit or delete aimed at it could
-            # reach another entry once an earlier one was removed.
-            if is_positional_uci_name(uci_name):
-                raise HTTPException(400, detail=OPENWRT_POSITIONAL_PAUSED)
             return uci_name
     raise HTTPException(
         404,
@@ -131,6 +128,9 @@ class GatewayOpenWrtDhcpService(GatewayServiceBase):
     """Staged-write surface for OpenWrt DHCP/DNS UCI sections."""
 
     SUPPORTED_CONTROLLER_TYPE = "openwrt"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     def build_applier(self, change: Any) -> Any:
         async def _apply(c: Any) -> Any:

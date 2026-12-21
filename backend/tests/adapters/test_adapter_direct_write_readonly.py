@@ -47,6 +47,7 @@ class TestOPNsenseDirectWriteForce:
         a = self._adapter()
         assert a._direct_write_force is False
         a._api = MagicMock()
+        a._api.config_restore_point = AsyncMock(return_value=None)
         a._api.add_firewall_rule = AsyncMock(return_value={"uuid": "x"})
         a._api.apply_firewall_changes = AsyncMock(return_value={})
         await a.create_firewall_rule({"description": "t"})
@@ -59,6 +60,7 @@ class TestOPNsenseDirectWriteForce:
         a = self._adapter(direct_write_force=True)
         assert a._direct_write_force is True
         a._api = MagicMock()
+        a._api.config_restore_point = AsyncMock(return_value=None)
         a._api.add_firewall_rule = AsyncMock(return_value={"uuid": "x"})
         a._api.apply_firewall_changes = AsyncMock(return_value={})
         await a.create_firewall_rule({"description": "t"})

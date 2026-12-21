@@ -23,6 +23,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -56,6 +58,50 @@ def webhook_allowed_hosts() -> frozenset[str]:
 
     raw = getattr(_settings, "WEBHOOK_ALLOWED_HOSTS", "") or ""
     return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
+
+
+#: What replies show in place of a webhook URL's path, query and login: for most
+#: receivers (Slack, Teams, Discord, n8n) the URL itself is the credential (SORT row 93).
+URL_HIDDEN = "***REDACTED***"
+
+
+def seal_url(url: str) -> str:
+    """A webhook URL as it is stored: sealed with the field key (``encrypt_field``)."""
+    from app.core.security_utils import encrypt_field
+
+    return encrypt_field(url)
+
+
+def open_url(stored: str) -> str:
+    """The URL a webhook sends to. A URL stored before it was sealed is plain text, and
+    is read as it is (migration 066 seals those)."""
+    from app.core.security_utils import decrypt_field
+
+    return decrypt_field(stored)
+
+
+def shown_url(stored: str | None) -> str:
+    """A webhook URL as replies show it: its scheme, host and port, the rest hidden. A
+    stored value that cannot be opened (another key) shows as hidden, whole."""
+    from urllib.parse import urlsplit
+
+    if not stored:
+        return ""
+    try:
+        url = open_url(stored)
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
+    except Exception:  # noqa: BLE001 - an unreadable value is hidden, never echoed
+        return URL_HIDDEN
+    if not parts.scheme or not host:
+        return URL_HIDDEN
+    origin = f"{parts.scheme}://{f'[{host}]' if ':' in host else host}"
+    if port is not None:
+        origin += f":{port}"
+    if parts.path in ("", "/") and not (parts.query or parts.fragment or "@" in parts.netloc):
+        return origin + parts.path
+    return f"{origin}/{URL_HIDDEN}"
 
 
 def _validate_webhook_target(url: str) -> None:
@@ -192,6 +238,8 @@ class PersistentWebhookService:
             "headers",
         }
         safe_data = {k: v for k, v in data.items() if k in _CREATE_FIELDS}
+        if safe_data.get("url"):
+            safe_data["url"] = seal_url(safe_data["url"])
 
         # F-2: encrypt HMAC secret at rest
         if safe_data.get("secret"):
@@ -219,9 +267,22 @@ class PersistentWebhookService:
         if not wh:
             return None
 
-        # Validate new URL if being changed
-        if "url" in data and data["url"]:
-            _validate_webhook_target(data["url"])
+        # A URL sent back as replies show it keeps the stored one; any other is a new
+        # URL, checked and sealed. None keeps it too (the column takes no null).
+        data = dict(data)
+        if "url" in data:
+            if not data["url"] or data["url"] == shown_url(wh.url):
+                del data["url"]
+            elif URL_HIDDEN in data["url"]:
+                # A value shown before the URL was changed by someone else: saved, it
+                # became the destination, with its hidden part as text (12-18 recheck).
+                raise ValueError(
+                    "The webhook's URL was changed since this form was opened; open it "
+                    "again, or enter the whole URL."
+                )
+            else:
+                _validate_webhook_target(data["url"])
+                data["url"] = seal_url(data["url"])
 
         # D-3: use key-presence check (not `v is not None`) so callers can
         # explicitly clear nullable fields like `secret` by passing None.
@@ -466,7 +527,7 @@ class PersistentWebhookService:
         try:
             resp = await safe_http_request(
                 "POST",
-                wh.url,
+                open_url(wh.url),
                 content=body,
                 headers=headers,
                 verify_tls=wh.verify_ssl,
@@ -493,7 +554,7 @@ class PersistentWebhookService:
             # SSRF / URL validation failure — safe_http_request raises ValueError
             elapsed = (time.monotonic() - start_time) * 1000
             delivery.status = DeliveryStatus.FAILED
-            delivery.error_message = _sanitize_webhook_error(f"SSRF blocked: {e}")
+            delivery.error_message = reply_text(_sanitize_webhook_error(f"SSRF blocked: {e}"))
             delivery.response_time_ms = elapsed
             delivery.sent_at = datetime.now(UTC)
             wh.failure_count += 1
@@ -505,7 +566,7 @@ class PersistentWebhookService:
             # URL — querystring tokens + basic-auth-in-URL would land
             # in the delivery log verbatim. Strip URLs + cap length
             # before persisting.
-            delivery.error_message = _sanitize_webhook_error(str(e))
+            delivery.error_message = reply_text(_sanitize_webhook_error(str(e)))
             delivery.response_time_ms = elapsed
             delivery.sent_at = datetime.now(UTC)
             wh.failure_count += 1

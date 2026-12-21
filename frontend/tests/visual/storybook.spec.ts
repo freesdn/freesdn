@@ -64,13 +64,11 @@ async function loadStories(page: Page): Promise<StoryEntry[]> {
     }
     return true;
   });
-  // eslint-disable-next-line no-console
   console.log(
     `[visual] ${selected.length}/${all.length} stories selected for snapshot (${skipped.length} skipped). ` +
       `First-run will GENERATE baselines (not a failure).`,
   );
   if (skipped.length) {
-    // eslint-disable-next-line no-console
     console.log(`[visual] skipped: ${skipped.slice(0, 10).map((s) => `${s.id}(${s.reason})`).join(', ')}${skipped.length > 10 ? ` ...+${skipped.length - 10}` : ''}`);
   }
   return selected;
@@ -109,7 +107,6 @@ const visualStories = allStories.filter((s) => {
 });
 
 // Print summary once on cold start.
-// eslint-disable-next-line no-console
 console.log(
   `[visual] discovered ${allStories.length} total stories, ${visualStories.length} after filter/skip-tag. ` +
     `Run STORIES=<pattern> to narrow, SKIP_TAGS=<csv> to override skip list.`,

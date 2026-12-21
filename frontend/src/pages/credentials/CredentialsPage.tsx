@@ -67,7 +67,12 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { credentialsApi, getApiErrorMessage, type Credential, type CreateCredentialRequest } from '@/lib/api';
+import { changedDescription } from '@/lib/changedDescription';
 import { useToast } from '@/hooks/use-toast';
+import { formatDateTime } from '@/lib/formatLocale';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 // Mirrors backend CredentialType (app/models/core.py): every value the API
 // can return must have a label + render branch here, otherwise the edit
@@ -190,10 +195,15 @@ const emptyDefaults: CredentialFormValues = {
 };
 
 /** Build the API payload from form values. In edit mode, omit empty secret fields. */
-function toApiPayload(values: CredentialFormValues, mode: 'create' | 'edit'): Partial<CreateCredentialRequest> {
+function toApiPayload(
+  values: CredentialFormValues,
+  mode: 'create' | 'edit',
+  before?: Credential,
+): Partial<CreateCredentialRequest> {
   const data: Partial<CreateCredentialRequest> = {
     name: values.name,
-    description: values.description || undefined,
+    description:
+      mode === 'edit' ? changedDescription(values.description, before?.description) : values.description || undefined,
   };
   if (mode === 'create') {
     // Backend field is ``credential_type``, not ``type``. Sending
@@ -243,7 +253,7 @@ export default function CredentialsPage() {
   const TYPE_LABELS = buildTypeLabels(t);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -355,12 +365,6 @@ export default function CredentialsPage() {
   // ---- Export: client-side CSV of NON-secret metadata only ----------------
   const handleExport = () => {
     if (credentials.length === 0) return;
-    const esc = (v: unknown) => {
-      let s = v == null ? '' : String(v);
-      // neutralize spreadsheet formula injection (=,+,-,@,tab,CR).
-      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
     const headers = [
       t('CredentialsPage.columns.credential'),
       t('CredentialsPage.columns.type'),
@@ -376,19 +380,11 @@ export default function CredentialsPage() {
         c.devices_count ?? 0,
         c.last_used ?? '',
       ]
-        .map(esc)
+        .map(escapeCell)
         .join(','),
     );
-    const csv = [headers.map(esc).join(','), ...lines].join('\n');
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `credentials-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const csv = [headers.map(escapeCell).join(','), ...lines].join('\n');
+    downloadCsv(`credentials-${localDate()}.csv`, csv);
   };
 
   // ---- Bulk delete: confirm + per-row deleteMutation + summary toast ------
@@ -460,9 +456,21 @@ export default function CredentialsPage() {
               <Icon className="h-4 w-4 text-muted-foreground" />
             </div>
             <div className="min-w-0">
-              <div className="font-medium truncate">{cred.name}</div>
+              <div className="flex items-center gap-2 min-w-0">
+                <span title={cred.name} className="font-medium truncate">{cred.name}</span>
+                {cred.last_test_result === 'failed' && (
+                  <Badge variant="destructive" className="text-xs flex-shrink-0">
+                    {t('CredentialsPage.status.testFailed')}
+                  </Badge>
+                )}
+                {cred.is_active === false && (
+                  <Badge variant="secondary" className="text-xs flex-shrink-0">
+                    {t('CredentialsPage.status.inactive')}
+                  </Badge>
+                )}
+              </div>
               {cred.description && (
-                <div className="text-xs text-muted-foreground truncate">{cred.description}</div>
+                <div title={cred.description} className="text-xs text-muted-foreground truncate">{cred.description}</div>
               )}
             </div>
           </div>
@@ -508,7 +516,7 @@ export default function CredentialsPage() {
       accessorFn: (c) => c.last_used ?? '',
       cell: (cred) => (
         <span className="text-sm text-muted-foreground">
-          {cred.last_used ? new Date(cred.last_used).toLocaleDateString() : t('CredentialsPage.never')}
+          {cred.last_used ? formatDateTime(new Date(cred.last_used), 'date') : t('CredentialsPage.never')}
         </span>
       ),
     },
@@ -562,7 +570,7 @@ export default function CredentialsPage() {
           icon={Key}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('CredentialsPage.loadError')}
+          message={getApiErrorMessage(error, t('CredentialsPage.loadError'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -628,12 +636,13 @@ export default function CredentialsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={filteredCredentials.length}
           onChange={setSearchQuery}
           placeholder={t('CredentialsPage.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger className="w-full sm:w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[200px]">
             <SelectValue placeholder={t('CredentialsPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -652,7 +661,7 @@ export default function CredentialsPage() {
 
       {/* Table */}
       <DataTable
-        data={filteredCredentials}
+        data={filteredCredentials} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -696,7 +705,7 @@ export default function CredentialsPage() {
           if (!selectedCredential) return;
           await updateMutation.mutateAsync({
             id: selectedCredential.id,
-            data: toApiPayload(values, 'edit'),
+            data: toApiPayload(values, 'edit', selectedCredential),
           });
         }}
       />
@@ -912,25 +921,26 @@ function CredentialFormDialog({
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{mode === 'edit' ? t('CredentialsPage.fields.password.editLabel') : t('CredentialsPage.fields.password.label')}</FormLabel>
-                      <FormControl>
-                        <div className="relative">
+                      <div className="relative">
+                        <FormControl>
                           <Input
                             type={showPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
                             placeholder={mode === 'edit' ? t('CredentialsPage.fields.keepCurrentPlaceholder') : '••••••••'}
                             className="pr-10"
                             {...field}
                           />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="absolute right-0 top-0 h-full"
-                            onClick={() => setShowPassword(!showPassword)}
-                          >
-                            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                          </Button>
-                        </div>
-                      </FormControl>
+                        </FormControl>
+                        <Button aria-label={showPassword ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showPassword}
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="absolute right-0 top-0 h-full"
+                          onClick={() => setShowPassword(!showPassword)}
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </Button>
+                      </div>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -948,6 +958,7 @@ function CredentialFormDialog({
                     <FormControl>
                       <Input
                         type="password"
+                        autoComplete="new-password"
                         placeholder={mode === 'edit' ? t('CredentialsPage.fields.keepCurrentPlaceholder') : t('CredentialsPage.fields.apiKey.placeholder')}
                         {...field}
                       />
@@ -983,7 +994,7 @@ function CredentialFormDialog({
                     <FormItem>
                       <FormLabel>{mode === 'edit' ? t('CredentialsPage.fields.privateKey.editLabel') : t('CredentialsPage.fields.privateKey.label')}</FormLabel>
                       <FormControl>
-                        <Textarea
+                        <Textarea spellCheck={false}
                           placeholder={mode === 'edit' ? t('CredentialsPage.fields.keepCurrentPlaceholder') : '-----BEGIN OPENSSH PRIVATE KEY-----'}
                           rows={5}
                           {...field}
@@ -1006,6 +1017,7 @@ function CredentialFormDialog({
                     <FormControl>
                       <Input
                         type="password"
+                        autoComplete="new-password"
                         placeholder={mode === 'edit' ? t('CredentialsPage.fields.keepCurrentPlaceholder') : t('CredentialsPage.fields.token.placeholder')}
                         {...field}
                       />
@@ -1024,7 +1036,7 @@ function CredentialFormDialog({
                   <FormItem>
                     <FormLabel>{mode === 'edit' ? t('CredentialsPage.fields.certificate.editLabel') : t('CredentialsPage.fields.certificate.label')}</FormLabel>
                     <FormControl>
-                      <Textarea
+                      <Textarea spellCheck={false}
                         placeholder={mode === 'edit' ? t('CredentialsPage.fields.keepCurrentPlaceholder') : '-----BEGIN CERTIFICATE-----'}
                         rows={5}
                         {...field}
@@ -1046,6 +1058,7 @@ function CredentialFormDialog({
                     <FormControl>
                       <Input
                         type="password"
+                        autoComplete="new-password"
                         placeholder={mode === 'edit' ? t('CredentialsPage.fields.keepCurrentPlaceholder') : t('CredentialsPage.fields.snmpCommunity.placeholder')}
                         {...field}
                       />

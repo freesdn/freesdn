@@ -577,3 +577,39 @@ async def test_the_connection_survives_a_hostile_heartbeat() -> None:
     await conn._receiver_loop()
     assert len(handled) == 2, "the receiver loop dropped out on a malformed frame"
     assert all(r.payload == {} for r in handled)
+
+
+async def test_a_burst_of_reports_is_slowed_down_not_cut_off() -> None:
+    """
+    Ten scans reporting at once (lab, 2026-12-10) passed the agent's 10 frames
+    a second, and the receiver hung up: every report still in flight was lost
+    and five of the scans' tasks stayed "running" for ever. Past the rate the
+    receiver now waits, so every frame is handled and the socket stays open.
+    """
+    from app.core.ws_rbac import ConnectionRateLimiter
+
+    conn = AgentConnection.__new__(AgentConnection)
+    conn.info = SimpleNamespace(
+        agent_id=AGENT_ID, site_id=uuid4(), last_heartbeat=None, status=AgentStatus.OFFLINE
+    )
+    conn._pending_commands = {}
+    conn._report_handlers = {}
+    conn._running = True
+    conn._max_frame_bytes = 1_000_000
+    # The real limiter, on a short window so the test takes a fraction of a second.
+    conn._rate_limiter = ConnectionRateLimiter(max_per_second=10, window=0.05)
+
+    frames = ['{"type": "heartbeat", "payload": {}}'] * 25
+    conn.websocket = MagicMock()
+    conn.websocket.receive_text = AsyncMock(side_effect=[*frames, asyncio.CancelledError()])
+
+    handled: list = []
+
+    async def _handle(report):
+        handled.append(report)
+
+    conn._handle_report = _handle
+
+    await conn._receiver_loop()
+    assert len(handled) == 25, f"the receiver hung up after {len(handled)} of 25 frames"
+    assert conn.websocket.receive_text.await_count == 26

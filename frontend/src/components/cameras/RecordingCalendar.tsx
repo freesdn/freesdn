@@ -23,9 +23,12 @@ import {
   startOfWeek,
 } from 'date-fns';
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { ErrorState } from '@/components/ui/empty-state';
 import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 
 interface RecordingCalendarProps {
   /** Camera whose footage days are dotted (the representative camera in a grid). */
@@ -36,9 +39,15 @@ interface RecordingCalendarProps {
   onPick: (date: Date) => void;
 }
 
-const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+/** Narrow weekday names in the app's language, Sunday first like the grid (startOfWeek's default). */
+function weekdayNames(): string[] {
+  const fmt = new Intl.DateTimeFormat(formatLocale(), { weekday: 'narrow' });
+  // 2023-01-01 was a Sunday.
+  return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(2023, 0, 1 + i)));
+}
 
 export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendarProps) {
+  const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState(() => startOfMonth(value));
   const ref = useRef<HTMLDivElement>(null);
@@ -66,7 +75,7 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
   const monthStart = startOfMonth(viewMonth);
   const monthEnd = endOfMonth(viewMonth);
 
-  const { data } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: ['recording-days', cameraId, format(viewMonth, 'yyyy-MM')],
     queryFn: async () => {
       const end = new Date(Math.min(Date.now(), monthEnd.getTime()));
@@ -107,21 +116,21 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
     <div className="relative" ref={ref}>
       <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setOpen((o) => !o)}>
         <CalendarIcon className="h-3.5 w-3.5" />
-        {format(value, 'MMM d, yyyy')}
+        {formatDateTime(value, 'date')}
       </Button>
       {open && (
         <div className="absolute left-0 z-50 mt-1 w-64 rounded-md border bg-popover p-3 shadow-md">
           <div className="mb-2 flex items-center justify-between">
-            <button type="button" className="rounded p-1 hover:bg-muted" onClick={() => setViewMonth((m) => addMonths(m, -1))}>
+            <button aria-label={t('common:previousMonth')} type="button" className="rounded p-1 hover:bg-muted" onClick={() => setViewMonth((m) => addMonths(m, -1))}>
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="text-sm font-medium">{format(viewMonth, 'MMMM yyyy')}</span>
-            <button type="button" className="rounded p-1 hover:bg-muted" onClick={() => setViewMonth((m) => addMonths(m, 1))}>
+            <span className="text-sm font-medium">{formatDateTime(viewMonth, 'monthYear')}</span>
+            <button aria-label={t('common:nextMonth')} type="button" className="rounded p-1 hover:bg-muted" onClick={() => setViewMonth((m) => addMonths(m, 1))}>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
           <div className="mb-1 grid grid-cols-7 gap-0.5 text-center text-[10px] text-muted-foreground">
-            {WEEKDAYS.map((w, i) => (
+            {weekdayNames().map((w, i) => (
               <div key={i}>{w}</div>
             ))}
           </div>
@@ -133,6 +142,7 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
               const future = d.getTime() > Date.now();
               return (
                 <button
+                  aria-pressed={selected}
                   key={d.toISOString()}
                   type="button"
                   disabled={future}
@@ -151,12 +161,14 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
                 >
                   {d.getDate()}
                   {hasFootage && !selected && (
-                    <span className="absolute bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-emerald-500" />
+                    <span className="absolute bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-success" />
                   )}
                 </button>
               );
             })}
           </div>
+          {/* Unmarked days after a failed read do not mean "no footage". */}
+          {error && <ErrorState variant="compact" className="mt-2" error={error} onRetry={() => void refetch()} />}
         </div>
       )}
     </div>

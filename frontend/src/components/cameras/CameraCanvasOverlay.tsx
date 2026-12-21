@@ -74,15 +74,20 @@ export function CameraCanvasOverlay({
 }: CameraCanvasOverlayProps) {
   const { t } = useTranslation('common');
   const [snapshotUrl, setSnapshotUrl] = useState('');
+  // The token or the frame could not be had: say so, instead of an empty grey box or a broken-image icon.
+  const [snapshotFailed, setSnapshotFailed] = useState(false);
 
   // Fetch a short-lived stream token for the snapshot URL
   useEffect(() => {
     let cancelled = false;
+    setSnapshotFailed(false);
     camerasApi.getSnapshotUrlAsync(cameraId).then((url) => {
       if (!cancelled) setSnapshotUrl(url);
     }).catch(() => {
-      // Stream token fetch failed · leave snapshot empty (error state)
-      if (!cancelled) setSnapshotUrl('');
+      if (!cancelled) {
+        setSnapshotUrl('');
+        setSnapshotFailed(true);
+      }
     });
     return () => { cancelled = true; };
   }, [cameraId]);
@@ -97,13 +102,19 @@ export function CameraCanvasOverlay({
     >
       {/* Camera snapshot background. Not rendered until the tokenised URL
           exists: src="" makes the browser re-request the current page. */}
-      {snapshotUrl && (
+      {snapshotUrl && !snapshotFailed && (
         <img
           src={snapshotUrl}
           alt={t('CameraCanvasOverlay.snapshotAlt')}
           className="absolute inset-0 w-full h-full object-cover"
           draggable={false}
+          onError={() => setSnapshotFailed(true)}
         />
+      )}
+      {snapshotFailed && (
+        <p role="status" className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-muted-foreground">
+          {t('CameraCanvasOverlay.snapshotFailed')}
+        </p>
       )}
 
       {/* SVG overlay */}
@@ -414,9 +425,13 @@ export function GridOverlay({
   editable = false,
   visible = true,
 }: GridOverlayProps) {
+  const { t } = useTranslation('common');
   const grid = useMemo(() => parseGridMap(gridMap), [gridMap]);
   const [painting, setPainting] = useState(false);
   const [paintValue, setPaintValue] = useState(true);
+  // Keyboard path (light-theme keyboard pass, 2026-12-19: the grid was mouse-only).
+  const [cursor, setCursor] = useState({ r: 0, c: 0 });
+  const [focused, setFocused] = useState(false);
 
   // Clear painting state when mouse is released anywhere (not just on cells)
   useEffect(() => {
@@ -437,8 +452,45 @@ export function GridOverlay({
 
   if (!visible) return null;
 
+  const MOVES: Record<string, [number, number]> = {
+    ArrowUp: [-1, 0],
+    ArrowDown: [1, 0],
+    ArrowLeft: [0, -1],
+    ArrowRight: [0, 1],
+  };
+  const onKeyDown = (e: React.KeyboardEvent<SVGGElement>) => {
+    if (!editable) return;
+    const move = MOVES[e.key];
+    if (move) {
+      e.preventDefault();
+      setCursor(({ r, c }) => ({
+        r: Math.min(GRID_ROWS - 1, Math.max(0, r + move[0])),
+        c: Math.min(GRID_COLS - 1, Math.max(0, c + move[1])),
+      }));
+    } else if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      toggleCell(cursor.r, cursor.c);
+    }
+  };
+
   return (
-    <g style={{ pointerEvents: editable ? 'all' : 'none' }}>
+    <g
+      style={{ pointerEvents: editable ? 'all' : 'none', outline: 'none' }}
+      tabIndex={editable ? 0 : undefined}
+      role={editable ? 'application' : undefined}
+      aria-label={
+        editable
+          ? t('CameraCanvasOverlay.grid.label', {
+              row: cursor.r + 1,
+              col: cursor.c + 1,
+              state: grid[cursor.r]?.[cursor.c] ? t('CameraCanvasOverlay.grid.on') : t('CameraCanvasOverlay.grid.off'),
+            })
+          : undefined
+      }
+      onKeyDown={onKeyDown}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    >
       {grid.map((row, ri) =>
         row.map((active, ci) => (
           <rect
@@ -465,6 +517,20 @@ export function GridOverlay({
             onMouseUp={() => setPainting(false)}
           />
         )),
+      )}
+      {/* The keyboard cursor, drawn only while the grid has focus. */}
+      {editable && focused && (
+        <rect
+          data-grid-cursor=""
+          x={cursor.c * CELL_W}
+          y={cursor.r * CELL_H}
+          width={CELL_W}
+          height={CELL_H}
+          fill="none"
+          stroke="#ffffff"
+          strokeWidth={4}
+          style={{ pointerEvents: 'none' }}
+        />
       )}
       {/* Cancel paint on mouse leave */}
       <rect

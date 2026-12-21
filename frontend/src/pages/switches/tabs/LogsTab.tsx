@@ -25,6 +25,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { SwitchEvent } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
+import { humanizeValue } from '@/lib/statusText';
 
 export interface LogsTabProps {
   switchAlerts: SwitchEvent[] | undefined;
@@ -51,9 +53,9 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
                 {switchAlerts.map((alert, i) => (
                   <div key={alert.id || i} className="flex items-start gap-3 p-2 rounded-lg border">
                     <div className={`mt-0.5 h-2 w-2 rounded-full flex-shrink-0 ${
-                      alert.level === 'critical' ? 'bg-red-500' :
-                      alert.level === 'error' ? 'bg-orange-500' :
-                      alert.level === 'warning' ? 'bg-yellow-500' : 'bg-blue-500'
+                      alert.level === 'critical' ? 'bg-destructive' :
+                      alert.level === 'error' ? 'bg-destructive/70' :
+                      alert.level === 'warning' ? 'bg-warning' : 'bg-info'
                     }`} />
                     <div className="flex-1 min-w-0">
                       <p className="text-sm">{alert.message || t('LogsTab.alerts.noDescription')}</p>
@@ -61,7 +63,7 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
                         <Badge variant="outline" className="text-xs">{alert.level || 'info'}</Badge>
                         {alert.timestamp && (
                           <span className="text-xs text-muted-foreground">
-                            {new Date(alert.timestamp * 1000).toLocaleString()}
+                            {formatDateTime(new Date(alert.timestamp * 1000))}
                           </span>
                         )}
                       </div>
@@ -102,7 +104,7 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
                   {switchEvents.map((event, i) => (
                     <TableRow key={event.id || i}>
                       <TableCell className="text-xs whitespace-nowrap">
-                        {event.timestamp ? new Date(event.timestamp * 1000).toLocaleString() : '-'}
+                        {event.timestamp ? formatDateTime(new Date(event.timestamp * 1000)) : '-'}
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -112,8 +114,8 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
                           {event.level || 'info'}
                         </Badge>
                       </TableCell>
-                      <TableCell className="capitalize text-xs">{event.category || '-'}</TableCell>
-                      <TableCell className="text-sm max-w-[400px] truncate">{event.message || '-'}</TableCell>
+                      <TableCell className="text-xs">{event.category ? humanizeValue(event.category) : '-'}</TableCell>
+                      <TableCell className="text-sm max-w-[400px] whitespace-normal break-words">{event.message || '-'}</TableCell>
                       <TableCell className="text-xs">{event.device_name || event.device_mac || '-'}</TableCell>
                     </TableRow>
                   ))}

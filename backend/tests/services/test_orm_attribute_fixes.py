@@ -52,15 +52,15 @@ async def test_devices_health_filters_on_device_type(db_session, monkeypatch):
     db_session.add_all([sw, ap])
     await db_session.flush()
 
-    async def _health(_session, _logdb, device_id):
-        return {"device_id": device_id}
+    async def _readings(_logdb, _device_ids):
+        return {}
 
-    monkeypatch.setattr(PersistentAnalyticsService, "get_device_health", _health)
+    monkeypatch.setattr(PersistentAnalyticsService, "_latest_device_health_readings", _readings)
 
     out = await PersistentAnalyticsService.get_devices_health(
         db_session, None, site_id=site.id, device_type="switch", organization_id=org.id
     )
-    assert out == [{"device_id": sw.id}]
+    assert [h["device_id"] for h in out] == [str(sw.id)]
 
 
 async def test_site_comparison_counts_up_to_date_firmware(db_session):
@@ -78,8 +78,21 @@ async def test_site_comparison_counts_up_to_date_firmware(db_session):
     await db_session.flush()
     db_session.add_all(
         [
-            DeviceFirmwareStatus(device_id=current.id, site_id=site.id, is_up_to_date=True),
-            DeviceFirmwareStatus(device_id=stale.id, site_id=site.id, is_up_to_date=False),
+            DeviceFirmwareStatus(
+                device_id=current.id,
+                site_id=site.id,
+                current_version="2.0",
+                latest_version="2.0",
+                is_up_to_date=True,
+            ),
+            DeviceFirmwareStatus(
+                device_id=stale.id,
+                site_id=site.id,
+                current_version="1.0",
+                latest_version="2.0",
+                is_up_to_date=False,
+                update_available=True,
+            ),
         ]
     )
     await db_session.flush()
@@ -89,6 +102,42 @@ async def test_site_comparison_counts_up_to_date_firmware(db_session):
 
     row = next(s for s in out["sites"] if s["site_id"] == str(site.id))
     assert row["firmware"] == {"tracked": 2, "compliant": 1, "compliance_pct": 50.0}
+
+
+async def test_site_comparison_tracks_only_comparable_firmware(db_session):
+    """No known latest version is not compliance, and a deleted device is gone.
+
+    Every lab site read 100% compliant with nothing compared: a device with no
+    library image for its model was stored "up to date" (fsdn-lab, 2026-12-10).
+    """
+    from app.api.v1.endpoints.analytics import get_sites_comparison
+
+    org, site = await _site(db_session)
+    unknown = _device(site, "Unknown", "firewall", "AA:BB:CC:20:00:21")
+    gone = _device(site, "Gone", "switch", "AA:BB:CC:20:00:22", deleted_at=datetime.now(UTC))
+    db_session.add_all([unknown, gone])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            DeviceFirmwareStatus(
+                device_id=unknown.id, site_id=site.id, current_version="26.7", is_up_to_date=True
+            ),
+            DeviceFirmwareStatus(
+                device_id=gone.id,
+                site_id=site.id,
+                current_version="2.0",
+                latest_version="2.0",
+                is_up_to_date=True,
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    user = SimpleNamespace(organization_id=org.id, is_site_limited=False)
+    out = await get_sites_comparison(session=db_session, user=user)
+
+    row = next(s for s in out["sites"] if s["site_id"] == str(site.id))
+    assert row["firmware"] == {"tracked": 0, "compliant": 0, "compliance_pct": None}
 
 
 async def test_ai_get_vlans_scopes_through_the_site(db_session):

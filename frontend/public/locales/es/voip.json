@@ -1,6 +1,10 @@
 {
   "PBXDetailPage": {
     "pbxFallbackName": "PBX",
+    "notFound": {
+      "title": "PBX no encontrada",
+      "back": "Volver a los sistemas PBX"
+    },
     "common": {
       "enabled": "Habilitado",
       "disabled": "Deshabilitado",
@@ -83,12 +87,19 @@
       "failed": "Error de sincronización",
       "complete": "Sincronización completada",
       "completeDescription": "Las extensiones, troncales, grupos de timbre e IVR están actualizados.",
-      "queuedConnecting": "Sincronización en cola, conectando al PBX...",
-      "watchingProgress": "Siguiendo el progreso en vivo...",
-      "connecting": "Conectando al PBX...",
+      "queuedConnecting": "Sincronización en cola, conectando al PBX…",
+      "watchingProgress": "Siguiendo el progreso en vivo…",
+      "connecting": "Conectando al PBX…",
       "unknownError": "Error desconocido",
-      "queuedWaiting": "En cola, esperando al worker...",
-      "syncingStep": "Sincronizando, paso {{current}} de {{total}}"
+      "queuedWaiting": "En cola, esperando al worker…",
+      "syncingStep": "Sincronizando, paso {{current}} de {{total}}",
+      "gaps": {
+        "title": "Sincronización terminada; algunas partes no se pudieron leer",
+        "message_one": "No se pudo leer {{count}} parte.",
+        "message_other": "No se pudieron leer {{count}} partes.",
+        "heading": "No leído en esta sincronización",
+        "dismiss": "Cerrar"
+      }
     },
     "syncStages": {
       "connect": "Conectar",
@@ -133,7 +144,9 @@
       "deleteRingGroupTitle": "¿Eliminar el grupo de timbrado {{number}}?",
       "deleteTrunkTitle": "¿Eliminar la troncal \"{{name}}\"?",
       "deleteTrunkBody": "La troncal se elimina en el propio PBX, sin paso de revisión. Esta acción no se puede deshacer.",
-      "deleteTrunkAction": "Eliminar troncal"
+      "deleteTrunkAction": "Eliminar troncal",
+      "hangUpTitle": "¿Colgar esta llamada?",
+      "hangUpBody": "La llamada termina en la centralita de inmediato, para todos los participantes. No se puede deshacer."
     },
     "columns": {
       "extension": "Extensión",
@@ -189,14 +202,14 @@
     },
     "extDialog": {
       "title": "Crear extensión",
-      "description": "Crear una nueva extensión en el PBX. Se creará mediante el adaptador FreePBX y se guardará localmente.",
+      "description": "Prepara un cambio para revisión. No se escribe nada en el PBX hasta que lo apliques desde Cambios pendientes.",
       "extensionNumber": "Número de extensión",
       "displayName": "Nombre visible",
       "namePlaceholder": "Juan Pérez",
       "callerIdName": "Nombre del ID de llamante",
       "callerIdNumber": "Número del ID de llamante",
-      "sipPassword": "Contraseña SIP",
-      "voicemailPin": "PIN del buzón de voz"
+      "voicemailPin": "PIN del buzón de voz",
+      "secretByPbx": "FreePBX crea el secreto SIP de una extensión nueva."
     },
     "trunkDialog": {
       "title": "Crear troncal SIP",
@@ -371,7 +384,28 @@
       "groupNumber": "Número de grupo",
       "announcement": "Anuncio",
       "authentication": "Autenticación"
-    }
+    },
+    "syncTiles": {
+      "extensions": "Extensiones",
+      "ring_groups": "Grupos de timbrado",
+      "trunks": "Troncales",
+      "queues": "Colas",
+      "ivrs": "IVR",
+      "dids": "DID",
+      "voicemail_boxes": "Buzones de voz",
+      "followme": "Sígueme",
+      "announcements": "Anuncios",
+      "paging_groups": "Grupos de megafonía",
+      "blacklist": "Lista de bloqueo",
+      "certificates": "Certificados",
+      "admin_users": "Usuarios administradores",
+      "modules": "Módulos"
+    },
+    "readFailed": {
+      "extensionLive": "No se leyó el estado en vivo de la extensión:",
+      "trunkDetail": "No se leyeron los detalles de la troncal, así que se muestran los valores de la lista:"
+    },
+    "readOnlyCalls": "El modo de solo lectura está activado: se rechazan realizar y colgar llamadas."
   },
   "PhoneDetailPage": {
     "common": {
@@ -400,7 +434,9 @@
       "lines": "Líneas:",
       "linesValue": "{{active}} activas / {{total}} en total",
       "lockout": "Bloqueo: {{lockout}}",
-      "refresh": "se actualiza cada 5 s"
+      "refresh": "se actualiza cada 5 s",
+      "readFailed": "No se leyó el estado en vivo del teléfono:",
+      "linesActive": "{{active}} activas"
     },
     "tabs": {
       "overview": "Resumen",
@@ -462,7 +498,7 @@
     "provisioning": {
       "statusTitle": "Estado de aprovisionamiento",
       "statusDesc": "Estado e historial de aprovisionamiento actual",
-      "provisioning": "Aprovisionando...",
+      "provisioning": "Aprovisionando…",
       "provisionNow": "Aprovisionar ahora",
       "windowHint": "Escribe la configuración y pide al teléfono que se reinicie. Si el aprovisionamiento sin intervención está activado en el sitio, durante los próximos 15 minutos el teléfono puede descargarla una vez desde su dirección registrada sin una URL firmada.",
       "zeroTouchTitle": "Aprovisionamiento sin intervención en este sitio",
@@ -485,7 +521,7 @@
       "discoveredAt": "El descubrimiento vio este teléfono por última vez en {{address}}.",
       "useDiscovered": "Probar allí",
       "saveCreds": "Guardar credenciales tras un inicio de sesión correcto",
-      "testing": "Probando...",
+      "testing": "Probando…",
       "testConnection": "Probar conexión",
       "testFailed": "La prueba de conexión falló",
       "result": {
@@ -511,7 +547,8 @@
         "account": "Cuenta {{account}}:",
         "active": "Activa",
         "notConfigured": "No configurado",
-        "rawPValues": "Valores P sin procesar ({{count}} elementos)"
+        "rawPValues": "Valores P sin procesar ({{count}} elementos)",
+        "rawPValues_one": "Valores P sin procesar ({{count}} elemento)"
       }
     },
     "lifecycle": {
@@ -541,12 +578,14 @@
       "descPrefix": "Envía la extensión",
       "descFrom": "desde",
       "linkedPbx": "la PBX vinculada",
-      "descSuffix": "hacia este teléfono como Cuenta 1. FreeSDN no almacena en caché los secretos SIP, introduce la contraseña de FreePBX una vez y se envía directamente al teléfono.",
-      "passwordLabel": "Contraseña SIP (de la extensión de FreePBX)",
-      "passwordPlaceholder": "Introduce el secreto SIP",
+      "descSuffix": "hacia este teléfono como Cuenta 1. FreeSDN no guarda secretos SIP: deja la contraseña vacía para enviar el secreto propio de FreePBX para la extensión, leído solo para este envío.",
+      "passwordLabel": "Contraseña SIP (opcional)",
+      "passwordPlaceholder": "Déjala vacía para usar el secreto de FreePBX",
       "secretHint": "En FreePBX: Aplicaciones → Extensiones → {{extension}} → Editar → \"Secret\".",
       "plan": "Plan (Cuenta 1):",
-      "pushToPhone": "Enviar al teléfono"
+      "pushToPhone": "Enviar al teléfono",
+      "secretFromPbx": "Secreto: el propio de FreePBX para esta extensión, leído solo para este envío.",
+      "secretGiven": "Secreto: el que has introducido."
     },
     "migrate": {
       "title": "Mover el teléfono a otro sitio",
@@ -584,7 +623,7 @@
       "title": "Incorporar dispositivo",
       "description": "Incorporar {{name}} al estado gestionado activo",
       "deviceName": "Nombre del dispositivo",
-      "selectTemplate": "Seleccionar plantilla..."
+      "selectTemplate": "Seleccionar plantilla…"
     },
     "toasts": {
       "previewFailed": "La vista previa falló",
@@ -598,7 +637,18 @@
       "rebootSent": "Reinicio enviado",
       "rebootFailed": "El reinicio falló",
       "factoryResetSent": "Restablecimiento de fábrica enviado",
-      "factoryResetFailed": "El restablecimiento de fábrica falló"
+      "factoryResetFailed": "El restablecimiento de fábrica falló",
+      "onboardFailed": "Error al incorporar",
+      "decommissionFailed": "Error al dar de baja",
+      "maintenanceFailed": "No se pudo cambiar el modo de mantenimiento",
+      "provisionFailed": "Error de aprovisionamiento"
+    },
+    "discoveryMethods": {
+      "pbx_sync": "Sincronización con la PBX",
+      "manual": "Manual",
+      "network_scan": "Escaneo de red",
+      "lldp": "LLDP",
+      "provisioning": "Aprovisionamiento"
     }
   },
   "PBXPage": {
@@ -609,7 +659,8 @@
     },
     "header": {
       "title": "Sistemas PBX",
-      "description": "{{count}} sistemas PBX · {{online}} en línea"
+      "description": "{{count}} sistemas PBX · {{online}} en línea",
+      "description_one": "{{count}} sistema PBX · {{online}} en línea"
     },
     "actions": {
       "export": "Exportar",
@@ -674,14 +725,16 @@
     "toasts": {
       "added": {
         "title": "PBX agregado",
-        "description": "{{name}} se ha conectado correctamente."
+        "description": "Se ha agregado {{name}}. FreeSDN aún no se ha conectado a él: ábralo y pruebe la conexión."
       },
       "error": {
         "title": "Error",
         "createFailed": "No se pudo crear el PBX",
         "deleteFailed": "No se pudo eliminar el PBX",
         "syncFailed": "No se pudo sincronizar el PBX"
-      }
+      },
+      "syncStarted": "Sincronización de la PBX iniciada",
+      "syncStartedDesc": "Se ejecuta en segundo plano."
     },
     "test": {
       "connected": "Conectado",
@@ -788,7 +841,7 @@
     "ringTimeSeconds": "{{seconds}} s",
     "header": {
       "title": "Extensiones y grupos de timbre",
-      "description": "{{extensions}} extensiones, {{ringGroups}} grupos de timbre"
+      "description": "{{extensions}}, {{ringGroups}}"
     },
     "actions": {
       "export": "Exportar"
@@ -841,7 +894,9 @@
       "bulkAction": "Acción masiva",
       "bulkDelete": "Eliminación masiva",
       "enableVoicemail": "Buzón de voz habilitado para {{count}} extensiones.",
+      "enableVoicemail_one": "Buzón de voz habilitado para {{count}} extensión.",
       "disableVoicemail": "Buzón de voz deshabilitado para {{count}} extensiones.",
+      "disableVoicemail_one": "Buzón de voz deshabilitado para {{count}} extensión.",
       "deleteExtensionsSafety": "Elimina las extensiones de forma individual por seguridad.",
       "deleteRingGroupsSafety": "Elimina los grupos de timbre de forma individual por seguridad."
     },
@@ -858,6 +913,10 @@
         "body": "Cada grupo de timbrado se elimina directamente en su PBX, sin paso de revisión.",
         "action": "Eliminar grupos de timbrado"
       }
+    },
+    "tableItemName": {
+      "extensions": "extensiones",
+      "ringGroups": "grupos de timbre"
     }
   },
   "components": {
@@ -909,6 +968,11 @@
     },
     "pbxType": {
       "other": "Otro"
+    },
+    "sip": {
+      "registered": "SIP registrado",
+      "notRegistered": "SIP no registrado",
+      "unknown": "Registro SIP no informado"
     }
   },
   "PBXOverviewTab": {
@@ -925,7 +989,8 @@
       "ringGroups": "Grupos de timbre",
       "queues": "Colas",
       "ivrMenus": "Menús IVR",
-      "dids": "DIDs"
+      "dids": "DIDs",
+      "voicemailNotImported": "Aún no se importan"
     },
     "trunks": {
       "heading": "Troncales SIP",
@@ -960,7 +1025,8 @@
       "colVm": "VM",
       "active": "Activa",
       "inactive": "Inactiva",
-      "moreCount": "+{{count}} extensiones más"
+      "moreCount": "+{{count}} extensiones más",
+      "moreCount_one": "+{{count}} extensión más"
     }
   },
   "AnnouncementsConfigSection": {
@@ -1052,17 +1118,20 @@
     "actions": {
       "saveSettings": "Guardar configuración",
       "testConnection": "Probar conexión",
-      "deletePBX": "Eliminar PBX"
+      "deletePBX": "Eliminar PBX",
+      "testNeedsSave": "Guarde primero: la prueba usa la dirección y el inicio de sesión guardados."
     },
     "dangerZone": {
       "title": "Zona de peligro",
       "description": "Acciones permanentes que no se pueden deshacer",
       "deleteConfirm": "¿Eliminar el PBX \"{{name}}\"? Esta acción no se puede deshacer."
-    }
+    },
+    "retargetForgetsCredentials": "Una dirección o un puerto de API nuevos olvidan todas las credenciales guardadas, incluidos los secretos de AMI y ARI: nunca se envían a una dirección nueva. Introduzca la contraseña otra vez para guardar; configure de nuevo el secreto de AMI después."
   },
   "VoicemailPage": {
     "title": "Buzón de voz",
     "subtitle": "{{total}} mensajes · {{unread}} sin leer",
+    "subtitle_one": "{{total}} mensaje · {{unread}} sin leer",
     "dataLoadError": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos.",
     "unknown": "Desconocido",
     "urgent": "Urgente",
@@ -1093,6 +1162,7 @@
   "PBXExtensionsTab": {
     "heading": "Extensiones",
     "countSummary": "{{count}} extensiones en este PBX",
+    "countSummary_one": "{{count}} extensión en este PBX",
     "itemName": "extensiones",
     "actions": {
       "refresh": "Actualizar",
@@ -1106,6 +1176,7 @@
   "PBXDidsTab": {
     "heading": "DID / Rutas entrantes",
     "routesConfigured": "{{count}} rutas entrantes configuradas",
+    "routesConfigured_one": "{{count}} ruta entrante configurada",
     "itemName": "DID",
     "emptyText": "No se encontraron DID / rutas entrantes",
     "syncFromPbx": "Sincronizar desde PBX",
@@ -1225,7 +1296,7 @@
       "serialLabel": "Número de serie",
       "serialPlaceholder": "Opcional",
       "locationLabel": "Ubicación",
-      "locationPlaceholder": "p. ej. Edificio A, Piso 2",
+      "locationPlaceholder": "p. ej. Edificio A, piso 2",
       "descriptionLabel": "Descripción (opcional)",
       "descriptionPlaceholder": "Breve descripción",
       "cancel": "Cancelar",
@@ -1239,7 +1310,9 @@
       "createPhoneFailed": "No se pudo crear el teléfono",
       "deletePhoneFailed": "No se pudo eliminar el teléfono",
       "markReadFailed": "No se pudo marcar como leído",
-      "deleteVoicemailFailed": "No se pudo eliminar el mensaje de voz"
+      "deleteVoicemailFailed": "No se pudo eliminar el mensaje de voz",
+      "syncStarted": "Sincronización de la PBX iniciada",
+      "syncStartedDesc": "Se ejecuta en segundo plano."
     },
     "confirm": {
       "deletePhone": "¿Eliminar el teléfono \"{{name}}\"?",
@@ -1304,6 +1377,7 @@
       "ringTime": "Tiempo de timbrado",
       "members": "Miembros",
       "membersCount": "{{count}} miembros",
+      "membersCount_one": "{{count}} miembro",
       "status": "Estado"
     },
     "callLogColumns": {
@@ -1334,12 +1408,15 @@
       "activeCount": "{{count}} activas",
       "ringGroups": "Grupos de timbrado",
       "voicemails": "Mensajes de voz",
-      "unreadMessages": "Mensajes sin leer"
+      "unreadMessages": "Mensajes sin leer",
+      "voicemailNotImported": "Aún no se importan"
     },
     "dashboard": {
       "pbxSystems": "Sistemas PBX",
       "noPbxConfigured": "No hay sistemas PBX configurados",
       "sipTrunks": "Troncales SIP",
+      "trunksPartial": "No se pudieron leer las troncales SIP de {{names}}. La lista muestra los otros sistemas PBX.",
+      "queuesPartial": "No se pudieron leer las colas de {{names}}. Las tarjetas muestran los otros sistemas PBX.",
       "channels": "{{active}}/{{max}} can.",
       "recentCalls": "Llamadas recientes",
       "viewAll": "Ver todas"
@@ -1355,7 +1432,7 @@
       "emptyDescription": "La gestión de colas estará disponible próximamente."
     },
     "phones": {
-      "searchPlaceholder": "Buscar teléfonos por nombre, extensión, IP, MAC...",
+      "searchPlaceholder": "Buscar teléfonos por nombre, extensión, IP, MAC…",
       "zeroTouchTitle": "Aprovisionamiento sin intervención",
       "zeroTouchDescription": "Descubre y aprovisiona automáticamente teléfonos Grandstream mediante GDMS o DHCP Option 66 local",
       "provisioningSettings": "Configuración de aprovisionamiento",
@@ -1373,7 +1450,7 @@
       "addPbxSystem": "Agregar sistema PBX"
     },
     "extensionsTab": {
-      "searchPlaceholder": "Buscar extensiones...",
+      "searchPlaceholder": "Buscar extensiones…",
       "cardTitle": "Extensiones",
       "cardDescription": "Extensiones telefónicas en todos los sistemas PBX"
     },
@@ -1385,11 +1462,11 @@
       "emptyDescription": "Crea grupos de timbrado para enrutar las llamadas entrantes a varias extensiones."
     },
     "callHistory": {
-      "searchPlaceholder": "Buscar llamadas...",
+      "searchPlaceholder": "Buscar llamadas…",
       "exportCdr": "Exportar CDR"
     },
     "voicemail": {
-      "searchPlaceholder": "Buscar mensajes de voz...",
+      "searchPlaceholder": "Buscar mensajes de voz…",
       "refresh": "Actualizar",
       "unreadBadge": "{{count}} sin leer",
       "emptyTitle": "Sin mensajes de voz",
@@ -1397,15 +1474,14 @@
       "urgent": "Urgente",
       "new": "Nuevo",
       "extDate": "Ext {{ext}} · {{date}}",
-      "play": "Reproducir",
-      "playMarkRead": "Reproducir y marcar como leído",
       "download": "Descargar",
       "downloadToastTitle": "Descarga",
       "downloadToastDescription": "Archivo: {{file}}, Formato: {{format}}, Tamaño: {{size}} bytes",
       "noAudioError": "No hay archivo de audio disponible para este mensaje de voz.",
       "downloadError": "No se pudo descargar el mensaje de voz.",
       "downloadUnavailable": "La reproducción de audio no está disponible: la grabación se almacena solo en la PBX.",
-      "delete": "Eliminar"
+      "delete": "Eliminar",
+      "markRead": "Marcar como leído"
     },
     "itemNames": {
       "calls": "llamadas",
@@ -1414,6 +1490,11 @@
       "extensions": "extensiones",
       "ringGroups": "grupos de timbrado",
       "callRecords": "registros de llamadas"
+    },
+    "ringGroupDialog": {
+      "pbx": "PBX",
+      "groupNumber": "Número de grupo",
+      "name": "Nombre"
     }
   },
   "PhonesListPage": {
@@ -1424,7 +1505,8 @@
     "unnamed": "Sin nombre",
     "header": {
       "title": "Flota de teléfonos",
-      "description": "{{count}} dispositivos · gestión de flota, aprovisionamiento, control del ciclo de vida"
+      "description": "{{count}} dispositivos · gestión de flota, aprovisionamiento, control del ciclo de vida",
+      "description_one": "{{count}} dispositivo · gestión de flota, aprovisionamiento, control del ciclo de vida"
     },
     "actions": {
       "addPhone": "Agregar teléfono",
@@ -1543,7 +1625,7 @@
     "onboardDialog": {
       "title": "Incorporar dispositivo",
       "description": "Incorporar {{name}} a la gestión activa",
-      "selectTemplate": "Seleccionar plantilla...",
+      "selectTemplate": "Seleccionar plantilla…",
       "fields": {
         "deviceName": "Nombre del dispositivo",
         "configTemplate": "Plantilla de configuración",
@@ -1552,8 +1634,10 @@
     },
     "bulkConnect": {
       "title": "Conexión de flota",
-      "descriptionForm": "Autenticar y sincronizar {{count}} teléfono(s) · las credenciales se guardarán y todos los datos del dispositivo (SIP, red, firmware, VLAN) se obtendrán y persistirán.",
-      "descriptionDone": "Operación de conexión completada para {{count}} teléfono(s).",
+      "descriptionForm_one": "Autenticar y sincronizar {{count}} teléfono · las credenciales se guardarán y todos los datos del dispositivo (SIP, red, firmware, VLAN) se obtendrán y persistirán.",
+      "descriptionForm_other": "Autenticar y sincronizar {{count}} teléfonos · las credenciales se guardarán y todos los datos del dispositivo (SIP, red, firmware, VLAN) se obtendrán y persistirán.",
+      "descriptionDone_one": "Operación de conexión completada para {{count}} teléfono.",
+      "descriptionDone_other": "Operación de conexión completada para {{count}} teléfonos.",
       "username": "Usuario",
       "password": "Contraseña",
       "passwordPlaceholder": "Ingrese la contraseña web del teléfono",
@@ -1566,7 +1650,9 @@
       },
       "infoText": "Las credenciales se guardan por dispositivo tras una autenticación exitosa. Cada teléfono será sondeado, se iniciará sesión y se sincronizará toda la configuración (cuentas SIP, red, VLAN, firmware).",
       "connecting": "Conectando {{count}} dispositivos…",
-      "connectButton": "Conectar {{count}} teléfono(s)",
+      "connecting_one": "Conectando {{count}} dispositivo…",
+      "connectButton_one": "Conectar {{count}} teléfono",
+      "connectButton_other": "Conectar {{count}} teléfonos",
       "results": {
         "connected": "Conectados",
         "failed": "Fallidos",
@@ -1574,7 +1660,8 @@
         "successRate": "Tasa de éxito",
         "deviceResults": "Resultados de dispositivos",
         "authenticated": "Autenticado",
-        "summary": "{{succeeded}} de {{total}} dispositivos sincronizados"
+        "summary": "{{succeeded}} de {{total}} dispositivos sincronizados",
+        "summary_one": "{{succeeded}} de {{total}} dispositivo sincronizado"
       }
     },
     "toasts": {
@@ -1597,20 +1684,29 @@
       },
       "autoLink": {
         "linked": {
-          "title": "Se vincularon {{count}} teléfono(s) a extensiones de PBX",
+          "title_one": "Se vinculó {{count}} teléfono a extensiones de PBX",
+          "title_other": "Se vincularon {{count}} teléfonos a extensiones de PBX",
           "description": "{{alreadyLinked}} ya vinculados, {{skipped}} omitidos (sin información SIP o sin extensión coincidente)"
         },
         "allLinked": {
           "title": "Todos los teléfonos ya están vinculados",
-          "description": "{{alreadyLinked}} teléfonos ya están asociados a extensiones de PBX"
+          "description": "{{alreadyLinked}} teléfonos ya están asociados a extensiones de PBX",
+          "description_one": "{{alreadyLinked}} teléfono ya está asociado a una extensión de PBX"
         },
         "none": {
           "title": "No hay teléfonos para vincular",
           "skipped": "{{skipped}} teléfonos omitidos, consulte los registros del servidor para conocer los motivos",
+          "skipped_one": "{{skipped}} teléfono omitido, consulte los registros del servidor para conocer el motivo",
           "noSip": "No hay teléfonos detectables con información SIP"
         },
         "failed": "Falló la vinculación automática"
-      }
+      },
+      "bulkProvisionDesc": "Cada teléfono la descarga la próxima vez que consulte el aprovisionamiento.",
+      "bulkMissed": "Fallidos: {{failed}}. Omitidos: {{skipped}}.",
+      "bulkRebootQueued_one": "Reinicio en cola para {{succeeded}} de {{total}} teléfono",
+      "bulkRebootQueued_other": "Reinicio en cola para {{succeeded}} de {{total}} teléfonos",
+      "bulkProvisionDone_one": "Configuración generada para {{succeeded}} de {{total}} teléfono",
+      "bulkProvisionDone_other": "Configuración generada para {{succeeded}} de {{total}} teléfonos"
     },
     "confirm": {
       "bulkDelete": {
@@ -1728,7 +1824,7 @@
       "startFirstScan": "Iniciar primer escaneo"
     },
     "header": {
-      "title": "Descubrimiento de red",
+      "title": "Descubrimiento de teléfonos",
       "subtitle": "Escanea la red en busca de teléfonos VoIP y endpoints"
     },
     "errors": {
@@ -1745,16 +1841,17 @@
       "complete": "Escaneo completado",
       "cancelled": "Escaneo cancelado",
       "failed": "Error en el escaneo",
-      "initializing": "Inicializando...",
+      "initializing": "Inicializando…",
       "devicesCount": "{{count}} dispositivos",
-      "stopping": "Deteniendo...",
+      "devicesCount_one": "{{count}} dispositivo",
+      "stopping": "Deteniendo…",
       "stopScan": "Detener escaneo",
       "overallProgress": "Progreso general",
       "discoveredDevices": "Dispositivos descubiertos",
-      "waitingForDevices": "Esperando dispositivos...",
+      "waitingForDevices": "Esperando dispositivos…",
       "macUnknown": "MAC desconocida",
       "activityLog": "Registro de actividad",
-      "waitingForEvents": "Esperando eventos..."
+      "waitingForEvents": "Esperando eventos…"
     },
     "scanForm": {
       "title": "Nuevo escaneo de descubrimiento",
@@ -1764,8 +1861,8 @@
       "scanTypeLabel": "Tipo de escaneo",
       "autoOnboardLabel": "Incorporación automática",
       "defaultTemplateLabel": "Plantilla predeterminada",
-      "selectTemplatePlaceholder": "Seleccionar plantilla...",
-      "starting": "Iniciando...",
+      "selectTemplatePlaceholder": "Seleccionar plantilla…",
+      "starting": "Iniciando…",
       "startDiscovery": "Iniciar descubrimiento"
     },
     "scanTypes": {
@@ -1795,19 +1892,21 @@
     "resultsDialog": {
       "title": "Resultados del escaneo",
       "devicesFound": "{{count}} dispositivos encontrados",
+      "devicesFound_one": "{{count}} dispositivo encontrado",
       "empty": "No hay dispositivos en este escaneo"
     },
     "deleteDialog": {
       "title": "Eliminar registro de escaneo",
       "descriptionBefore": "Esto eliminará permanentemente el escaneo de",
       "descriptionAfter": "y sus resultados. Esta acción no se puede deshacer.",
-      "deleting": "Eliminando..."
+      "deleting": "Eliminando…"
     }
   },
   "VoipTemplatesPage": {
     "header": {
-      "title": "Plantillas de configuración",
-      "subtitle": "{{count}} plantillas de aprovisionamiento"
+      "title": "Plantillas de teléfono",
+      "subtitle": "{{count}} plantillas de aprovisionamiento",
+      "subtitle_one": "{{count}} plantilla de aprovisionamiento"
     },
     "actions": {
       "newTemplate": "Nueva plantilla",
@@ -1862,11 +1961,16 @@
       "createFailed": "No se pudo crear la plantilla",
       "updateFailed": "No se pudo actualizar la plantilla",
       "deleteFailed": "No se pudo eliminar la plantilla"
+    },
+    "confirmDelete": {
+      "title": "¿Eliminar la plantilla {{name}}?",
+      "description": "Esta acción no se puede deshacer.",
+      "action": "Eliminar plantilla"
     }
   },
   "FleetDashboardPage": {
     "header": {
-      "title": "Panel de flota",
+      "title": "Resumen de flota",
       "subtitle": "Vista general de flota VoIP estilo GDMS · teléfonos, aprovisionamiento, cumplimiento de firmware"
     },
     "actions": {
@@ -1919,6 +2023,7 @@
   "CallLogsPage": {
     "title": "Historial de llamadas",
     "subtitle": "{{count}} registros de llamadas",
+    "subtitle_one": "{{count}} registro de llamada",
     "itemName": "llamadas",
     "error": {
       "loadFailed": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -1940,7 +2045,7 @@
       "pbx": "PBX"
     },
     "filters": {
-      "searchPlaceholder": "Buscar llamante, destino...",
+      "searchPlaceholder": "Buscar llamante, destino…",
       "directionPlaceholder": "Dirección",
       "statusPlaceholder": "Estado",
       "allDirections": "Todas las direcciones",
@@ -1957,7 +2062,8 @@
     "empty": {
       "noRecords": "No hay registros de llamadas guardados. El historial se importa de cada centralita cada 15 minutos, y solo de una centralita conectada con una aplicación de la API de administración de FreePBX (OAuth2)."
     },
-    "subtitleCapped": "Mostrando los {{count}} registros de llamadas más recientes"
+    "subtitleCapped": "Mostrando los {{count}} registros de llamadas más recientes",
+    "subtitleCapped_one": "Mostrando el {{count}} registro de llamada más reciente"
   },
   "PBXConfigTab": {
     "heading": "Instantánea de configuración del PBX",
@@ -2027,7 +2133,8 @@
         "title": "Trabajos de copia de seguridad"
       },
       "sipSettings": {
-        "title": "Ajustes SIP/PJSIP ({{count}} parámetros)"
+        "title": "Ajustes SIP/PJSIP ({{count}} parámetros)",
+        "title_one": "Ajustes SIP/PJSIP ({{count}} parámetro)"
       },
       "parking": {
         "title": "Configuración del estacionamiento de llamadas"
@@ -2065,7 +2172,7 @@
     "itemName": "llamadas activas",
     "empty": {
       "title": "No hay llamadas activas",
-      "monitoring": "Monitoreando..."
+      "monitoring": "Monitoreando…"
     }
   },
   "PBXTrunksTab": {
@@ -2087,8 +2194,26 @@
   "PBXRingGroupsTab": {
     "heading": "Grupos de timbrado",
     "configuredCount": "{{n}} grupos de timbrado configurados",
+    "configuredCount_one": "{{n}} grupo de timbrado configurado",
     "itemName": "grupos de timbrado",
     "empty": "No se encontraron grupos de timbrado",
     "create": "Nuevo grupo de timbre"
+  },
+  "ringStrategies": {
+    "ringall": "Sonar todos",
+    "ringall-prim": "Sonar todos (principal)",
+    "hunt": "Secuencial",
+    "hunt-prim": "Secuencial (principal)",
+    "memoryhunt": "Secuencial con memoria",
+    "memoryhunt-prim": "Secuencial con memoria (principal)",
+    "firstavailable": "Primero disponible",
+    "firstnotonphone": "Primero sin llamada",
+    "random": "Aleatorio",
+    "leastrecent": "Menos reciente",
+    "fewestcalls": "Menos llamadas",
+    "rrmemory": "Rotativo con memoria",
+    "rrordered": "Rotativo ordenado",
+    "linear": "Lineal",
+    "wrandom": "Aleatorio ponderado"
   }
 }

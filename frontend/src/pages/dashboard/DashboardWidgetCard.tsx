@@ -72,7 +72,7 @@ export function DashboardWidgetCard({
     <div ref={setNodeRef} style={style} className={cn(colSpanClass)}>
       <Card
         className={cn(
-          'relative h-full transition-all',
+          'relative flex h-full flex-col transition-all',
           editing && 'ring-2 ring-dashed ring-primary/40 ring-offset-2 ring-offset-background',
           isDragging && 'shadow-2xl',
           className,
@@ -112,7 +112,8 @@ export function DashboardWidgetCard({
             {title}
           </CardTitle>
         </CardHeader>
-        <CardContent>
+        {/* flex-1: a widget shorter than its row-mate can fill or centre in the spare height. */}
+        <CardContent className="flex flex-1 flex-col">
           <SectionBoundary>{children}</SectionBoundary>
         </CardContent>
       </Card>

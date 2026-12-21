@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { CopyButton } from '@/components/ui/copy-button';
+import { humanizeValue } from '@/lib/statusText';
 
 /**
  * The user record has ONE name column, `full_name`; `first_name`/`last_name`
@@ -33,7 +34,9 @@ function nameFields(user: { first_name?: string; last_name?: string } | null | u
 }
 
 export function UserProfile() {
-  const { t } = useTranslation('common');
+  // users too: the role names live there, and a page that mounts this card (Settings, Security) need not have
+  // loaded it, so they fell back to English.
+  const { t } = useTranslation(['common', 'users']);
   const { user, logout, fetchCurrentUser } = useAuthStore();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -193,7 +196,7 @@ export function UserProfile() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">{t('UserProfile.header.title')}</h1>
+          <h2 className="text-2xl font-bold">{t('UserProfile.header.title')}</h2>
           <p className="text-muted-foreground">{t('UserProfile.header.subtitle')}</p>
         </div>
         <Button variant="destructive" onClick={logout}>
@@ -211,7 +214,7 @@ export function UserProfile() {
       )}
       
       {success && (
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-green-500/10 text-green-500 text-sm">
+        <div className="flex items-center gap-2 p-3 rounded-lg bg-success/10 text-success text-sm">
           <Check className="h-4 w-4 flex-shrink-0" />
           <span>{success}</span>
         </div>
@@ -229,7 +232,7 @@ export function UserProfile() {
           <CardContent>
             <form onSubmit={handleProfileUpdate} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="email">{t('UserProfile.profile.email')}</Label>
+                <Label>{t('UserProfile.profile.email')}</Label>
                 <div className="flex items-center gap-2">
                   <Mail className="h-4 w-4 text-muted-foreground" />
                   <span className="text-sm">{user.email}</span>
@@ -241,6 +244,7 @@ export function UserProfile() {
                   <Label htmlFor="first_name">{t('UserProfile.profile.firstName')}</Label>
                   <Input
                     id="first_name"
+                    autoComplete="given-name"
                     value={profile.first_name}
                     onChange={(e) => setProfile({ ...profile, first_name: e.target.value })}
                   />
@@ -249,6 +253,7 @@ export function UserProfile() {
                   <Label htmlFor="last_name">{t('UserProfile.profile.lastName')}</Label>
                   <Input
                     id="last_name"
+                    autoComplete="family-name"
                     value={profile.last_name}
                     onChange={(e) => setProfile({ ...profile, last_name: e.target.value })}
                   />
@@ -271,7 +276,7 @@ export function UserProfile() {
                       key={role}
                       className="px-2 py-1 bg-primary/10 text-primary text-xs rounded-full"
                     >
-                      {role}
+                      {t(`users:UsersPage.roles.${role}`, { defaultValue: humanizeValue(role) })}
                     </span>
                   ))}
                 </div>
@@ -303,6 +308,7 @@ export function UserProfile() {
                   <Input
                     id="current_password"
                     type={showPasswords ? 'text' : 'password'}
+                    autoComplete="current-password"
                     value={passwordForm.current_password}
                     onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })}
                     required
@@ -316,6 +322,7 @@ export function UserProfile() {
                   <Input
                     id="new_password"
                     type={showPasswords ? 'text' : 'password'}
+                    autoComplete="new-password"
                     value={passwordForm.new_password}
                     onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })}
                     required
@@ -329,6 +336,7 @@ export function UserProfile() {
                   <Input
                     id="confirm_password"
                     type={showPasswords ? 'text' : 'password'}
+                    autoComplete="new-password"
                     value={passwordForm.confirm_password}
                     onChange={(e) => setPasswordForm({ ...passwordForm, confirm_password: e.target.value })}
                     required
@@ -407,8 +415,9 @@ export function UserProfile() {
                     <form onSubmit={handleConfirmMfa} className="space-y-2">
                       <Label htmlFor="mfa_code">{t('UserProfile.mfa.enterCode')}</Label>
                       <div className="flex gap-2">
-                        <Input
+                        <Input verbatim
                           id="mfa_code"
+                          autoComplete="one-time-code"
                           type="text"
                           inputMode="numeric"
                           pattern="[0-9]*"

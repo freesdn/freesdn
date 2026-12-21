@@ -4,10 +4,11 @@
 FreeSDN — Gateway OPNsense DHCP service
 =========================================
 
-Read-and-stage for OPNsense DHCP. Covers BOTH the legacy ISC DHCPv4
-backend (static mappings + reconfigure) AND the modern KEA DHCPv4
-backend (subnets + reconfigure) introduced in OPNsense 24.7+. Same
-shape as ``adapter_opnsense_firewall.py``: live reads, staged writes,
+Read-and-stage for OPNsense DHCP: static maps in the server that hands
+out their address (a Dnsmasq host or a Kea reservation) and Kea DHCPv4
+subnets (OPNsense 24.7+). ISC DHCP has no API for its static maps or
+settings on any OPNsense (lease search and service control only), so
+FreeSDN does not write to it. Same shape as ``adapter_opnsense_firewall.py``: live reads, staged writes,
 shared apply dispatcher.
 
 - Reads run live against the controller.
@@ -17,8 +18,10 @@ shared apply dispatcher.
 
 Supported features::
 
-    opnsense.dhcp.static_mapping   create | update | delete   (ISC dhcpd)
-    opnsense.dhcp.apply            create  (commit ISC dhcpd config)
+    opnsense.dhcp.static_mapping   create | update | delete   (a Dnsmasq host or
+                                   Kea reservation, see adapters/opnsense/dhcp26.py)
+    opnsense.dhcp.apply            create  (reload the Dnsmasq and Kea DHCP servers
+                                   that are on)
     opnsense.dhcp.kea_subnet       create | update | delete   (KEA 24.7+)
     opnsense.dhcp.kea_apply        create  (commit KEA config)
 
@@ -35,12 +38,16 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.opnsense.client import NotInEffectError, StaticMapNotFoundError
+from app.adapters.opnsense.dhcp26 import StaticMapFieldError
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_opnsense_firewall import search_rows
 
 # (feature, operation) → bound client method name.
 _APPLY: dict[tuple[str, str], str] = {
-    # ISC dhcpd static mappings.
+    # Static maps (a Dnsmasq host or a Kea reservation).
     ("opnsense.dhcp.static_mapping", "create"): "add_dhcp_static_mapping",
     ("opnsense.dhcp.static_mapping", "update"): "update_dhcp_static_mapping",
     ("opnsense.dhcp.static_mapping", "delete"): "delete_dhcp_static_mapping",
@@ -61,35 +68,42 @@ class GatewayOpnsenseDhcpService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense DHCP config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
     async def list_leases(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
+        """OPNsense's own lease search: ISC's, or on a box without ISC DHCP (a
+        stock 26.x) Dnsmasq's and Kea's rows, each with ``dhcp_server``."""
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
         # close the httpx pool deterministically.
         try:
-            leases = await client.get_dhcp_leases()
+            leases = await client.get_dhcp_leases_any()
         finally:
             await client.close()
         return {
             "controller_id": controller_id,
-            "items": leases,
+            "items": search_rows(leases),
             "fetched_at": datetime.now(UTC),
         }
 
     async def list_static_mappings(
         self, controller_id: UUID, organization_id: UUID
     ) -> dict[str, Any]:
+        """ISC's static maps, or on a stock 26.x the Dnsmasq hosts with a hardware
+        address or client id and the Kea reservations, each with ``dhcp_server``."""
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
         try:
-            mappings = await client.get_dhcp_static_mappings()
+            mappings = await client.get_dhcp_static_mappings_any()
         finally:
             await client.close()
         return {
             "controller_id": controller_id,
-            "items": mappings,
+            "items": search_rows(mappings),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -162,6 +176,13 @@ class GatewayOpnsenseDhcpService(GatewayServiceBase):
                     # No payload, no target — just commit.
                     return await method(force=True)
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
+            except NotInEffectError as exc:
+                # No DHCP server would use the map: nothing was written, say why.
+                raise HTTPException(409, detail=reply_text(str(exc))) from exc
+            except StaticMapFieldError as exc:
+                raise HTTPException(400, detail=reply_text(str(exc))) from exc
+            except StaticMapNotFoundError as exc:
+                raise HTTPException(404, detail=reply_text(str(exc))) from exc
             finally:
                 # close the httpx pool deterministically.
                 await client.close()

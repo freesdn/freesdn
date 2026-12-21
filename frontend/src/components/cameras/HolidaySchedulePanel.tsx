@@ -9,6 +9,7 @@
  */
 
 import { useState, useEffect, useMemo } from "react";
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm, Controller } from "react-hook-form";
@@ -25,6 +26,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { IntegerInput } from "@/components/ui/integer-input";
 import { Separator } from "@/components/ui/separator";
 import { FormFieldArray } from "@/components/ui/form-field-array";
 import {
@@ -36,6 +38,12 @@ import {
   XCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { RECORDING_KIND_STYLE, recordingKind, recordingKindStyle } from "./recordingTypeColours";
+import { NativeSelect } from '@/components/ui/native-select';
+import { getApiErrorMessage } from "@/lib/api/errors";
+import { isNotSupportedError } from "@/lib/api/liveRead";
+import { ErrorState } from "@/components/ui/empty-state";
+import { CameraNotOffered } from "./CameraNotOffered";
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -62,9 +70,9 @@ interface HolidaysFormValues {
 
 // `labelKey` is a translation key suffix; translated at the render site.
 const ACTION_COLORS: Record<string, { bg: string; border: string; labelKey: string }> = {
-  continuous: { bg: "bg-blue-500/70", border: "border-blue-600", labelKey: "continuous" },
-  motion: { bg: "bg-amber-500/70", border: "border-amber-600", labelKey: "motion" },
-  alarm: { bg: "bg-red-500/70", border: "border-red-600", labelKey: "alarm" },
+  continuous: { bg: RECORDING_KIND_STYLE.continuous.bar, border: RECORDING_KIND_STYLE.continuous.border, labelKey: "continuous" },
+  motion: { bg: RECORDING_KIND_STYLE.motion.bar, border: RECORDING_KIND_STYLE.motion.border, labelKey: "motion" },
+  alarm: { bg: RECORDING_KIND_STYLE.alarm.bar, border: RECORDING_KIND_STYLE.alarm.border, labelKey: "alarm" },
 };
 
 function parseTimeToFraction(time: string): number {
@@ -113,18 +121,21 @@ function HolidayScheduleGrid({ days }: { days: RecordingScheduleDay[] }) {
                 {label}
               </span>
               <div className="relative h-6 flex-1 rounded bg-muted/40 border border-border/40">
-                {(day.time_blocks ?? []).map((block) => {
+                {(day.time_blocks ?? []).map((block, bi) => {
                   const left = parseTimeToFraction(block.begin_time) * 100;
                   const right = parseTimeToFraction(block.end_time) * 100;
                   const width = Math.max(0, right - left);
                   if (width <= 0) return null;
-                  const colors = ACTION_COLORS[block.record_type] ?? ACTION_COLORS.continuous;
+                  const style = recordingKindStyle(block.record_type);
+                  const kind = recordingKind(block.record_type);
+                  const label = kind && kind in ACTION_COLORS ? t(`HolidaySchedulePanel.actions.${kind}`) : block.record_type;
                   return (
                     <div
-                      key={block.id}
-                      className={cn("absolute top-0.5 bottom-0.5 rounded-sm border", colors.bg, colors.border)}
+                      // A block has no id in the reply: its times and place are its key.
+                      key={`${block.begin_time}-${block.end_time}-${bi}`}
+                      className={cn("absolute top-0.5 bottom-0.5 rounded-sm border", style.bar, style.border)}
                       style={{ left: `${left}%`, width: `${width}%` }}
-                      title={`${block.record_type}: ${block.begin_time}, ${block.end_time}`}
+                      title={`${label}: ${block.begin_time}, ${block.end_time}`}
                     />
                   );
                 })}
@@ -147,6 +158,8 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
   const {
     data: holidaysData,
     isLoading: holidaysLoading,
+    error: holidaysError,
+    refetch: refetchHolidays,
   } = useQuery({
     queryKey: ["nvr", nvrId, "holidays"],
     queryFn: () => nvrApi.getHolidays(nvrId!).then((r) => r.data as HolidayListConfig),
@@ -175,20 +188,23 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
   }, [holidaysData]);
 
   const [holidaySaveStatus, setHolidaySaveStatus] = useState<"idle" | "saving" | "success" | "error">("idle");
+  const settle = useTimeoutSlot();
 
   const holidayMutation = useMutation({
     mutationFn: () => nvrApi.setHolidays(nvrId!, { holidays: holidaysForm.getValues("holidays") }),
-    onMutate: () => setHolidaySaveStatus("saving"),
+    onMutate: () => {
+      settle.cancel();
+      setHolidaySaveStatus("saving");
+    },
     onSuccess: () => {
       setHolidaySaveStatus("success");
       // Reset dirty flag without changing values
       holidaysForm.reset(holidaysForm.getValues());
       qc.invalidateQueries({ queryKey: ["nvr", nvrId, "holidays"] });
-      setTimeout(() => setHolidaySaveStatus("idle"), 2000);
+      settle.schedule(() => setHolidaySaveStatus("idle"), 2000);
     },
     onError: () => {
       setHolidaySaveStatus("error");
-      setTimeout(() => setHolidaySaveStatus("idle"), 3000);
     },
   });
 
@@ -196,6 +212,8 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
   const {
     data: scheduleData,
     isLoading: scheduleLoading,
+    error: scheduleError,
+    refetch: refetchSchedule,
   } = useQuery({
     queryKey: ["cameras", cameraId, "holiday-schedule"],
     queryFn: () => camerasApi.getHolidaySchedule(cameraId).then((r) => r.data as HolidayScheduleConfig),
@@ -240,6 +258,13 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
               <div className="flex items-center justify-center py-8 text-muted-foreground">
                 <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t("HolidaySchedulePanel.definitions.loading")}
               </div>
+            ) : holidaysError ? (
+              // Not an empty list to fill in: saving it would replace the NVR's holidays.
+              isNotSupportedError(holidaysError) ? (
+                <CameraNotOffered error={holidaysError} />
+              ) : (
+                <ErrorState variant="compact" error={holidaysError} onRetry={() => void refetchHolidays()} />
+              )
             ) : (
               <>
                 <p className="text-xs text-muted-foreground">
@@ -275,6 +300,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                         name={`holidays.${index}.enabled` as const}
                         render={({ field }) => (
                           <Switch
+                            aria-label={t('enableNamed', { name: watchedHolidays?.[index]?.name || t('HolidaySchedulePanel.definitions.namePlaceholder') })}
                             checked={field.value}
                             onCheckedChange={field.onChange}
                             className="shrink-0"
@@ -286,6 +312,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                         name={`holidays.${index}.name` as const}
                         render={({ field }) => (
                           <Input
+                            aria-label={t("HolidaySchedulePanel.definitions.namePlaceholder")}
                             value={field.value}
                             onChange={field.onChange}
                             placeholder={t("HolidaySchedulePanel.definitions.namePlaceholder")}
@@ -300,28 +327,28 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                           control={holidaysForm.control}
                           name={`holidays.${index}.start_month` as const}
                           render={({ field }) => (
-                            <select
+                            <NativeSelect aria-label={t('HolidaySchedulePanel.definitions.startMonth')}
                               value={field.value}
                               onChange={(e) => field.onChange(Number(e.target.value))}
-                              className="h-8 rounded-md border bg-background px-2 text-xs"
+                              className="h-8 px-2 text-xs"
                             >
                               {MONTH_KEYS.map((m, i) => (
                                 <option key={i} value={i + 1}>{t(`HolidaySchedulePanel.months.${m}`)}</option>
                               ))}
-                            </select>
+                            </NativeSelect>
                           )}
                         />
                         <Controller
                           control={holidaysForm.control}
                           name={`holidays.${index}.start_day` as const}
                           render={({ field }) => (
-                            <Input
-                              type="number"
+                            <IntegerInput
+                              aria-label={t('HolidaySchedulePanel.definitions.startDay')}
                               min={1}
                               max={31}
                               value={field.value}
-                              onChange={(e) =>
-                                field.onChange(Math.max(1, Math.min(31, Number(e.target.value))))
+                              onValueChange={(n) =>
+                                field.onChange(n)
                               }
                               className="h-8 w-14 text-xs text-center"
                             />
@@ -337,28 +364,28 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                           control={holidaysForm.control}
                           name={`holidays.${index}.end_month` as const}
                           render={({ field }) => (
-                            <select
+                            <NativeSelect aria-label={t('HolidaySchedulePanel.definitions.endMonth')}
                               value={field.value}
                               onChange={(e) => field.onChange(Number(e.target.value))}
-                              className="h-8 rounded-md border bg-background px-2 text-xs"
+                              className="h-8 px-2 text-xs"
                             >
                               {MONTH_KEYS.map((m, i) => (
                                 <option key={i} value={i + 1}>{t(`HolidaySchedulePanel.months.${m}`)}</option>
                               ))}
-                            </select>
+                            </NativeSelect>
                           )}
                         />
                         <Controller
                           control={holidaysForm.control}
                           name={`holidays.${index}.end_day` as const}
                           render={({ field }) => (
-                            <Input
-                              type="number"
+                            <IntegerInput
+                              aria-label={t('HolidaySchedulePanel.definitions.endDay')}
                               min={1}
                               max={31}
                               value={field.value}
-                              onChange={(e) =>
-                                field.onChange(Math.max(1, Math.min(31, Number(e.target.value))))
+                              onValueChange={(n) =>
+                                field.onChange(n)
                               }
                               className="h-8 w-14 text-xs text-center"
                             />
@@ -366,7 +393,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                         />
                       </div>
 
-                      <Button
+                      <Button aria-label={t('common:remove')} title={t('common:remove')}
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8 shrink-0 text-destructive"
@@ -381,13 +408,13 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                 <div className="flex items-center justify-end pt-2">
                   <div className="flex items-center gap-2">
                     {holidaySaveStatus === "success" && (
-                      <span className="flex items-center gap-1 text-xs text-green-600">
+                      <span className="flex items-center gap-1 text-xs text-success">
                         <CheckCircle2 className="h-3.5 w-3.5" /> {t("HolidaySchedulePanel.definitions.saved")}
                       </span>
                     )}
                     {holidaySaveStatus === "error" && (
                       <span className="flex items-center gap-1 text-xs text-destructive">
-                        <XCircle className="h-3.5 w-3.5" /> {t("HolidaySchedulePanel.definitions.failed")}
+                        <XCircle className="h-3.5 w-3.5" /> {getApiErrorMessage(holidayMutation.error, t("HolidaySchedulePanel.definitions.failed"))}
                       </span>
                     )}
                     <Button
@@ -429,10 +456,17 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
             <div className="flex items-center justify-center py-8 text-muted-foreground">
               <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t("HolidaySchedulePanel.schedule.loading")}
             </div>
+          ) : scheduleError ? (
+            isNotSupportedError(scheduleError) ? (
+              <CameraNotOffered error={scheduleError} />
+            ) : (
+              <ErrorState variant="compact" error={scheduleError} onRetry={() => void refetchSchedule()} />
+            )
           ) : scheduleData ? (
             <>
               <div className="flex items-center gap-3">
                 <Switch
+                  aria-label={t("HolidaySchedulePanel.schedule.enableLabel")}
                   checked={schedEnabled}
                   onCheckedChange={setScheduleEnabled}
                   disabled={scheduleMutation.isPending}
@@ -475,10 +509,10 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
               </div>
 
               {scheduleMutation.isSuccess && (
-                <p className="text-xs text-green-600">{t("HolidaySchedulePanel.schedule.saveSuccess")}</p>
+                <p className="text-xs text-success">{t("HolidaySchedulePanel.schedule.saveSuccess")}</p>
               )}
               {scheduleMutation.isError && (
-                <p className="text-xs text-destructive">{t("HolidaySchedulePanel.schedule.saveError")}</p>
+                <p role="alert" className="text-xs text-destructive">{getApiErrorMessage(scheduleMutation.error, t("HolidaySchedulePanel.schedule.saveError"))}</p>
               )}
             </>
           ) : (

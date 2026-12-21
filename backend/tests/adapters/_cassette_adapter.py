@@ -117,10 +117,38 @@ async def cassette_adapter(controller_type: str, **replay_kwargs: Any):
                 omada_id=ctrl.omada_id or "",
                 cloud_region=ctrl.cloud_region or "",
             )
+        from tests.fixtures_harness import register_login_value
+
+        # This login is not in the recording environment: scrub it from the cassette.
+        for value in (ctrl.username, _dec(ctrl.password), kw.get("client_secret")):
+            register_login_value(value)
         return _build_disconnected(
             ctrl.type,
             host=ctrl.host,
             username=ctrl.username or "",
             password=_dec(ctrl.password),
             **kw,
+        )
+
+
+def require_lab_write_target() -> None:
+    """Skip a WRITE cassette test in record mode unless the target is named twice.
+
+    Recording a write changes the device, so besides the usual record variables it
+    needs ``FREESDN_RECORD_WRITES`` set to the same host as ``FREESDN_RECORD_HOST``:
+    an explicit "this disposable lab box may be changed". Write tests never use the
+    controller-DB fallback above, so a connected production device cannot become the
+    target. Replay (the default) is unaffected.
+    """
+    import pytest
+
+    from tests.fixtures_harness import recording_enabled
+
+    if not recording_enabled():
+        return
+    host = os.environ.get("FREESDN_RECORD_HOST", "").strip()
+    if not host or os.environ.get("FREESDN_RECORD_WRITES", "").strip() != host:
+        pytest.skip(
+            "recording WRITES needs FREESDN_RECORD_HOST and FREESDN_RECORD_WRITES set to "
+            "the same disposable lab device (never production)"
         )

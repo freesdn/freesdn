@@ -28,6 +28,7 @@
 import * as React from 'react';
 import * as LabelPrimitive from '@radix-ui/react-label';
 import { Slot } from '@radix-ui/react-slot';
+import { useTranslation } from 'react-i18next';
 import {
   Controller,
   type ControllerProps,
@@ -71,28 +72,39 @@ const useFormField = () => {
     throw new Error('useFormField must be used within <FormField>');
   }
 
-  const { id } = itemContext;
+  const { id, descriptions = 0 } = itemContext;
+  const formDescriptionId = `${id}-form-item-description`;
+  const formMessageId = `${id}-form-item-message`;
 
   return {
     id,
     name: fieldContext.name,
     formItemId: `${id}-form-item`,
-    formDescriptionId: `${id}-form-item-description`,
-    formMessageId: `${id}-form-item-message`,
+    formDescriptionId,
+    formMessageId,
+    // Only ids that are on the page: a FormItem without a FormDescription pointed its control at a missing id.
+    describedBy: [descriptions > 0 && formDescriptionId, fieldState.error && formMessageId].filter(Boolean).join(' ') || undefined,
     ...fieldState,
   };
 };
 
 // ── Per-item layout context ────────────────────────────────────────────────
 
-type FormItemContextValue = { id: string };
+type FormItemContextValue = {
+  id: string;
+  /** How many FormDescriptions this item shows, so a control points only at a description that exists. */
+  descriptions?: number;
+  setDescriptions?: React.Dispatch<React.SetStateAction<number>>;
+};
 const FormItemContext = React.createContext<FormItemContextValue>({} as FormItemContextValue);
 
 const FormItem = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => {
     const id = React.useId();
+    const [descriptions, setDescriptions] = React.useState(0);
+    const value = React.useMemo(() => ({ id, descriptions, setDescriptions }), [id, descriptions]);
     return (
-      <FormItemContext.Provider value={{ id }}>
+      <FormItemContext.Provider value={value}>
         <div ref={ref} className={cn('space-y-2', className)} {...props} />
       </FormItemContext.Provider>
     );
@@ -120,14 +132,12 @@ const FormControl = React.forwardRef<
   React.ElementRef<typeof Slot>,
   React.ComponentPropsWithoutRef<typeof Slot>
 >(({ ...props }, ref) => {
-  const { error, formItemId, formDescriptionId, formMessageId } = useFormField();
+  const { error, formItemId, describedBy } = useFormField();
   return (
     <Slot
       ref={ref}
       id={formItemId}
-      aria-describedby={
-        !error ? formDescriptionId : `${formDescriptionId} ${formMessageId}`
-      }
+      aria-describedby={describedBy}
       aria-invalid={!!error}
       {...props}
     />
@@ -135,11 +145,34 @@ const FormControl = React.forwardRef<
 });
 FormControl.displayName = 'FormControl';
 
+/**
+ * A group of controls (card pickers, button sets) standing in for one field: the FormControl wiring for a group.
+ * Its error message is read out with the group, which a lone `FormMessage` beside the cards never was.
+ */
+const FormGroup = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) => {
+  const { formItemId, describedBy } = useFormField();
+  return (
+    <div
+      ref={ref}
+      role="group"
+      id={formItemId}
+      aria-describedby={describedBy}
+      {...props}
+    />
+  );
+});
+FormGroup.displayName = 'FormGroup';
+
 const FormDescription = React.forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, ...props }, ref) => {
   const { formDescriptionId } = useFormField();
+  const { setDescriptions } = React.useContext(FormItemContext);
+  React.useLayoutEffect(() => {
+    setDescriptions?.((n) => n + 1);
+    return () => setDescriptions?.((n) => n - 1);
+  }, [setDescriptions]);
   return (
     <p
       ref={ref}
@@ -156,7 +189,12 @@ const FormMessage = React.forwardRef<
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, children, ...props }, ref) => {
   const { error, formMessageId } = useFormField();
-  const body = error ? String(error?.message ?? '') : children;
+  const { t } = useTranslation('errors');
+  // Schemas write their messages in English; errors:formMessages maps each one to the app language.
+  const message = error ? String(error?.message ?? '') : '';
+  const messages = t('formMessages', { returnObjects: true }) as Record<string, string> | string;
+  const translated = typeof messages === 'object' && messages !== null ? messages[message] : undefined;
+  const body = error ? translated || message : children;
   if (!body) return null;
   return (
     <p
@@ -172,6 +210,7 @@ const FormMessage = React.forwardRef<
 FormMessage.displayName = 'FormMessage';
 
 export {
+  FormGroup,
   useFormField,
   Form,
   FormItem,

@@ -165,4 +165,15 @@ describe('config backup schedule', () => {
     renderWithClient(<DeviceConfigBackupsSection />);
     expect(await screen.findByRole('button', { name: /Schedule/ })).toBeDisabled();
   });
+
+  // a6bfb38cd: a paused gateway's capture is refused up front, not queued and then silent.
+  it("says why Back up now was refused, in the backend's words", async () => {
+    useAuthStore.setState({ user: user('site_admin', ['firewall.view', 'firewall.manage_rules']), isAuthenticated: true });
+    const paused = 'Polling of this gateway is paused; resume it to export its configuration';
+    routes[`POST /config-backups/${target.id}/capture`] = () => [409, { detail: paused }];
+    renderWithClient(<DeviceConfigBackupsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: /Back up now/ }));
+    expect(await screen.findByText('Export not started')).toBeTruthy();
+    expect(screen.getByText(paused)).toBeTruthy();
+  });
 });

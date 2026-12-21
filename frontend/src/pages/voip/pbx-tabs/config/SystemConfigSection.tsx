@@ -94,8 +94,8 @@ export function SystemConfigSection({ fullConfig }: SystemConfigSectionProps) {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
               {Object.entries(fullConfig.sip_settings).map(([key, val]: [string, any]) => (
                 <div key={key} className="flex justify-between items-center py-1 px-2 rounded bg-muted/30 text-sm">
-                  <span className="text-muted-foreground truncate mr-2">{key}</span>
-                  <span className="font-mono text-xs font-medium truncate max-w-[200px]">{String(val)}</span>
+                  <span title={key} className="text-muted-foreground truncate mr-2">{key}</span>
+                  <span title={String(val)} className="font-mono text-xs font-medium truncate max-w-[200px]">{String(val)}</span>
                 </div>
               ))}
             </div>

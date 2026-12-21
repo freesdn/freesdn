@@ -7,7 +7,7 @@
       "result": "result"
     },
     "message": {
-      "usingTools": "Using tools..."
+      "usingTools": "Using tools…"
     },
     "conversation": {
       "untitled": "New conversation",
@@ -18,10 +18,11 @@
     },
     "provider": {
       "label": "Provider",
-      "ollamaLocal": "Ollama (Local)"
+      "ollamaLocal": "Ollama (local)"
     },
     "header": {
-      "tokens": "{{value}} tokens"
+      "tokens": "{{value}} tokens",
+      "tokens_one": "{{value}} token"
     },
     "hero": {
       "title": "FreeSDN AI Assistant",
@@ -34,12 +35,13 @@
       "switchHealth": "Check health of switch-core-01"
     },
     "status": {
-      "thinking": "Thinking...",
+      "thinking": "Thinking…",
       "sendFailed": "Failed to send message"
     },
     "input": {
-      "placeholder": "Ask about your network...",
-      "hint": "Press Enter to send"
+      "placeholder": "Ask about your network…",
+      "hint": "Press Enter to send",
+      "send": "Send"
     },
     "deleteDialog": {
       "title": "Delete conversation?",

@@ -15,8 +15,8 @@ import {
   PhoneCall, PhoneIncoming, PhoneOutgoing, PhoneMissed,
   Clock, AlertTriangle,
 } from 'lucide-react';
+import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -25,15 +25,20 @@ import { voipApi } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import { CallDirectionBadge, CallStatusBadge, formatDuration } from './components';
 import type { CallLog } from './types';
+import { formatDateTime } from '@/lib/formatLocale';
+import { SearchBar } from '@/components/ui/search-bar';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { NoResultsState } from '@/components/ui/empty-state';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // The list endpoint is asked for at most this many rows; the counts below are
 // computed from what came back, so they must say when they hit the cap.
 const CALL_LOG_LIMIT = 500;
 
 export default function CallLogsPage() {
   const { t } = useTranslation('voip');
-  const [filterDirection, setFilterDirection] = useState('all');
-  const [filterStatus, setFilterStatus] = useState('all');
+  const [filterDirection, setFilterDirection] = useRememberedState<string>('filterDirection', 'all');
+  const [filterStatus, setFilterStatus] = useRememberedState<string>('filterStatus', 'all');
   const [search, setSearch] = useState('');
 
   // Site context
@@ -49,7 +54,7 @@ export default function CallLogsPage() {
       call_status: filterStatus !== 'all' ? filterStatus : undefined,
       ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
     }),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const allLogs: CallLog[] = useMemo(() => {
@@ -60,8 +65,8 @@ export default function CallLogsPage() {
   const capped = allLogs.length >= CALL_LOG_LIMIT;
 
   const logs = useMemo(() => {
-    if (!search) return allLogs;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return allLogs;
     return allLogs.filter((l) =>
       (l.caller_number || l.caller)?.toLowerCase().includes(q) ||
       (l.callee_number || l.callee)?.toLowerCase().includes(q) ||
@@ -147,8 +152,8 @@ export default function CallLogsPage() {
         const d = new Date(ts);
         return (
           <div className="text-xs">
-            <p>{d.toLocaleDateString()}</p>
-            <p className="text-muted-foreground">{d.toLocaleTimeString()}</p>
+            <p>{formatDateTime(d, 'date')}</p>
+            <p className="text-muted-foreground">{formatDateTime(d, 'time')}</p>
           </div>
         );
       },
@@ -185,70 +190,29 @@ export default function CallLogsPage() {
       )}
 
       {/* Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-primary/10 rounded-lg"><PhoneCall className="h-5 w-5 text-primary" /></div>
-              <div>
-                <p className="text-2xl font-bold">{capped ? `${totalCalls}+` : totalCalls}</p>
-                <p className="text-xs text-muted-foreground">{t('CallLogsPage.stats.totalCalls')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-500/10 rounded-lg"><PhoneIncoming className="h-5 w-5 text-blue-500" /></div>
-              <div>
-                <p className="text-2xl font-bold">{inboundCalls}</p>
-                <p className="text-xs text-muted-foreground">{t('CallLogsPage.stats.inbound')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-green-500/10 rounded-lg"><PhoneOutgoing className="h-5 w-5 text-green-500" /></div>
-              <div>
-                <p className="text-2xl font-bold">{outboundCalls}</p>
-                <p className="text-xs text-muted-foreground">{t('CallLogsPage.stats.outbound')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-red-500/10 rounded-lg"><PhoneMissed className="h-5 w-5 text-red-500" /></div>
-              <div>
-                <p className="text-2xl font-bold">{missedCalls}</p>
-                <p className="text-xs text-muted-foreground">{t('CallLogsPage.stats.missed')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-amber-500/10 rounded-lg"><Clock className="h-5 w-5 text-amber-500" /></div>
-              <div>
-                <p className="text-2xl font-bold">{formatDuration(avgDuration)}</p>
-                <p className="text-xs text-muted-foreground">{t('CallLogsPage.stats.avgDuration')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <StatsGrid
+        columns={5}
+        isLoading={isLoading}
+        stats={[
+          { title: t('CallLogsPage.stats.totalCalls'), value: capped ? `${totalCalls}+` : totalCalls, icon: PhoneCall, variant: 'primary' },
+          { title: t('CallLogsPage.stats.inbound'), value: inboundCalls, icon: PhoneIncoming, variant: 'info' },
+          { title: t('CallLogsPage.stats.outbound'), value: outboundCalls, icon: PhoneOutgoing, variant: 'success' },
+          { title: t('CallLogsPage.stats.missed'), value: missedCalls, icon: PhoneMissed, variant: missedCalls > 0 ? 'destructive' : 'default' },
+          { title: t('CallLogsPage.stats.avgDuration'), value: formatDuration(avgDuration), icon: Clock, variant: 'default' },
+        ]}
+      />
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
-        <Input placeholder={t('CallLogsPage.filters.searchPlaceholder')} value={search}
-          onChange={(e) => setSearch(e.target.value)} className="w-full sm:w-64" />
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          placeholder={t('CallLogsPage.filters.searchPlaceholder')}
+          resultCount={logs.length}
+          className="w-full sm:w-64 sm:flex-none"
+        />
         <Select value={filterDirection} onValueChange={setFilterDirection}>
-          <SelectTrigger className="w-full sm:w-36"><SelectValue placeholder={t('CallLogsPage.filters.directionPlaceholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.direction')} className="w-full sm:w-36"><SelectValue placeholder={t('CallLogsPage.filters.directionPlaceholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('CallLogsPage.filters.allDirections')}</SelectItem>
             <SelectItem value="inbound">{t('CallLogsPage.filters.inbound')}</SelectItem>
@@ -257,7 +221,7 @@ export default function CallLogsPage() {
           </SelectContent>
         </Select>
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger className="w-full sm:w-36"><SelectValue placeholder={t('CallLogsPage.filters.statusPlaceholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-36"><SelectValue placeholder={t('CallLogsPage.filters.statusPlaceholder')} /></SelectTrigger>
           <SelectContent>
             {/* Values MUST match the vocabulary the CDR normalizer stores
                 (service._normalize_and_store_cdr): an answered call is stored
@@ -275,7 +239,7 @@ export default function CallLogsPage() {
 
       {/* Table */}
       <DataTable
-        data={logs}
+        data={logs} searchQuery={search}
         columns={columns}
         isLoading={isLoading}
         itemName={t('CallLogsPage.itemName')}
@@ -286,10 +250,17 @@ export default function CallLogsPage() {
         paginated
         defaultPageSize={25}
         emptyState={
+          search || filterDirection !== 'all' || filterStatus !== 'all' ? (
+            <NoResultsState
+              searchQuery={search || undefined}
+              onClear={() => { setSearch(''); setFilterDirection('all'); setFilterStatus('all'); }}
+            />
+          ) : (
           <div className="flex flex-col items-center gap-3 py-12">
             <PhoneCall className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('CallLogsPage.empty.noRecords')}</p>
           </div>
+          )
         }
       />
     </div>

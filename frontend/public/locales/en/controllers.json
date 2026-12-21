@@ -17,15 +17,16 @@
     },
     "error": {
       "notFound": "Controller not found",
-      "backToControllers": "Back to Controllers"
+      "backToControllers": "Back to controllers"
     },
     "actions": {
-      "syncNow": "Sync Now",
-      "testConnection": "Test Connection"
+      "syncNow": "Sync now",
+      "testConnection": "Test connection",
+      "openWebUi": "Open the controller's web interface"
     },
     "test": {
-      "successful": "Connection Successful",
-      "failed": "Connection Failed",
+      "successful": "Connection successful",
+      "failed": "Connection failed",
       "failedMessage": "Connection test failed",
       "version": "Version: {{version}}"
     },
@@ -42,7 +43,7 @@
     "stats": {
       "devices": "Devices",
       "clients": "Clients",
-      "poePower": "PoE Power",
+      "poePower": "PoE power",
       "ofBudget": "of {{budget}}",
       "firmware": "Firmware",
       "upToDate": "up to date"
@@ -54,7 +55,7 @@
       "settings": "Settings"
     },
     "health": {
-      "title": "Controller Health",
+      "title": "Controller health",
       "cpu": "CPU",
       "memory": "Memory",
       "disk": "Disk",
@@ -62,33 +63,37 @@
       "unavailable": "Health metrics unavailable for this controller version."
     },
     "breakdown": {
-      "title": "Device Breakdown",
+      "title": "Device breakdown",
       "total": "Total",
       "online": "Online",
       "offline": "Offline",
       "switches": "{{count}} Switches",
+      "switches_one": "{{count}} Switch",
       "accessPoints": "{{count}} APs",
+      "accessPoints_one": "{{count}} AP",
       "gateways": "{{count}} Gateways",
-      "clients": "{{count}} Clients"
+      "gateways_one": "{{count}} Gateway",
+      "clients": "{{count}} Clients",
+      "clients_one": "{{count}} Client"
     },
     "poe": {
-      "title": "PoE Power Budget",
-      "consumedBudget": "Consumed / Budget",
+      "title": "PoE power budget",
+      "consumedBudget": "Consumed / budget",
       "remainingOne": "{{watts}} remaining across 1 PoE switch",
       "remainingOther": "{{watts}} remaining across {{count}} PoE switches"
     },
     "sync": {
-      "title": "Sync Status",
+      "title": "Sync status",
       "autoSync": "Auto-Sync",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "interval": "Interval",
-      "lastSync": "Last Sync",
+      "lastSync": "Last sync",
       "duration": "Duration",
-      "errorHistory": "Error History ({{count}})"
+      "errorHistory": "Error history ({{count}})"
     },
     "devices": {
-      "title": "Managed Devices ({{count}})",
+      "title": "Managed devices ({{count}})",
       "description": "All devices discovered from this controller",
       "loadError": "Failed to load device data.",
       "online": "Online",
@@ -97,7 +102,7 @@
         "device": "Device",
         "type": "Type",
         "model": "Model",
-        "ipAddress": "IP Address",
+        "ipAddress": "IP address",
         "cpu": "CPU",
         "memory": "Memory",
         "uptime": "Uptime",
@@ -106,11 +111,11 @@
       "empty": {
         "title": "No devices discovered yet",
         "description": "Run a sync to discover devices managed by this controller.",
-        "action": "Run Discovery"
+        "action": "Run discovery"
       }
     },
     "firmware": {
-      "title": "Firmware Status",
+      "title": "Firmware status",
       "description": "Firmware version and upgrade status for all managed devices",
       "upToDateCount": "{{count}} up to date",
       "needsUpgradeOne": "{{count}} needs upgrade",
@@ -118,8 +123,8 @@
       "empty": "No firmware data available. Run a sync to collect firmware information.",
       "columns": {
         "device": "Device",
-        "currentVersion": "Current Version",
-        "latestVersion": "Latest Version",
+        "currentVersion": "Current version",
+        "latestVersion": "Latest version",
         "status": "Status"
       },
       "badge": {
@@ -128,12 +133,12 @@
       }
     },
     "connection": {
-      "title": "Connection Details",
+      "title": "Connection details",
       "host": "Host",
       "port": "Port",
       "ssl": "SSL/TLS",
-      "verifyCertificate": "Verify Certificate",
-      "connectionMode": "Connection Mode"
+      "verifyCertificate": "Verify certificate",
+      "connectionMode": "Connection mode"
     },
     "metadata": {
       "title": "Metadata",
@@ -144,14 +149,15 @@
       "updated": "Updated"
     },
     "siteMappings": {
-      "title": "Site Mappings",
+      "title": "Site mappings",
       "description": "Maps controller sites to FreeSDN sites"
     },
     "dangerZone": {
-      "title": "Danger Zone",
+      "title": "Danger zone",
       "description": "Deleting this controller will also remove all associated devices from FreeSDN.",
       "confirm": "Delete controller \"{{name}}\"? This will also remove all {{count}} managed devices.",
-      "delete": "Delete Controller",
+      "confirm_one": "Delete controller \"{{name}}\"? This will also remove its {{count}} managed device.",
+      "delete": "Delete controller",
       "confirmTitle": "Delete controller \"{{name}}\"?",
       "confirmBody_one": "FreeSDN stops managing it and removes its {{count}} device from FreeSDN. Nothing is changed on the controller itself.",
       "confirmBody_other": "FreeSDN stops managing it and removes its {{count}} devices from FreeSDN. Nothing is changed on the controller itself.",
@@ -175,7 +181,7 @@
       "status": "Status",
       "devices": "Devices",
       "version": "Version",
-      "lastSync": "Last Sync"
+      "lastSync": "Last sync"
     },
     "status": {
       "disabled": "Disabled"
@@ -192,19 +198,19 @@
     },
     "actions": {
       "label": "Actions",
-      "syncNow": "Sync Now",
+      "syncNow": "Sync now",
       "syncAria": "Sync {{name}}",
       "menuAria": "Actions for {{name}}",
-      "viewDetails": "View Details",
-      "editSettings": "Edit Settings",
-      "testConnection": "Test Connection",
+      "viewDetails": "View details",
+      "editSettings": "Edit settings",
+      "testConnection": "Test connection",
       "delete": "Delete",
       "export": "Export",
-      "addController": "Add Controller"
+      "addController": "Add controller"
     },
     "stats": {
       "totalControllers": {
-        "title": "Total Controllers",
+        "title": "Total controllers",
         "description": "Configured controllers"
       },
       "connected": {
@@ -217,7 +223,7 @@
         "description": "Needs attention"
       },
       "totalDevices": {
-        "title": "Total Devices",
+        "title": "Total devices",
         "description": "Managed devices"
       }
     },
@@ -228,45 +234,46 @@
       "clearFilters": "Clear filters"
     },
     "bulkActions": {
-      "syncAll": "Sync All",
+      "syncAll": "Sync all",
       "delete": "Delete"
     },
     "toast": {
       "syncStarted": {
-        "title": "Sync Started",
+        "title": "Sync started",
         "description": "Controller sync has been initiated."
       },
       "syncFailed": {
-        "title": "Sync Failed",
+        "title": "Sync failed",
         "description": "Failed to sync controller."
       },
       "connectionSuccessful": {
-        "title": "Connection Successful",
+        "title": "Connection successful",
         "connected": "Connected",
         "latency": "Latency: {{latency}}"
       },
       "connectionFailed": {
-        "title": "Connection Failed",
+        "title": "Connection failed",
         "description": "Could not connect to the controller."
       },
       "connectionTestFailed": {
-        "title": "Connection Test Failed",
+        "title": "Connection test failed",
         "description": "Failed to connect to controller."
       },
       "bulkSyncStarted": {
-        "title": "Bulk Sync Started",
-        "description": "Sync initiated for {{count}} controller(s)."
+        "title": "Bulk sync started",
+        "description_one": "Sync initiated for {{count}} controller.",
+        "description_other": "Sync initiated for {{count}} controllers."
       },
       "bulkSyncFailed": {
-        "title": "Bulk Sync Failed",
+        "title": "Bulk sync failed",
         "description": "Some controllers failed to sync."
       },
       "bulkDelete": {
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "description": "Please delete controllers individually for safety."
       },
       "controllerDeleted": {
-        "title": "Controller Deleted",
+        "title": "Controller deleted",
         "description": "The controller has been successfully removed."
       }
     }

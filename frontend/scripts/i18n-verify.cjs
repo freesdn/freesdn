@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * i18n cross-language verifier (en vs es vs zh).
  *
@@ -15,6 +14,10 @@
  *                        (→ likely an English string left in the zh file).
  *
  * Exit 1 if any parity gap or interpolation mismatch is found.
+ *
+ * Plural keys follow each language's own plural forms (CLDR, as i18next picks them): Chinese has only `other`, so
+ * an English `x_one` needs no Chinese `x_one`; a language may also write plural forms (`x_one`, `x_other`) for a
+ * key English keeps whole, or one whole key (`x`) for English's `x_one` / `x_other`, which i18next falls back to.
  */
 const fs = require('fs');
 const path = require('path');
@@ -50,6 +53,28 @@ const placeholders = (s) => {
 const looksEnglishProse = (s) =>
   typeof s === 'string' && /[a-z]{2,}/.test(s) && /\s/.test(s) && s.length > 6;
 
+const PLURAL = /^(.*)_(zero|one|two|few|many|other)$/;
+const forms = Object.fromEntries(LANGS.map((l) => [l, new Set(new Intl.PluralRules(l).resolvedOptions().pluralCategories)]));
+/** Whether a language has what i18next needs for an English key. */
+function covered(lng, k, dict) {
+  if (k in dict) return true;
+  const m = k.match(PLURAL);
+  if (m) {
+    // A form the language does not have is never asked for, as long as the key has a form it does use.
+    if (!forms[lng].has(m[2])) return `${m[1]}_other` in dict || m[1] in dict;
+    return m[1] in dict && m[2] === 'other';
+  }
+  // English keeps the key whole; the language writes its plural forms.
+  return `${k}_other` in dict;
+}
+/** Whether a key of a language answers an English key. */
+function answers(k, en) {
+  if (k in en) return true;
+  const m = k.match(PLURAL);
+  if (m) return m[1] in en || `${m[1]}_other` in en;
+  return `${k}_other` in en;
+}
+
 const namespaces = fs.readdirSync(path.join(LOC, 'en')).filter((f) => f.endsWith('.json')).map((f) => f.replace('.json', ''));
 
 let totalEnKeys = 0, missingEs = 0, missingZh = 0, orphan = 0, interpBad = 0, zhUntrans = 0;
@@ -62,10 +87,10 @@ for (const ns of namespaces) {
   const enKeys = Object.keys(en);
   totalEnKeys += enKeys.length;
 
-  const mEs = enKeys.filter((k) => !(k in es));
-  const mZh = enKeys.filter((k) => !(k in zh));
-  const orphEs = Object.keys(es).filter((k) => !(k in en));
-  const orphZh = Object.keys(zh).filter((k) => !(k in en));
+  const mEs = enKeys.filter((k) => !covered('es', k, es));
+  const mZh = enKeys.filter((k) => !covered('zh', k, zh));
+  const orphEs = Object.keys(es).filter((k) => !answers(k, en));
+  const orphZh = Object.keys(zh).filter((k) => !answers(k, en));
   missingEs += mEs.length; missingZh += mZh.length; orphan += orphEs.length + orphZh.length;
 
   const interp = [];
@@ -74,6 +99,13 @@ for (const ns of namespaces) {
     const pe = placeholders(en[k]).join(',');
     if (k in es && placeholders(es[k]).join(',') !== pe) interp.push(`${k} [es: en={${pe}} es={${placeholders(es[k]).join(',')}}]`);
     if (k in zh && placeholders(zh[k]).join(',') !== pe) interp.push(`${k} [zh: en={${pe}} zh={${placeholders(zh[k]).join(',')}}]`);
+    // A language that answers an English plural key with another form (its `_other`, or the whole key i18next
+    // falls back to) must print the same values.
+    const m = k.match(PLURAL);
+    for (const [lng, dict] of [['es', es], ['zh', zh]]) {
+      if (k in dict || !m || m[2] !== 'other') continue;
+      if (m[1] in dict && placeholders(dict[m[1]]).join(',') !== pe) interp.push(`${m[1]} [${lng}: en ${k}={${pe}} ${lng}={${placeholders(dict[m[1]]).join(',')}}]`);
+    }
   }
   interpBad += interp.length;
 

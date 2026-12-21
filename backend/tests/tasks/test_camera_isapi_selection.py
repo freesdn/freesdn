@@ -60,7 +60,13 @@ def _wire(monkeypatch, db_session, per_nvr):
         async def __aexit__(self, *exc):
             return False
 
+    async def _no_camera(camera_id):
+        return {"camera_id": str(camera_id), "errors": 0}
+
     monkeypatch.setattr(cam_tasks, per_nvr, _one)
+    # The polls also read cameras that have no NVR; none is contacted here.
+    monkeypatch.setattr(cam_tasks, "_poll_standalone_camera_health", _no_camera)
+    monkeypatch.setattr(cam_tasks, "_ingest_standalone_camera_alerts", _no_camera)
     monkeypatch.setattr(cam_tasks, "AsyncSessionLocal", lambda: _Ctx())
     return called
 

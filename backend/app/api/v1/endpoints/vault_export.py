@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core.config import get_settings
 from app.core.dependencies import CurrentUser, get_current_active_user
+from app.core.url_secrets import reply_text
 from app.core.vault_identity_proof import InvalidIdentityConfirmation, verify_identity_confirmation
 from app.core.vault_ldap_reauthentication import LDAPConfirmationError
 from app.core.vault_oidc_reauthentication import OIDCConfirmationError
@@ -70,7 +71,9 @@ class _ConfirmationRoute(APIRoute):
                 )
             except HTTPException as error:
                 response = JSONResponse(
-                    {"detail": error.detail}, status_code=error.status_code, headers=error.headers
+                    {"detail": reply_text(error.detail)},
+                    status_code=error.status_code,
+                    headers=error.headers,
                 )
             except Exception as error:
                 # No traceback or request body: provider and validation errors
@@ -277,7 +280,7 @@ def create_vault_confirmation_router(policy: VaultConfirmationPolicy) -> APIRout
             )
         except HTTPException as error:
             return JSONResponse(
-                {"detail": error.detail},
+                {"detail": reply_text(error.detail)},
                 status_code=error.status_code,
                 headers={**(error.headers or {}), **_NO_STORE},
             )

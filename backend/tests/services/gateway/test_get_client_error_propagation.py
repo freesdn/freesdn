@@ -114,3 +114,75 @@ async def test_pool_internal_bug_falls_back_with_correct_get_adapter_signature(
     kwargs = get_adapter_mock.await_args.kwargs
     assert kwargs["adapter_type"] == "omada"
     assert "controller_type" not in kwargs
+
+
+@pytest.mark.parametrize("change", ["host", "reach_revision"])
+async def test_a_pooled_adapter_is_bound_to_the_settings_it_was_built_with(
+    monkeypatch, change
+) -> None:
+    """the pool handed out a connection by
+    controller id alone, so after a save moved the controller (in another process), a
+    write that passed the reach check went to the old address. Each lookup names the
+    settings it builds with; the pool retires a connection built with others."""
+    svc = _service()
+    seen: list[str | None] = []
+
+    async def _shared(**kwargs):
+        seen.append(kwargs.get("settings_key"))
+        return SimpleNamespace(_connected=True, client=SimpleNamespace())
+
+    monkeypatch.setattr(adapter_pool, "get_or_create_shared", _shared)
+    controller = _omada_controller()
+    controller.reach_revision = 1
+    await svc._get_client(controller)
+    await svc._get_client(controller)
+    setattr(controller, change, "10.0.0.2" if change == "host" else 2)
+    await svc._get_client(controller)
+
+    assert None not in seen
+    assert seen[0] == seen[1] != seen[2]
+    assert "plain-pw" not in str(seen)
+
+
+async def test_a_pooled_adapter_is_bound_to_the_address_it_connects_to(monkeypatch) -> None:
+    """a controller saved by name with TLS
+    verification off connects to the address the name resolved to. The name's DNS
+    answer changed, the saved settings did not, and the pool handed out the connection
+    to the old address."""
+    svc = _service()
+    seen: list[str | None] = []
+    answers = iter(["192.0.2.10", "192.0.2.10", "192.0.2.20"])
+
+    async def _shared(**kwargs):
+        seen.append(kwargs.get("settings_key"))
+        return SimpleNamespace(_connected=True, client=SimpleNamespace())
+
+    monkeypatch.setattr(adapter_pool, "get_or_create_shared", _shared)
+    svc._pin_controller_host = lambda _controller: next(answers)  # type: ignore[assignment]
+    controller = _omada_controller()
+    for _ in range(3):
+        await svc._get_client(controller)
+
+    assert seen[0] == seen[1] != seen[2]
+
+
+async def test_a_fallback_adapter_is_adopted_with_its_settings(monkeypatch) -> None:
+    """the fallback adapter was adopted with no
+    settings key, so keyed lookups never reused it and logged in again beside it."""
+    svc = _service()
+    asked: list[str | None] = []
+
+    async def _pool_bug(**kwargs):
+        asked.append(kwargs.get("settings_key"))
+        raise RuntimeError("pool machinery exploded")
+
+    adopt = AsyncMock()
+    monkeypatch.setattr(adapter_pool, "get_or_create_shared", _pool_bug)
+    monkeypatch.setattr(adapter_pool, "adopt", adopt)
+    fallback = SimpleNamespace(_connected=True, client=SimpleNamespace())
+    monkeypatch.setattr("app.services.adapter_base.get_adapter", AsyncMock(return_value=fallback))
+
+    await svc._get_client(_omada_controller())
+
+    assert asked and asked[0] is not None
+    assert adopt.await_args.kwargs["settings_key"] == asked[0]

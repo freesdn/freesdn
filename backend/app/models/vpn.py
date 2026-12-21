@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -121,9 +122,9 @@ class VPNConnectionRecord(Base, UUIDMixin, AuditMixin):
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_handshake: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # Metrics
-    rx_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    tx_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Metrics (a tunnel's byte counts pass 2 GiB: 64-bit, revision 046)
+    rx_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    tx_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # Extra
@@ -299,9 +300,9 @@ class VPNHealthCheck(LogBase):
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Tunnel metrics
-    rx_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    tx_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Tunnel metrics: the tunnel's running byte totals, past 2 GiB on any busy tunnel
+    rx_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    tx_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     peer_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 

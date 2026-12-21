@@ -20,10 +20,18 @@ from app.api.v1.deps import get_db
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.query import MAX_PAGE
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.models.core import Site
 from app.models.devices import Device
 from app.models.enterprise import DeviceGroup
 from app.schemas.alert_rules import (
+    DURATION_THRESHOLD_ONLY,
+    HIDDEN_SETTING_UNKNOWN,
+    PATTERN_NULLABLE_KEPT,
+    RULE_BEING_CHECKED,
+    RULE_CHANGED,
+    TARGETED_SCOPES,
+    TARGETS_REQUIRED,
     AlertAcknowledge,
     AlertListResponse,
     AlertResolve,
@@ -35,8 +43,17 @@ from app.schemas.alert_rules import (
     AlertRuleStatsResponse,
     AlertRuleUpdate,
     AlertSuppress,
+    named_targets,
+    shown_scope_ids,
+    unreadable_number,
 )
-from app.services.alert_rules import AlertRuleService
+from app.services.alert_rules import (
+    AUTO_RESOLVE_MIN_CHECKS,
+    AlertRuleService,
+    RuleBeingChecked,
+    effective_auto_resolve_seconds,
+    read_by_a_browser,
+)
 
 router = APIRouter()
 
@@ -173,20 +190,17 @@ async def _assert_rule_site_grant(db: AsyncSession, rule: Any, user: CurrentUser
     if scope == "organization" or not scope_ids:
         # Org-wide / unanchored rule → not reachable by a site-limited caller.
         raise HTTPException(status_code=404, detail="Alert rule not found")
+    # Each entry read as the list filters and the worker read it (named_targets).
+    named = named_targets(scope_ids)
+    if not named:
+        # Entries that name nothing: unanchored too, as the lists, the stats and a
+        # manual run take it.
+        raise HTTPException(status_code=404, detail="Alert rule not found")
     if scope == "site":
-        for sid in scope_ids:
-            try:
-                site_uuid = UUID(str(sid))
-            except (ValueError, TypeError):
-                continue
+        for site_uuid in named:
             assert_can_access_site(user, site_uuid, detail="Alert rule not found")
     elif scope == "device_group":
-        grp_ids: list[UUID] = []
-        for sid in scope_ids:
-            try:
-                grp_ids.append(UUID(str(sid)))
-            except (ValueError, TypeError):
-                continue
+        grp_ids: list[UUID] = named
         if grp_ids:
             result = await db.execute(
                 select(DeviceGroup.site_id).where(DeviceGroup.id.in_(grp_ids))
@@ -194,12 +208,7 @@ async def _assert_rule_site_grant(db: AsyncSession, rule: Any, user: CurrentUser
             for (grp_site_id,) in result.all():
                 assert_can_access_site(user, grp_site_id, detail="Alert rule not found")
     elif scope == "device":
-        dev_ids: list[UUID] = []
-        for sid in scope_ids:
-            try:
-                dev_ids.append(UUID(str(sid)))
-            except (ValueError, TypeError):
-                continue
+        dev_ids: list[UUID] = named
         if dev_ids:
             result = await db.execute(select(Device.site_id).where(Device.id.in_(dev_ids)))
             for (dev_site_id,) in result.all():
@@ -228,6 +237,21 @@ async def get_alert_stats(
 # ==========================================================================
 
 
+async def _shown(db: AsyncSession, rules: list[Any]) -> list[Any]:
+    """``rules``, each told why the worker leaves it alone (G05-4): the reply reads
+    ``paused_reason``, ``paused_reason_code`` and ``paused_site_name`` from the rule as
+    it reads its columns. Attributes of the answer only, never stored."""
+    from app.services.alert_rules import paused_reasons
+
+    paused = await paused_reasons(db, rules)
+    for rule in rules:
+        why = paused.get(rule.id)
+        rule.paused_reason = why.text if why else None
+        rule.paused_reason_code = why.code if why else None
+        rule.paused_site_name = why.site_name if why else None
+    return rules
+
+
 @router.get("/rules", response_model=AlertRuleListResponse)
 async def list_alert_rules(
     rule_status: str | None = Query(None, alias="status"),
@@ -245,7 +269,7 @@ async def list_alert_rules(
         site_id=site_id,
         current_user=user,
     )
-    return AlertRuleListResponse(rules=rules, total=total)
+    return AlertRuleListResponse(rules=await _shown(db, list(rules)), total=total)
 
 
 @router.post(
@@ -259,14 +283,33 @@ async def create_alert_rule(
     user: CurrentUser = Depends(require_permissions("alert:create")),
 ) -> Any:
     """Create a new alert rule."""
+    from app.core.channel_secrets import (
+        SEALED_TEXT_REFUSED,
+        holds_mask,
+        holds_sealed_text,
+        seal_channels,
+    )
+
+    if holds_sealed_text(body.notification_channels):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEALED_TEXT_REFUSED
+        )
+    if holds_mask(body.notification_channels):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=HIDDEN_SETTING_UNKNOWN
+        )
     await _verify_scope_ids(db, body.scope, body.scope_ids, user.organization_id, user)
     service = AlertRuleService(db)
     data = body.model_dump(exclude_unset=True)
+    if "notification_channels" in data:
+        # Stored sealed: a database dump or backup does not carry them (R20).
+        data["notification_channels"] = seal_channels(data["notification_channels"])
     # ``scope_ids`` are typed UUID; JSONB column expects strings.
     if "scope_ids" in data and data["scope_ids"] is not None:
         data["scope_ids"] = [str(x) for x in data["scope_ids"]]
     rule = await service.create_rule(user.organization_id, data, created_by=user.id)
     await db.commit()
+    await _shown(db, [rule])
     return rule
 
 
@@ -282,6 +325,7 @@ async def get_alert_rule(
     if not rule or rule.organization_id != user.organization_id:
         raise HTTPException(status_code=404, detail="Alert rule not found")
     await _assert_rule_site_grant(db, rule, user)
+    await _shown(db, [rule])
     return rule
 
 
@@ -294,12 +338,9 @@ async def update_alert_rule(
 ) -> Any:
     """Update an alert rule."""
     service = AlertRuleService(db)
-    rule = await service.get_rule(rule_id)
-    if not rule or rule.organization_id != user.organization_id:
-        raise HTTPException(status_code=404, detail="Alert rule not found")
     # The rule must already be one the caller can reach: a site-limited
     # user may not mutate a rule pinned to a sibling site they can't access.
-    await _assert_rule_site_grant(db, rule, user)
+    rule = await _held_rule(service, db, rule_id, user)
     # validate the POST-PATCH EFFECTIVE scope, not just the
     # incoming fields. ``exclude_unset`` distinguishes "field omitted"
     # (keep stored value) from "field explicitly set to null" (clear it),
@@ -317,6 +358,44 @@ async def update_alert_rule(
     # state fails such a mutation closed (rejects org/unanchored
     # scope for a site-limited caller; admins are unaffected).
     update_fields = body.model_dump(exclude_unset=True)
+    expected = update_fields.pop("expected", None)
+    differ = [k for k, v in (expected or {}).items() if not _same(_stored(rule, k), v)]
+    if any(not unreadable_number(_stored(rule, k)) for k in differ):
+        # Another operator saved a change to a field this edit changes since its
+        # editor opened (a whole conditions or channels object would undo theirs).
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RULE_CHANGED)
+    # Stored before the API refused them, a whole number no browser reads exactly is
+    # neither told from another it reads the same (whether it changed is unknown) nor
+    # sent back as stored: the float a browser sends for it is stored as another number.
+    # An edit of its field that sends a float past
+    # 2**53, as a browser does, is refused; the API takes exact integers.
+    legacy = differ + [k for k, v in update_fields.items() if _float_past_exact(v)]
+    legacy = [k for k in legacy if unreadable_number(_stored(rule, k))]
+    if legacy:
+        where = f"{legacy[0]}.{unreadable_number(_stored(rule, legacy[0]))}"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"This rule's {where} is a whole number past 2^53 that a browser cannot "
+                "show exactly, so this edit cannot be checked against it. Replace that "
+                "number through the API, sending the stored value in expected."
+            ),
+        )
+    # A null pattern count or window is refused unless the stored rule holds that very
+    # null: such a rule (stored before the API checked them) is not counted, and an
+    # edit of anything else in it (its event type) answered 422 (gate 05).
+    new_conditions = update_fields.get("conditions")
+    if isinstance(new_conditions, dict):
+        old_conditions = rule.conditions if isinstance(rule.conditions, dict) else {}
+        for key, problem in PATTERN_NULLABLE_KEPT.items():
+            if (
+                key in new_conditions
+                and new_conditions[key] is None
+                and not (key in old_conditions and old_conditions[key] is None)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem
+                )
     scope_touched = "scope" in update_fields or "scope_ids" in update_fields
     if scope_touched or getattr(user, "is_site_limited", False):
         effective_scope = body.scope if "scope" in update_fields else rule.scope
@@ -325,21 +404,221 @@ async def update_alert_rule(
         else:
             # Stored scope_ids are JSONB strings; coerce to UUID for the
             # ownership / grant lookups (drop anything unparseable).
-            effective_scope_ids = []
-            for raw in rule.scope_ids or []:
-                try:
-                    effective_scope_ids.append(UUID(str(raw)))
-                except (ValueError, TypeError):
-                    continue
+            effective_scope_ids = named_targets(rule.scope_ids)
         await _verify_scope_ids(
             db, effective_scope, effective_scope_ids, user.organization_id, user
         )
+        # A targeted scope naming nothing watches nothing (it evaluated organization-
+        # wide); after the grant check, which refuses it to a site-limited caller.
+        if scope_touched and effective_scope in TARGETED_SCOPES and not effective_scope_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=TARGETS_REQUIRED
+            )
+    # A site, device or group rule stored naming nothing (saved before targets were
+    # required) watches nothing: turned on, it looked active and never fired. Turning
+    # it on is refused until it names what it watches; any other edit of it is not, so
+    # it can still be renamed or given its targets (gate 05).
+    if (
+        update_fields.get("status") == "active"
+        and str(rule.status) != "active"
+        and update_fields.get("scope", rule.scope) in TARGETED_SCOPES
+        and not (
+            update_fields["scope_ids"]
+            if "scope_ids" in update_fields
+            else named_targets(rule.scope_ids)
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=TARGETS_REQUIRED
+        )
     data = body.model_dump(exclude_unset=True)
+    data.pop("expected", None)
     if "scope_ids" in data and data["scope_ids"] is not None:
         data["scope_ids"] = [str(x) for x in data["scope_ids"]]
+    if data.get("notification_channels") is not None:
+        # A setting the reply hid comes back as its mask: the stored value is kept (S9).
+        from app.core.channel_secrets import (
+            CHANNELS_TOO_LARGE,
+            HIDDEN_SETTING_MOVED,
+            SEALED_TEXT_REFUSED,
+            ChannelsTooLarge,
+            MaskMoved,
+            MaskStale,
+            MaskWithoutValue,
+            SealedText,
+            channels_to_store,
+            open_channels,
+            seal_channels,
+        )
+
+        try:
+            # Compared and restored as written: the masks are those of the open values.
+            data["notification_channels"] = channels_to_store(
+                data["notification_channels"],
+                open_channels(rule.notification_channels or {}),
+                context=str(rule.id),
+            )
+        except MaskWithoutValue:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=HIDDEN_SETTING_UNKNOWN
+            ) from None
+        except MaskMoved:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=HIDDEN_SETTING_MOVED
+            ) from None
+        except MaskStale:
+            # A hidden value changed since this editor opened it.
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RULE_CHANGED) from None
+        except ChannelsTooLarge:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=CHANNELS_TOO_LARGE
+            ) from None
+        except SealedText:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEALED_TEXT_REFUSED
+            ) from None
+        # Stored sealed: a database dump or backup does not carry them (R20).
+        data["notification_channels"] = seal_channels(data["notification_channels"])
+    # A held duration is a threshold rule's. Asked for on another type: refused. A
+    # rule changed to another type has its duration cleared, since it no longer
+    # applies; any other edit leaves the stored value as it is (a rename changed it).
+    if (data.get("rule_type") or rule.rule_type) != "threshold":
+        if data.get("for_duration_seconds"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=DURATION_THRESHOLD_ONLY,
+            )
+        if data.get("rule_type", rule.rule_type) != rule.rule_type and rule.for_duration_seconds:
+            # Cleared by the type change: an editor that compares must have opened this
+            # duration. One opened at 0 cleared a duration saved meanwhile, without a
+            # 409.
+            if expected is not None and not _same(
+                rule.for_duration_seconds, expected.get("for_duration_seconds")
+            ):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RULE_CHANGED)
+            data["for_duration_seconds"] = 0
+    if "auto_resolve_after_seconds" in data:
+        try:
+            data["auto_resolve_after_seconds"] = _timeout_to_store(rule, data)
+        except ValueError as refused:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(refused))
+            ) from None
     updated = await service.update_rule(rule_id, data, updated_by=user.id)
     await db.commit()
+    # Saved by this caller, who may edit it: a paused rule runs again (G05-4).
+    await _shown(db, [updated])
     return updated
+
+
+async def _held_rule(service: AlertRuleService, db: AsyncSession, rule_id: UUID, user: Any) -> Any:
+    """The rule, held until this request commits, once the caller may reach it: checked
+    before it is held (a caller who may not reach it holds nothing, and cannot keep a
+    sibling site's rule from its checks) and again
+    once held (an edit committed meanwhile may have moved it). Held,
+    an edit compared with what its editor opened is not raced by another, nor by a
+    check of the rule."""
+    rule = await service.get_rule(rule_id)
+    if not rule or rule.organization_id != user.organization_id:
+        raise HTTPException(status_code=404, detail="Alert rule not found")
+    await _assert_rule_site_grant(db, rule, user)
+    try:
+        rule = await service.get_rule(rule_id, for_update=True)
+    except RuleBeingChecked:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RULE_BEING_CHECKED)
+    if not rule or rule.organization_id != user.organization_id:
+        raise HTTPException(status_code=404, detail="Alert rule not found")
+    await _assert_rule_site_grant(db, rule, user)
+    return rule
+
+
+#: Why an edit's auto-resolve timeout is refused while Auto-resolve stays off.
+AUTO_RESOLVE_TIMEOUT_OFF = (
+    "An auto-resolve timeout applies only while Auto-resolve is on: turn it on in the "
+    "same edit to set one. Nothing was changed."
+)
+
+
+def _timeout_to_store(rule: Any, data: dict[str, Any]) -> int | None:
+    """The auto-resolve timeout an edit stores: the one in effect after the edit.
+
+    An edit's ``expected`` timeout is compared with the one the reply shows, the one in
+    effect, so stored timeouts the reply showed alike (any timeout while Auto-resolve
+    is off; own timeouts shorter than two checks) were not told apart, and a second
+    editor's timeout silently replaced the first's (12-17 evening logic review,
+    Medium). Stored as it takes effect, a timeout one editor saves is the one the next
+    is shown. A timeout while Auto-resolve stays off is refused (ValueError): no reply
+    would show it. None and 0 (the default) are stored as sent.
+    """
+    value = data["auto_resolve_after_seconds"]
+    if not value:
+        return value  # type: ignore[no-any-return]
+    if not data.get("auto_resolve", rule.auto_resolve):
+        raise ValueError(AUTO_RESOLVE_TIMEOUT_OFF)
+    interval = int(data.get("check_interval_seconds") or rule.check_interval_seconds or 300)
+    return max(int(value), AUTO_RESOLVE_MIN_CHECKS * interval)
+
+
+def _float_past_exact(value: Any) -> bool:
+    """Whether ``value`` holds a float past 2**53 (a browser's reading of a whole
+    number it may not read exactly)."""
+    if isinstance(value, float):
+        return abs(value) > 2**53
+    if isinstance(value, dict):
+        return any(_float_past_exact(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_float_past_exact(item) for item in value)
+    return False
+
+
+def _stored(rule: Any, field: str) -> Any:
+    """A rule's stored ``field`` as an editor reads it in the reply."""
+    if field == "auto_resolve_after_seconds_own":
+        # The own timeout as stored, null for the default: the one in effect does not
+        # tell them apart, and a stale edit wrote over a cleared timeout (12-18 review).
+        return rule.auto_resolve_after_seconds
+    if field == "auto_resolve_after_seconds":
+        # The reply shows the timeout in effect (the default when the rule has none of
+        # its own, at least two checks), and an editor sends that back: compared with
+        # the stored one, an edit answered 409 though nothing had changed (gate 05).
+        return effective_auto_resolve_seconds(rule)
+    value = getattr(rule, field, None)
+    if field == "scope_ids" and value is not None:
+        return shown_scope_ids(value)
+    if field == "notification_channels" and value is not None:
+        from app.core.channel_secrets import mask_channels, open_channels
+        from app.services.notification_helpers import editor_recipient_keys
+
+        return mask_channels(editor_recipient_keys(open_channels(value)), context=str(rule.id))
+    return value
+
+
+def _same(stored: Any, opened: Any) -> bool:
+    """Whether a stored value is still the one an editor opened (JSON values: a number
+    read back as 90.0 is the stored 90). Numbers are compared exactly: as floats, an
+    integer past 2**53 that a browser read rounded was taken as the stored one, and the
+    edit wrote the rounded value over it."""
+    if isinstance(stored, dict) and isinstance(opened, dict):
+        return stored.keys() == opened.keys() and all(_same(stored[k], opened[k]) for k in stored)
+    if isinstance(stored, list) and isinstance(opened, list):
+        return len(stored) == len(opened) and all(
+            _same(a, b) for a, b in zip(stored, opened, strict=True)
+        )
+    if read_by_a_browser(stored, opened):
+        # The float a browser reads for an integer past 2**53: an editor that opened
+        # 10**30 sends back 1e30, and an interval edit answered 409 though nothing had
+        # changed. What it sends back unchanged is kept as
+        # stored (``update_rule``'s ``opened``), never written over it.
+        return True
+    numbers = (int, float)
+    if (
+        isinstance(stored, numbers)
+        and isinstance(opened, numbers)
+        and not isinstance(stored, bool)
+        and not isinstance(opened, bool)
+    ):
+        return bool(stored == opened)
+    return bool(stored == opened) and type(stored) is type(opened)
 
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -350,10 +629,8 @@ async def delete_alert_rule(
 ) -> None:
     """Soft-delete an alert rule."""
     service = AlertRuleService(db)
-    rule = await service.get_rule(rule_id)
-    if not rule or rule.organization_id != user.organization_id:
-        raise HTTPException(status_code=404, detail="Alert rule not found")
-    await _assert_rule_site_grant(db, rule, user)
+    # Checked before it is held and again once held (``_held_rule``).
+    await _held_rule(service, db, rule_id, user)
     await service.delete_rule(rule_id)
     await db.commit()
 
@@ -456,7 +733,11 @@ async def resolve_alert(
     if not result:
         raise HTTPException(status_code=400, detail="Alert cannot be resolved in current state")
     await db.commit()
-    return result
+    # The event and the resolve notification follow the committed resolution. One that
+    # fails stays pending for the sweep and does not fail the resolve: the reply is
+    # read afresh.
+    await service.deliver_resolutions()
+    return await service.get_alert(alert_id, fresh=True)
 
 
 @router.post("/alerts/{alert_id}/suppress", response_model=AlertResponse)

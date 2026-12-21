@@ -73,7 +73,7 @@
       },
       "cameras": {
         "title": "摄像头",
-        "subtitle": "{{count}} 个正在录制"
+        "subtitle": "{{count}} 个在线"
       }
     },
     "siteHealth": {
@@ -96,7 +96,8 @@
       "uploadMiB": "上传（MiB）",
       "counterSnapshot": "当前累计计数器；重置时间各不相同",
       "download": "已接收（下载）",
-      "upload": "已发送（上传）"
+      "upload": "已发送（上传）",
+      "loadFailed": "无法加载流量数据。"
     },
     "networkHealth": {
       "notAvailable": "不可用",
@@ -112,6 +113,91 @@
     },
     "camera": {
       "unknown": "未知"
+    },
+    "widgetCatalog": {
+      "traffic": {
+        "label": "网络流量",
+        "description": "过去 24 小时的总上传 / 下载量"
+      },
+      "alerts": {
+        "label": "活动告警",
+        "description": "所有已配置规则中的未关闭告警"
+      },
+      "device-status": {
+        "label": "设备状态",
+        "description": "在线 / 离线 / 告警设备数量"
+      },
+      "site-health": {
+        "label": "站点健康地图",
+        "description": "每个站点的设备数量和可达性"
+      },
+      "incidents": {
+        "label": "事件概览",
+        "description": "未处理 / 调查中 / 已解决分布"
+      },
+      "network-health": {
+        "label": "网络健康",
+        "description": "延迟、吞吐量、丢包率和正常运行时间"
+      },
+      "top-cpu": {
+        "label": "CPU 占用最高",
+        "description": "当前 CPU 占用最高的设备"
+      },
+      "top-memory": {
+        "label": "内存占用最高",
+        "description": "内存压力最高的设备"
+      },
+      "port-status": {
+        "label": "端口状态",
+        "description": "全网端口启用 / 关闭 / 错误总数"
+      },
+      "security-posture": {
+        "label": "安全态势",
+        "description": "登录失败、IP 封禁、异常和安全事件"
+      },
+      "audit-activity": {
+        "label": "审计活动",
+        "description": "按严重级别分组的近期审计事件"
+      },
+      "wifi-bands": {
+        "label": "Wi-Fi 频段分布",
+        "description": "2.4 / 5 / 6 GHz 客户端分布"
+      },
+      "top-ssids": {
+        "label": "热门 SSID",
+        "description": "客户端最多的无线网络"
+      },
+      "manufacturer-mix": {
+        "label": "厂商分布",
+        "description": "设备按厂商分布"
+      },
+      "poe-budget": {
+        "label": "PoE 功率预算",
+        "description": "所有交换机提供的 PoE 总功率"
+      },
+      "quick-actions": {
+        "label": "快捷操作",
+        "description": "发现、备份和配置的快捷方式"
+      },
+      "camera-preview": {
+        "label": "摄像头概览",
+        "description": "最近摄像头的实时缩略图"
+      },
+      "activity": {
+        "label": "近期活动",
+        "description": "近期告警和重要事件"
+      },
+      "system-status": {
+        "label": "系统状态",
+        "description": "后端服务健康状况和资源使用情况"
+      }
+    },
+    "widgetCategories": {
+      "Overview": "概览",
+      "Performance": "性能",
+      "Security": "安全",
+      "Network": "网络",
+      "System": "系统"
     }
   },
   "DashboardWidgetCard": {

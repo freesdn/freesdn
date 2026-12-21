@@ -64,6 +64,8 @@ def test_the_omada_monitor_leaves_an_unreachable_controller_alone(monkeypatch):
 
     built: list = []
     monkeypatch.setattr(omada_monitor, "CelerySessionLocal", _Session)
+    # The Valkey of the test run may hold other tests' state: none of it is deleted.
+    monkeypatch.setattr(omada_monitor, "_forget_removed", lambda _kept: None)
 
     class _Down:
         async def connect(self):

@@ -113,11 +113,13 @@ async def test_gateway_diagnostic_boundary(
         return adapter
 
     monkeypatch.setattr(adapter_registry, "create_adapter", create)
-    credentials = (
-        {"api_key": "owned-key", "api_secret": "owned-secret"}
-        if vendor in {"opnsense", "pfsense"}
-        else {"username": "owned-user", "password": "owned-secret"}
-    )
+    # pfSense REST API v2 takes a key alone (no secret); OPNsense a key and secret.
+    if vendor == "opnsense":
+        credentials = {"api_key": "owned-key", "api_secret": "owned-secret"}
+    elif vendor == "pfsense":
+        credentials = {"api_key": "owned-key"}
+    else:
+        credentials = {"username": "owned-user", "password": "owned-secret"}
     if saved:
         gateway = GatewayConnection(
             org_id=org.id,

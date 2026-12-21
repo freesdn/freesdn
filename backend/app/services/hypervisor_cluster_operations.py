@@ -3,8 +3,12 @@
 """Reviewed node power and HA configuration changes with durable write claims.
 
 The provider exposes no task IDs or atomic review-digest preconditions for these
-commands. Node power completion requires operator verification. HA readback
-proves configuration only, never failover, quorum preservation or guest health.
+commands. Node power completion is observed for a bounded window (owner decision
+2026-12-08): a reboot is done when the node answers again with a boot time after the
+apply, a shutdown when the cluster the controller talks to reports the node offline.
+A shutdown nobody else can report (a single node, or the node the controller talks
+to) stays for the operator to verify. HA readback proves configuration only, never
+failover, quorum preservation or guest health.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -21,9 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterOutcomeUnknownError
+from app.adapters.proxmox.adapter import HA_GROUPS_REPLACED, HA_RULES_ABSENT, MISSING_PRIVILEGE
 from app.adapters.proxmox.permissions import has_privileges
 from app.core.dependencies import CurrentUser
 from app.core.site_access import assert_site_access_for_request
+from app.core.url_secrets import reply_text
 from app.models.core import Controller, Site
 from app.models.staging import AdapterPendingChange
 from app.modules.hypervisor.schemas import (
@@ -31,6 +38,7 @@ from app.modules.hypervisor.schemas import (
     ClusterOperationResponse,
     HAGroupCreateRequest,
     HAResourceCreateRequest,
+    HARuleRequest,
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
 from app.services.adapter_preflight_common import payload_confirmed
@@ -44,18 +52,45 @@ ACTIONS = {
     "ha.resource.delete": ("proxmox.ha.resource", "delete"),
     "ha.group.create": ("proxmox.ha.group", "create"),
     "ha.group.delete": ("proxmox.ha.group", "delete"),
+    # Proxmox VE 9 replaced HA groups with HA rules (lab PVE 9.3.1, 2026-12-08).
+    "ha.rule.create": ("proxmox.ha.rule", "create"),
+    "ha.rule.update": ("proxmox.ha.rule", "update"),
+    "ha.rule.delete": ("proxmox.ha.rule", "delete"),
 }
 FEATURES = {feature for feature, _ in ACTIONS.values()}
+NODE_POWER_FEATURES = frozenset({"proxmox.node.reboot", "proxmox.node.shutdown"})
+# How long a node reboot or shutdown is watched before the row is left for the operator
+# ("about 10-15 minutes", owner decision 2026-12-08). A nested lab node reboots in ~2.
+NODE_POWER_WINDOW = timedelta(minutes=15)
+# A shutdown that no other node can report, and the row detail that says so.
+NODE_POWER_MANUAL = {
+    "single_node": "single_node_shutdown_requires_manual_verification",
+    "connected_node": "connected_node_shutdown_requires_manual_verification",
+}
 _CONTROL = {"request_id", "force", "confirmed", "expected_digest"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 _NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}")
 _SID = re.compile(r"(?:vm|ct):[1-9][0-9]{2,8}")
+# Proxmox's pve-configid; a rule FreeSDN writes is at most 63 long, one it lists any length.
+_RULE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,62}")
+_RULE_LISTED = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
+_KEY = {"resources": "sid", "groups": "group", "rules": "rule"}
+
+
+def _kind(action: str) -> str:
+    return (
+        "resources"
+        if action.startswith("ha.resource.")
+        else ("rules" if action.startswith("ha.rule.") else "groups")
+    )
 
 
 def validate_target(action: str, target: str) -> None:
     pattern = (
         _SID
         if action.startswith("ha.resource.")
+        else _RULE
+        if action.startswith("ha.rule.")
         else (_NODE if action.startswith("node.") else _NAME)
     )
     if action not in ACTIONS or not isinstance(target, str) or not pattern.fullmatch(target):
@@ -79,6 +114,8 @@ def validated_plan(change: Any) -> dict[str, Any]:
             body_type = HAResourceCreateRequest
         elif action == "ha.group.create":
             body_type = HAGroupCreateRequest
+        elif action in ("ha.rule.create", "ha.rule.update"):
+            body_type = HARuleRequest
         options = raw["options"]
         if not isinstance(options, dict) or _CONTROL.intersection(options):
             raise ValueError("options")
@@ -88,6 +125,8 @@ def validated_plan(change: Any) -> dict[str, Any]:
             raise ValueError("sid")
         if action == "ha.group.create" and clean["group"] != target:
             raise ValueError("group")
+        if body_type is HARuleRequest and clean["rule"] != target:
+            raise ValueError("rule")
         plan = {
             "cluster_operation_version": 1,
             "action": action,
@@ -120,12 +159,58 @@ def _rows(value: Any, key: str) -> list[dict[str, Any]]:
 
 
 def _ha_rows(value: Any, kind: str) -> list[dict[str, Any]]:
-    key = "sid" if kind == "resources" else "group"
+    key = _KEY[kind]
     rows = _rows(value, key)
-    pattern = _SID if kind == "resources" else _NAME
+    pattern = {"resources": _SID, "groups": _NAME, "rules": _RULE_LISTED}[kind]
     if any(not pattern.fullmatch(row[key]) for row in rows):
         raise HTTPException(502, detail="HA configuration returned invalid identities")
     return rows
+
+
+def _flag(value: Any) -> bool:
+    if value in (None, "", 0, "0"):
+        return False
+    if value in (1, "1"):
+        return True
+    raise HTTPException(502, detail="HA configuration returned malformed rules")
+
+
+def _rule_view(row: dict[str, Any]) -> dict[str, Any]:
+    """A rule as Proxmox lists it, in a stable form. Its ``digest`` and ``order`` are left
+    out, and its resources and nodes sorted: Proxmox lists a storage's content types in
+    a different order on each read (lab, 2026-12-08), so no list order is trusted."""
+    nodes = []
+    for item in str(row.get("nodes") or "").split(","):
+        name, _, priority = item.strip().partition(":")
+        if name:
+            if not _NODE.fullmatch(name) or (priority and not priority.isdigit()):
+                raise HTTPException(502, detail="HA configuration returned malformed rules")
+            nodes.append({"node": name, "priority": int(priority) if priority else None})
+    return {
+        "rule": row["rule"],
+        "type": str(row.get("type") or ""),
+        "resources": sorted(
+            sid for sid in (r.strip() for r in str(row.get("resources") or "").split(",")) if sid
+        ),
+        "nodes": sorted(nodes, key=lambda n: n["node"]),
+        "affinity": str(row.get("affinity") or "positive"),
+        "strict": _flag(row.get("strict")),
+        "disabled": _flag(row.get("disable")),
+        "comment": str(row.get("comment") or ""),
+    }
+
+
+def _planned_rule(options: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "rule": options["rule"],
+        "type": options["type"],
+        "resources": sorted(options["resources"]),
+        "nodes": sorted(options["nodes"], key=lambda n: n["node"]),
+        "affinity": options["affinity"],
+        "strict": options["strict"],
+        "disabled": options["disabled"],
+        "comment": options["comment"],
+    }
 
 
 async def review_state(adapter: Any, action: str, target: str, group: str = "") -> dict[str, Any]:
@@ -133,8 +218,11 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
     if group and (action != "ha.resource.create" or not _NAME.fullmatch(group)):
         raise HTTPException(400, detail="Invalid selected HA group")
     result = await adapter.get_cluster_operation_state(
-        include_groups=action.startswith("ha.group.") or bool(group)
+        include_groups=action.startswith("ha.group.") or bool(group),
+        include_rules=action.startswith("ha.rule."),
     )
+    if not result.success and result.error in (HA_GROUPS_REPLACED, HA_RULES_ABSENT):
+        raise HTTPException(409, detail=reply_text(result.error))
     if not result.success or not isinstance(result.data, dict):
         raise HTTPException(502, detail="Cluster impact could not be read; no write was sent")
     raw = result.data
@@ -148,6 +236,7 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
     status = _rows(raw.get("status"), "id")
     nodes = []
     clusters = []
+    connected = None
     for row in status:
         if row.get("type") == "node":
             name = row.get("name")
@@ -158,6 +247,10 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
             ):
                 raise HTTPException(502, detail="Node membership could not be verified")
             nodes.append({"name": name, "online": row["online"]})
+            if row.get("local") in (1, "1"):
+                # The node answering this API; outside the digest, so a review made
+                # before this was read still matches.
+                connected = name
         elif row.get("type") == "cluster":
             if not isinstance(row.get("name"), str) or row.get("quorate") not in (0, 1):
                 raise HTTPException(502, detail="Cluster quorum could not be read")
@@ -206,23 +299,38 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
         "resources": resources,
         "groups": groups,
     }
+    if "rules" in raw:
+        # Only a rule review reads rules, so other reviews' digests are as before.
+        snapshot["rules"] = [_rule_view(row) for row in _ha_rows(raw["rules"], "rules")]
     digest = hashlib.sha256(
         json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    return {"expected_digest": digest, "snapshot": snapshot}
+    return {"expected_digest": digest, "snapshot": snapshot, "connected_node": connected}
 
 
 def _check_options(plan: dict[str, Any], snapshot: dict[str, Any]) -> None:
     action, target, options = plan["action"], plan["target"], plan["options"]
     resources, groups = snapshot["resources"], snapshot["groups"]
     if action.startswith("ha."):
-        exists = (
-            any(row["sid"] == target for row in resources)
-            if action.startswith("ha.resource.")
-            else any(row["group"] == target for row in groups)
-        )
+        kind = _kind(action)
+        rows = {"resources": resources, "groups": groups, "rules": snapshot.get("rules", [])}
+        exists = any(row[_KEY[kind]] == target for row in rows[kind])
         if exists == action.endswith("create"):
             raise HTTPException(409, detail="HA target already exists or was removed; review again")
+    if action in ("ha.rule.create", "ha.rule.update"):
+        # Proxmox refuses unmanaged resources in a rule as well; say so before any call.
+        if not set(options["resources"]) <= {row["sid"] for row in resources}:
+            raise HTTPException(
+                409, detail="An HA rule may only name HA resources; add the guest to HA first"
+            )
+        if not {n["node"] for n in options["nodes"]} <= {n["name"] for n in snapshot["nodes"]}:
+            raise HTTPException(409, detail="HA rule nodes must be cluster members")
+    if action == "ha.rule.update":
+        current = next(r for r in snapshot["rules"] if r["rule"] == target)
+        if current["type"] != options["type"]:
+            raise HTTPException(
+                409, detail="An HA rule's type cannot change; delete it and create a new one"
+            )
     if action == "ha.resource.create":
         kind, vmid = target.split(":")
         if not any(
@@ -300,34 +408,86 @@ async def apply_cluster_operation(domain: Any, change: Any) -> AdapterResult:
             result = await adapter.delete_ha_resource(target, force=True)
         elif action == "ha.group.create":
             result = await adapter.create_ha_group(**options, force=True)
-        else:
+        elif action == "ha.group.delete":
             result = await adapter.delete_ha_group(target, force=True)
+        elif action == "ha.rule.create":
+            result = await adapter.create_ha_rule(**options, force=True)
+        elif action == "ha.rule.update":
+            previous = next(r for r in current["snapshot"]["rules"] if r["rule"] == target)
+            result = await adapter.update_ha_rule(
+                **options, previous_affinity=previous["affinity"], force=True
+            )
+        else:
+            result = await adapter.delete_ha_rule(target, force=True)
         if not result.success:
+            # Proxmox checks Sys.Console at / for every HA change (VE 9.3.1 schema; the
+            # lab token without it was refused, 2026-12-08): say which privilege is
+            # missing. The adapter builds that text itself; any other refusal stays bare.
+            if isinstance(result.error, str) and result.error.startswith(MISSING_PRIVILEGE):
+                return AdapterResult.fail(result.error)
             return AdapterResult.fail("Provider rejected cluster operation")
         if result.data is not None:
             raise AdapterOutcomeUnknownError(
                 "Unexpected cluster acknowledgement", adapter_id="proxmox"
             )
-        # All six native methods return null, never an observable task ID.
-        return AdapterResult.ok({"cluster_operation": plan["action"]})
+        # Every native method here returns null, never an observable task ID.
+        acknowledgement: dict[str, Any] = {"cluster_operation": plan["action"]}
+        if action == "node.shutdown":
+            # Only another node can report a shutdown; with none left to ask, the row
+            # says so at once instead of watching a silent API for 15 minutes.
+            if len(current["snapshot"]["nodes"]) == 1:
+                acknowledgement["node_power_observation"] = "single_node"
+            elif current.get("connected_node") == target:
+                acknowledgement["node_power_observation"] = "connected_node"
+        return AdapterResult.ok(acknowledgement)
     finally:
         if adapter is not None:
             await close_proxmox_adapter(adapter)
 
 
+async def _node_power_readback(adapter: Any, change: Any, plan: dict[str, Any]) -> dict[str, str]:
+    """Whether the node did what was asked. Never "failed": a node that has not gone
+    down or come back yet keeps the row running, and the observer leaves it unknown
+    once NODE_POWER_WINDOW has passed (proxmox_task_tracking.observe_task)."""
+    applied = change.applied_at
+    if applied is None:
+        return {"status": "unknown", "detail": "node_power_requires_manual_verification"}
+    target = plan["target"]
+    if plan["action"] == "node.reboot":
+        # Taken before the read: the node's uptime then errs long, never short.
+        elapsed = (datetime.now(UTC) - applied).total_seconds()
+        result = await adapter.get_node_status(target)
+        info = result.data if result.success else None
+        uptime = getattr(info, "uptime", None)
+        if getattr(info, "node", None) != target or type(uptime) is not int or uptime <= 0:
+            # Down, or on its way back: /nodes/{node}/status only answers from the node.
+            return {"status": "running", "detail": "node_reboot_awaiting_return"}
+        if uptime < elapsed:
+            # Booted after the apply was acknowledged: a new boot time.
+            return {"status": "succeeded", "detail": "node_back_with_new_boot_time"}
+        return {"status": "running", "detail": "node_reboot_not_observed_yet"}
+    result = await adapter.get_cluster_status()
+    members = getattr(result.data, "nodes", None) if result.success else None
+    row = next((n for n in members or [] if getattr(n, "node", None) == target), None)
+    if row is not None and row.status == "offline":
+        return {"status": "succeeded", "detail": "node_reported_offline_by_cluster"}
+    return {"status": "running", "detail": "node_shutdown_awaiting_report"}
+
+
 async def readback(adapter: Any, change: Any) -> dict[str, str]:
     plan = validated_plan(change)
     if plan["action"].startswith("node."):
-        return {"status": "unknown", "detail": "node_power_requires_manual_verification"}
-    kind = "resources" if plan["action"].startswith("ha.resource.") else "groups"
+        return await _node_power_readback(adapter, change, plan)
+    kind = _kind(plan["action"])
     result = await adapter.get_ha_configuration(kind)
     if not result.success:
         return {"status": "unknown", "detail": "ha_configuration_unavailable"}
     rows = _ha_rows(result.data, kind)
-    key = "sid" if kind == "resources" else "group"
-    actual = next((row for row in rows if row[key] == plan["target"]), None)
+    actual = next((row for row in rows if row[_KEY[kind]] == plan["target"]), None)
     matched = actual is None
-    if plan["action"].endswith("create"):
+    if kind == "rules" and not plan["action"].endswith("delete"):
+        matched = actual is not None and _rule_view(actual) == _planned_rule(plan["options"])
+    elif plan["action"].endswith("create"):
         from app.services.hypervisor_guest_changes import _matches
 
         # Provider omits these documented defaults from the raw HA file.
@@ -473,5 +633,6 @@ class HypervisorClusterOperationService:
             change_id=change_id,
             status=change.status,
             provider_task=ProviderTaskResponse.model_validate(task) if task else None,
+            failure_reason=change.failure_reason if change.status == "failed" else None,
             message="Request recorded. Check Pending Changes; acceptance does not prove completion.",
         )

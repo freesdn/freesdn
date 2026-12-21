@@ -12,10 +12,12 @@
 
 import { useMemo, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { useSiteStore } from '@/stores/siteStore';
 import type { TFunction } from 'i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { HardDrive, Eye, EyeOff, XCircle, CheckCircle, TestTube, Loader2, Info } from 'lucide-react';
 import { z } from 'zod';
+import { deviceHostValid } from '@/lib/hostUrl';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
@@ -41,7 +43,11 @@ const buildSchema = (t: TFunction) =>
   z.object({
     name: z.string().min(1, t('addDialog.validation.name')),
     site_id: z.string().min(1, t('addDialog.validation.site')),
-    host: z.string().min(1, t('addDialog.validation.host')),
+    host: z
+      .string()
+      .trim()
+      .min(1, t('addDialog.validation.host'))
+      .refine(deviceHostValid, t('common:netInput.deviceHost')),
     port: z.coerce.number().int().min(1).max(65535),
     verify_ssl: z.boolean(),
     sync_enabled: z.boolean(),
@@ -65,6 +71,8 @@ const defaultValues: TrueNASFormValues = {
 
 export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) {
   const { t } = useTranslation('storage');
+  // Start on the site picked in the header (All Sites leaves it to the user).
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const schema = useMemo(() => buildSchema(t), [t]);
   const queryClient = useQueryClient();
   const [showKey, setShowKey] = useState(false);
@@ -120,7 +128,7 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
       title={t('addDialog.title')}
       description={t('addDialog.description')}
       schema={schema}
-      defaultValues={defaultValues}
+      defaultValues={{ ...defaultValues, site_id: selectedSiteId ?? '' }}
       submitLabel={t('addDialog.submit')}
       contentClassName="sm:max-w-[520px] max-h-[85vh] overflow-y-auto"
       onSubmit={async (values) => {
@@ -134,12 +142,14 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
             setTestResult({ success: false, message: t('addDialog.testNeedsFields') });
             return;
           }
+          // A URL or host:port in the host field fails the test with an error that does not say why; show the field's.
+          if (!(await form.trigger('host'))) return;
           setIsTesting(true);
           setTestResult(null);
           try {
             const res = await controllersApi.testConnection({
               controller_type: 'truenas',
-              host: v.host,
+              host: v.host.trim(),
               port: v.port,
               username: v.username,
               password: v.api_key,
@@ -246,7 +256,7 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
                 <FormItem>
                   <FormLabel>{t('addDialog.keyOwner')}</FormLabel>
                   <FormControl>
-                    <Input placeholder="truenas_admin" {...field} />
+                    <Input verbatim placeholder="truenas_admin" {...field} />
                   </FormControl>
                   <FormDescription>
                     <Trans i18nKey="addDialog.keyOwnerHelp" t={t} components={{ code: <code /> }} />
@@ -265,19 +275,20 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
                   <FormLabel>{t('addDialog.apiKey')}</FormLabel>
                   <div className="relative">
                     <FormControl>
-                      <Input
+                      <Input className="pr-10"
                         type={showKey ? 'text' : 'password'}
                         placeholder={t('addDialog.apiKeyPlaceholder')}
-                        autoComplete="off"
+                        autoComplete="new-password"
                         {...field}
                       />
                     </FormControl>
                     <button
                       type="button"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      aria-pressed={showKey}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => setShowKey((s) => !s)}
                       aria-label={showKey ? t('addDialog.hideKey') : t('addDialog.showKey')}
-                      aria-pressed={showKey}
+                     
                     >
                       {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>

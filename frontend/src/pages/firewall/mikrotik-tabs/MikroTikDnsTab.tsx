@@ -48,13 +48,17 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
   mikrotikApi,
   type MikroTikDNSCacheEntry,
   type MikroTikDNSStaticEntry,
 } from '@/lib/api';
+import { flagOn } from '@/lib/vendorFlag';
+import { NativeSelect } from '@/components/ui/native-select';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikDnsTabProps {
   controllerId: string;
   isActive: boolean;
@@ -75,6 +79,32 @@ type StaticForm = {
   comment: string;
 };
 
+/**
+ * The static entry as RouterOS names it, trimmed: its name, type, TTL and comment, and the value field its type
+ * carries (all three for a type the dialog has no field for).
+ */
+function staticRos(f: StaticForm): Record<string, string> {
+  const type = f.type.trim() || 'A';
+  const out: Record<string, string> = { name: f.name.trim(), type, ttl: f.ttl.trim(), comment: f.comment.trim() };
+  if (type === 'A' || type === 'AAAA') out.address = f.address.trim();
+  else if (type === 'CNAME') out.cname = f.cname.trim();
+  else if (type === 'TXT') out.text = f.text.trim();
+  else Object.assign(out, { address: f.address.trim(), cname: f.cname.trim(), text: f.text.trim() });
+  return out;
+}
+
+function staticFormOf(row: MikroTikDNSStaticEntry): StaticForm {
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    type: typeof row.type === 'string' ? row.type : 'A',
+    address: typeof row.address === 'string' ? row.address : '',
+    cname: typeof row.cname === 'string' ? row.cname : '',
+    text: typeof row.text === 'string' ? row.text : '',
+    ttl: typeof row.ttl === 'string' ? row.ttl : '',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+  };
+}
+
 const BLANK_STATIC: StaticForm = {
   name: '',
   type: 'A',
@@ -90,12 +120,6 @@ function asStr(value: unknown): string {
   if (typeof value === 'string') return value || '-';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
 }
 
 export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTikDnsTabProps) {
@@ -115,7 +139,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
     queryKey: STATIC_KEY(controllerId),
     queryFn: () => mikrotikApi.getDNSStatic(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const cacheQuery = useQuery({
@@ -190,15 +214,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
 
   function openEditStatic(row: MikroTikDNSStaticEntry) {
     setEditingStatic(row);
-    setStaticForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      type: typeof row.type === 'string' ? row.type : 'A',
-      address: typeof row.address === 'string' ? row.address : '',
-      cname: typeof row.cname === 'string' ? row.cname : '',
-      text: typeof row.text === 'string' ? row.text : '',
-      ttl: typeof row.ttl === 'string' ? row.ttl : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setStaticForm(staticFormOf(row));
     setStaticFormOpen(true);
   }
 
@@ -221,15 +237,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
     } else if (trimmed.type === 'TXT') {
       if (!trimmed.text) return;
     }
-    const payload: Record<string, unknown> = {
-      name: trimmed.name,
-      type: trimmed.type,
-    };
-    if (trimmed.address) payload.address = trimmed.address;
-    if (trimmed.cname) payload.cname = trimmed.cname;
-    if (trimmed.text) payload.text = trimmed.text;
-    if (trimmed.ttl) payload.ttl = trimmed.ttl;
-    if (trimmed.comment) payload.comment = trimmed.comment;
+    const next = staticRos(staticForm);
 
     if (editingStatic) {
       const id = (editingStatic['.id'] as string | undefined) ?? '';
@@ -241,9 +249,11 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
         });
         return;
       }
-      updateStaticMut.mutate({ id, payload });
+      const edit = routerosEdit(next, staticRos(staticFormOf(editingStatic)));
+      if (!editToStage(edit, t, toast, () => setStaticFormOpen(false))) return;
+      updateStaticMut.mutate({ id, payload: edit.payload });
     } else {
-      createStaticMut.mutate(payload);
+      createStaticMut.mutate(givenFields(next));
     }
   }
 
@@ -340,7 +350,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                 <tbody>
                   {staticRows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
-                    const enabled = !asBool(row.disabled);
+                    const enabled = !flagOn(row.disabled);
                     const value =
                       (typeof row.address === 'string' && row.address) ||
                       (typeof row.cname === 'string' && row.cname) ||
@@ -367,7 +377,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikDnsTab.actions.editAria', { name: dnsLabel })}
+                              aria-label={t('MikroTikDnsTab.actions.editAria', { name: dnsLabel })} title={t('MikroTikDnsTab.actions.editAria', { name: dnsLabel })}
                               onClick={() => openEditStatic(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -376,7 +386,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikDnsTab.actions.deleteAria', { name: dnsLabel })}
+                              aria-label={t('MikroTikDnsTab.actions.deleteAria', { name: dnsLabel })} title={t('MikroTikDnsTab.actions.deleteAria', { name: dnsLabel })}
                               onClick={() => setDeleteTarget(row)}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -456,8 +466,8 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row.data)}</td>
                         <td className="px-3 py-2">{asStr(row.ttl)}</td>
                         <td className="px-3 py-2">
-                          <Badge variant={asBool(row.static) ? 'default' : 'secondary'}>
-                            {asBool(row.static) ? t('MikroTikDnsTab.yes') : t('MikroTikDnsTab.no')}
+                          <Badge variant={flagOn(row.static) ? 'default' : 'secondary'}>
+                            {flagOn(row.static) ? t('MikroTikDnsTab.yes') : t('MikroTikDnsTab.no')}
                           </Badge>
                         </td>
                       </tr>
@@ -471,7 +481,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
       </Card>
 
       {/* Static entry dialog */}
-      <Dialog open={staticFormOpen} onOpenChange={setStaticFormOpen}>
+      <Dialog open={staticFormOpen} onOpenChange={(o) => { if (!(createStaticMut.isPending || updateStaticMut.isPending)) setStaticFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -481,10 +491,11 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
               {t('MikroTikDnsTab.dialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitStatic(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-dns-name">{t('MikroTikDnsTab.dialog.nameLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-dns-name"
                 value={staticForm.name}
                 onChange={(e) => setStaticForm((f) => ({ ...f, name: e.target.value }))}
@@ -494,17 +505,16 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-dns-type">{t('MikroTikDnsTab.dialog.typeLabel')}</Label>
-              <select
-                id="mtk-dns-type"
+              <NativeSelect id="mtk-dns-type"
                 value={staticForm.type}
                 onChange={(e) => setStaticForm((f) => ({ ...f, type: e.target.value }))}
-                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+                className="w-full"
               >
                 <option value="A">A</option>
                 <option value="AAAA">AAAA</option>
                 <option value="CNAME">CNAME</option>
                 <option value="TXT">TXT</option>
-              </select>
+              </NativeSelect>
             </div>
             {(staticForm.type === 'A' || staticForm.type === 'AAAA') && (
               <div className="space-y-2">
@@ -522,7 +532,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             {staticForm.type === 'CNAME' && (
               <div className="space-y-2">
                 <Label htmlFor="mtk-dns-cname">{t('MikroTikDnsTab.dialog.cnameLabel')}</Label>
-                <Input
+                <Input verbatim
                   id="mtk-dns-cname"
                   value={staticForm.cname}
                   onChange={(e) =>
@@ -547,7 +557,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             )}
             <div className="space-y-2">
               <Label htmlFor="mtk-dns-ttl">{t('MikroTikDnsTab.dialog.ttlLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-dns-ttl"
                 value={staticForm.ttl}
                 onChange={(e) => setStaticForm((f) => ({ ...f, ttl: e.target.value }))}
@@ -566,11 +576,11 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setStaticFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setStaticFormOpen(false)}>
               {t('MikroTikDnsTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitStatic}
+              type="submit"
               disabled={
                 createStaticMut.isPending ||
                 updateStaticMut.isPending ||
@@ -583,6 +593,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
               {editingStatic ? t('MikroTikDnsTab.actions.stageUpdate') : t('MikroTikDnsTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

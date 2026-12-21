@@ -38,6 +38,8 @@
   --color-foreground: hsl(var(--foreground));
 
   --color-card: hsl(var(--card));
+  /* The surface an element sits on (page, card, popover): a sticky cell paints it so rows pass under it unseen. */
+  --color-surface: var(--surface, hsl(var(--background)));
   --color-card-foreground: hsl(var(--card-foreground));
 
   --color-popover: hsl(var(--popover));
@@ -67,6 +69,10 @@
   --color-info: hsl(var(--info));
   --color-info-foreground: hsl(var(--info-foreground));
 
+  /* Between warning and destructive: the health scale's "degraded" step (healthy, warning, degraded, critical). */
+  --color-degraded: hsl(var(--degraded));
+  --color-degraded-foreground: hsl(var(--degraded-foreground));
+
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
@@ -84,6 +90,9 @@
   --color-chart-3: hsl(var(--chart-3));
   --color-chart-4: hsl(var(--chart-4));
   --color-chart-5: hsl(var(--chart-5));
+  --color-chart-6: hsl(var(--chart-6));
+  --color-chart-7: hsl(var(--chart-7));
+  --color-chart-8: hsl(var(--chart-8));
 
   /* Network status (static) */
   --color-network-online: hsl(142, 76%, 36%);
@@ -272,12 +281,13 @@
   /* Enterprise Blue - Microsoft/Google style */
   --primary: 217 91% 45%;
   --primary-foreground: 0 0% 100%;
+  --primary-text: 217 91% 45%; /* the accent as text; ThemeProvider sets it per accent preset */
 
   --secondary: 220 14% 92%;
   --secondary-foreground: 220 9% 36%;
 
   --muted: 220 14% 92%;
-  --muted-foreground: 220 9% 46%;
+  --muted-foreground: 220 9% 42%; /* 46% was 4.4:1 on the page background, 4.0:1 on muted */
 
   --accent: 220 14% 92%;
   --accent-foreground: 222 47% 11%;
@@ -286,13 +296,24 @@
   --destructive-foreground: 0 0% 100%;
 
   --success: 142 71% 45%;
-  --success-foreground: 0 0% 100%;
+  --success-foreground: 222 47% 8%; /* white on green was ~2.3:1 (owner: near-black, as warning) */
 
   --warning: 38 92% 50%;
-  --warning-foreground: 0 0% 100%;
+  --warning-foreground: 222 47% 8%; /* white on amber was ~2.1:1; matches the dark theme */
 
   --info: 217 91% 55%;
-  --info-foreground: 0 0% 100%;
+  --info-foreground: 222 47% 5%; /* white on blue was ~3.7:1 (owner: near-black, as warning); 5% clears 4.5:1 on this blue */
+
+  --degraded: 25 95% 53%;
+  --degraded-foreground: 222 47% 8%;
+
+  /* Status colours as text. The hues above are tuned for solid surfaces; as text on white they fall to ~2:1
+     (amber, green), so light mode writes them one shade darker. Dark mode uses the hues as they are. */
+  --success-text: 142 71% 25%;
+  --warning-text: 38 92% 27%;
+  --info-text: 217 91% 45%;
+  --destructive-text: 0 72% 45%;
+  --degraded-text: 25 95% 32%;
 
   --border: 220 13% 86%;
   --input: 220 13% 91%;
@@ -318,6 +339,10 @@
   --chart-3: 38 92% 50%;
   --chart-4: 280 65% 60%;
   --chart-5: 340 75% 55%;
+  /* 6-8 for charts with more series than five (Analytics: sites, SSIDs, event types). */
+  --chart-6: 189 94% 37%;
+  --chart-7: 25 95% 53%;
+  --chart-8: 173 80% 36%;
 }
 
 /* Dark Theme */
@@ -337,7 +362,8 @@
 
   /* Enterprise Blue - Slightly brighter for dark mode visibility */
   --primary: 217 91% 55%;
-  --primary-foreground: 222 47% 8%;
+  --primary-foreground: 222 47% 5%;
+  --primary-text: 217 91% 64%;
 
   --secondary: 217 20% 22%;
   --secondary-foreground: 210 20% 98%;
@@ -369,13 +395,23 @@
   --destructive-foreground: 0 0% 98%;
 
   --success: 142 71% 45%;
-  --success-foreground: 0 0% 98%;
+  --success-foreground: 222 47% 8%;
 
   --warning: 38 92% 50%;
   --warning-foreground: 222 47% 8%;
 
   --info: 217 91% 60%;
-  --info-foreground: 0 0% 98%;
+  --info-foreground: 222 47% 8%;
+
+  --degraded: 25 95% 53%;
+  --degraded-foreground: 222 47% 8%;
+
+  /* Status colours as text: red and blue sit at ~3.5:1 on dark cards and their own tints; one shade lighter. */
+  --success-text: 142 71% 45%;
+  --warning-text: 38 92% 50%;
+  --info-text: 217 91% 65%;
+  --destructive-text: 0 80% 72%;
+  --degraded-text: 25 95% 60%;
 
   --border: 217 20% 20%;
   --input: 217 20% 18%;
@@ -399,6 +435,9 @@
   --chart-3: 38 92% 50%;
   --chart-4: 280 65% 60%;
   --chart-5: 340 75% 55%;
+  --chart-6: 189 94% 43%;
+  --chart-7: 25 95% 53%;
+  --chart-8: 173 80% 40%;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -407,6 +446,30 @@
 @layer base {
   * {
     @apply border-border;
+  }
+
+  /*
+    Digits of equal width, so a column of counts, sizes or dates lines up and a
+    number that updates does not shift its neighbours. DataTable and StatsGrid
+    already set this; 74 hand-built tables and the stat values pages draw
+    themselves (text-xl and up, bold or semibold) did not. :where keeps it at
+    zero specificity, so a utility on the element still wins.
+  */
+  :where(table),
+  :where(.text-xl, .text-2xl, .text-3xl, .text-4xl, .text-5xl, .text-6xl):where(.font-bold, .font-semibold) {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+    44 forms still use a native checkbox. Ticked, it took the browser's own
+    blue (pale in the dark theme) beside the shared Checkbox in the theme's
+    primary; accent-color gives both the same colour in both themes.
+  */
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='range'],
+  progress {
+    accent-color: hsl(var(--primary));
   }
 
   /*
@@ -626,6 +689,22 @@
   stroke-linecap: round;
 }
 
+/* Nodes and edges take keyboard focus (Tab selects them), but React Flow's own stylesheet sets outline: none on
+   them, which beats the app-wide focus ring (specificity zero), so focus was invisible. An edge is an SVG group,
+   which draws no outline: its path takes the ring colour instead. */
+.react-flow__node:focus-visible,
+.react-flow .react-flow__node.selectable:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+/* .react-flow in front: React Flow's stylesheet loads later (with the page) and would win a tie. !important: an
+   edge's own colour is an inline style on its path. */
+.react-flow__edge:focus-visible .react-flow__edge-path,
+.react-flow .react-flow__edge.selectable:focus-visible .react-flow__edge-path {
+  stroke: hsl(var(--ring)) !important;
+  stroke-width: 3;
+}
+
 /* Animated connection line */
 .react-flow__edge.animated path {
   stroke-dasharray: 5;
@@ -744,4 +823,325 @@
 .no-animations *::after {
   animation-duration: 0s !important;
   transition-duration: 0s !important;
+}
+
+/* text-success / -warning / -info / -destructive / -degraded take the per-theme text shade (the --*-text tokens): darker in
+   light mode, lighter red and blue in dark mode. Background and border utilities keep the surface hue. */
+@layer utilities {
+  :root .text-success { color: hsl(var(--success-text)); }
+  :root .text-warning { color: hsl(var(--warning-text)); }
+  :root .text-info { color: hsl(var(--info-text)); }
+  :root .text-destructive { color: hsl(var(--destructive-text)); }
+  :root .text-degraded { color: hsl(var(--degraded-text)); }
+  :root .text-primary { color: hsl(var(--primary-text)); }
+}
+
+/* Video and terminal surfaces (.on-dark) stay black in both themes, so their status text takes the dark-theme
+   shades. Until 2026-12-08 light mode gave them the light shades, written for white: green, blue and red at 2-3:1 on
+   the black VoIP discovery scan log. Same values as .dark above. */
+.on-dark {
+  --success-text: 142 71% 45%;
+  --warning-text: 38 92% 50%;
+  --info-text: 217 91% 65%;
+  --destructive-text: 0 80% 72%;
+  --degraded-text: 25 95% 60%;
+}
+
+/* Light mode: raw palette text (status icons, the bg-X-500/10 text-X-500 badges) is 2-3.5:1 on white and on its
+   own tint. Written one shade dark enough for 4.5:1. Video and terminal surfaces opt out with .on-dark. */
+@layer utilities {
+  .light .text-red-300:not(.on-dark, .on-dark *),
+  .light .text-red-400:not(.on-dark, .on-dark *),
+  .light .text-red-500:not(.on-dark, .on-dark *),
+  .light .text-red-600:not(.on-dark, .on-dark *) { color: oklch(50.5% 0.213 27.518); }
+  .light .text-orange-300:not(.on-dark, .on-dark *),
+  .light .text-orange-400:not(.on-dark, .on-dark *),
+  .light .text-orange-500:not(.on-dark, .on-dark *),
+  .light .text-orange-600:not(.on-dark, .on-dark *),
+  .light .text-orange-700:not(.on-dark, .on-dark *) { color: oklch(47% 0.157 37.304); }
+  .light .text-amber-300:not(.on-dark, .on-dark *),
+  .light .text-amber-400:not(.on-dark, .on-dark *),
+  .light .text-amber-500:not(.on-dark, .on-dark *),
+  .light .text-amber-600:not(.on-dark, .on-dark *),
+  .light .text-amber-700:not(.on-dark, .on-dark *) { color: oklch(47.3% 0.137 46.201); }
+  .light .text-yellow-300:not(.on-dark, .on-dark *),
+  .light .text-yellow-400:not(.on-dark, .on-dark *),
+  .light .text-yellow-500:not(.on-dark, .on-dark *),
+  .light .text-yellow-600:not(.on-dark, .on-dark *),
+  .light .text-yellow-700:not(.on-dark, .on-dark *) { color: oklch(47.6% 0.114 61.907); }
+  .light .text-lime-300:not(.on-dark, .on-dark *),
+  .light .text-lime-400:not(.on-dark, .on-dark *),
+  .light .text-lime-500:not(.on-dark, .on-dark *),
+  .light .text-lime-600:not(.on-dark, .on-dark *),
+  .light .text-lime-700:not(.on-dark, .on-dark *) { color: oklch(45.3% 0.124 130.933); }
+  .light .text-green-300:not(.on-dark, .on-dark *),
+  .light .text-green-400:not(.on-dark, .on-dark *),
+  .light .text-green-500:not(.on-dark, .on-dark *),
+  .light .text-green-600:not(.on-dark, .on-dark *),
+  .light .text-green-700:not(.on-dark, .on-dark *) { color: oklch(44.8% 0.119 151.328); }
+  .light .text-emerald-300:not(.on-dark, .on-dark *),
+  .light .text-emerald-400:not(.on-dark, .on-dark *),
+  .light .text-emerald-500:not(.on-dark, .on-dark *),
+  .light .text-emerald-600:not(.on-dark, .on-dark *),
+  .light .text-emerald-700:not(.on-dark, .on-dark *) { color: oklch(43.2% 0.095 166.913); }
+  .light .text-teal-300:not(.on-dark, .on-dark *),
+  .light .text-teal-400:not(.on-dark, .on-dark *),
+  .light .text-teal-500:not(.on-dark, .on-dark *),
+  .light .text-teal-600:not(.on-dark, .on-dark *),
+  .light .text-teal-700:not(.on-dark, .on-dark *) { color: oklch(43.7% 0.078 188.216); }
+  .light .text-cyan-300:not(.on-dark, .on-dark *),
+  .light .text-cyan-400:not(.on-dark, .on-dark *),
+  .light .text-cyan-500:not(.on-dark, .on-dark *),
+  .light .text-cyan-600:not(.on-dark, .on-dark *),
+  .light .text-cyan-700:not(.on-dark, .on-dark *) { color: oklch(45% 0.085 224.283); }
+  .light .text-sky-300:not(.on-dark, .on-dark *),
+  .light .text-sky-400:not(.on-dark, .on-dark *),
+  .light .text-sky-500:not(.on-dark, .on-dark *),
+  .light .text-sky-600:not(.on-dark, .on-dark *),
+  .light .text-sky-700:not(.on-dark, .on-dark *) { color: oklch(44.3% 0.11 240.79); }
+  .light .text-blue-300:not(.on-dark, .on-dark *),
+  .light .text-blue-400:not(.on-dark, .on-dark *),
+  .light .text-blue-500:not(.on-dark, .on-dark *),
+  .light .text-blue-600:not(.on-dark, .on-dark *) { color: oklch(48.8% 0.243 264.376); }
+  .light .text-indigo-300:not(.on-dark, .on-dark *),
+  .light .text-indigo-400:not(.on-dark, .on-dark *),
+  .light .text-indigo-500:not(.on-dark, .on-dark *),
+  .light .text-indigo-600:not(.on-dark, .on-dark *) { color: oklch(45.7% 0.24 277.023); }
+  .light .text-violet-300:not(.on-dark, .on-dark *),
+  .light .text-violet-400:not(.on-dark, .on-dark *),
+  .light .text-violet-500:not(.on-dark, .on-dark *),
+  .light .text-violet-600:not(.on-dark, .on-dark *) { color: oklch(49.1% 0.27 292.581); }
+  .light .text-purple-300:not(.on-dark, .on-dark *),
+  .light .text-purple-400:not(.on-dark, .on-dark *),
+  .light .text-purple-500:not(.on-dark, .on-dark *),
+  .light .text-purple-600:not(.on-dark, .on-dark *) { color: oklch(49.6% 0.265 301.924); }
+  .light .text-fuchsia-300:not(.on-dark, .on-dark *),
+  .light .text-fuchsia-400:not(.on-dark, .on-dark *),
+  .light .text-fuchsia-500:not(.on-dark, .on-dark *),
+  .light .text-fuchsia-600:not(.on-dark, .on-dark *) { color: oklch(51.8% 0.253 323.949); }
+  .light .text-pink-300:not(.on-dark, .on-dark *),
+  .light .text-pink-400:not(.on-dark, .on-dark *),
+  .light .text-pink-500:not(.on-dark, .on-dark *),
+  .light .text-pink-600:not(.on-dark, .on-dark *) { color: oklch(52.5% 0.223 3.958); }
+  .light .text-rose-300:not(.on-dark, .on-dark *),
+  .light .text-rose-400:not(.on-dark, .on-dark *),
+  .light .text-rose-500:not(.on-dark, .on-dark *),
+  .light .text-rose-600:not(.on-dark, .on-dark *) { color: oklch(51.4% 0.222 16.935); }
+}
+
+/* Dark mode: the same text without a dark: variant (text-red-600, text-purple-500...) is 2.5-4:1 on the dark
+   surfaces. Written as the hue's 400. Elements that set their own dark:text- colour keep it. */
+@layer utilities {
+  .dark .text-red-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-red-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-red-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-red-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-red-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(76% 0.15 22); }
+  .dark .text-orange-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-orange-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-orange-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-orange-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(75% 0.183 55.934); }
+  .dark .text-amber-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-amber-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-amber-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-amber-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(82.8% 0.189 84.429); }
+  .dark .text-yellow-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-yellow-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-yellow-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-yellow-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(85.2% 0.199 91.936); }
+  .dark .text-lime-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-lime-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-lime-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-lime-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(84.1% 0.238 128.85); }
+  .dark .text-green-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-green-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-green-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-green-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(79.2% 0.209 151.711); }
+  .dark .text-emerald-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-emerald-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-emerald-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-emerald-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(76.5% 0.177 163.223); }
+  .dark .text-teal-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-teal-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-teal-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-teal-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(77.7% 0.152 181.912); }
+  .dark .text-cyan-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-cyan-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-cyan-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-cyan-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(78.9% 0.154 211.53); }
+  .dark .text-sky-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-sky-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-sky-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-sky-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(74.6% 0.16 232.661); }
+  .dark .text-blue-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-blue-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-blue-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-blue-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-blue-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(70.7% 0.165 254.624); }
+  .dark .text-indigo-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-indigo-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-indigo-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-indigo-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-indigo-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(67.3% 0.182 276.935); }
+  .dark .text-violet-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-violet-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-violet-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-violet-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-violet-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(70.2% 0.183 293.541); }
+  .dark .text-purple-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-purple-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-purple-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-purple-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-purple-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(71.4% 0.203 305.504); }
+  .dark .text-fuchsia-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-fuchsia-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-fuchsia-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-fuchsia-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-fuchsia-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(74% 0.238 322.16); }
+  .dark .text-pink-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-pink-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-pink-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-pink-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-pink-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(71.8% 0.202 349.761); }
+  .dark .text-rose-500:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-rose-600:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-rose-700:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-rose-800:not(.on-dark, .on-dark *, [class*="dark:text-"]),
+  .dark .text-rose-900:not(.on-dark, .on-dark *, [class*="dark:text-"]) { color: oklch(71.2% 0.194 13.428); }
+}
+
+/* Each surface names itself, so a sticky cell or pinned column (bg-surface) matches what is under it: the page on
+   /hypervisor's tasks, firewall and HA tables, a card on /roles/matrix. It painted the card colour on the page, or the
+   page colour inside a card, as a visible band. */
+.bg-background {
+  --surface: hsl(var(--background));
+}
+.bg-card {
+  --surface: hsl(var(--card));
+}
+.bg-popover {
+  --surface: hsl(var(--popover));
+}
+
+/* A table wider than its scroller (phones, tablets, a narrow window, a long inventory) left each row's actions at the
+   far right, off screen. While the scroller overflows (TableScroller sets data-x-overflow), the actions column stays
+   pinned to the right edge: DataTable's actions column (.ui-actions-col), and the last column of any .ui-table whose
+   last cells hold buttons or links. Opaque, with a visible edge (below) so rows visibly pass under it: without one the
+   column looked like part of the row, and the text it covered, e.g. a gateway rule's description, read as cut off.
+   It keeps the row's hover tint. A table that fits is unchanged. */
+[data-x-overflow] > table > :is(thead, tbody) > tr > .ui-actions-col,
+[data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > :is(thead, tbody) > tr > :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background-color: var(--surface, hsl(var(--background)));
+}
+/* The edge is drawn by a pseudo-element: these tables collapse their borders, and a cell in a collapsed-border table
+   paints no box-shadow, so the old shadow never showed. A border-coloured line, and a soft shade over the rows that
+   pass under the column. */
+[data-x-overflow] > table > :is(thead, tbody) > tr > .ui-actions-col::before,
+[data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > :is(thead, tbody) > tr > :is(th, td):last-child::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: -8px;
+  width: 8px;
+  border-right: 1px solid var(--color-border);
+  background: linear-gradient(to left, rgb(0 0 0 / 0.18), transparent);
+  pointer-events: none;
+}
+[data-x-overflow] > table > tbody > tr:hover > .ui-actions-col,
+[data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr:hover > td:last-child {
+  background-color: color-mix(in oklab, var(--color-muted) 30%, var(--surface, hsl(var(--background))));
+}
+/* On a phone the pinned column took the table: labelled row buttons ("Inspect", "Reconcile", "Test Runs") made it
+   61 to 97% of the scroller on /reconciliation, /lifecycle and /fabric, leaving the data a sliver. Below sm, while
+   the table overflows, a pinned button that has an icon shows only the icon: font-size 0 hides the label's glyphs
+   but keeps the text as the button's accessible name, and the rem-sized icon keeps its size. Buttons with no icon
+   keep their text. The same holds for the pinned last column of a hand-built .ui-table: /hypervisor/certificates'
+   "Renew", "Remove" and "Upload" made it 393px on a 390px screen, covering the whole row. */
+@media (max-width: 639px) {
+  :is(
+      [data-x-overflow] > table > tbody > tr > .ui-actions-col,
+      [data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr > td:last-child
+    )
+    :is(button, a[href]):has(> svg) {
+    font-size: 0;
+    gap: 0;
+    padding-inline: 0.5rem;
+  }
+  :is(
+      [data-x-overflow] > table > tbody > tr > .ui-actions-col,
+      [data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr > td:last-child
+    )
+    :is(button, a[href]):has(> svg)
+    > svg {
+    margin: 0;
+  }
+  /* A fixed width (/fabric's w-[300px]) would keep the column wide once the labels are gone. */
+  [data-x-overflow] > table > :is(thead, tbody) > tr > .ui-actions-col {
+    width: auto;
+  }
+}
+
+/* Reduce motion (OS setting): pulses, pings, slide-ins, entry animations and transitions finish at once. Spinners keep
+   turning: a small rotating icon is the only sign that something is busy and is not a vestibular trigger. */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-spin),
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Forced colours (Windows High Contrast): the browser drops backgrounds and box-shadows, so state shown only by a
+   background or a ring disappeared. Each rule below puts that state back in system colours. */
+@media (forced-colors: active) {
+  /* Focus rings are box-shadows (ring-*) next to outline-none: no focus was visible at all. */
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+  /* Switches: the thumb is a background, so on and off looked the same (an empty pill). */
+  [role="switch"] {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    border: 1px solid CanvasText !important;
+  }
+  [role="switch"] > span {
+    background: CanvasText !important;
+  }
+  [role="switch"][data-state="checked"] {
+    background: Highlight !important;
+    border-color: Highlight !important;
+  }
+  [role="switch"][data-state="checked"] > span {
+    background: HighlightText !important;
+  }
+  [role="switch"]:disabled {
+    border-color: GrayText !important;
+  }
+  [role="switch"]:disabled > span {
+    background: GrayText !important;
+  }
+  /* The selected tab and the current page were marked only by a background tint. */
+  [role="tab"][aria-selected="true"] {
+    text-decoration: underline 2px Highlight;
+    text-underline-offset: 0.35em;
+  }
+  [aria-current="page"] {
+    box-shadow: none;
+    border-inline-start: 3px solid Highlight !important;
+  }
+  /* Progress bars: the filled part is a background. */
+  [role="progressbar"] {
+    border: 1px solid CanvasText;
+  }
+  [role="progressbar"] > * {
+    forced-color-adjust: none;
+    background: Highlight !important;
+  }
 }

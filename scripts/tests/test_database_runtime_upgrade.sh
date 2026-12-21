@@ -289,5 +289,128 @@ STILL=$(docker run --rm -v "$V:$MOUNT" --entrypoint sh "$NEW" \
 [ "$STILL" = "no" ] && ok "refusal left no marker behind" || bad "refusal still wrote a marker"
 
 echo
+echo "=== 6. the connection limit compose passes is a floor (gate 03) ==="
+# docker-compose.yml starts the primary with -c max_connections=${POSTGRES_MAX_CONNECTIONS}:
+# enough for every pool. A cluster configured for more (custom.conf, ALTER SYSTEM)
+# keeps its own limit: an upgrade must never lower it.
+limit_start() {   # the candidate, as compose starts it, on $V
+    rmc ru-new
+    docker run -d --name ru-new -v "$V:$MOUNT" -e POSTGRES_PASSWORD=testpw \
+        "$NEW" postgres -c max_connections=400 >/dev/null \
+        || die "could not start the candidate"
+    wait_ready ru-new || { docker logs ru-new 2>&1 | tail -15; die "the candidate never became ready"; }
+}
+limit_is() {   # limit_is <expected> <what>
+    local got
+    got=$(psq ru-new 'SHOW max_connections') || die "could not read max_connections"
+    [ "$got" = "$1" ] && ok "$2" || bad "$2: max_connections=$got, expected $1"
+}
+fresh_vol
+limit_start
+limit_is 400 "a new cluster takes the limit compose passes"
+psq ru-new "ALTER SYSTEM SET max_connections = 1000" >/dev/null \
+    || die "could not raise the cluster's own limit"
+limit_start
+limit_is 1000 "a cluster configured for more keeps its own limit"
+psq ru-new "ALTER SYSTEM SET max_connections = 200" >/dev/null \
+    || die "could not lower the cluster's own limit"
+limit_start
+limit_is 400 "a cluster configured for less takes the floor"
+rmc ru-new
+
+# A NEW cluster (SORT row 8): nothing to ask yet, so the floor on the command line beat
+# a larger custom.conf on its first start. The file is read as PostgreSQL reads it.
+CONF=$(mktemp -d)
+conf_start() {   # conf_start <custom.conf text>: a fresh volume, the candidate's first start
+    printf '%s\n' "$1" > "$CONF/custom.conf"
+    chmod 644 "$CONF/custom.conf"
+    rmc ru-new    # first: a volume still in use is not removed
+    fresh_vol
+    docker run --rm -v "$V:$MOUNT" --entrypoint sh "$NEW" -c 'test ! -e "$PGDATA/PG_VERSION"' \
+        || die "the volume still holds a cluster"
+    docker run -d --name ru-new -v "$V:$MOUNT" -e POSTGRES_PASSWORD=testpw \
+        -v "$CONF/custom.conf:/etc/postgresql/conf.d/custom.conf:ro" \
+        "$NEW" postgres -c max_connections=400 >/dev/null \
+        || die "could not start the candidate"
+    wait_ready ru-new || { docker logs ru-new 2>&1 | tail -15; die "the candidate never became ready"; }
+}
+conf_start "max_connections = 1000"
+limit_is 1000 "a new cluster keeps a larger limit custom.conf sets"
+conf_start "# max_connections = 900
+MAX_CONNECTIONS '700'   # the last one wins
+max_connections=800"
+limit_is 800 "custom.conf is read as PostgreSQL reads it (last setting, any case, quotes)"
+conf_start "max_connections = 200"
+limit_is 400 "a new cluster whose custom.conf asks for less takes the floor"
+conf_start "shared_buffers = 128MB"
+limit_is 400 "a new cluster whose custom.conf sets no limit takes the floor"
+rmc ru-new
+rm -r "$CONF"
+
+echo
+echo "=== 7. the HA standby starts with its primary's limit (SORT row 7) ==="
+# The standby copied the primary's configuration when it was seeded. An ALTER SYSTEM
+# made on the primary later never reaches it (postgresql.auto.conf is not
+# replicated), and a hot standby with fewer connections than its primary stops
+# replaying. The HA overlay's own scripts, on the candidate image.
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+NET=freesdn-runtime-ha-test
+ha_clean() {
+    rmc ru-pri
+    rmc ru-sby
+    docker volume rm -f ru-pri-data ru-sby-data >/dev/null 2>&1 || true
+    docker network rm "$NET" >/dev/null 2>&1 || true
+}
+ha_clean
+docker network create "$NET" >/dev/null || die "could not create network $NET"
+docker run -d --name ru-pri --network "$NET" -v ru-pri-data:$MOUNT \
+    -e POSTGRES_PASSWORD=testpw -e REPL_USER=repl -e REPL_PASSWORD=testpw \
+    -v "$HERE/docker/postgres/init-replication.sh:/docker-entrypoint-initdb.d/20-init-replication.sh:ro" \
+    "$NEW" postgres -c max_connections=400 >/dev/null || die "could not start the primary"
+wait_ready ru-pri || { docker logs ru-pri 2>&1 | tail -15; die "the primary never became ready"; }
+sby_start() {
+    docker run -d --name ru-sby --network "$NET" -v ru-sby-data:$MOUNT \
+        -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=testpw -e POSTGRES_DB=postgres \
+        -e PRIMARY_HOST=ru-pri -e PRIMARY_PORT=5432 -e REPL_USER=repl -e REPL_PASSWORD=testpw \
+        -e POSTGRES_MAX_CONNECTIONS=400 \
+        -v "$HERE/docker/postgres/standby-entrypoint.sh:/standby-entrypoint.sh:ro" \
+        --entrypoint /standby-entrypoint.sh "$NEW" >/dev/null || die "could not start the standby"
+    wait_ready ru-sby || { docker logs ru-sby 2>&1 | tail -15; die "the standby never became ready"; }
+}
+sby_has() {   # sby_has <table>: the standby replays it within 30 s
+    for _ in $(seq 1 30); do
+        [ "$(psq ru-sby "SELECT to_regclass('$1') IS NOT NULL" 2>/dev/null)" = "t" ] && return 0
+        sleep 1
+    done
+    return 1
+}
+sby_start
+[ "$(psq ru-sby 'SELECT pg_is_in_recovery()')" = "t" ] && ok "the standby streams from the primary" \
+    || bad "the standby is not in recovery"
+[ "$(psq ru-sby 'SHOW max_connections')" = "400" ] && ok "a new standby takes the floor" \
+    || bad "a new standby: max_connections=$(psq ru-sby 'SHOW max_connections'), expected 400"
+# Raised while the standby is down: only the primary itself can tell it.
+rmc ru-sby
+psq ru-pri "ALTER SYSTEM SET max_connections = 600" >/dev/null \
+    || die "could not raise the primary's own limit"
+docker restart ru-pri >/dev/null && wait_ready ru-pri || die "the primary did not come back"
+[ "$(psq ru-pri 'SHOW max_connections')" = "600" ] || die "the primary did not keep its raised limit"
+sby_start
+got=$(psq ru-sby 'SHOW max_connections')
+[ "$got" = "600" ] && ok "a standby asks its primary for a limit raised while it was down" \
+    || bad "a seeded standby: max_connections=$got, expected the primary's 600"
+psq ru-pri "CREATE TABLE ha_after_raise (id int)" >/dev/null || die "could not write on the primary"
+sby_has ha_after_raise && ok "the standby still replays after the primary's raise" \
+    || bad "the standby stopped replaying after the primary's raise"
+# The primary down: the standby's control file holds the limit it last replayed.
+rmc ru-pri
+rmc ru-sby
+sby_start
+got=$(psq ru-sby 'SHOW max_connections')
+[ "$got" = "600" ] && ok "with its primary down, a standby keeps the limit it last replayed" \
+    || bad "with the primary down: max_connections=$got, expected 600"
+ha_clean
+
+echo
 echo "================ RESULT: $pass passed, $fail failed ================"
 [ "$fail" -eq 0 ] || exit 1

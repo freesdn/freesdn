@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.tasks.base import FreeSDNTask
 
@@ -100,7 +101,7 @@ def run_export_job(self, job_id: str) -> dict[str, Any]:
                 # job leaves PENDING instead of hanging there forever.
                 await _record_job_failure("export", job_id, str(e))
                 logger.error("Export job %s failed: %s", job_id, e)
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": reply_text(str(e))}
 
     return asyncio.run(_run())
 
@@ -141,7 +142,7 @@ def run_import_job(self, job_id: str) -> dict[str, Any]:
                 # job leaves PENDING instead of hanging there forever.
                 await _record_job_failure("import", job_id, str(e))
                 logger.error("Import job %s failed: %s", job_id, e)
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": reply_text(str(e))}
 
     return asyncio.run(_run())
 

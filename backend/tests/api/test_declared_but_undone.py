@@ -53,6 +53,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.adapters.grandstream.adapter import GrandstreamAdapter
+from app.adapters.grandstream.models import LineKeyConfig, LineKeyMode
 
 
 def _src(obj) -> str:
@@ -107,6 +108,13 @@ class _RefusingClient:
         self.calls.append("factory_reset")
         return False
 
+    async def get_line_keys(self) -> list[dict]:
+        return [{"VKID": 1, "TypeMode": 0, "Account": 0, "Description": "", "ValueName": ""}]
+
+    async def save_line_keys(self, *_a, **_k) -> bool:
+        self.calls.append("save_line_keys")
+        return False
+
 
 @pytest.fixture
 def refusing_adapter(monkeypatch):
@@ -146,9 +154,11 @@ async def test_reboot_phone_fails_when_the_phone_refuses(refusing_adapter):
 
 async def test_configure_blf_keys_fails_when_the_phone_refuses(refusing_adapter):
     adapter, client = refusing_adapter
-    result = await adapter.configure_blf_keys(_MAC, [], force=True)
+    # Line keys are saved through the phone's key table (api-save_mpk), not set_config.
+    key = LineKeyConfig(key_index=1, mode=LineKeyMode.BLF, value="201")
+    result = await adapter.configure_blf_keys(_MAC, [key], force=True)
 
-    assert "set_config" in client.calls
+    assert "save_line_keys" in client.calls
     assert result.success is False, "a refused line-key write reported success"
 
 

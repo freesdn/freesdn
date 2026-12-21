@@ -14,6 +14,7 @@ from typing import Any
 from uuid import UUID
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
@@ -22,12 +23,36 @@ logger = logging.getLogger(__name__)
 # ── Async helpers ────────────────────────────────────────────────────────
 
 
-async def _execute_distribution(vlan_id: str, site_id: str, triggered_by: str) -> dict[str, Any]:
+async def _execute_distribution(
+    vlan_id: str, site_id: str, triggered_by: str, operation_key: str | None = None
+) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.models.staging import AdapterChangeGroup
     from app.modules.gateway.services.canonical_service import CanonicalService
-    from app.modules.gateway.services.distribution_service import DistributionService
+    from app.modules.gateway.services.distribution_service import (
+        DistributionService,
+        RepeatedDistributionError,
+    )
     from app.modules.gateway.services.role_map_service import RoleMapService
 
     async with AsyncSessionLocal() as session:
+        if operation_key is not None:
+            earlier = (
+                await session.execute(
+                    select(AdapterChangeGroup.id, AdapterChangeGroup.phase).where(
+                        AdapterChangeGroup.operation_key == operation_key
+                    )
+                )
+            ).first()
+            if earlier is not None:
+                # A redelivery or a retry of a run that already reached the devices:
+                # report that run, and record no new distribution.
+                return {
+                    "status": "already_ran",
+                    "change_group_id": str(earlier.id),
+                    "phase": earlier.phase,
+                }
         canon = CanonicalService(session)
         roles = RoleMapService(session)
 
@@ -37,11 +62,24 @@ async def _execute_distribution(vlan_id: str, site_id: str, triggered_by: str) -
             return {"status": "error", "message": f"No role map for site {site_id}"}
 
         svc = DistributionService(session)
-        record = await svc.distribute_vlan(
-            vlan=vlan,
-            role_map=role_map,
-            triggered_by=UUID(triggered_by) if triggered_by else None,
-        )
+        # A retry or a redelivery of this task carries the same key, and the staging
+        # chokepoint refuses a second change group for it: the writes the first run
+        # made are never made again.
+        svc.operation_key = operation_key
+        try:
+            record = await svc.distribute_vlan(
+                vlan=vlan,
+                role_map=role_map,
+                triggered_by=UUID(triggered_by) if triggered_by else None,
+            )
+        except RepeatedDistributionError as exc:
+            # The first run made its change group meanwhile: this run records nothing.
+            await session.rollback()
+            if exc.record_id is not None:
+                # Its record was committed before it found that (G10-3).
+                await svc.discard_unrun(exc.record_id)
+                await session.commit()
+            return {"status": "already_ran", "message": reply_text(exc)}
         await session.commit()
         return {
             "id": str(record.id),
@@ -58,7 +96,14 @@ async def _cleanup_locks() -> dict[str, Any]:
         svc = DistributionService(session)
         cleaned = await svc.cleanup_expired_locks()
         await session.commit()
-        return {"cleaned": cleaned}
+        # A run whose request stopped before it recorded how it ended (G10-3).
+        recovered = await svc.recover_interrupted()
+        await session.commit()
+        await svc.publish_recovered()
+        # The lifecycle events still owed: a publish that reached no other process,
+        # or a worker that stopped before it (SORT row 144).
+        announced = await svc.announce_owed()
+        return {"cleaned": cleaned, "recovered": recovered, "announced": announced}
 
 
 # ── Celery tasks ─────────────────────────────────────────────────────────
@@ -73,8 +118,10 @@ async def _cleanup_locks() -> dict[str, Any]:
 )
 def execute_distribution(self, vlan_id: str, site_id: str, triggered_by: str) -> dict[str, Any]:
     """Execute a VLAN distribution asynchronously."""
+    task_id = getattr(self.request, "id", None)
+    key = f"gateway.execute_distribution:{task_id}" if task_id else None
     try:
-        return asyncio.run(_execute_distribution(vlan_id, site_id, triggered_by))
+        return asyncio.run(_execute_distribution(vlan_id, site_id, triggered_by, key))
     except Exception as exc:
         logger.exception("execute_distribution failed")
         self.retry(exc=exc, countdown=60)
@@ -86,7 +133,9 @@ def execute_distribution(self, vlan_id: str, site_id: str, triggered_by: str) ->
     time_limit=90,
 )
 def cleanup_distribution_locks() -> dict[str, Any]:
-    """Periodic: clean up expired distribution locks."""
+    """Periodic: clean up expired distribution locks, finish the record of each run
+    whose request stopped before it recorded how it ended, and publish the runs'
+    lifecycle events still owed."""
     try:
         return asyncio.run(_cleanup_locks())
     except Exception:

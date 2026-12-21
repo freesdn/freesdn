@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * Agent releases for the demo. The latest version is the agent package's own
+ * (`agent/pyproject.toml`, pinned by agentParity.test.ts): the demo must never
+ * offer an agent version that does not exist. Artifact formats follow
+ * `agent/packaging/installers` (MSI, .deb, .pkg). The downloads page payload is
+ * built the way `agent_downloads.py` builds it, including its install commands.
+ */
+import type { ApiSchemas as S } from '@/lib/api/generated';
+import { demoCameraId } from './identity';
+
+const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+/** 64 hex chars, stable per key (made up; not a real artifact's digest). */
+const sha256 = (key: string) => (demoCameraId(key) + demoCameraId(`${key}#2`)).replace(/-/g, '');
+
+export const AGENT_LATEST = '1.0.4';
+const PREVIOUS = '1.0.3';
+
+type Release = {
+  id: string; version: string; platform: string; agent_type: string; download_url: string;
+  checksum_sha256: string; file_size: number; release_notes: string; min_backend_version: string;
+  is_latest: boolean; is_prerelease: boolean; published_at: string; download_count: number;
+};
+
+const ARTIFACT: Record<string, Record<string, string>> = {
+  windows: { daemon: 'freesdn-agent-{v}-x64.msi', desktop: 'freesdn-agent-desktop-{v}-x64.msi' },
+  linux: { daemon: 'freesdn-agent_{v}_amd64.deb' },
+  macos: { daemon: 'freesdn-agent-{v}.pkg' },
+};
+
+const release = (version: string, platform: string, agentType: string, minutesAgo: number, size: number, downloads: number): Release => {
+  const file = ARTIFACT[platform][agentType].replace('{v}', version);
+  const id = demoCameraId(`agent-release-${platform}-${agentType}-${version}`);
+  return {
+    id,
+    version,
+    platform,
+    agent_type: agentType,
+    // Same form as an uploaded release (agent_release_deletion.py): served by the instance itself.
+    download_url: `/api/v1/agents/releases/${id}/binary`,
+    checksum_sha256: sha256(file),
+    file_size: size,
+    release_notes: version === AGENT_LATEST
+      ? 'Security and reliability: dependency CVEs cleared, signed releases bind the version, SNMP identification reads the device.'
+      : 'Previous release. Cannot update itself to 1.0.4; reinstall.',
+    min_backend_version: '26.11.0',
+    is_latest: version === AGENT_LATEST,
+    is_prerelease: false,
+    published_at: iso(minutesAgo),
+    download_count: downloads,
+  };
+};
+
+// 1.0.4 shipped 2026-11-11 (agent/CHANGELOG.md), 1.0.3 on 2026-08-23.
+const DAY = 1440;
+const ageDays = (iso8601: string) => Math.max(1, Math.round((Date.now() - Date.parse(iso8601)) / 86_400_000));
+export const agentReleases: Release[] = [
+  release(AGENT_LATEST, 'windows', 'daemon', ageDays('2026-11-11') * DAY, 41_200_000, 61),
+  release(AGENT_LATEST, 'windows', 'desktop', ageDays('2026-11-11') * DAY, 88_700_000, 23),
+  release(AGENT_LATEST, 'linux', 'daemon', ageDays('2026-11-11') * DAY, 36_900_000, 118),
+  release(AGENT_LATEST, 'macos', 'daemon', ageDays('2026-11-11') * DAY, 39_400_000, 9),
+  release(PREVIOUS, 'windows', 'daemon', ageDays('2026-08-23') * DAY, 39_800_000, 204),
+  release(PREVIOUS, 'linux', 'daemon', ageDays('2026-08-23') * DAY, 35_100_000, 311),
+];
+
+// Verbatim from PLATFORM_META in backend/app/api/v1/endpoints/agent_downloads.py.
+const PLATFORM_META: Record<string, { display_name: string; icon: string; install_commands: string[] }> = {
+  windows: {
+    display_name: 'Windows',
+    icon: 'windows',
+    install_commands: [
+      '# Download and run the MSI installer, then:',
+      'freesdn-agent register --server https://your-freesdn.com --name "Office Agent"',
+      '# Approve the agent in FreeSDN UI → Agents',
+      'freesdn-agent daemon',
+    ],
+  },
+  linux: {
+    display_name: 'Linux (Debian/Ubuntu)',
+    icon: 'linux',
+    install_commands: [
+      'sudo dpkg -i freesdn-agent_*.deb',
+      'sudo freesdn-agent register --server https://your-freesdn.com --name "DC Agent"',
+      '# Approve in FreeSDN UI → Agents',
+      'sudo systemctl enable --now freesdn-agent',
+    ],
+  },
+  macos: {
+    display_name: 'macOS',
+    icon: 'apple',
+    install_commands: [
+      'sudo installer -pkg freesdn-agent-*.pkg -target /',
+      'sudo freesdn-agent register --server https://your-freesdn.com --name "Mac Agent"',
+      '# Approve in FreeSDN UI → Agents',
+      'sudo launchctl load -w /Library/LaunchDaemons/com.freesdn.agent.plist',
+    ],
+  },
+};
+
+const latest = (r: Release): S['AgentReleaseLatest'] => ({
+  version: r.version, platform: r.platform, agent_type: r.agent_type, download_url: r.download_url,
+  checksum_sha256: r.checksum_sha256, file_size: r.file_size, release_notes: r.release_notes,
+});
+
+export const downloadsPage = (serverVersion: string): S['DownloadsPageResponse'] => {
+  const current = agentReleases.filter((r) => r.is_latest);
+  const pick = (platform: string, agentType: string) => {
+    const r = current.find((x) => x.platform === platform && x.agent_type === agentType);
+    return r ? latest(r) : null;
+  };
+  const platforms = [...new Set(current.map((r) => r.platform))].map((platform) => ({
+    platform,
+    ...PLATFORM_META[platform],
+    daemon: pick(platform, 'daemon'),
+    desktop: pick(platform, 'desktop'),
+  }));
+  return { platforms, latest_version: AGENT_LATEST, server_version: serverVersion };
+};

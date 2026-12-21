@@ -24,6 +24,9 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -45,10 +48,44 @@ _READ_TIMEOUT = 15.0
 #: Cap NEW alerts emitted per controller per cycle so a controller that suddenly
 #: has hundreds of active alerts (or a first-ever poll) can't flood the bus.
 _MAX_NEW_ALERTS = 25
+# The alerts one read asks for (the newest page). A page this full may not be the whole
+# log: an alert known before and not on it stays known, with the time this monitor last
+# saw it, for _KNOWN_ALERT_SECONDS and up to _KNOWN_ALERTS_MAX ids, the least recently
+# seen dropped first. Only an id says an alert was read before: the controller's alert
+# times are neither unique nor in order.
+_ALERT_READ_LIMIT = 100
+_KNOWN_ALERTS_MAX = 5000
+_KNOWN_ALERT_SECONDS = 30 * 24 * 3600
+#: The new alerts past a cycle's _MAX_NEW_ALERTS wait in a backlog kept with the
+#: snapshot, in the order they were held, each id once, and the next cycles announce
+#: them before any newer one: held only while still on the newest page, one that fell
+#: off it was never announced (OM-3). Past
+#: _PENDING_MAX the oldest are dropped, with a warning.
+_PENDING_MAX = 2000
+_PENDING_FIELDS = ("id", "category", "message", "level", "device_mac", "device_name", "client_mac")
+#: Events made and not yet delivered, in their order, saved with the snapshot BEFORE
+#: they are published and sent again until they go out, under their own id and time
+#: (OM-4 rounds 2 and 3): a publish that raised may still have
+#: reached the API, and a new id made the automations and Fabric take the retry for
+#: another event. Past _EVENTS_MAX the oldest are dropped, with a warning.
+_EVENTS_MAX = 2000
+#: How long a queued event is sent again: as long as the automations admit an event
+#: (``RUN_ADMIT_EVENTS_FOR``), and well inside Fabric's claim on it (a day), so a
+#: redelivery never runs a connection twice (OM-4). An older one is dropped,
+#: with a warning: it would start no automation run.
+_RESEND_FOR = timedelta(hours=12)
+#: The namespace of an alert's event id: its controller's and its own (the controller's
+#: alert id), so an alert announced again after the snapshot was lost (first-poll
+#: behavior) is the same event to the automations and Fabric. A reachability change has
+#: a random id, kept with the queue from before its first publish.
+_EVENT_ID_NS = uuid.UUID("6f0a3a52-3a39-4d2c-9d0e-6b5a9c1f7e41")
+
+#: The state has no expiry: Valkey runs ``volatile-lru`` with an append-only file, so a
+#: key without one is never evicted and outlives a restart. An evicted or expired
+#: snapshot made the next poll a first poll, and a controller still down was announced
+#: again under a new id: a second automation run (OM-4). The key of a
+#: controller whose row is gone is deleted by the poll (:func:`_forget_removed`).
 _STATE_KEY = "omada:fabric_health:{cid}"
-#: Transition state is transient; expire it after a week of no polls so a removed
-#: controller's key doesn't linger. A miss just re-seeds (= first-poll behavior).
-_STATE_TTL = 7 * 24 * 3600
 
 
 def _decrypt(value: str | None) -> str:
@@ -59,25 +96,77 @@ def _decrypt(value: str | None) -> str:
     return decrypt_credential(value) if is_encrypted(value) else value
 
 
-def _state_get(cid: str) -> dict[str, Any]:
-    """Last-seen snapshot from Redis; {} on miss/error (→ first-poll behavior)."""
+def _state_get(cid: str) -> dict[str, Any] | None:
+    """Last-seen snapshot from Redis; {} on a miss (first-poll behavior), and None when
+    it could not be read: the controller is left for the next cycle, as a snapshot made
+    without the last one would be saved over it, its queued events with it (OM-4 round
+    3). A value that is not a snapshot is a miss, with a warning: it would never
+    be read."""
     try:
         from app.core.celery_app import _get_solo_redis
 
         raw = _get_solo_redis().get(_STATE_KEY.format(cid=cid))
-        return json.loads(raw) if raw else {}
-    except Exception:  # noqa: BLE001 — a state-store miss must never break the poll
+    except Exception:  # noqa: BLE001 — a state-store error must never break the poll
+        logger.warning("Omada monitor: the state of controller %s was not read", cid)
+        return None
+    if not raw:
         return {}
+    try:
+        snapshot = json.loads(raw)
+    except ValueError:
+        snapshot = None
+    if not isinstance(snapshot, dict):
+        logger.warning("Omada monitor: the state of controller %s was unreadable", cid)
+        return {}
+    return snapshot
 
 
-def _state_set(cid: str, snapshot: dict[str, Any]) -> None:
-    with contextlib.suppress(Exception):
+def _state_set(cid: str, snapshot: dict[str, Any]) -> bool:
+    """Save the snapshot; False, with a warning, when it could not be saved (the last
+    saved one stays: :func:`_deliver`)."""
+    try:
         from app.core.celery_app import _get_solo_redis
 
-        _get_solo_redis().set(_STATE_KEY.format(cid=cid), json.dumps(snapshot), ex=_STATE_TTL)
+        _get_solo_redis().set(_STATE_KEY.format(cid=cid), json.dumps(snapshot))
+    except Exception:  # noqa: BLE001 - the poll goes on; the next cycle works from the last
+        logger.warning(
+            "Omada monitor: the state of controller %s was not saved", cid, exc_info=True
+        )
+        return False
+    return True
 
 
-def _omada_event(event_type: str, priority_value: str, payload: dict[str, Any], org_id: str) -> Any:
+def _forget_removed(kept: set[str]) -> None:
+    """Delete the state of every controller not in ``kept``: the state has no expiry.
+    ``kept`` is every controller row, deleted to the trash, inactive or not syncing
+    included: each can come back, and its state with it (OM-4 a
+    controller whose sync was paused for one poll lost its queued events, and one still
+    down was announced again under a new id)."""
+    try:
+        from app.core.celery_app import _get_solo_redis
+
+        redis = _get_solo_redis()
+        prefix = _STATE_KEY.format(cid="")
+        for key in redis.scan_iter(match=prefix + "*", count=500):
+            name = key.decode() if isinstance(key, bytes) else str(key)
+            if name.startswith(prefix) and name[len(prefix) :] not in kept:
+                redis.delete(key)
+    except Exception:  # noqa: BLE001 - the next poll tries again
+        logger.warning("Omada monitor: the state of removed controllers was not deleted")
+
+
+def _alert_event_id(cid: str, alert_id: Any) -> str:
+    """An alert's event id, the same each time it is announced (``_EVENT_ID_NS``)."""
+    return str(uuid.uuid5(_EVENT_ID_NS, f"omada:{cid}:alert:{alert_id}"))
+
+
+def _omada_event(
+    event_type: str,
+    priority_value: str,
+    payload: dict[str, Any],
+    org_id: str,
+    event_id: str | None = None,
+) -> Any:
     from app.core.events import Event, EventCategory, EventPriority
 
     priority = EventPriority.HIGH if priority_value == "high" else EventPriority.NORMAL
@@ -87,7 +176,7 @@ def _omada_event(event_type: str, priority_value: str, payload: dict[str, Any], 
         category = EventCategory.DEVICE
     else:
         category = EventCategory.NETWORK
-    return Event(
+    event = Event(
         event_type=event_type,
         category=category,
         priority=priority,
@@ -95,6 +184,9 @@ def _omada_event(event_type: str, priority_value: str, payload: dict[str, Any], 
         organization_id=org_id,
         source="omada",
     )
+    if event_id:
+        event.id = event_id
+    return event
 
 
 def _omada_transitions(
@@ -125,14 +217,10 @@ def _omada_transitions(
     if not prev_reachable:
         events.append(_omada_event("omada.event.controller_online", "normal", dict(base), org_id))
 
-    cur = cur or {}
-    prev_ids = set(prev.get("alert_ids") or [])
-    new_alerts = [
-        a
-        for a in (cur.get("alerts") or [])
-        if a.get("id") is not None and str(a.get("id")) not in prev_ids
-    ]
-    for alert in new_alerts[:_MAX_NEW_ALERTS]:
+    alerts = (cur or {}).get("alerts")
+    # Only after a read: the snapshot moves the backlog on only then.
+    queue = _alert_queue(prev, alerts) if alerts is not None else []
+    for alert in queue[:_MAX_NEW_ALERTS]:
         canonical = normalize_alert(alert.get("category"), alert.get("message"))
         events.append(
             _omada_event(
@@ -150,26 +238,120 @@ def _omada_transitions(
                     "client_mac": alert.get("client_mac"),
                 },
                 org_id,
+                _alert_event_id(str(ctrl.id), alert["id"]),
             )
         )
     return events
 
 
-def _omada_snapshot(reachable: bool, cur: dict[str, Any] | None) -> dict[str, Any]:
+def _new_alerts(prev: dict[str, Any], alerts: list[Any]) -> list[Any]:
+    """The alerts on a read not known before, in the read's order, each id once."""
+    known = set(prev.get("alert_ids") or [])
+    new = []
+    for a in alerts:
+        if a.get("id") is None or str(a.get("id")) in known:
+            continue
+        known.add(str(a.get("id")))  # one announcement per id, however often listed
+        new.append(a)
+    return new
+
+
+def _pending(prev: dict[str, Any]) -> list[dict[str, Any]]:
+    """The backlog of held alerts the last snapshot kept, in its order."""
+    rows = prev.get("alert_pending")
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("id") is not None]
+
+
+def _alert_queue(prev: dict[str, Any], alerts: list[Any]) -> list[dict[str, Any]]:
+    """The alerts to announce, in order: the backlog first, then the read's new ones
+    (neither known nor waiting), each id once."""
+    pending = _pending(prev)
+    waiting = [str(a["id"]) for a in pending]
+    fresh = _new_alerts({"alert_ids": [*(prev.get("alert_ids") or []), *waiting]}, alerts)
+    return [*pending, *fresh]
+
+
+def _last_seen(prev: dict[str, Any], now: int) -> dict[str, int]:
+    """When this monitor last saw each known alert (an id from before these times were
+    kept counts as seen now)."""
+    times = prev.get("alert_seen")
+    times = times if isinstance(times, dict) else {}
+    out: dict[str, int] = {}
+    for alert_id in prev.get("alert_ids") or []:
+        at = times.get(alert_id)
+        out[str(alert_id)] = at if isinstance(at, int) and not isinstance(at, bool) else now
+    return out
+
+
+def _omada_snapshot(
+    reachable: bool,
+    cur: dict[str, Any] | None,
+    prev: dict[str, Any] | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
     snap: dict[str, Any] = {"reachable": reachable}
-    if reachable and cur:
-        snap["alert_ids"] = sorted(
-            {str(a["id"]) for a in (cur.get("alerts") or []) if a.get("id") is not None}
-        )
+    prev = prev or {}
+    alerts = (cur or {}).get("alerts") if reachable else None
+    if alerts is not None:
+        seen = list(dict.fromkeys(str(a["id"]) for a in alerts if a.get("id") is not None))
+        # The alerts past the _MAX_NEW_ALERTS a cycle announces wait in the backlog and
+        # stay unknown; known, they never ran their automation (OM-3).
+        # One announced from the backlog is known from now, on the page or not.
+        queue = _alert_queue(prev, alerts)
+        announced = [str(a["id"]) for a in queue[:_MAX_NEW_ALERTS]]
+        backlog = queue[_MAX_NEW_ALERTS:]
+        if len(backlog) > _PENDING_MAX:
+            logger.warning(
+                "Omada alert backlog over %d: the %d oldest are dropped unannounced",
+                _PENDING_MAX,
+                len(backlog) - _PENDING_MAX,
+            )
+            backlog = backlog[-_PENDING_MAX:]
+        held = {str(a["id"]) for a in backlog}
+        seen = [i for i in seen if i not in held]
+        seen += [i for i in announced if i not in seen and i not in held]
+        if backlog:
+            snap["alert_pending"] = [{k: a.get(k) for k in _PENDING_FIELDS} for a in backlog]
+        if len(alerts) >= _ALERT_READ_LIMIT:
+            # A full page may not be the whole log: an alert known before and not on
+            # this page stays known, or it was announced again when it came back to
+            # the page, and each announcement can run an automation (piece OM
+            # rounds 1-3). The page's alerts first, then the older ones by when this
+            # monitor last saw them, for a month and to a bound.
+            at = int(time.time()) if now is None else now
+            last = _last_seen(prev, at)
+            on_page = set(seen)
+            older = sorted(
+                (i for i in last if i not in on_page and at - last[i] <= _KNOWN_ALERT_SECONDS),
+                key=lambda i: -last[i],
+            )
+            kept = (seen + older)[:_KNOWN_ALERTS_MAX]
+            snap["alert_ids"] = kept
+            snap["alert_seen"] = {i: at if i in on_page else last[i] for i in kept}
+        else:
+            snap["alert_ids"] = sorted(seen)
+    elif prev.get("alert_ids") is not None:
+        # The alert log was not read this time (controller down, read failed):
+        # what was known stays known, or the next read announces every alert again.
+        snap["alert_ids"] = list(prev["alert_ids"])
+        if isinstance(prev.get("alert_seen"), dict):
+            snap["alert_seen"] = dict(prev["alert_seen"])
+    if alerts is None and _pending(prev):
+        # Not read: the backlog waits as it was (nothing was announced from it).
+        snap["alert_pending"] = _pending(prev)
     return snap
 
 
 async def _read_current(adapter: Any) -> dict[str, Any]:
-    """Guarded read — the controller's active alert log."""
-    cur: dict[str, Any] = {"alerts": []}
+    """Guarded read — the controller's active alert log (``None``: not read)."""
+    cur: dict[str, Any] = {"alerts": None}
     if hasattr(adapter, "get_alerts"):
         with contextlib.suppress(Exception):
-            rows = await asyncio.wait_for(adapter.get_alerts(limit=100), timeout=_READ_TIMEOUT)
+            rows = await asyncio.wait_for(
+                adapter.get_alerts(limit=_ALERT_READ_LIMIT, strict=True), timeout=_READ_TIMEOUT
+            )
             cur["alerts"] = [r for r in (rows or []) if isinstance(r, dict)]
     return cur
 
@@ -197,13 +379,95 @@ def _build_omada_adapter(controller: Any) -> Any:
     )
 
 
+def _queued_events(prev: dict[str, Any]) -> list[Any]:
+    """The events the last snapshot kept undelivered, in order, as they were made."""
+    from app.core.events import Event
+
+    rows = prev.get("event_pending")
+    if not isinstance(rows, list):
+        return []
+    events: list[Any] = []
+    oldest = datetime.now(UTC) - _RESEND_FOR
+    for row in rows:
+        try:
+            event = Event.from_dict(row)
+            at = event.timestamp if event.timestamp.tzinfo else event.timestamp.replace(tzinfo=UTC)
+        except Exception:  # noqa: BLE001 - one unreadable row must not stop the rest
+            logger.warning("Omada monitor: an unreadable queued event was dropped")
+            continue
+        if at < oldest:
+            logger.warning(
+                "Omada monitor: queued event %s (%s) is over %s old and was dropped",
+                event.id,
+                event.event_type,
+                _RESEND_FOR,
+            )
+            continue
+        events.append(event)
+    return events
+
+
+def _without_queue(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in snapshot.items() if k != "event_pending"}
+
+
+async def _deliver(cid: str, snapshot: dict[str, Any], events: list[Any]) -> int | None:
+    """Save a controller's snapshot with its events queued, publish them in order, then
+    save it with those that did not go out; how many went out (None: the snapshot was
+    not saved, and nothing went out).
+
+    Saved first (OM-4): a snapshot that cannot be saved
+    publishes nothing, and the cycle is as if it had not run (the next works from the
+    last saved snapshot; a change that lasted only that cycle goes unseen, as one
+    between two polls). Once an event has been published it is in the saved queue, so it
+    goes out again only as it was made (id and time), and the automations and Fabric
+    take it for the event they already handled. Each must reach a process that handles
+    it (the API's subscribers: the worker's own publish dropped a failed send);
+    the first that does not stops the rest, so none overtakes
+    another. A save after the publish that fails leaves the queue saved before it: the
+    events that went out go out again, as they were made."""
+    from app.core.events import get_event_bus
+
+    if len(events) > _EVENTS_MAX:
+        logger.warning(
+            "Omada monitor: over %d events of controller %s wait; the %d oldest are dropped",
+            _EVENTS_MAX,
+            cid,
+            len(events) - _EVENTS_MAX,
+        )
+        events = events[-_EVENTS_MAX:]
+    snapshot = _without_queue(snapshot)
+    queued = [ev.to_dict() for ev in events]
+    if not _state_set(cid, {**snapshot, "event_pending": queued} if queued else snapshot):
+        return None
+    sent = 0
+    for ev in events:
+        try:
+            await get_event_bus().publish(ev, fanout_required=True)
+        except Exception:  # noqa: BLE001 - the rest wait for the next cycle
+            logger.warning(
+                "Omada monitor: %d of %d events of controller %s did not go out; "
+                "they wait for the next cycle",
+                len(events) - sent,
+                len(events),
+                cid,
+                exc_info=True,
+            )
+            break
+        sent += 1
+    if sent:
+        rest = queued[sent:]
+        _state_set(cid, {**snapshot, "event_pending": rest} if rest else snapshot)
+    return sent
+
+
 async def _poll_omada_health() -> dict[str, Any]:
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_poll import device_poll
     from app.core.device_slot import controller_slot_key
     from app.modules.poll_gate import orgs_with_module_disabled
 
-    polled = skipped = 0
+    polled = skipped = unsaved = 0
     pending: list[tuple[str, dict[str, Any], list[Any]]] = []
 
     async with CelerySessionLocal() as session:
@@ -223,6 +487,19 @@ async def _poll_omada_health() -> dict[str, Any]:
             .scalars()
             .all()
         )
+        _forget_removed(
+            {
+                str(cid)
+                for cid in (
+                    await session.execute(
+                        # Every row, deleted to the trash included: _forget_removed.
+                        select(Controller.id).execution_options(include_deleted=True)
+                    )
+                )
+                .scalars()
+                .all()
+            }
+        )
         # An organization that switched the Network module off is not polled.
         disabled = {
             str(org)
@@ -239,6 +516,9 @@ async def _poll_omada_health() -> dict[str, Any]:
             if str(ctrl.site.organization_id) in disabled:
                 continue
             prev = _state_get(str(ctrl.id))
+            if prev is None:
+                skipped += 1
+                continue
             reachable = True
             cur: dict[str, Any] | None = None
             adapter = None
@@ -255,6 +535,11 @@ async def _poll_omada_health() -> dict[str, Any]:
                 if turn.skipped:
                     skipped += 1
                     logger.info("Omada poll: %s skipped: %s", ctrl.name, turn.reason)
+                    # Its queued events need no device: they go out all the same
+                    # (OM-4), and those past _RESEND_FOR are dropped
+                    # from the state, not read again on every skipped poll.
+                    if prev.get("event_pending"):
+                        pending.append((str(ctrl.id), prev, _queued_events(prev)))
                     continue
                 polled += 1
                 try:
@@ -270,24 +555,30 @@ async def _poll_omada_health() -> dict[str, Any]:
                         with contextlib.suppress(Exception):
                             await adapter.disconnect()
 
-            events = _omada_transitions(prev, cur, reachable, ctrl, org_id)
-            pending.append((str(ctrl.id), _omada_snapshot(reachable, cur), events))
+            # What the last cycles did not deliver goes first, then this cycle's.
+            events = [
+                *_queued_events(prev),
+                *_omada_transitions(prev, cur, reachable, ctrl, org_id),
+            ]
+            pending.append((str(ctrl.id), _omada_snapshot(reachable, cur, prev), events))
 
     emitted = 0
     for cid, snapshot, events in pending:
-        for ev in events:
-            try:
-                from app.core.events import get_event_bus
+        sent = await _deliver(cid, snapshot, events)
+        if sent is None:
+            unsaved += 1
+        else:
+            emitted += sent
 
-                await get_event_bus().publish(ev)
-                emitted += 1
-            except Exception:
-                logger.debug("omada event publish skipped", exc_info=True)
-        # Persist AFTER attempting publish so a publish failure re-surfaces next
-        # cycle rather than being silently swallowed by an advanced snapshot.
-        _state_set(cid, snapshot)
-
-    return {"success": True, "polled": polled, "skipped": skipped, "events_emitted": emitted}
+    # A controller whose state could not be saved had its cycle undone (OM-4):
+    # not a success.
+    return {
+        "success": not unsaved,
+        "polled": polled,
+        "skipped": skipped,
+        "unsaved": unsaved,
+        "events_emitted": emitted,
+    }
 
 
 @celery_app.task(bind=True, name="omada.poll_health", soft_time_limit=240, time_limit=300)

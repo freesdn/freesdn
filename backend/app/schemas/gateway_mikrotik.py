@@ -35,6 +35,8 @@ class MikroTikFirmwareStatus(BaseModel):
     latest_version: str | None = Field(default=None, alias="latest-version")
     channel: str | None = None
     status: str | None = None
+    # When the router last asked for updates (RouterOS 7: "last-checked").
+    last_checked: str | None = Field(default=None, alias="last-checked")
 
 
 class MikroTikPackage(BaseModel):
@@ -147,6 +149,11 @@ class MikroTikTopologyNode(BaseModel):
     interface_count: int | None = None
     degraded: bool | None = None
     degraded_reasons: list[str] | None = None
+    # A neighbour's own report (MNDP/LLDP): platform, board, version, address.
+    platform: str | None = None
+    board: str | None = None
+    version: str | None = None
+    address: str | None = None
 
 
 class MikroTikTopologyEdge(BaseModel):
@@ -159,6 +166,7 @@ class MikroTikTopologyEdge(BaseModel):
     target: str
     label: str | None = None
     protocol: str | None = None  # lldp / cdp / mndp / routeros-discovery
+    interface: str | None = None  # the router's own interface that saw the neighbour
 
 
 class MikroTikTopologyResponse(BaseModel):

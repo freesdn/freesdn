@@ -9,9 +9,12 @@ import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Card, CardContent } from '../ui/card';
 import { Network, Loader2, AlertCircle, Check, ArrowLeft } from 'lucide-react';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export function ForgotPasswordPage() {
   const { t } = useTranslation('common');
+  // The page names itself in the browser tab and history (it sits outside MainLayout).
+  useDocumentTitle(t('ForgotPasswordPage.title'));
   const [email, setEmail] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,10 +50,10 @@ export function ForgotPasswordPage() {
           <Card className="border-border/40 shadow-xl">
             <CardContent noOffset>
               <div className="text-center space-y-4">
-                <div className="mx-auto w-12 h-12 rounded-full bg-green-500/10 flex items-center justify-center">
-                  <Check className="h-6 w-6 text-green-500" />
+                <div className="mx-auto w-12 h-12 rounded-full bg-success/10 flex items-center justify-center">
+                  <Check className="h-6 w-6 text-success" />
                 </div>
-                <h2 className="text-xl font-semibold">{t('ForgotPasswordPage.success.title')}</h2>
+                <h1 className="text-xl font-semibold">{t('ForgotPasswordPage.success.title')}</h1>
                 <p className="text-sm text-muted-foreground">
                   <Trans
                     i18nKey="ForgotPasswordPage.success.description"
@@ -62,12 +65,10 @@ export function ForgotPasswordPage() {
                 <p className="text-xs text-muted-foreground">
                   {t('ForgotPasswordPage.success.spamHint')}
                 </p>
-                <Link to="/login">
-                  <Button variant="outline" className="w-full">
+                <Button asChild variant="outline" className="w-full"><Link to="/login">
                     <ArrowLeft className="mr-2 h-4 w-4" />
                     {t('ForgotPasswordPage.actions.backToLogin')}
-                  </Button>
-                </Link>
+                  </Link></Button>
               </div>
             </CardContent>
           </Card>
@@ -94,7 +95,7 @@ export function ForgotPasswordPage() {
           <CardContent noOffset>
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="space-y-2 text-center">
-                <h2 className="text-2xl font-semibold tracking-tight">{t('ForgotPasswordPage.title')}</h2>
+                <h1 className="text-2xl font-semibold tracking-tight">{t('ForgotPasswordPage.title')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('ForgotPasswordPage.subtitle')}
                 </p>
@@ -134,12 +135,10 @@ export function ForgotPasswordPage() {
                 )}
               </Button>
               
-              <Link to="/login">
-                <Button variant="ghost" className="w-full">
+              <Button asChild variant="ghost" className="w-full"><Link to="/login">
                   <ArrowLeft className="mr-2 h-4 w-4" />
                   {t('ForgotPasswordPage.actions.backToLogin')}
-                </Button>
-              </Link>
+                </Link></Button>
             </form>
           </CardContent>
         </Card>

@@ -470,18 +470,16 @@ class TestFreePBXReadOnlyGate:
         assert "read-only" in (result.error or "")
 
     @pytest.mark.asyncio
-    async def test_originate_works_with_force(self) -> None:
+    async def test_originate_refused_even_with_force(self) -> None:
+        # Live call control is a device action: read-only mode refuses it, force or
+        # not (owner, 2026-12-12; it used to pass with force).
         a = _freepbx_adapter(read_only=True)
-        # We expect either a connect failure OR a successful pre-check —
-        # the only failure mode we DON'T want is "read-only". Use a
-        # safe destination to get past the toll-fraud guard, then
-        # confirm the failure isn't the read-only gate.
         result = await a.originate_call(
             channel="SIP/1001",
             exten="1002",
             force=True,
         )
-        assert "read-only" not in (result.error or "")
+        assert "read-only" in (result.error or "")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -19,6 +19,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 
+from app.core.url_secrets import reply_text
+
 logger = logging.getLogger(__name__)
 from sqlalchemy import Select, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,11 +35,21 @@ from app.core.controller_diagnostics import (
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.dependencies import (
     CurrentUser,
+    changes_nothing,
     is_unscoped_superuser,
+    removes_a_record,
     require_permissions,
+    require_unsaved_probe,
 )
 from app.core.device_slot import controller_slot_key
-from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.login_backoff import operator_login_test
+from app.core.redaction import holds_redaction_mark, redact_secrets
+from app.core.site_access import (
+    assert_can_access_site,
+    assert_can_probe_unsaved,
+    can_reach_site,
+    site_scope_filter,
+)
 from app.core.tenancy import tenant_filter
 from app.db import get_session
 from app.models import Controller, ControllerStatus, Device, DeviceStatus, Organization, Site
@@ -236,37 +248,11 @@ def _as_uuid(value: Any) -> UUID | None:
         return None
 
 
-async def _get_controller_and_adapter(
-    controller_id: UUID,
-    session: AsyncSession,
-    current_user: CurrentUser,
-) -> Any:
-    """Load a controller, check access, and create an adapter for it."""
-    from app.adapters.registry import adapter_registry
-    from app.services.adapter_base import GatewayServiceBase
-
-    result = await session.execute(
-        select(Controller)
-        .options(selectinload(Controller.site))
-        .where(Controller.id == controller_id, Controller.deleted_at.is_(None))
-    )
-    controller = result.scalar_one_or_none()
-    if not controller:
-        raise HTTPException(status_code=404, detail="Controller not found")
-
-    if not is_unscoped_superuser(current_user):
-        if (
-            not controller.site
-            or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
-        ):
-            raise HTTPException(status_code=403, detail="Access denied to this controller")
-
-    # Belt-and-suspenders SSRF gate: reject controller hosts that
-    # target the FreeSDN host's loopback or cloud metadata endpoints
-    # (matches the central GatewayServiceBase enforcement).
-    GatewayServiceBase._validate_controller_host(controller.host or "")
-
+def _controller_adapter_kwargs(controller: Controller) -> dict[str, Any]:
+    """The adapter's connection settings for a saved controller: port and TLS, the
+    cloud OAuth fields, the Proxmox API token, the TrueNAS API key. One place, so a
+    route cannot leave one out: remote-sites built its own without the token and the
+    key, and a token-only Proxmox controller answered 502 there."""
     kwargs: dict[str, Any] = {
         "port": controller.port,
         "use_ssl": controller.use_ssl,
@@ -299,14 +285,140 @@ async def _get_controller_and_adapter(
     # api_key kwarg here.
     if controller.type.lower() == "truenas":
         kwargs["api_key"] = _decrypt_if_needed(controller.password)
+    return kwargs
 
-    adapter = adapter_registry.create_adapter(
-        adapter_id=controller.type.lower(),
-        host=controller.host,
-        username=controller.username or "",
-        password=_decrypt_if_needed(controller.password),
-        **kwargs,
+
+def _remote_sites_or_raise(remote_sites: Any, controller_type: str) -> Any:
+    """A controller's own site list, or the right error. Only Omada lists sites;
+    any other adapter answers the base stub's NOT_SUPPORTED result, which these
+    routes used to return as ``remote_sites`` with a 200. The 501 says mapping is
+    Omada's only: a UniFi console has sites, it is just not mapped (lab 2026-12-15)."""
+    if isinstance(remote_sites, list):
+        return remote_sites
+    if getattr(remote_sites, "success", True) is False:
+        if getattr(remote_sites, "error_code", None) in _UNSUPPORTED_ERROR_CODES:
+            raise HTTPException(
+                status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                detail=(
+                    "Site mapping covers Omada controllers only; it does not apply to a "
+                    f"{controller_type} controller."
+                ),
+            )
+        from app.core.adapter_result import raise_for_adapter_result
+
+        raise_for_adapter_result(remote_sites)
+    data = getattr(remote_sites, "data", remote_sites)
+    return data if isinstance(data, list) else []
+
+
+def _refuse_pbx_pair(controller: Controller) -> None:
+    """Refuse a live read or test of a PBX's pairing row: it holds no login.
+
+    FreePBX is managed under VoIP; staging a PBX change makes a ``controllers`` row with
+    the PBX's id only so the pending change has a controller (``paired_from:
+    voip.pbx``), and every PBX client is built from the PBX's own row. These routes
+    built an adapter from the pairing row, tried the PBX with an empty login and
+    answered 502 "Authentication failed" after the attempt (lab sweep 2026-12-10).
+    """
+    if (controller.config or {}).get("paired_from") == "voip.pbx":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{controller.name!r} is a PBX: it is managed under VoIP, where its login "
+                "is kept. This controller entry only ties its pending changes to it."
+            ),
+        )
+
+
+class _UniFiSessionAtTurn:
+    """A UniFi console's shared session, taken when a write's exclusive turn begins.
+
+    ``within`` enters it inside the turn; only then is the session taken from the
+    pool (``shared_unifi_adapter``), logging in if none is pooled. A write route that
+    took it when it loaded the controller logged in before its turn: a cold login
+    reached a console busy with another write, even for a write then refused (tracked
+    Medium, UniFi piece).
+    """
+
+    def __init__(self, controller: Controller) -> None:
+        from app.adapters.unifi.adapter import UniFiAdapter
+
+        self._controller = controller
+        self._adapter: Any = None
+        self.adapter_class: type[Any] = UniFiAdapter
+
+    async def __aenter__(self) -> Any:
+        from app.adapters.apply_context import count_device_read
+        from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
+
+        # A login is no write: one that fails before the apply sent any leaves nothing
+        # of the change unknown (``count_device_read``). A login that timed out made it
+        # one left for reconciliation (12-17 evening logic review, Medium).
+        if self._adapter is None:
+            self._adapter = await count_device_read(shared_unifi_adapter(self._controller))
+        return await count_device_read(self._adapter.__aenter__())
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self._adapter.__aexit__(*exc)
+
+    def __getattr__(self, name: str) -> Any:
+        adapter = self.__dict__.get("_adapter")
+        if adapter is None or name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(adapter, name)
+
+
+async def _get_controller_and_adapter(
+    controller_id: UUID,
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    at_write_turn: bool = False,
+) -> Any:
+    """Load a controller, check access, and create an adapter for it.
+
+    ``at_write_turn``: a write route's UniFi session is taken when the write's turn
+    begins (``_UniFiSessionAtTurn``), not here."""
+    from app.adapters.registry import adapter_registry
+    from app.services.adapter_base import GatewayServiceBase
+
+    result = await session.execute(
+        select(Controller)
+        .options(selectinload(Controller.site))
+        .where(Controller.id == controller_id, Controller.deleted_at.is_(None))
     )
+    controller = result.scalar_one_or_none()
+    if not controller:
+        raise HTTPException(status_code=404, detail="Controller not found")
+
+    if not is_unscoped_superuser(current_user):
+        if (
+            not controller.site
+            or controller.site.organization_id != current_user.organization_id
+            or not can_reach_site(current_user, controller.site_id)
+        ):
+            raise HTTPException(status_code=403, detail="Access denied to this controller")
+
+    _refuse_pbx_pair(controller)
+
+    # Belt-and-suspenders SSRF gate: reject controller hosts that
+    # target the FreeSDN host's loopback or cloud metadata endpoints
+    # (matches the central GatewayServiceBase enforcement).
+    GatewayServiceBase._validate_controller_host(controller.host or "")
+
+    # UniFi: one shared session per console, taken after the device's turn below
+    # (a UniFi OS console limits logins, and a login per route ran into that limit
+    # as soon as a page loaded). It has no site to pin.
+    unifi = controller.type.lower() == "unifi"
+    adapter: Any = None
+    if not unifi:
+        adapter = adapter_registry.create_adapter(
+            adapter_id=controller.type.lower(),
+            host=controller.host,
+            username=controller.username or "",
+            password=_decrypt_if_needed(controller.password),
+            **_controller_adapter_kwargs(controller),
+        )
 
     # the Omada adapter defaults its active site to the FIRST
     # discovered upstream site (_ensure_site_id -> sites[0]). For a site-limited
@@ -343,6 +455,12 @@ async def _get_controller_and_adapter(
     # with its last response (app/services/device_live_read.py). The callers
     # connect only after this returns.
     await take_device_turn(controller_slot_key(controller))
+    if unifi and at_write_turn:
+        adapter = _UniFiSessionAtTurn(controller)
+    elif unifi:
+        from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
+
+        adapter = await shared_unifi_adapter(controller)
     return controller, adapter
 
 
@@ -552,7 +670,7 @@ async def get_controller(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -619,7 +737,7 @@ async def create_controller(
     # Check organization access
     if not is_unscoped_superuser(current_user) and (
         site.organization_id != current_user.organization_id
-        or not current_user.can_access_site(site.id)  # site grant
+        or not can_reach_site(current_user, site.id)  # site grant
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -644,8 +762,15 @@ async def create_controller(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid controller host: {e}",
+            detail=reply_text(f"Invalid controller host: {e}"),
         )
+
+    # One box, one spelling of its address (G10-19): a hostname and its address would
+    # be two boxes to the device's turn and the tunnel hold.
+    if (controller_data.connection_mode or "").lower() != "cloud":
+        from app.services.same_box import refuse_another_spelling
+
+        await refuse_another_spelling(session, controller_data.host, org_id=site.organization_id)
 
     # F1: a local-mode controller's stored credentials are replayed to its host on
     # every later test/sync/op. Allow a PUBLIC host (e.g. a remote-site controller
@@ -829,8 +954,9 @@ async def create_controller(
                 password=_decrypt_if_needed((ctrl.config or {}).get("password")),
                 **kwargs,
             )
-            async with adapter:
-                test_result = await adapter.test_connection()
+            with operator_login_test():
+                async with adapter:
+                    test_result = await adapter.test_connection()
 
             success = bool(getattr(test_result, "success", False))
             outcome_status = (
@@ -902,6 +1028,66 @@ async def create_controller(
 # Update Controller
 # ===========================================
 
+# Security gate S4: a stored secret goes only to the address it was given for. A site
+# admin cannot read a controller's password, token secret or client secret, but could
+# point the controller at a server of their own and have the next test or poll send it
+# there. A change of host, port or scheme now needs the controller's secret again in
+# the same request; any other stored secret is dropped.
+_ENDPOINT_FIELDS = ("host", "port", "use_ssl")
+_STORED_SECRET_KEYS = ("password", "client_secret", "token_secret")
+
+
+def _same_host(new: Any, old: Any) -> bool:
+    return str(new or "").strip().rstrip(".").lower() == str(old or "").strip().rstrip(".").lower()
+
+
+def _endpoint_changed(controller: Controller, model_updates: dict[str, Any]) -> bool:
+    """Whether this update sends the controller's requests anywhere new."""
+    for field in _ENDPOINT_FIELDS:
+        if field not in model_updates:
+            continue
+        new, old = model_updates[field], getattr(controller, field)
+        if not (_same_host(new, old) if field == "host" else new == old):
+            return True
+    return False
+
+
+def _secret_in_use(controller: Controller, config_updates: dict[str, Any]) -> str:
+    """The config key of the secret this controller signs in with. Its name (a username,
+    a client or token id) is not a secret and may stay as stored."""
+    mode = config_updates.get("connection_mode") or controller.connection_mode
+    if mode == "cloud":
+        return "client_secret"
+    # A token_id the request sends is the one the save stores, an empty one included
+    # (a switch from the token to a password); only an absent one keeps the stored id.
+    if "token_id" in config_updates:
+        token_id = config_updates["token_id"]
+    else:
+        token_id = (controller.config or {}).get("token_id")
+    if (controller.controller_type or "").lower() == "proxmox" and token_id:
+        return "token_secret"
+    return "password"
+
+
+def _hold_secrets_to_their_address(
+    controller: Controller, model_updates: dict[str, Any], config_updates: dict[str, Any]
+) -> list[str]:
+    """Refuse an update that moves the controller without its secret; return the other
+    stored secrets the move drops."""
+    if not _endpoint_changed(controller, model_updates):
+        return []
+    stored = controller.config or {}
+    key = _secret_in_use(controller, config_updates)
+    if stored.get(key) and not config_updates.get(key):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Changing this controller's address needs its {key} again in the same "
+                "request; a stored secret is never sent to a new address."
+            ),
+        )
+    return [s for s in _STORED_SECRET_KEYS if stored.get(s) and not config_updates.get(s)]
+
 
 @router.patch("/{controller_id}", response_model=ControllerResponse)
 async def update_controller(
@@ -918,10 +1104,17 @@ async def update_controller(
     ),
 ) -> Any:
     """Update an existing controller."""
+    # The row is locked before anything is decided and stays locked until this save
+    # commits: two saves read the same row and wrote their merged ``config`` back, so a
+    # save that switched the mode could restore a password another save had just
+    # dropped by moving the controller (S4). A save now waits for
+    # one in progress and decides on what it saved.
     result = await session.execute(
         select(Controller)
         .options(selectinload(Controller.site))
         .where(Controller.id == controller_id, Controller.deleted_at.is_(None))
+        .with_for_update(of=Controller)
+        .execution_options(populate_existing=True)
     )
     controller = result.scalar_one_or_none()
 
@@ -936,7 +1129,7 @@ async def update_controller(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -959,6 +1152,8 @@ async def update_controller(
         "site_mappings",
         "username",
         "password",
+        "token_id",
+        "token_secret",
     }
     config_updates = {k: v for k, v in update_data.items() if k in config_keys}
     model_updates = {k: v for k, v in update_data.items() if k not in config_keys}
@@ -984,32 +1179,50 @@ async def update_controller(
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid host: {e}",
+                detail=reply_text(f"Invalid host: {e}"),
             )
 
-        # F1: changing a local-mode controller's host to a PUBLIC address would
-        # silently re-point its STORED credentials there. Require an explicit
-        # confirmation + audit it. The mode is the incoming one if being changed,
-        # else the controller's existing mode.
-        _new_mode = config_updates.get("connection_mode") or controller.connection_mode
-        _public_ip = _local_controller_public_host(model_updates["host"], _new_mode)
-        if _public_ip and not confirm_public_host:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "Changing this controller's host to a PUBLIC address would send its "
-                    "stored credentials there. Resubmit with confirm_public_host=true "
-                    "to allow a public-internet controller."
-                ),
-            )
-        if _public_ip:
-            logger.warning(
-                "AUDIT: controller %s host changed to PUBLIC %s with stored-credential "
-                "egress (confirmed by %s)",
-                controller.id,
-                _public_ip,
-                getattr(current_user.user, "email", "?"),
-            )
+    # F1: pointing a local-mode controller at a PUBLIC address would silently send its
+    # STORED credentials there. Require an explicit confirmation + audit it. Only a new
+    # host or a change of mode re-points them: the edit form sends the unchanged host on
+    # every save, and a rename of a controller on a public address asked for the
+    # confirmation again. A save that only switches the mode is checked against the
+    # stored host (S4 review, Medium: it skipped the check).
+    _new_mode = config_updates.get("connection_mode") or controller.connection_mode
+    _new_host = model_updates.get("host") or controller.host
+    _repointed = (
+        bool(model_updates.get("host")) and not _same_host(model_updates["host"], controller.host)
+    ) or _new_mode != controller.connection_mode
+    if _repointed and (_new_mode or "").lower() != "cloud":
+        # One box, one spelling of its address (G10-19).
+        from app.services.same_box import refuse_another_spelling
+
+        await refuse_another_spelling(
+            session,
+            _new_host,
+            org_id=controller.site.organization_id if controller.site else None,
+            saving=controller.id,
+        )
+    _public_ip = _local_controller_public_host(_new_host, _new_mode) if _repointed else None
+    if _public_ip and not confirm_public_host:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Changing this controller's host to a PUBLIC address would send its "
+                "stored credentials there. Resubmit with confirm_public_host=true "
+                "to allow a public-internet controller."
+            ),
+        )
+    if _public_ip:
+        logger.warning(
+            "AUDIT: controller %s host changed to PUBLIC %s with stored-credential "
+            "egress (confirmed by %s)",
+            controller.id,
+            _public_ip,
+            getattr(current_user.user, "email", "?"),
+        )
+
+    dropped = _hold_secrets_to_their_address(controller, model_updates, config_updates)
 
     # SECURITY: whitelist of safe model fields to prevent mass assignment
     # (blocks overwriting id, deleted_at, site_id, raw config, etc.)
@@ -1043,7 +1256,15 @@ async def update_controller(
             config_updates["password"] = encrypt_credential(config_updates["password"])
         elif "password" in config_updates and not config_updates["password"]:
             config_updates.pop("password")
+        if "token_secret" in config_updates and config_updates["token_secret"]:
+            config_updates["token_secret"] = encrypt_credential(config_updates["token_secret"])
+        elif "token_secret" in config_updates and not config_updates["token_secret"]:
+            config_updates.pop("token_secret")
+    if config_updates or dropped:
         merged = {**(controller.config or {}), **config_updates}
+        # Secrets for the old address that this move did not replace (S4).
+        for secret in dropped:
+            merged[secret] = None
         controller.config = merged
 
     await session.commit()
@@ -1051,7 +1272,9 @@ async def update_controller(
 
     # Pool eviction: any cached adapter for this controller may now be
     # pointing at stale host / port / credentials. Mark unhealthy so the
-    # cleanup loop swaps in a fresh adapter on the next request.
+    # cleanup loop swaps in a fresh adapter on the next request. A request that
+    # read the settings before this save is refused by the UniFi helper, which asks
+    # the database (piece US).
     try:
         from app.adapters.pool import adapter_pool
 
@@ -1067,7 +1290,11 @@ async def update_controller(
 # ===========================================
 
 
-@router.delete("/{controller_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{controller_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(removes_a_record)],
+)
 async def delete_controller(
     controller_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:delete"))],
@@ -1096,7 +1323,7 @@ async def delete_controller(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1197,6 +1424,8 @@ def _build_error_hint(exc: Exception, mode: str | None = "local") -> str:
     return "An unexpected error occurred. Check server logs for details."
 
 
+# Saves what it finds (the controller's status and last error), so a site it reaches needs a write grant, as any
+# POST's does: not marked ``changes_nothing`` (S3 follow-up).
 @router.post("/{controller_id}/test")
 async def test_controller_connection(
     controller_id: UUID,
@@ -1226,12 +1455,14 @@ async def test_controller_connection(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied to this controller",
             )
+
+    _refuse_pbx_pair(controller)
 
     from app.adapters.registry import adapter_registry
 
@@ -1274,8 +1505,9 @@ async def test_controller_connection(
             **kwargs,
         )
         t0 = time.monotonic()
-        async with adapter:
-            test_result = await adapter.test_connection()
+        with operator_login_test():
+            async with adapter:
+                test_result = await adapter.test_connection()
         latency_ms = round((time.monotonic() - t0) * 1000)
 
         success = bool(getattr(test_result, "success", False))
@@ -1309,7 +1541,7 @@ async def test_controller_connection(
         }
     except Exception as exc:
         controller.status = ControllerStatus.DISCONNECTED
-        controller.last_error = _build_error_hint(exc, controller.connection_mode)
+        controller.last_error = reply_text(_build_error_hint(exc, controller.connection_mode))
         await session.commit()
 
         # Provide actionable error hints
@@ -1320,7 +1552,7 @@ async def test_controller_connection(
             "message": "Connection test failed",
             "controller_id": str(controller_id),
             "status": controller.status,
-            "error": error_hint,
+            "error": reply_text(error_hint),
             "details": {
                 "controller_name": controller.name,
                 "mode": controller.connection_mode,
@@ -1359,7 +1591,7 @@ async def sync_controller(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1370,13 +1602,11 @@ async def sync_controller(
     controller.status = ControllerStatus.SYNCING
     await session.commit()
 
-    # Controller types whose DEVICES are materialized by a module's
-    # DeviceSource (not the generic discovery path). For these, a manual
-    # sync must also kick the module device-sync so the device appears
-    # on demand instead of waiting for the 15-min periodic safety-net.
-    # proxmox → hypervisor module (ProxmoxNode → Device with IP).
-    _MODULE_OWNED_CONTROLLER_MODULE = {"proxmox": "hypervisor"}
-    owning_module = _MODULE_OWNED_CONTROLLER_MODULE.get(
+    # A module-owned controller type also needs its module's device sync
+    # (app.tasks.discovery.MODULE_OWNED_CONTROLLER_MODULES).
+    from app.tasks.discovery import MODULE_OWNED_CONTROLLER_MODULES
+
+    owning_module = MODULE_OWNED_CONTROLLER_MODULES.get(
         str(getattr(controller.controller_type, "value", controller.controller_type)),
     )
 
@@ -1452,7 +1682,7 @@ async def get_controller_stats(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1514,7 +1744,7 @@ async def get_controller_capabilities(
     if not is_unscoped_superuser(current_user) and (
         not controller.site
         or controller.site.organization_id != current_user.organization_id
-        or not current_user.can_access_site(controller.site_id)
+        or not can_reach_site(current_user, controller.site_id)
     ):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -1578,7 +1808,7 @@ async def get_controller_metadata(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(status_code=403, detail="Access denied")
 
@@ -1768,43 +1998,40 @@ async def get_controller_remote_sites(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied to this controller",
             )
 
-    # Build adapter kwargs
     from app.adapters.registry import adapter_registry
+    from app.services.adapter_base import GatewayServiceBase
 
-    kwargs: dict[str, Any] = {
-        "port": controller.port,
-        "use_ssl": controller.use_ssl,
-        "verify_ssl": controller.verify_ssl,
-    }
-    if controller.connection_mode == "cloud":
-        kwargs.update(
-            {
-                "mode": "cloud",
-                "client_id": controller.client_id,
-                "client_secret": _decrypt_if_needed(controller.client_secret),
-                "omada_id": controller.omada_id,
-                "cloud_region": controller.cloud_region,
-            }
-        )
-    else:
-        kwargs["mode"] = "local"
+    _refuse_pbx_pair(controller)
+
+    # The same host gate and connection settings as every other live read of a
+    # saved controller (this route used to build its own, without the Proxmox
+    # API token or the TrueNAS API key).
+    GatewayServiceBase._validate_controller_host(controller.host or "")
+    kwargs = _controller_adapter_kwargs(controller)
 
     await take_device_turn(controller_slot_key(controller))
     try:
-        adapter = adapter_registry.create_adapter(
-            adapter_id=controller.type.lower(),
-            host=controller.host,
-            username=controller.username or "",
-            password=_decrypt_if_needed(controller.password),
-            **kwargs,
-        )
+        adapter: Any
+        if controller.type.lower() == "unifi":
+            # The console's one shared session (see _get_controller_and_adapter).
+            from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
+
+            adapter = await shared_unifi_adapter(controller)
+        else:
+            adapter = adapter_registry.create_adapter(
+                adapter_id=controller.type.lower(),
+                host=controller.host,
+                username=controller.username or "",
+                password=_decrypt_if_needed(controller.password),
+                **kwargs,
+            )
         async with adapter:
             remote_sites = await adapter.get_sites()
     except Exception as e:
@@ -1815,10 +2042,14 @@ async def get_controller_remote_sites(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=(
-                f"Failed to fetch sites from controller '{controller.name}'. "
-                f"{_build_error_hint(e, controller.connection_mode)}"
+                reply_text(
+                    f"Failed to fetch sites from controller '{controller.name}'. "
+                    f"{_build_error_hint(e, controller.connection_mode)}"
+                )
             ),
         )
+
+    remote_sites = _remote_sites_or_raise(remote_sites, controller.type)
 
     # Get internal FreeSdn sites for the user's org (for binding dropdown)
     if not controller.site:
@@ -1870,7 +2101,9 @@ async def update_controller_site_mappings(
     try:
         mappings = _validate_site_mappings(mappings) or {}
     except ValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(exc))
+        ) from exc
 
     result = await session.execute(
         select(Controller)
@@ -1890,7 +2123,7 @@ async def update_controller_site_mappings(
         if (
             not controller.site
             or controller.site.organization_id != current_user.organization_id
-            or not current_user.can_access_site(controller.site_id)
+            or not can_reach_site(current_user, controller.site_id)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1927,7 +2160,7 @@ async def update_controller_site_mappings(
 @router.post("/probe-remote-sites")
 async def probe_remote_sites(
     probe_data: ControllerProbe,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("controller:create"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("controller:create"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     """
@@ -1938,11 +2171,18 @@ async def probe_remote_sites(
 
     Body mirrors ControllerCreate fields needed to connect.
     """
+    from app.adapters.maturity import HIDDEN_ADAPTERS
     from app.adapters.registry import adapter_registry
+
+    assert_can_probe_unsaved(current_user)
 
     adapter_id = (probe_data.controller_type or probe_data.adapter_id or "").lower()
     if not adapter_id:
         raise HTTPException(status_code=400, detail="controller_type or adapter_id required")
+    # A hidden adapter (UniFi Protect for 27.01) is refused by its id as well: hiding
+    # it from the lists left it reachable by name (owner decision 2026-12-19, row 129).
+    if adapter_id in HIDDEN_ADAPTERS:
+        raise HTTPException(status_code=400, detail=f"Unknown controller type: {adapter_id}")
 
     host = probe_data.host
     username = probe_data.username
@@ -1986,7 +2226,7 @@ async def probe_remote_sites(
     try:
         validate_target_host(host)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=reply_text(str(e)))
 
     try:
         adapter = adapter_registry.create_adapter(
@@ -2012,8 +2252,10 @@ async def probe_remote_sites(
 
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=hint,
+            detail=reply_text(hint),
         )
+
+    remote_sites = _remote_sites_or_raise(remote_sites, adapter_id)
 
     # Also return org's FreeSdn sites for binding
     org_id = current_user.organization_id
@@ -2043,7 +2285,7 @@ async def probe_remote_sites(
 @router.post("/test-connection")
 async def test_connection_precreation(
     probe_data: ControllerProbe,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("controller:create"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("controller:create"))],
 ) -> dict[str, Any]:
     """
     Test connectivity to a controller before saving it.
@@ -2052,11 +2294,17 @@ async def test_connection_precreation(
     credentials and reachability without committing a record.
     Returns detailed results including latency and controller info.
     """
+    from app.adapters.maturity import HIDDEN_ADAPTERS
     from app.adapters.registry import adapter_registry
 
+    assert_can_probe_unsaved(current_user)
     adapter_id = (probe_data.controller_type or "").lower()
     if not adapter_id:
         raise HTTPException(status_code=400, detail="controller_type is required")
+    # A hidden adapter (UniFi Protect for 27.01) is refused by its id as well: hiding
+    # it from the lists left it reachable by name (owner decision 2026-12-19, row 129).
+    if adapter_id in HIDDEN_ADAPTERS:
+        raise HTTPException(status_code=400, detail=f"Unknown controller type: {adapter_id}")
 
     host = probe_data.host
     username = probe_data.username
@@ -2100,7 +2348,7 @@ async def test_connection_precreation(
     try:
         validate_target_host(host)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=reply_text(str(e)))
 
     try:
         adapter = adapter_registry.create_adapter(
@@ -2115,14 +2363,15 @@ async def test_connection_precreation(
         return {
             "success": False,
             "message": "Failed to create adapter. Verify that the controller type is supported.",
-            "error": _build_error_hint(e, mode),
+            "error": reply_text(_build_error_hint(e, mode)),
             "details": {"mode": mode},
         }
 
     try:
         t0 = time.monotonic()
-        async with adapter:
-            test_result = await adapter.test_connection()
+        with operator_login_test():
+            async with adapter:
+                test_result = await adapter.test_connection()
         latency_ms = round((time.monotonic() - t0) * 1000)
 
         success = bool(getattr(test_result, "success", False))
@@ -2150,7 +2399,7 @@ async def test_connection_precreation(
         return {
             "success": False,
             "message": "Connection test failed",
-            "error": error_hint,
+            "error": reply_text(error_hint),
             "details": {"mode": mode},
         }
 
@@ -2193,7 +2442,9 @@ async def update_hotspot_config(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Update the hotspot configuration."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     _audit_config_write("hotspot.update", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2248,7 +2499,9 @@ async def update_captive_portal_config(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Update the captive portal configuration."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     _audit_config_write("captive_portal.update", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2276,13 +2529,22 @@ async def get_vouchers(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:read"))],
 ) -> list[dict[str, Any]]:
-    """List all hotspot vouchers."""
+    """List all hotspot vouchers. A voucher's code is a guest's network login: only a
+    caller who may create vouchers there (``controller:update`` and a write grant at the
+    controller's site, as the staged write asks) sees it; to anyone else it is ``***``."""
     controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
     try:
         async with adapter:
             result = await adapter.get_vouchers()
         _raise_for_adapter_result(result, controller.type)
-        return getattr(result, "value", result) or []
+        rows = getattr(result, "value", result) or []
+        # The role and the site grant's level: a read grant holder's role may still
+        # carry controller:update.
+        if current_user.has_permission("controller:update") and current_user.site_level_allows(
+            "device:write", getattr(controller, "site_id", None)
+        ):
+            return rows
+        return _voucher_codes_hidden(rows)  # type: ignore[no-any-return]
     except HTTPException:
         raise
     except (AttributeError, NotImplementedError):
@@ -2300,12 +2562,19 @@ from pydantic import Field as _Field
 
 
 class RadiusServerIn(_BaseModel):
+    # A field this model does not name is refused, not dropped: a server sent back with
+    # the controller's own secret names (``radiusPassword``, ``sharedSecret``) lost them
+    # and wrote an empty secret (Omada alert-monitor, Medium).
+    model_config = {"extra": "forbid"}
+
     ip: str = _Field(..., max_length=255)
     port: int = _Field(1812, ge=1, le=65535)
     secret: str = _Field("", max_length=255)
 
 
 class RadiusConfigUpdate(_BaseModel):
+    model_config = {"extra": "forbid"}
+
     auth_server: RadiusServerIn | None = None
     auth_server_secondary: RadiusServerIn | None = None
     acct_server: RadiusServerIn | None = None
@@ -2333,7 +2602,9 @@ async def create_vouchers(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Create hotspot vouchers."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     _audit_config_write("hotspot.vouchers.create", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2365,7 +2636,9 @@ async def delete_voucher(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Delete a hotspot voucher."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     _audit_config_write("hotspot.vouchers.delete", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2392,22 +2665,81 @@ async def delete_voucher(
 # ===========================================
 
 
+def _voucher_codes_hidden(value: Any) -> Any:
+    """Voucher rows with each code as ``***``."""
+    if isinstance(value, list):
+        return [_voucher_codes_hidden(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            k: "***" if k == "code" and v not in (None, "") else _voucher_codes_hidden(v)
+            for k, v in value.items()
+        }
+    return value
+
+
+def _hidden(value: Any) -> Any:
+    """A RADIUS server as a viewer may see it: its shared secret as ``***`` (OM-1)."""
+    return redact_secrets(value)
+
+
+def _refuse_masked_secret(body: Any) -> None:
+    """422 for a body that sends back the ``***`` a read showed for a secret: it would
+    become the RADIUS server's shared secret."""
+    if holds_redaction_mark(body):
+        raise HTTPException(
+            status_code=422,
+            detail="Send the secret itself: *** is how a read shows a stored secret.",
+        )
+
+
+def _dot1x_fields_refused(result: Any) -> str | None:
+    """The adapter's refusal of fields its controller's 802.1X does not have, sent
+    nothing (Omada 6.3, 0c8da6f57). The message names the fields only."""
+    if getattr(result, "error_code", None) != "DOT1X_UNKNOWN_FIELDS":
+        return None
+    return str(getattr(result, "message", None) or getattr(result, "error", None) or "")
+
+
+def _require_dot1x(controller: Controller, adapter: Any) -> None:
+    """501 for a controller type whose adapter has no 802.1X (only Omada's has).
+
+    The base adapter's 802.1X reads answer an empty configuration and no events, so
+    every other type answered 200, the RADIUS read with ports 1812/1813, as if 802.1X
+    were only not set up (lab sweep 2026-12-10: MikroTik, OpenWrt, OPNsense, Proxmox).
+    """
+    from app.adapters.base import BaseAdapter
+
+    kind = adapter.adapter_class if isinstance(adapter, _UniFiSessionAtTurn) else type(adapter)
+    if getattr(kind, "get_dot1x_config", None) is BaseAdapter.get_dot1x_config:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=f"Operation not supported by {controller.type} controller",
+        )
+
+
 @router.get("/{controller_id}/dot1x")
 async def get_dot1x_config(
     controller_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:read"))],
 ) -> dict[str, Any]:
-    """Get the 802.1X authentication configuration."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    """Get the 802.1X authentication configuration (RADIUS secrets shown as ``***``:
+    a viewer holds ``controller:read``)."""
+    controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _require_dot1x(controller, adapter)
     try:
         async with adapter:
             result = await adapter.get_dot1x_config()
         if not getattr(result, "success", True):
             raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
-        return getattr(result, "value", result) or {}
+        return redact_secrets(getattr(result, "value", result) or {})  # type: ignore[no-any-return]
     except HTTPException:
         raise
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=f"Operation not supported by {controller.type} controller",
+        )
     except Exception as e:
         logger.error("get_dot1x_config error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller communication error")
@@ -2421,7 +2753,11 @@ async def update_dot1x_config(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Update the 802.1X authentication configuration."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    controller, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
+    _require_dot1x(controller, adapter)
+    _refuse_masked_secret(config)
     _audit_config_write("dot1x.update", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2433,6 +2769,11 @@ async def update_dot1x_config(
             payload=dict(config) if isinstance(config, dict) else {},
             perform=lambda: within(adapter, lambda: adapter.update_dot1x_config(config)),
         )
+        refused = _dot1x_fields_refused(result)
+        if refused is not None:
+            # The caller named a setting this controller does not have: their input,
+            # not a controller fault (was 502).
+            raise HTTPException(422, detail=refused)
         if not getattr(result, "success", True):
             raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
         return getattr(result, "value", result) or {"success": True}
@@ -2451,7 +2792,8 @@ async def get_dot1x_auth_events(
     limit: int = Query(100, ge=1, le=1000),
 ) -> list[dict[str, Any]]:
     """Get recent 802.1X authentication events."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _require_dot1x(controller, adapter)
     try:
         async with adapter:
             result = await adapter.get_dot1x_auth_events(limit=limit)
@@ -2460,6 +2802,11 @@ async def get_dot1x_auth_events(
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=f"Operation not supported by {controller.type} controller",
+        )
     except Exception as e:
         logger.error("get_dot1x_auth_events error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller communication error")
@@ -2476,8 +2823,10 @@ async def get_radius_servers(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:read"))],
 ) -> dict[str, Any]:
-    """Get RADIUS server configuration (primary + secondary servers, ports, shared secrets)."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    """Get RADIUS server configuration (primary + secondary servers, ports; the shared
+    secrets shown as ``***``: a viewer holds ``controller:read``)."""
+    controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _require_dot1x(controller, adapter)
     try:
         async with adapter:
             config = await adapter.get_dot1x_config()
@@ -2485,12 +2834,12 @@ async def get_radius_servers(
         full = raw if isinstance(raw, dict) else {}
         # Extract RADIUS-specific fields from the dot1x config
         return {
-            "auth_server": full.get("authServer") or full.get("primaryServer") or {},
-            "auth_server_secondary": full.get("authServerSecondary")
-            or full.get("secondaryServer")
-            or {},
-            "acct_server": full.get("acctServer") or full.get("accountingServer") or {},
-            "acct_server_secondary": full.get("acctServerSecondary") or {},
+            "auth_server": _hidden(full.get("authServer") or full.get("primaryServer") or {}),
+            "auth_server_secondary": _hidden(
+                full.get("authServerSecondary") or full.get("secondaryServer") or {}
+            ),
+            "acct_server": _hidden(full.get("acctServer") or full.get("accountingServer") or {}),
+            "acct_server_secondary": _hidden(full.get("acctServerSecondary") or {}),
             "auth_port": int(full.get("authPort") or 1812),
             "acct_port": int(full.get("acctPort") or 1813),
             "interim_interval": int(full.get("interimInterval") or 600),
@@ -2498,6 +2847,11 @@ async def get_radius_servers(
         }
     except HTTPException:
         raise
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=f"Operation not supported by {controller.type} controller",
+        )
     except Exception as e:
         logger.error("get_radius_servers error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller communication error")
@@ -2511,7 +2865,11 @@ async def update_radius_servers(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Update RADIUS server configuration (primary/secondary auth + accounting servers)."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    controller, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
+    _require_dot1x(controller, adapter)
+    _refuse_masked_secret(config.model_dump())
     # RADIUS shared secrets are pushed live here; record an attributable audit
     # line (without the secret material itself).
     _audit_config_write("dot1x.radius.update", controller_id, current_user)
@@ -2526,6 +2884,15 @@ async def update_radius_servers(
             payload=dict(payload),
             perform=lambda: within(adapter, lambda: adapter.update_dot1x_config(payload)),
         )
+        refused = _dot1x_fields_refused(result)
+        if refused is not None:
+            # FreeSDN's RADIUS fields are not this controller's 802.1X settings (Omada
+            # 6.3 keeps servers in RADIUS profiles): nothing was sent, and nothing the
+            # caller sends can change that (was 502 "Failed to update").
+            raise HTTPException(
+                501,
+                detail=("FreeSDN cannot set RADIUS servers on this controller yet. " + refused),
+            )
         if not getattr(result, "success", True):
             logger.warning("RADIUS config update failed: %s", getattr(result, "message", "unknown"))
             raise HTTPException(502, detail="Failed to update RADIUS configuration")
@@ -2545,7 +2912,8 @@ async def get_dot1x_stats(
     limit: int = Query(200, ge=1, le=300),
 ) -> dict[str, Any]:
     """Get 802.1X authentication statistics summary (success/failure counts, recent events)."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _require_dot1x(controller, adapter)
     try:
         async with adapter:
             events = await adapter.get_dot1x_auth_events(limit=limit)
@@ -2572,6 +2940,11 @@ async def get_dot1x_stats(
         }
     except HTTPException:
         raise
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=f"Operation not supported by {controller.type} controller",
+        )
     except Exception as e:
         logger.error("get_dot1x_stats error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller communication error")
@@ -2621,7 +2994,9 @@ async def update_site_radio_settings(
     ``2g`` when the caller does not specify one. The ``band`` key is consumed
     here and not forwarded as part of the radio config payload.
     """
-    controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    controller, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     _audit_config_write("wifi.radio_settings.update", controller_id, current_user)
     band = str(config.pop("band", "2g"))
     try:
@@ -2743,7 +3118,9 @@ async def batch_reboot(
         getattr(current_user.user, "email", "?"),
         len(data.device_macs),
     )
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     try:
         result = await controller_action(
             session,
@@ -2797,7 +3174,9 @@ async def batch_firmware_upgrade(
         getattr(current_user.user, "email", "?"),
         len(data.device_macs),
     )
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     try:
         result = await write_controller_config(
             session,
@@ -2823,7 +3202,7 @@ async def batch_firmware_upgrade(
         raise HTTPException(502, detail="Controller communication error")
 
 
-@router.post("/{controller_id}/batch/firmware-check")
+@router.post("/{controller_id}/batch/firmware-check", dependencies=[Depends(changes_nothing)])
 async def batch_firmware_check(
     controller_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -2987,7 +3366,9 @@ async def create_controller_backup(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Trigger a controller configuration backup."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    _, adapter = await _get_controller_and_adapter(
+        controller_id, session, current_user, at_write_turn=True
+    )
     _audit_config_write("backup.create", controller_id, current_user)
     try:
         result = await controller_action(
@@ -3139,14 +3520,15 @@ async def get_controller_storage(
             snapshots = await adapter.get_snapshots()
             alerts = await adapter.get_alerts()
             disk_temps = await adapter.get_disk_temperatures()
+            unused_disks = await adapter.get_unused_disks()
             services = await adapter.get_services()
             data_protection = await adapter.get_data_protection()
     except AdapterAuthenticationError as exc:
         # Upstream (TrueNAS) rejected us — NOT the FreeSDN session. 502 so
         # the FE doesn't log the user out; detail carries the actionable hint.
-        raise HTTPException(502, detail=f"TrueNAS authentication failed: {exc}")
+        raise HTTPException(502, detail=reply_text(f"TrueNAS authentication failed: {exc}"))
     except AdapterConnectionError as exc:
-        raise HTTPException(502, detail=f"TrueNAS unreachable: {exc}")
+        raise HTTPException(502, detail=reply_text(f"TrueNAS unreachable: {exc}"))
     except HTTPException:
         raise
     except Exception as e:
@@ -3233,6 +3615,13 @@ async def get_controller_storage(
                 "checksum_errors": disk_map.get(d.name, {}).get("checksum_errors"),
                 "temperature_c": disk_temps.get(d.name),
                 "transfermode": d.transfermode,
+                # In no imported pool (``disk.details``): the boot disks are not,
+                # though no listed pool names them (``pool.query`` leaves out
+                # boot-pool). A new pool takes an unused disk without an
+                # ``exported_pool`` (creating one would destroy that pool).
+                # None: the appliance could not say.
+                "unused": (d.name in unused_disks) if unused_disks is not None else None,
+                "exported_pool": (unused_disks or {}).get(d.name, {}).get("exported_pool"),
             }
             for d in disks
         ],

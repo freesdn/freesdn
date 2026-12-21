@@ -50,7 +50,8 @@ function KeyCombo({ keys }: { keys: string }) {
     : keys.replace('⌘ K', 'Ctrl K').replace('⌘K', 'Ctrl K').replace('⌘', 'Ctrl');
 
   // Tokenize on " / " (alt) then on " " (sequence)
-  const alternatives = display.split(' / ');
+  // Off a Mac "⌘K / Ctrl K" turns into the same combo twice; show it once.
+  const alternatives = Array.from(new Set(display.split(' / ').map((a) => a.trim())));
   return (
     <div className="flex items-center gap-1.5">
       {alternatives.map((alt, ai) => (
@@ -95,7 +96,7 @@ export function ShortcutsCheatsheet({ open, onOpenChange }: ShortcutsCheatsheetP
           {groups.map((group) => (
             <div key={group}>
               <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-                {group}
+                {t(`ShortcutsCheatsheet.groups.${group}`, { defaultValue: group })}
               </h3>
               <div className="space-y-1.5">
                 {shortcuts
@@ -105,7 +106,7 @@ export function ShortcutsCheatsheet({ open, onOpenChange }: ShortcutsCheatsheetP
                       key={i}
                       className="flex items-center justify-between py-1.5 px-2 rounded-md hover:bg-muted/50 transition-colors"
                     >
-                      <span className="text-sm text-foreground">{s.description}</span>
+                      <span className="text-sm text-foreground">{s.id ? t(`ShortcutsCheatsheet.actions.${s.id}`, { defaultValue: s.description }) : s.description}</span>
                       <KeyCombo keys={s.key} />
                     </div>
                   ))}

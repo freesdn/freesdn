@@ -26,7 +26,7 @@ import { api } from '@/lib/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -50,6 +50,7 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale } from '@/lib/formatLocale';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -115,7 +116,7 @@ function KeyCreatedDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-green-500" />
+            <ShieldCheck className="h-5 w-5 text-success" />
             {t('APIKeysTab.created.title')}
           </DialogTitle>
           <DialogDescription>
@@ -240,7 +241,7 @@ function CreateKeyDialog({
                 <FormItem>
                   <FormLabel>{t('APIKeysTab.create.nameLabel')}</FormLabel>
                   <FormControl>
-                    <Input placeholder={t('APIKeysTab.create.namePlaceholder')} {...field} />
+                    <Input aria-required="true" placeholder={t('APIKeysTab.create.namePlaceholder')} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -319,7 +320,7 @@ export function APIKeysTab() {
   const [createdKey, setCreatedKey] = useState<APIKeyCreated | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  const { data: keys = [], isLoading, isError } = useQuery({
+  const { data: keys = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['api-keys'],
     queryFn: () => apiKeyApi.list().then((r) => r.data),
     retry: false,
@@ -354,7 +355,7 @@ export function APIKeysTab() {
   };
 
   const formatDate = (iso: string) =>
-    new Date(iso).toLocaleDateString(undefined, {
+    new Date(iso).toLocaleDateString(formatLocale(), {
       year: 'numeric', month: 'short', day: 'numeric',
     });
 
@@ -379,7 +380,7 @@ export function APIKeysTab() {
       </CardHeader>
       <CardContent className="space-y-4">
 
-      {isError && (
+      {isError && keys.length > 0 && (
         <Card className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
@@ -390,6 +391,8 @@ export function APIKeysTab() {
 
       {isLoading ? (
         <div className="py-8 text-center text-sm text-muted-foreground">{t('APIKeysTab.loading')}</div>
+      ) : keys.length === 0 && isError ? (
+        <ErrorState message={t('APIKeysTab.loadError')} onRetry={() => void refetch()} />
       ) : keys.length === 0 ? (
         <EmptyState
           icon={Key}
@@ -422,7 +425,7 @@ export function APIKeysTab() {
                       )}
                     </div>
                     {key.description && (
-                      <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                      <p title={key.description} className="text-xs text-muted-foreground mt-0.5 truncate">
                         {key.description}
                       </p>
                     )}
@@ -454,7 +457,7 @@ export function APIKeysTab() {
                 </div>
 
                 {key.is_active && (
-                  <Button
+                  <Button aria-label={t('common:delete')}
                     variant="ghost"
                     size="sm"
                     className="text-destructive hover:text-destructive hover:bg-destructive/10 shrink-0"

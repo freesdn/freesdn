@@ -121,6 +121,19 @@ def test_single_valued_channels_are_never_split() -> None:
     assert _extract_recipients("webhook", {"url": url}) == [url]
 
 
+@pytest.mark.parametrize("channel", ["webhook", "teams"])
+def test_a_provider_addressed_channel_needs_no_url_in_the_rule(channel: str):
+    """
+    The webhook and Teams providers post to the URL the admin set on the provider
+    and ignore the recipient, so a rule that enables the channel without a URL
+    still delivers (it sent nothing before, lab 2026-12-10). A block switched off
+    explicitly stays off.
+    """
+    assert _extract_recipients(channel, {"enabled": True}) == ["notification provider"]
+    assert _extract_recipients(channel, {}) == ["notification provider"]
+    assert _extract_recipients(channel, {"enabled": False}) == []
+
+
 # ── Shapes that must not raise ───────────────────────────────────
 
 

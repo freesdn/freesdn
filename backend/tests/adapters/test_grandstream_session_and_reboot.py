@@ -19,6 +19,8 @@ work:
 
 from __future__ import annotations
 
+import json
+
 import aiohttp
 import pytest
 
@@ -47,12 +49,13 @@ class _FakeResponse:
 
 
 class _RecordingSession:
-    """Records every URL/body it is asked for; 401s any stale SID."""
+    """Records every URL/body it is asked for; 401s (or ``stale_status``) any stale SID."""
 
-    def __init__(self, good_sid: str) -> None:
+    def __init__(self, good_sid: str, stale_status: int = 401) -> None:
         self.urls: list[str] = []
         self.bodies: list[dict | None] = []
         self._good = good_sid
+        self._stale = stale_status
 
     def request(self, _method, url, **kwargs):
         self.urls.append(url)
@@ -60,7 +63,7 @@ class _RecordingSession:
         sid_ok = f"sid={self._good}" in url or (
             isinstance(kwargs.get("data"), dict) and kwargs["data"].get("sid") == self._good
         )
-        return _FakeResponse(200 if sid_ok else 401)
+        return _FakeResponse(200 if sid_ok else self._stale)
 
 
 def _client(session, sid="stale"):
@@ -115,6 +118,86 @@ async def test_a_sid_bearing_form_body_is_refreshed_too(monkeypatch) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "data"),
+    [
+        ("GET", "/cgi-bin/config_get", None),
+        ("POST", "/cgi-bin/api-sys_operation", {"request": "REBOOT", "sid": "stale"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_session_another_logout_ended_logs_in_again(monkeypatch, method, path, data):
+    """The lab GXP2170 answers 403 once another client of the same user logged out (its
+    phone poll does, when it ends). The call logs in again and goes through: before, the
+    undo of a key write was refused this way and the key stayed changed (2026-12-09)."""
+    session = _RecordingSession(good_sid="fresh", stale_status=403)
+    client = _client(session)
+    logins: list[str] = []
+
+    async def _login():
+        logins.append("login")
+        client._sid = "fresh"
+
+    monkeypatch.setattr(client, "_login", _login)
+
+    await client._request(method, path, include_sid=data is None, data=data)
+
+    assert logins == ["login"] and len(session.urls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_403_after_a_fresh_login_is_an_api_error(monkeypatch) -> None:
+    """A refusal the new login does not fix (a role without the right) is reported as
+    the phone's 403, once, not as an expired session."""
+    from app.adapters.grandstream.exceptions import GrandstreamApiError
+
+    session = _RecordingSession(good_sid="never", stale_status=403)
+    client = _client(session)
+
+    async def _login():
+        client._sid = "fresh"
+
+    monkeypatch.setattr(client, "_login", _login)
+
+    with pytest.raises(GrandstreamApiError) as refused:
+        await client._request("GET", "/cgi-bin/config_get", include_sid=True)
+    assert refused.value.status_code == 403 and len(session.urls) == 2
+
+
+class _Jar:
+    def __init__(self) -> None:
+        self.cookies = {"session-identity": "ended", "session-role": "admin"}
+
+    def clear(self) -> None:
+        self.cookies.clear()
+
+
+class _LoginSession:
+    """The phone's login: it refuses the challenge with 403 while an ended session's
+    cookies are sent, as the lab GXP2170 does (2026-12-09)."""
+
+    def __init__(self) -> None:
+        self.cookie_jar = _Jar()
+
+    def post(self, url, **_kwargs):
+        if self.cookie_jar.cookies:
+            return _FakeResponse(403)
+        if url.endswith("/cgi-bin/access"):
+            return _FakeResponse(200, '{"response": "success", "body": "tok"}')
+        login = {"sid": "fresh", "role": "admin", "ver": "1.0.11.106", "mac": "000b82000001"}
+        return _FakeResponse(200, json.dumps({"response": "success", "body": login}))
+
+
+@pytest.mark.asyncio
+async def test_a_login_drops_the_ended_session_s_cookies() -> None:
+    client = _client(_LoginSession(), sid="ended")
+    client.host, client.username, client.password = "phone.local", "admin", "x"
+
+    await client._login()
+
+    assert client._sid == "fresh"
+
+
 class _DroppingSession:
     """A phone that accepts the command and drops the connection as it reboots."""
 
@@ -136,6 +219,4 @@ async def test_a_dropped_connection_reaches_the_reboot_acknowledgement() -> None
     with pytest.raises(aiohttp.ServerDisconnectedError):
         await client._request("POST", "/cgi-bin/api-sys_operation", data={"request": "REBOOT"})
 
-    assert session.calls == 1, (
-        f"a mutation must be transmitted exactly once; got {session.calls}"
-    )
+    assert session.calls == 1, f"a mutation must be transmitted exactly once; got {session.calls}"

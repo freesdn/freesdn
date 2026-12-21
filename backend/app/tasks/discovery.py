@@ -31,12 +31,14 @@ from app.core.events import (
     publish_controller_event,
     publish_device_event,
 )
+from app.core.url_secrets import reply_text
 from app.db.models import Controller, ControllerStatus, Device
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.models.core import Organization, Site
 from app.models.devices import normalize_device_type
 from app.services.adapter_factory import build_adapter_for_controller
 from app.services.controller_sync import deep_sync_controller
+from app.services.device_sync import apply_source_name
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,37 @@ def _macless_key(serial: str | None, ip: str | None, name: str | None) -> str:
     name — so the row updates in place across syncs instead of duplicating.
     """
     return (serial or ip or name or "").strip().lower()
+
+
+# MACs that name no device: OpenWrt's discovery and FreePBX report all zeros when they
+# have none. Taken as a MAC, every such box in an organization matched the first one's
+# row (a second OpenWrt or a PBX took over its device), and in another organization the
+# insert hit uq_devices_mac_alive and failed the whole discovery.
+_PLACEHOLDER_MACS = frozenset({"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"})
+
+
+def _real_mac(mac: str | None) -> str:
+    """The MAC upper-cased, or "" for none or a placeholder."""
+    value = (mac or "").strip().upper()
+    return "" if value in _PLACEHOLDER_MACS else value
+
+
+async def _gateway_box_host(session: Any, controller: Any) -> str | None:
+    """The controller's address when the row is a firewall gateway's paired controller
+    (the row a staged change needs, under the gateway's own id), else None.
+
+    The firewall module keeps that box's device (``gateway:<id>``); discovering the
+    paired row made a second device for the same router (the lab OpenWrt and CHR,
+    2026-12-09)."""
+    from app.modules.firewall.models import GatewayConnection
+
+    paired = await session.scalar(
+        select(GatewayConnection.id).where(
+            GatewayConnection.id == controller.id,
+            GatewayConnection.deleted_at.is_(None),
+        )
+    )
+    return str(controller.host) if paired is not None and controller.host else None
 
 
 def _resolve_device_site_id(
@@ -165,7 +198,7 @@ async def _discover_devices_for_controller(
                             organization_id=state["org"],
                             controller_id=controller_id,
                             controller_name=state["name"],
-                            error=type(exc).__name__,
+                            error=reply_text(type(exc).__name__),
                         )
                     )
                 raise
@@ -393,6 +426,8 @@ async def _discover_devices_for_controller_impl(
                 ):
                     raise _DiscoveryDeviceScopeConflict
 
+            gateway_box_host = await _gateway_box_host(session, controller)
+
             # Track counts
             created_count = 0
             updated_count = 0
@@ -400,7 +435,7 @@ async def _discover_devices_for_controller_impl(
             # Pre-load all live devices by MAC to avoid N+1 queries.
             # MACs are stored uppercase (normalized on create/update) so we
             # can query directly without func.upper(), allowing index usage.
-            all_macs = [d.mac_address.upper() for d in discovered_devices if d.mac_address]
+            all_macs = [m for m in (_real_mac(d.mac_address) for d in discovered_devices) if m]
             existing_devices_map: dict[str, Device] = {}
             if all_macs:
                 existing_result = await session.execute(
@@ -429,7 +464,11 @@ async def _discover_devices_for_controller_impl(
                     Device.controller_id == controller.id,
                     Device.site_id.in_(permitted_sites),
                     Device.deleted_at.is_(None),
-                    or_(Device.mac_address.is_(None), Device.mac_address == ""),
+                    or_(
+                        Device.mac_address.is_(None),
+                        Device.mac_address == "",
+                        Device.mac_address.in_(_PLACEHOLDER_MACS),
+                    ),
                 )
                 .with_for_update(skip_locked=True)
             )
@@ -437,6 +476,11 @@ async def _discover_devices_for_controller_impl(
                 fkey = _macless_key(dev.serial_number, dev.ip_address, dev.name)
                 if fkey and fkey not in macless_map:
                     macless_map[fkey] = dev
+
+            # Status changes, announced after the batch's commit (G05-1): one announced
+            # before a commit that failed was stored, and a pattern rule counted a change
+            # the device never made.
+            status_changes: list[dict[str, Any]] = []
 
             # Process discovered devices (DiscoveredDevice objects)
             for device_data in discovered_devices:
@@ -460,8 +504,8 @@ async def _discover_devices_for_controller_impl(
                 )
                 resolved_site_str = str(resolved_site_id) if resolved_site_id else None
 
-                mac_address = device_data.mac_address
-                mac_upper = mac_address.upper() if mac_address else ""
+                mac_address = _real_mac(device_data.mac_address)
+                mac_upper = mac_address
 
                 # Tenant-scoped dedup: a matching MAC never transfers foreign inventory.
                 # MAC-less devices fall back to a per-controller stable key
@@ -476,6 +520,14 @@ async def _discover_devices_for_controller_impl(
                     )
                     existing_device = macless_map.get(macless_key) if macless_key else None
 
+                if (
+                    existing_device is None
+                    and gateway_box_host is not None
+                    and device_data.ip_address == gateway_box_host
+                ):
+                    # The gateway's own device stands for this box. A copy made
+                    # before (a tunnel may name it) is still kept up to date above.
+                    continue
                 if existing_device:
                     previous_status = existing_device.status
                     # Reassign to current controller if it was orphaned
@@ -484,8 +536,12 @@ async def _discover_devices_for_controller_impl(
                     # Normalize MAC to uppercase for consistent indexing
                     if mac_upper and existing_device.mac_address != mac_upper:
                         existing_device.mac_address = mac_upper
-                    # Update existing device
-                    existing_device.name = device_data.name
+                    elif not mac_upper and not _real_mac(existing_device.mac_address):
+                        existing_device.mac_address = None
+                    # Update existing device. Its name only where the operator did not
+                    # rename it (R5, B28's rule): the controller's name went over a local
+                    # rename at every run.
+                    apply_source_name(existing_device, device_data.name)
                     existing_device.ip_address = device_data.ip_address
                     existing_device.model = device_data.model
                     existing_device.firmware_version = device_data.firmware_version
@@ -530,21 +586,22 @@ async def _discover_devices_for_controller_impl(
                     # per-device status sync or the 30-minute stale sweep
                     # happened to notice it first.
                     if _status_text(previous_status) != _status_text(existing_device.status):
-                        await publish_device_event(
-                            EventType.DEVICE_STATUS_CHANGED,
-                            device_id=str(existing_device.id),
-                            data={
-                                "name": existing_device.name,
-                                "old_status": _status_text(previous_status),
-                                "new_status": _status_text(existing_device.status),
-                                "reason": "controller_report",
-                            },
-                            device_type=existing_device.device_type,
-                            controller_id=str(controller.id),
-                            site_id=resolved_site_str,
-                            organization_id=str(controller.site.organization_id)
-                            if controller.site
-                            else None,
+                        status_changes.append(
+                            {
+                                "device_id": str(existing_device.id),
+                                "data": {
+                                    "name": existing_device.name,
+                                    "old_status": _status_text(previous_status),
+                                    "new_status": _status_text(existing_device.status),
+                                    "reason": "controller_report",
+                                },
+                                "device_type": existing_device.device_type,
+                                "controller_id": str(controller.id),
+                                "site_id": resolved_site_str,
+                                "organization_id": str(controller.site.organization_id)
+                                if controller.site
+                                else None,
+                            }
                         )
                 else:
                     # Create new device from DiscoveredDevice
@@ -576,6 +633,11 @@ async def _discover_devices_for_controller_impl(
                         uptime_seconds=raw.get("uptimeLong"),
                         cpu_usage_percent=raw.get("cpuUtil"),
                         memory_usage_percent=raw.get("memUtil"),
+                        # The name the controller gave, kept apart from the name shown:
+                        # the operator may rename the device (R5).
+                        discovery_data=(
+                            {"source_name": device_data.name} if device_data.name else {}
+                        ),
                     )
                     # Concurrency: up to 5 controllers discover in parallel, each
                     # in its own session. The same physical MAC seen by two
@@ -606,7 +668,7 @@ async def _discover_devices_for_controller_impl(
                             raise _DiscoveryDeviceScopeConflict from None
                         if winner is not None:
                             winner.controller_id = controller.id
-                            winner.name = device_data.name
+                            apply_source_name(winner, device_data.name)
                             winner.ip_address = device_data.ip_address
                             winner.model = device_data.model
                             winner.firmware_version = device_data.firmware_version
@@ -686,6 +748,14 @@ async def _discover_devices_for_controller_impl(
             controller.last_error = None
 
             await session.commit()
+
+            for change in status_changes:
+                try:
+                    await publish_device_event(EventType.DEVICE_STATUS_CHANGED, **change)
+                except Exception as exc:  # noqa: BLE001 - committed; the next change is sent
+                    logger.warning(
+                        "A device status change was not announced (%s)", type(exc).__name__
+                    )
 
             # Dispatch ZTP adoption jobs (after commit so device IDs are stable)
             if adoption_jobs_to_dispatch:
@@ -890,6 +960,13 @@ def discover_devices_for_controller(self: Any, controller_id: str) -> dict[str, 
         logger.exception("Discovery task failed for controller %s", controller_id)
         raise self.retry(exc=e, countdown=60 * (self.request.retries + 1))
 
+
+#: Controller types whose DEVICES a module's DeviceSource materializes (not the
+#: generic discovery path), mapped to that module. A sync on demand (the
+#: controller page's Sync button, the setup wizard's first discovery) also kicks
+#: the module's device sync, so the devices appear now instead of at the 15-min
+#: periodic safety net. proxmox: the hypervisor module (ProxmoxNode -> Device).
+MODULE_OWNED_CONTROLLER_MODULES: dict[str, str] = {"proxmox": "hypervisor"}
 
 _CONTROLLER_CONCURRENCY = 5  # Max controllers synced in parallel
 #: How long an operator-requested discovery waits for the controller's slot.

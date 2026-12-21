@@ -3,6 +3,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText, statusTone } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -33,6 +34,7 @@ import { ErrorState } from '@/components/ui/empty-state';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -62,7 +64,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
@@ -83,7 +85,7 @@ import type {
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useDeviceCapabilities, useToast } from '@/hooks';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { SwitchClientsTab } from './tabs/SwitchClientsTab';
 import { ProfilesTab } from './tabs/ProfilesTab';
 import { LagsTab } from './tabs/LagsTab';
@@ -97,6 +99,10 @@ import { PortsTab } from './tabs/PortsTab';
 import { VlansTab } from './tabs/VlansTab';
 import { ConfigTab } from './tabs/ConfigTab';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatSpan } from '@/lib/duration';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { localDate } from '@/lib/localInput';
 
 // Types
 interface SwitchDevice {
@@ -185,12 +191,7 @@ interface LAG {
 // Helper functions retained for use in summary cards + switch list view
 const formatUptime = (seconds?: number) => {
   if (seconds == null) return '-';
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return formatSpan(seconds);
 };
 
 const getStatusColor = (status: string) => {
@@ -595,7 +596,7 @@ export default function SwitchesPage() {
       const d = resp.data;
       toast({
         title: t('SwitchesPage.toast.switchRefreshed'),
-        description: t('SwitchesPage.toast.switchRefreshedDesc', { clients: d.connected_clients, entries: d.mac_table_entries }),
+        description: t('SwitchesPage.toast.switchRefreshedDesc', { clients: t('common:Counted.clients', { count: d.connected_clients }), entries: t('common:Counted.macEntries', { count: d.mac_table_entries }) }),
       });
     },
     onError: () => {
@@ -931,15 +932,7 @@ export default function SwitchesPage() {
     const header = columns.join(',');
     const rows = switches.map((sw) => columns.map((c) => escape((sw as SwitchDevice)[c])).join(','));
     const csv = [header, ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `switches-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`switches-${localDate()}.csv`, csv);
   };
 
   const toggleSwitchExpand = (switchId: string) => {
@@ -1063,7 +1056,7 @@ export default function SwitchesPage() {
           <PageHeader
             icon={Network}
             title={selectedSwitch.name}
-            description={`${selectedSwitch.vendor} ${selectedSwitch.model} • ${selectedSwitch.site_name}`}
+            description={`${vendorLabel(selectedSwitch.vendor)} ${selectedSwitch.model} • ${selectedSwitch.site_name}`}
             breadcrumbs={
               <button
                 type="button"
@@ -1076,8 +1069,8 @@ export default function SwitchesPage() {
             }
             actions={
               <>
-                <Badge variant={selectedSwitch.status === 'online' ? 'default' : 'destructive'}>
-                  {selectedSwitch.status}
+                <Badge variant={{ success: 'default', destructive: 'destructive', warning: 'outline', muted: 'secondary' }[statusTone(selectedSwitch.status)] as 'default' | 'destructive' | 'outline' | 'secondary'}>
+                  {statusText(t, selectedSwitch.status)}
                 </Badge>
                 <Button
                   variant="outline"
@@ -1090,7 +1083,7 @@ export default function SwitchesPage() {
                 </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="sm">
+                    <Button aria-label={t('common:moreActions')} variant="outline" size="sm">
                       <MoreVertical className="h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>
@@ -1115,14 +1108,14 @@ export default function SwitchesPage() {
 
         {/* Capability Warning Banner */}
         {selectedSwitch && (!showPortControls || !showPoeControls) && (
-          <div className="rounded-lg border border-yellow-200 bg-yellow-50 p-4 dark:border-yellow-800 dark:bg-yellow-900/20">
+          <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
             <div className="flex items-start gap-3">
-              <AlertTriangle className="h-5 w-5 text-yellow-600 dark:text-yellow-500 mt-0.5" />
+              <AlertTriangle className="h-5 w-5 text-warning mt-0.5" />
               <div>
-                <h4 className="font-medium text-yellow-800 dark:text-yellow-200">
+                <h2 className="font-medium text-warning">
                   {t('SwitchesPage.capabilities.limitedTitle')}
-                </h4>
-                <p className="text-sm text-yellow-700 dark:text-yellow-300 mt-1">
+                </h2>
+                <p className="text-sm text-foreground/80 mt-1">
                   {!showPortControls && (
                     <span className="block">
                       <strong>{t('SwitchesPage.capabilities.portControlLabel')}</strong> {portDisabledReason || t('SwitchesPage.capabilities.portNotSupported')}
@@ -1147,7 +1140,7 @@ export default function SwitchesPage() {
             </CardHeader>
             <CardContent>
               <div className="flex items-center gap-2">
-                <span className="text-2xl font-bold text-green-600">{selectedSwitch.ports_up}</span>
+                <span className="text-2xl font-bold text-success">{selectedSwitch.ports_up}</span>
                 <span className="text-muted-foreground">/ {selectedSwitch.total_ports}</span>
               </div>
               <p className="text-xs text-muted-foreground mt-1">
@@ -1161,7 +1154,7 @@ export default function SwitchesPage() {
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.poePower')}</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{selectedSwitch.poe_used.toFixed(1)}W</div>
+              <div className="text-2xl font-bold">{formatDecimal(selectedSwitch.poe_used, 1)}W</div>
               <Progress
                 value={selectedSwitch.poe_budget > 0 ? (selectedSwitch.poe_used / selectedSwitch.poe_budget) * 100 : 0}
                 className="mt-1 h-2"
@@ -1177,7 +1170,7 @@ export default function SwitchesPage() {
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.cpu')}</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{selectedSwitch.cpu_usage}%</div>
+              <div className="text-2xl font-bold">{formatPercent(selectedSwitch.cpu_usage)}</div>
               <Progress value={selectedSwitch.cpu_usage} className="mt-1 h-2" />
             </CardContent>
           </Card>
@@ -1187,7 +1180,7 @@ export default function SwitchesPage() {
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.memory')}</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{selectedSwitch.memory_usage}%</div>
+              <div className="text-2xl font-bold">{formatPercent(selectedSwitch.memory_usage)}</div>
               <Progress value={selectedSwitch.memory_usage} className="mt-1 h-2" />
             </CardContent>
           </Card>
@@ -1199,7 +1192,7 @@ export default function SwitchesPage() {
             <CardContent>
               <div className="text-2xl font-bold">{formatUptime(selectedSwitch.uptime)}</div>
               <p className="text-xs text-muted-foreground mt-1">
-                v{selectedSwitch.firmware_version}
+                {selectedSwitch.firmware_version}
               </p>
             </CardContent>
           </Card>
@@ -1454,6 +1447,7 @@ export default function SwitchesPage() {
                 {t('SwitchesPage.portDialog.description')}
               </DialogDescription>
             </DialogHeader>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handlePortSave(); }}>
 
             <Tabs defaultValue="general" className="w-full">
               <TabsList className="grid w-full grid-cols-4">
@@ -1466,14 +1460,14 @@ export default function SwitchesPage() {
               <TabsContent value="general" className="space-y-4">
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.portName')}</Label>
-                  <Input
+                  <Input aria-label={t('SwitchesPage.portDialog.portName')}
                     value={portForm.name}
                     onChange={(e) => setPortForm({ ...portForm, name: e.target.value })}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.descriptionLabel')}</Label>
-                  <Textarea
+                  <Textarea aria-label={t('SwitchesPage.portDialog.descriptionLabel')}
                     value={portForm.description}
                     onChange={(e) => setPortForm({ ...portForm, description: e.target.value })}
                     placeholder={t('SwitchesPage.portDialog.descriptionPlaceholder')}
@@ -1482,7 +1476,7 @@ export default function SwitchesPage() {
                 </div>
                 <div className="flex items-center justify-between">
                   <Label>{t('SwitchesPage.portDialog.portEnabled')}</Label>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.portEnabled')}
                     checked={portForm.enabled}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, enabled: checked })}
                   />
@@ -1492,19 +1486,18 @@ export default function SwitchesPage() {
                     <Label>{t('SwitchesPage.portDialog.flowControl')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.flowControlHint')}</p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.flowControl')}
                     checked={portForm.flow_control}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, flow_control: checked })}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label>MTU</Label>
-                  <Input
-                    type="number"
+                  <IntegerInput aria-label={"MTU"}
                     min={1500}
                     max={9216}
                     value={portForm.mtu}
-                    onChange={(e) => setPortForm({ ...portForm, mtu: Number(e.target.value) })}
+                    onValueChange={(n) => setPortForm({ ...portForm, mtu: n })}
                   />
                   <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.mtuHint')}</p>
                 </div>
@@ -1517,7 +1510,7 @@ export default function SwitchesPage() {
                     value={portForm.vlan_mode}
                     onValueChange={(v) => setPortForm({ ...portForm, vlan_mode: v })}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('SwitchesPage.portDialog.vlanMode')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1530,19 +1523,18 @@ export default function SwitchesPage() {
 
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.nativeVlan')}</Label>
-                  <Input
-                    type="number"
+                  <IntegerInput aria-label={t('SwitchesPage.portDialog.nativeVlan')}
                     min={1}
                     max={4094}
                     value={portForm.native_vlan}
-                    onChange={(e) => setPortForm({ ...portForm, native_vlan: Number(e.target.value) })}
+                    onValueChange={(n) => setPortForm({ ...portForm, native_vlan: n })}
                   />
                 </div>
 
                 {portForm.vlan_mode !== 'access' && (
                   <div className="space-y-2">
                     <Label>{t('SwitchesPage.portDialog.taggedVlans')}</Label>
-                    <Input
+                    <Input aria-label={t('SwitchesPage.portDialog.taggedVlans')}
                       placeholder={t('SwitchesPage.portDialog.taggedVlansPlaceholder')}
                       value={portForm.tagged_vlans.join(', ')}
                       onChange={(e) => {
@@ -1561,7 +1553,7 @@ export default function SwitchesPage() {
               <TabsContent value="poe" className="space-y-4">
                 <div className="flex items-center justify-between">
                   <Label>{t('SwitchesPage.portDialog.poeEnabled')}</Label>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.poeEnabled')}
                     checked={portForm.poe_enabled}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, poe_enabled: checked })}
                   />
@@ -1575,7 +1567,7 @@ export default function SwitchesPage() {
                         value={portForm.poe_mode}
                         onValueChange={(v) => setPortForm({ ...portForm, poe_mode: v })}
                       >
-                        <SelectTrigger>
+                        <SelectTrigger aria-label={t('SwitchesPage.portDialog.poeMode')}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1590,12 +1582,11 @@ export default function SwitchesPage() {
 
                     <div className="space-y-2">
                       <Label>{t('SwitchesPage.portDialog.powerLimit')}</Label>
-                      <Input
-                        type="number"
+                      <IntegerInput aria-label={t('SwitchesPage.portDialog.powerLimit')}
                         min={1}
                         max={100}
                         value={portForm.poe_limit}
-                        onChange={(e) => setPortForm({ ...portForm, poe_limit: Number(e.target.value) })}
+                        onValueChange={(n) => setPortForm({ ...portForm, poe_limit: n })}
                       />
                     </div>
 
@@ -1609,7 +1600,7 @@ export default function SwitchesPage() {
                     <Label>{t('SwitchesPage.portDialog.portSecurity')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.portSecurityHint')}</p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.portSecurity')}
                     checked={portForm.security_enabled}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, security_enabled: checked })}
                   />
@@ -1618,12 +1609,11 @@ export default function SwitchesPage() {
                 {portForm.security_enabled && (
                   <div className="space-y-2">
                     <Label>{t('SwitchesPage.portDialog.macAddressLimit')}</Label>
-                    <Input
-                      type="number"
+                    <IntegerInput aria-label={t('SwitchesPage.portDialog.macAddressLimit')}
                       min={1}
                       max={1024}
                       value={portForm.mac_limit}
-                      onChange={(e) => setPortForm({ ...portForm, mac_limit: Number(e.target.value) })}
+                      onValueChange={(n) => setPortForm({ ...portForm, mac_limit: n })}
                     />
                   </div>
                 )}
@@ -1633,7 +1623,7 @@ export default function SwitchesPage() {
                     <Label>{t('SwitchesPage.portDialog.rateLimiting')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.rateLimitingHint')}</p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.rateLimiting')}
                     checked={portForm.rate_limit_enabled}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, rate_limit_enabled: checked })}
                   />
@@ -1642,22 +1632,20 @@ export default function SwitchesPage() {
                   <div className="grid grid-cols-2 gap-3 pl-2">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('SwitchesPage.portDialog.ingress')}</Label>
-                      <Input
-                        type="number"
+                      <IntegerInput aria-label={t('SwitchesPage.portDialog.ingress')}
                         min={0}
                         max={10000000}
                         value={portForm.rate_limit_ingress}
-                        onChange={(e) => setPortForm({ ...portForm, rate_limit_ingress: Number(e.target.value) })}
+                        onValueChange={(n) => setPortForm({ ...portForm, rate_limit_ingress: n })}
                       />
                     </div>
                     <div className="space-y-1">
                       <Label className="text-xs">{t('SwitchesPage.portDialog.egress')}</Label>
-                      <Input
-                        type="number"
+                      <IntegerInput aria-label={t('SwitchesPage.portDialog.egress')}
                         min={0}
                         max={10000000}
                         value={portForm.rate_limit_egress}
-                        onChange={(e) => setPortForm({ ...portForm, rate_limit_egress: Number(e.target.value) })}
+                        onValueChange={(n) => setPortForm({ ...portForm, rate_limit_egress: n })}
                       />
                     </div>
                   </div>
@@ -1668,7 +1656,7 @@ export default function SwitchesPage() {
                     <Label>{t('SwitchesPage.portDialog.stormControl')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.stormControlHint')}</p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.stormControl')}
                     checked={portForm.storm_control_enabled}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, storm_control_enabled: checked })}
                   />
@@ -1677,29 +1665,26 @@ export default function SwitchesPage() {
                   <div className="space-y-2 pl-2">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('SwitchesPage.portDialog.broadcastThreshold')}</Label>
-                      <Input
-                        type="number"
+                      <IntegerInput aria-label={t('SwitchesPage.portDialog.broadcastThreshold')}
                         min={0}
                         value={portForm.storm_broadcast_rate}
-                        onChange={(e) => setPortForm({ ...portForm, storm_broadcast_rate: Number(e.target.value) })}
+                        onValueChange={(n) => setPortForm({ ...portForm, storm_broadcast_rate: n })}
                       />
                     </div>
                     <div className="space-y-1">
                       <Label className="text-xs">{t('SwitchesPage.portDialog.multicastThreshold')}</Label>
-                      <Input
-                        type="number"
+                      <IntegerInput aria-label={t('SwitchesPage.portDialog.multicastThreshold')}
                         min={0}
                         value={portForm.storm_multicast_rate}
-                        onChange={(e) => setPortForm({ ...portForm, storm_multicast_rate: Number(e.target.value) })}
+                        onValueChange={(n) => setPortForm({ ...portForm, storm_multicast_rate: n })}
                       />
                     </div>
                     <div className="space-y-1">
                       <Label className="text-xs">{t('SwitchesPage.portDialog.unknownUnicastThreshold')}</Label>
-                      <Input
-                        type="number"
+                      <IntegerInput aria-label={t('SwitchesPage.portDialog.unknownUnicastThreshold')}
                         min={0}
                         value={portForm.storm_unknown_unicast_rate}
-                        onChange={(e) => setPortForm({ ...portForm, storm_unknown_unicast_rate: Number(e.target.value) })}
+                        onValueChange={(n) => setPortForm({ ...portForm, storm_unknown_unicast_rate: n })}
                       />
                     </div>
                   </div>
@@ -1710,7 +1695,7 @@ export default function SwitchesPage() {
                     <Label>{t('SwitchesPage.portDialog.portIsolation')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.portIsolationHint')}</p>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('SwitchesPage.portDialog.portIsolation')}
                     checked={portForm.isolation_enabled}
                     onCheckedChange={(checked) => setPortForm({ ...portForm, isolation_enabled: checked })}
                   />
@@ -1719,11 +1704,12 @@ export default function SwitchesPage() {
             </Tabs>
 
             <DialogFooter>
-              <Button variant="outline" onClick={() => setPortDialogOpen(false)}>
+              <Button type="button" variant="outline" onClick={() => setPortDialogOpen(false)}>
                 {t('SwitchesPage.actions.cancel')}
               </Button>
-              <Button onClick={handlePortSave}>{t('SwitchesPage.actions.saveChanges')}</Button>
+              <Button type="submit">{t('SwitchesPage.actions.saveChanges')}</Button>
             </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -1738,10 +1724,15 @@ export default function SwitchesPage() {
                 {editingLag ? t('SwitchesPage.lagDialog.editDescription') : t('SwitchesPage.lagDialog.createDescription')}
               </DialogDescription>
             </DialogHeader>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (editingLag) {
+                    lagUpdateMutation.mutate({ lagId: editingLag.lag_id, data: lagForm });
+                  } else {
+                    lagCreateMutation.mutate(lagForm);
+                  } }}>
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>{t('SwitchesPage.lagDialog.name')}</Label>
-                <Input
+                <Label>{t('SwitchesPage.lagDialog.name')}<RequiredMark /></Label>
+                <Input required aria-label={t('SwitchesPage.lagDialog.name')}
                   value={lagForm.name}
                   onChange={(e) => setLagForm(f => ({ ...f, name: e.target.value }))}
                   placeholder={t('SwitchesPage.lagDialog.namePlaceholder')}
@@ -1751,7 +1742,7 @@ export default function SwitchesPage() {
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.lagDialog.mode')}</Label>
                   <Select value={lagForm.mode} onValueChange={(v) => setLagForm(f => ({ ...f, mode: v as 'lacp' | 'static' }))}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectTrigger aria-label={t('SwitchesPage.lagDialog.mode')}><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="lacp">LACP (802.3ad)</SelectItem>
                       <SelectItem value="static">{t('SwitchesPage.lagDialog.modeStatic')}</SelectItem>
@@ -1762,7 +1753,7 @@ export default function SwitchesPage() {
                   <div className="space-y-2">
                     <Label>{t('SwitchesPage.lagDialog.lacpMode')}</Label>
                     <Select value={lagForm.lacp_mode} onValueChange={(v) => setLagForm(f => ({ ...f, lacp_mode: v as 'active' | 'passive' }))}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectTrigger aria-label={t('SwitchesPage.lagDialog.lacpMode')}><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="active">{t('SwitchesPage.lagDialog.lacpActive')}</SelectItem>
                         <SelectItem value="passive">{t('SwitchesPage.lagDialog.lacpPassive')}</SelectItem>
@@ -1775,7 +1766,7 @@ export default function SwitchesPage() {
                 <Label>{t('SwitchesPage.lagDialog.memberPorts')}</Label>
                 <div className="grid grid-cols-4 md:grid-cols-8 gap-1">
                   {ports.map((port) => (
-                    <Button
+                    <Button type="button"
                       key={port.port_index}
                       variant={lagForm.member_ports.includes(port.port_index) ? "default" : "outline"}
                       size="sm"
@@ -1797,18 +1788,12 @@ export default function SwitchesPage() {
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => { setLagDialogOpen(false); setEditingLag(null); }}>
+              <Button type="button" variant="outline" onClick={() => { setLagDialogOpen(false); setEditingLag(null); }}>
                 {t('SwitchesPage.actions.cancel')}
               </Button>
               <Button
                 disabled={!lagForm.name || lagForm.member_ports.length < 2 || lagCreateMutation.isPending || lagUpdateMutation.isPending}
-                onClick={() => {
-                  if (editingLag) {
-                    lagUpdateMutation.mutate({ lagId: editingLag.lag_id, data: lagForm });
-                  } else {
-                    lagCreateMutation.mutate(lagForm);
-                  }
-                }}
+                type="submit"
               >
                 {(lagCreateMutation.isPending || lagUpdateMutation.isPending) && (
                   <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
@@ -1816,6 +1801,7 @@ export default function SwitchesPage() {
                 {editingLag ? t('SwitchesPage.actions.update') : t('SwitchesPage.actions.create')}
               </Button>
             </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -1853,10 +1839,11 @@ export default function SwitchesPage() {
               </DialogTitle>
               <DialogDescription>{t('ProfilesTab.empty.description')}</DialogDescription>
             </DialogHeader>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitProfile(); }}>
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>{t('SwitchesPage.lagDialog.name')}</Label>
-                <Input
+                <Label>{t('SwitchesPage.lagDialog.name')}<RequiredMark /></Label>
+                <Input required aria-label={t('SwitchesPage.lagDialog.name')}
                   value={profileForm.name}
                   onChange={(e) => setProfileForm(f => ({ ...f, name: e.target.value }))}
                   placeholder={t('SwitchesPage.lagDialog.namePlaceholder')}
@@ -1864,7 +1851,7 @@ export default function SwitchesPage() {
               </div>
               <div className="space-y-2">
                 <Label>{t('SwitchesPage.portDialog.descriptionLabel')}</Label>
-                <Textarea
+                <Textarea aria-label={t('SwitchesPage.portDialog.descriptionLabel')}
                   value={profileForm.description}
                   onChange={(e) => setProfileForm(f => ({ ...f, description: e.target.value }))}
                   placeholder={t('SwitchesPage.portDialog.descriptionPlaceholder')}
@@ -1873,7 +1860,7 @@ export default function SwitchesPage() {
               <div className="space-y-2">
                 <Label>{t('ProfilesTab.fields.profileType')}</Label>
                 <Select value={profileForm.profile_type} onValueChange={(v) => setProfileForm(f => ({ ...f, profile_type: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('ProfilesTab.fields.profileType')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="custom">custom</SelectItem>
                     <SelectItem value="ap">ap</SelectItem>
@@ -1887,8 +1874,8 @@ export default function SwitchesPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.nativeVlan')}</Label>
-                  <Input
-                    type="number"
+                  <Input aria-label={t('SwitchesPage.portDialog.nativeVlan')}
+                    type="number" min={1} max={4094}
                     value={profileForm.native_vlan}
                     onChange={(e) => setProfileForm(f => ({ ...f, native_vlan: e.target.value }))}
                     placeholder={t('SwitchesPage.portDialog.optional')}
@@ -1896,8 +1883,8 @@ export default function SwitchesPage() {
                 </div>
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.voiceVlan')}</Label>
-                  <Input
-                    type="number"
+                  <Input aria-label={t('SwitchesPage.portDialog.voiceVlan')}
+                    type="number" min={1} max={4094}
                     value={profileForm.voice_vlan}
                     onChange={(e) => setProfileForm(f => ({ ...f, voice_vlan: e.target.value }))}
                     placeholder={t('SwitchesPage.portDialog.optional')}
@@ -1906,7 +1893,7 @@ export default function SwitchesPage() {
               </div>
               <div className="space-y-2">
                 <Label>{t('SwitchesPage.portDialog.taggedVlans')}</Label>
-                <Input
+                <Input aria-label={t('SwitchesPage.portDialog.taggedVlans')}
                   value={profileForm.tagged_vlans}
                   onChange={(e) => setProfileForm(f => ({ ...f, tagged_vlans: e.target.value }))}
                   placeholder={t('SwitchesPage.portDialog.taggedVlansPlaceholder')}
@@ -1914,7 +1901,7 @@ export default function SwitchesPage() {
               </div>
               <div className="flex items-center justify-between">
                 <Label>{t('SwitchesPage.portDialog.poeEnabled')}</Label>
-                <Switch
+                <Switch aria-label={t('SwitchesPage.portDialog.poeEnabled')}
                   checked={profileForm.poe_enabled}
                   onCheckedChange={(v) => setProfileForm(f => ({ ...f, poe_enabled: v }))}
                 />
@@ -1922,18 +1909,19 @@ export default function SwitchesPage() {
               <div className="flex items-center justify-between">
                 <Label>STP</Label>
                 <Switch
+                  aria-label="STP"
                   checked={profileForm.stp_enabled}
                   onCheckedChange={(v) => setProfileForm(f => ({ ...f, stp_enabled: v }))}
                 />
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => { setProfileDialogOpen(false); setEditingProfileId(null); }}>
+              <Button type="button" variant="outline" onClick={() => { setProfileDialogOpen(false); setEditingProfileId(null); }}>
                 {t('SwitchesPage.actions.cancel')}
               </Button>
               <Button
                 disabled={!profileForm.name.trim() || profileCreateMutation.isPending || profileUpdateMutation.isPending}
-                onClick={submitProfile}
+                type="submit"
               >
                 {(profileCreateMutation.isPending || profileUpdateMutation.isPending) && (
                   <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
@@ -1941,6 +1929,7 @@ export default function SwitchesPage() {
                 {editingProfileId ? t('SwitchesPage.actions.update') : t('SwitchesPage.actions.create')}
               </Button>
             </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -1959,7 +1948,7 @@ export default function SwitchesPage() {
               <div className="space-y-2">
                 <Label>{t('SwitchesPage.applyProfile.profileLabel')}</Label>
                 <Select value={applyProfileId} onValueChange={setApplyProfileId}>
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={t('SwitchesPage.applyProfile.profileLabel')}>
                     <SelectValue placeholder={t('SwitchesPage.applyProfile.profilePlaceholder')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -2062,7 +2051,7 @@ export default function SwitchesPage() {
             },
             {
               title: t('SwitchesPage.stats.poePower'),
-              value: `${switches.reduce((sum, s) => sum + s.poe_used, 0).toFixed(1)}W`,
+              value: `${formatDecimal(switches.reduce((sum, s) => sum + s.poe_used, 0), 1)}W`,
               icon: Zap,
               variant: 'warning',
               description: t('SwitchesPage.stats.ofBudget', { budget: switches.reduce((sum, s) => sum + s.poe_budget, 0) }),
@@ -2079,7 +2068,8 @@ export default function SwitchesPage() {
       )}
 
       {/* Empty State */}
-      {!switchesLoading && (!switches || switches.length === 0) && (
+      {/* A failed read has its own error above; empty is only what the server answered. */}
+      {!switchesLoading && !switchesError && (!switches || switches.length === 0) && (
         <EmptyState
           icon={Network}
           title={t('SwitchesPage.empty.title')}
@@ -2113,7 +2103,7 @@ export default function SwitchesPage() {
                       <div className="min-w-0">
                         <CardTitle className="text-base sm:text-xl truncate" title={sw.name}>{sw.name}</CardTitle>
                         <CardDescription className="truncate">
-                          {sw.vendor} {sw.model} • {sw.site_name}
+                          {vendorLabel(sw.vendor)} {sw.model} • {sw.site_name}
                         </CardDescription>
                       </div>
                     </div>
@@ -2121,10 +2111,10 @@ export default function SwitchesPage() {
                       <div className="sm:text-right">
                         <div className="flex items-center gap-2 sm:justify-end">
                           <div className={`h-2 w-2 rounded-full ${getStatusColor(sw.status)}`} />
-                          <span className="capitalize">{sw.status}</span>
+                          <span>{statusText(t, sw.status)}</span>
                         </div>
                         <div className="text-sm text-muted-foreground whitespace-nowrap">
-                          {t('SwitchesPage.list.portsUp', { up: sw.ports_up, total: sw.total_ports })}
+                          {t('SwitchesPage.list.portsUp', { count: sw.total_ports, up: sw.ports_up, total: sw.total_ports })}
                         </div>
                       </div>
                       <Button
@@ -2150,20 +2140,20 @@ export default function SwitchesPage() {
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.cpu')}</span>
-                      <div className="font-medium">{sw.cpu_usage}%</div>
+                      <div className="font-medium">{formatPercent(sw.cpu_usage)}</div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.memory')}</span>
-                      <div className="font-medium">{sw.memory_usage}%</div>
+                      <div className="font-medium">{formatPercent(sw.memory_usage)}</div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.poe')}</span>
-                      <div className="font-medium">{sw.poe_used.toFixed(1)}W / {sw.poe_budget}W</div>
+                      <div className="font-medium">{formatDecimal(sw.poe_used, 1)}W / {sw.poe_budget}W</div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.firmware')}</span>
                       <div className="flex items-center gap-1">
-                        <span className="font-medium">v{sw.firmware_version}</span>
+                        <span className="font-medium">{sw.firmware_version}</span>
                         {sw.update_available && (
                           <Badge variant="secondary" className="text-xs">{t('SwitchesPage.list.update')}</Badge>
                         )}

@@ -43,6 +43,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import { enterpriseApi, devicesApi } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
 
 interface DeviceWithConfig {
   id: string;
@@ -267,6 +268,7 @@ export default function ReconciliationPage() {
       <PageToolbar>
         <SearchBar
           value={search}
+          resultCount={filtered.length}
           onChange={setSearch}
           placeholder={t('ReconciliationPage.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -279,7 +281,7 @@ export default function ReconciliationPage() {
       </PageToolbar>
 
       <DataTable
-        data={filtered}
+        data={filtered} searchQuery={search}
         columns={columns}
         isLoading={devicesLoading}
         selectable
@@ -329,6 +331,7 @@ export default function ReconciliationPage() {
                 <Badge variant="outline">{t('ReconciliationPage.inspector.version', { value: deviceConfig.config_version })}</Badge>
                 <div className="flex items-center gap-2 ml-auto">
                   <Switch
+                    aria-label={t('ReconciliationPage.inspector.autoRemediate')}
                     checked={deviceConfig.auto_remediate}
                     onCheckedChange={v => settingsMutation.mutate({ deviceId: selectedDeviceId!, settings: { auto_remediate: v } })}
                   />
@@ -339,7 +342,7 @@ export default function ReconciliationPage() {
               {deviceConfig.has_drift && deviceConfig.drift_details && (
                 <Card className="border-destructive/30 bg-destructive/5">
                   <CardContent noOffset className="p-4">
-                    <h4 className="text-sm font-medium text-destructive mb-2">{t('ReconciliationPage.driftDetails')}</h4>
+                    <h3 className="text-sm font-medium text-destructive mb-2">{t('ReconciliationPage.driftDetails')}</h3>
                     <pre className="text-xs font-mono overflow-auto max-h-40">{JSON.stringify(deviceConfig.drift_details, null, 2)}</pre>
                   </CardContent>
                 </Card>
@@ -357,7 +360,7 @@ export default function ReconciliationPage() {
                     <div>
                       <div className="flex items-center gap-2 mb-2">
                         <FileCode2 className="h-4 w-4 text-info" />
-                        <h4 className="text-sm font-medium">{t('ReconciliationPage.threeState.desired')}</h4>
+                        <h3 className="text-sm font-medium">{t('ReconciliationPage.threeState.desired')}</h3>
                       </div>
                       <pre className="bg-muted/50 rounded-lg p-3 text-xs font-mono overflow-auto max-h-96 border border-border">
                         {JSON.stringify(deviceConfig.desired_config, null, 2) || '{}'}
@@ -366,7 +369,7 @@ export default function ReconciliationPage() {
                     <div>
                       <div className="flex items-center gap-2 mb-2">
                         <ArrowRight className="h-4 w-4 text-warning" />
-                        <h4 className="text-sm font-medium">{t('ReconciliationPage.threeState.pushed')}</h4>
+                        <h3 className="text-sm font-medium">{t('ReconciliationPage.threeState.pushed')}</h3>
                       </div>
                       <pre className="bg-muted/50 rounded-lg p-3 text-xs font-mono overflow-auto max-h-96 border border-border">
                         {JSON.stringify(deviceConfig.pushed_config, null, 2) || '{}'}
@@ -375,7 +378,7 @@ export default function ReconciliationPage() {
                     <div>
                       <div className="flex items-center gap-2 mb-2">
                         <ShieldCheck className="h-4 w-4 text-success" />
-                        <h4 className="text-sm font-medium">{t('ReconciliationPage.threeState.running')}</h4>
+                        <h3 className="text-sm font-medium">{t('ReconciliationPage.threeState.running')}</h3>
                       </div>
                       <pre className="bg-muted/50 rounded-lg p-3 text-xs font-mono overflow-auto max-h-96 border border-border">
                         {JSON.stringify(deviceConfig.running_config, null, 2) || '{}'}
@@ -383,8 +386,8 @@ export default function ReconciliationPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    {deviceConfig.pushed_at && <span>{t('ReconciliationPage.threeState.lastPushed', { date: new Date(deviceConfig.pushed_at).toLocaleString() })}</span>}
-                    {deviceConfig.running_synced_at && <span>{t('ReconciliationPage.threeState.lastSynced', { date: new Date(deviceConfig.running_synced_at).toLocaleString() })}</span>}
+                    {deviceConfig.pushed_at && <span>{t('ReconciliationPage.threeState.lastPushed', { date: formatDateTime(new Date(deviceConfig.pushed_at)) })}</span>}
+                    {deviceConfig.running_synced_at && <span>{t('ReconciliationPage.threeState.lastSynced', { date: formatDateTime(new Date(deviceConfig.running_synced_at)) })}</span>}
                   </div>
                 </TabsContent>
 

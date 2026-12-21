@@ -3,6 +3,7 @@
 /** Private composition; public routing/localization remains separate. */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { releaseButtonClassName, releaseCheckLabelClassName, releaseCheckboxClassName, releaseControlClassName, releaseLabelClassName } from './releaseFormClasses';
 import { useAuthStore } from '@/stores/authStore';
 import { captureReleaseDeletion } from '@/lib/api/releaseDeletionComposer';
 import { ReleaseIntentRecoveryPanel } from './ReleaseIntentRecoveryPanel';
@@ -91,18 +92,18 @@ export function ReleaseDeletionWorkflow() {
       <p>{t('ReleaseDeletionWorkflow.scope')}</p>
       <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
         <fieldset disabled={locked} className="space-y-3">
-          <label htmlFor={`${id}-release`}>{t('ReleaseDeletionWorkflow.releaseId')}</label>
-          <input id={`${id}-release`} autoComplete="off" spellCheck={false} required maxLength={36}
+          <label className={releaseLabelClassName} htmlFor={`${id}-release`}>{t('ReleaseDeletionWorkflow.releaseId')}</label>
+          <input className={releaseControlClassName} id={`${id}-release`} autoComplete="off" spellCheck={false} required maxLength={36}
             value={releaseId} onChange={event => edit(event.currentTarget.value)} />
-          <button type="submit">{t('ReleaseDeletionWorkflow.prepare')}</button>
+          <button className={releaseButtonClassName} type="submit">{t('ReleaseDeletionWorkflow.prepare')}</button>
         </fieldset>
       </form>
-      {working && <button type="button" onClick={() => pending.current?.abort()}>{t('ReleaseDeletionWorkflow.cancel')}</button>}
+      {working && <button className={releaseButtonClassName} type="button" onClick={() => pending.current?.abort()}>{t('ReleaseDeletionWorkflow.cancel')}</button>}
       {notice && <p role="status">{t(`ReleaseDeletionWorkflow.${notice}`)}</p>}
       {activity.hasIntent && <p>{t('ReleaseDeletionWorkflow.locked')}</p>}
-      <label><input type="checkbox" checked={acknowledged} disabled={working || activity.busy}
+      <label className={releaseCheckLabelClassName}><input className={releaseCheckboxClassName} type="checkbox" checked={acknowledged} disabled={working || activity.busy}
         onChange={event => setAcknowledged(event.currentTarget.checked)} />{t('ReleaseDeletionWorkflow.acknowledgement')}</label>
-      <button type="button" disabled={working || activity.busy || !acknowledged} onClick={() => {
+      <button className={releaseButtonClassName} type="button" disabled={working || activity.busy || !acknowledged} onClick={() => {
         if (!pending.current && !activityRef.current.busy && acknowledged) reset('notices.closed');
       }}>{t('ReleaseDeletionWorkflow.close')}</button>
     </section>

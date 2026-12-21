@@ -15,16 +15,16 @@
     },
     "summary": {
       "totalVMs": "Total VMs",
-      "backedUpOk": "Backed Up (OK)",
+      "backedUpOk": "Backed up (OK)",
       "stale": "Stale",
-      "neverBackedUp": "Never Backed Up",
+      "neverBackedUp": "Never backed up",
       "unknown": "Unknown"
     },
     "table": {
       "vmid": "VMID",
       "name": "Name",
       "node": "Node",
-      "lastBackup": "Last Backup",
+      "lastBackup": "Last backup",
       "age": "Age",
       "status": "Status"
     },
@@ -47,22 +47,23 @@
     "actions": {
       "retry": "Retry",
       "preview": "Preview",
-      "pruneNow": "Prune Now"
+      "pruneNow": "Prune now"
     },
     "prune": {
-      "title": "Prune Backups",
+      "title": "Prune backups",
       "node": "Node",
       "selectNode": "Select node",
       "storage": "Storage (backup-capable)",
       "selectStorage": "Select storage",
-      "keepLast": "Keep Last",
-      "keepHourly": "Keep Hourly",
-      "keepDaily": "Keep Daily",
-      "keepWeekly": "Keep Weekly",
-      "keepMonthly": "Keep Monthly",
-      "keepYearly": "Keep Yearly",
-      "vmidFilter": "VMID Filter (optional)",
-      "allVMs": "All VMs"
+      "keepLast": "Keep last",
+      "keepHourly": "Keep hourly",
+      "keepDaily": "Keep daily",
+      "keepWeekly": "Keep weekly",
+      "keepMonthly": "Keep monthly",
+      "keepYearly": "Keep yearly",
+      "vmidFilter": "VMID filter (optional)",
+      "allVMs": "All VMs",
+      "keepRange": "Each keep value is a whole number from 1 to 365."
     },
     "dialog": {
       "title": "Prune backups",
@@ -91,7 +92,7 @@
   "CephTab": {
     "status": {
       "unknown": "Unknown",
-      "clusterStatus": "Cluster Status",
+      "clusterStatus": "Cluster status",
       "osds": "OSDs",
       "osdSummary": "{{total}} total · {{up}} up · {{in}} in",
       "pgs": "PGs",
@@ -133,16 +134,16 @@
         "size": "Size",
         "used": "Used",
         "available": "Available",
-        "crushWeight": "Crush Weight"
+        "crushWeight": "Crush weight"
       }
     },
     "pools": {
       "title": "Pools",
       "columns": {
         "name": "Name",
-        "size": "Size (Replicas)",
-        "pgNum": "PG Num",
-        "crushRule": "Crush Rule",
+        "size": "Size (replicas)",
+        "pgNum": "PG num",
+        "crushRule": "Crush rule",
         "usage": "Usage"
       }
     },
@@ -156,7 +157,7 @@
     }
   },
   "CertificatesTab": {
-    "title": "Node Certificates",
+    "title": "Node certificates",
     "status": {
       "unknown": "Unknown",
       "expired": "Expired",
@@ -174,7 +175,7 @@
       "subject": "Subject",
       "issuer": "Issuer",
       "fingerprint": "Fingerprint",
-      "validFrom": "Valid From",
+      "validFrom": "Valid from",
       "expires": "Expires",
       "status": "Status",
       "actions": "Actions"
@@ -183,41 +184,42 @@
       "renew": "Renew",
       "upload": "Upload",
       "cancel": "Cancel",
-      "uploadCertificate": "Upload Certificate"
+      "uploadCertificate": "Upload certificate"
     },
     "confirm": {
       "renew": "Renew ACME certificate on {{node}}? This may briefly interrupt HTTPS."
     },
     "dialog": {
-      "title": "Upload Custom Certificate",
+      "title": "Upload custom certificate",
       "description": "Upload a custom TLS certificate for node {{node}}.",
       "certLabel": "Certificate (PEM)",
-      "keyLabel": "Private Key (PEM)",
+      "keyLabel": "Private key (PEM)",
       "forceOverwrite": "Force overwrite",
       "restartServices": "Restart services"
     },
     "toast": {
       "renewStarted": {
-        "title": "ACME Renewal Started",
+        "title": "ACME renewal started",
         "description": "Certificate renewal initiated on {{node}}"
       },
       "renewFailed": {
-        "title": "Renewal Failed",
+        "title": "Renewal failed",
         "description": "Could not initiate ACME renewal"
       },
       "uploadSuccess": {
-        "title": "Certificate Uploaded",
+        "title": "Certificate uploaded",
         "description": "Custom certificate installed on {{node}}"
       },
       "uploadFailed": {
-        "title": "Upload Failed",
+        "title": "Upload failed",
         "description": "Could not upload custom certificate"
       }
     }
   },
   "ClusterLogTab": {
-    "title": "Cluster Log",
+    "title": "Cluster log",
     "entriesCount": "{{count}} entries",
+    "entriesCount_one": "{{count}} entry",
     "autoRefresh": "Auto-refresh: 15s",
     "error": {
       "fetch": "Could not fetch cluster log entries."
@@ -241,36 +243,36 @@
     }
   },
   "AddHypervisorDialog": {
-    "title": "Add Hypervisor",
+    "title": "Add hypervisor",
     "description": "Connect a Proxmox VE server to manage virtual machines and containers.",
-    "submitLabel": "Add Hypervisor",
+    "submitLabel": "Add hypervisor",
     "proxmoxVe": "Proxmox VE",
     "tokenIdFormatPrefix": "Format:",
     "fields": {
       "name": "Name *",
       "site": "Site *",
-      "host": "Host Address *",
+      "host": "Host address *",
       "port": "Port *",
-      "authMethod": "Authentication Method",
-      "tokenId": "API Token ID *",
-      "tokenSecret": "API Token Secret *",
+      "authMethod": "Authentication method",
+      "tokenId": "API token ID *",
+      "tokenSecret": "API token secret *",
       "username": "Username *",
       "password": "Password *",
       "realm": "Realm",
       "useSsl": "Use SSL/TLS",
       "useSslHint": "Connect using HTTPS",
-      "verifySsl": "Verify SSL Certificate",
+      "verifySsl": "Verify SSL certificate",
       "verifySslHint": "Disable for self-signed certs (common with Proxmox)"
     },
     "placeholders": {
-      "name": "e.g., Production Proxmox Cluster",
+      "name": "e.g. Production Proxmox cluster",
       "site": "Select a site",
-      "host": "e.g., 192.168.1.100 or pve.local",
-      "tokenId": "e.g., root@pam!freesdn"
+      "host": "e.g. 192.168.1.100 or pve.local",
+      "tokenId": "e.g. root@pam!freesdn"
     },
     "authModes": {
-      "token": "API Token",
-      "password": "Username / Password"
+      "token": "API token",
+      "password": "Username / password"
     },
     "authDescriptions": {
       "token": "API tokens are recommended. Create one in Proxmox → Datacenter → Permissions → API Tokens.",
@@ -280,15 +282,15 @@
       "pam": "Linux PAM (pam)",
       "pve": "Proxmox VE (pve)",
       "ldap": "LDAP",
-      "ad": "Active Directory"
+      "ad": "Active directory"
     },
     "test": {
-      "heading": "Connection Test",
+      "heading": "Connection test",
       "hint": "Verify connectivity before adding",
-      "button": "Test Connection",
-      "testing": "Testing...",
-      "successful": "Connection Successful",
-      "failedLabel": "Connection Failed",
+      "button": "Test connection",
+      "testing": "Testing…",
+      "successful": "Connection successful",
+      "failedLabel": "Connection failed",
       "failed": "Connection test failed",
       "latency": "Latency",
       "latencyValue": "{{value}}ms",
@@ -298,12 +300,12 @@
       "nameRequired": "Name is required",
       "siteRequired": "Please select a site",
       "hostRequired": "Host address is required",
-      "tokenIdRequired": "API Token ID is required",
-      "tokenSecretRequired": "API Token Secret is required",
+      "tokenIdRequired": "API token ID is required",
+      "tokenSecretRequired": "API token secret is required",
       "usernameRequired": "Username is required",
       "passwordRequired": "Password is required",
-      "tokenIdAndSecretRequired": "API Token ID and Secret are required",
-      "usernameAndPasswordRequired": "Username and Password are required"
+      "tokenIdAndSecretRequired": "API token ID and secret are required",
+      "usernameAndPasswordRequired": "Username and password are required"
     }
   },
   "BackupJobDialog": {
@@ -316,16 +318,16 @@
       "updated": "Backup job updated"
     },
     "title": {
-      "edit": "Edit Backup Job",
-      "create": "Create Backup Job"
+      "edit": "Edit backup job",
+      "create": "Create backup job"
     },
     "description": {
       "edit": "Editing backup job {{id}}",
       "create": "Configure a new scheduled backup job."
     },
     "submit": {
-      "update": "Update Job",
-      "create": "Create Job"
+      "update": "Update job",
+      "create": "Create job"
     },
     "days": {
       "mon": "Monday",
@@ -380,34 +382,43 @@
     "actions": {
       "start": "Start",
       "shutdown": "Shutdown",
-      "forceStop": "Force Stop",
+      "forceStop": "Force stop",
       "reboot": "Reboot",
       "migrate": "Migrate",
       "delete": "Delete"
     },
     "confirm": {
       "start": "Start {{count}} VMs/CTs?",
-      "shutdown": "Shutdown {{count}} VMs/CTs?",
+      "start_one": "Start {{count}} VM/CT?",
+      "shutdown": "Shut down {{count}} VMs/CTs?",
+      "shutdown_one": "Shut down {{count}} VM/CT?",
       "stop": "Force stop {{count}} VMs/CTs?",
+      "stop_one": "Force stop {{count}} VM/CT?",
       "reboot": "Reboot {{count}} VMs/CTs?",
-      "delete": "Delete {{count}} VMs/CTs? This cannot be undone. Ensure all are stopped."
+      "reboot_one": "Reboot {{count}} VM/CT?",
+      "delete": "Delete {{count}} VMs/CTs? This cannot be undone. Ensure all are stopped.",
+      "delete_one": "Delete {{count}} VM/CT? This cannot be undone. Ensure it is stopped."
     },
     "toast": {
       "actionCompleteTitle": "Requests processed",
       "actionCompleteDescription": "{{succeeded}} acknowledged, {{failed}} need review. Check Pending Changes for tracked operation outcomes.",
       "actionFailedTitle": "Bulk action failed",
-      "migrationStarted": "Migration started for {{count}} VMs"
+      "migrationStarted": "Migration started for {{count}} VMs",
+      "migrationStarted_one": "Migration started for {{count}} VM"
     },
     "results": {
-      "title": "Bulk Operation Results",
+      "title": "Bulk operation results",
       "close": "Close",
-      "tracked": "Tracked in Pending Changes"
+      "tracked": "Tracked in pending changes",
+      "description": "The result for each selected guest."
     },
     "migrate": {
-      "title": "Bulk Migrate {{count}} VMs/CTs",
+      "title": "Bulk migrate {{count}} VMs/CTs",
+      "title_one": "Bulk migrate {{count}} VM/CT",
       "description": "Migrate selected items to a target node.",
-      "submit": "Migrate {{count}} Items",
-      "targetNodeLabel": "Target Node",
+      "submit": "Migrate {{count}} items",
+      "submit_one": "Migrate {{count}} item",
+      "targetNodeLabel": "Target node",
       "targetNodePlaceholder": "Select target node",
       "targetNodeRequired": "Select a target node",
       "onlineLabel": "Online migration (QEMU VMs only)"
@@ -424,8 +435,8 @@
     "ct": "CT",
     "dialogDescription": "Edit configuration on {{node}}. Changes may require a reboot to take effect.",
     "submit": {
-      "saving": "Saving...",
-      "save": "Save Changes"
+      "saving": "Saving…",
+      "save": "Save changes"
     },
     "toast": {
       "updated": "Configuration updated",
@@ -434,20 +445,20 @@
     },
     "tabs": {
       "general": "General",
-      "disks": "Disks ({{count}})",
-      "network": "Network ({{count}})",
-      "guestAgent": "Guest Agent"
+      "disks": "Disks",
+      "network": "Network",
+      "guestAgent": "Guest agent"
     },
     "fields": {
-      "cpuCores": "CPU Cores",
+      "cpuCores": "CPU cores",
       "memory": "Memory (MB)",
       "memoryGb": "{{gb}} GB",
-      "balloon": "Balloon Memory (MB)",
+      "balloon": "Balloon memory (MB)",
       "balloonHelp": "0 = disabled. KSM/ballooning allows dynamic memory allocation.",
       "tags": "Tags",
       "tagsHelp": "Semicolon-separated tags",
       "description": "Description",
-      "descriptionPlaceholder": "VM description...",
+      "descriptionPlaceholder": "VM description…",
       "startOnBoot": "Start on boot"
     },
     "disks": {
@@ -466,11 +477,11 @@
       "os": "OS",
       "interface": "Interface",
       "mac": "MAC",
-      "ipAddresses": "IP Addresses"
+      "ipAddresses": "IP addresses"
     }
   },
   "UploadDialog": {
-    "title": "Upload to Storage",
+    "title": "Upload to storage",
     "description": "Upload an ISO image or container template to {{storage}} on {{node}}",
     "toast": {
       "startedTitle": "Upload started",
@@ -479,18 +490,18 @@
     },
     "submit": {
       "upload": "Upload",
-      "uploading": "Uploading..."
+      "uploading": "Uploading…"
     },
     "errors": {
       "noFileSelected": "No file selected"
     },
     "fields": {
-      "contentType": "Content Type",
+      "contentType": "Content type",
       "file": "File"
     },
     "contentTypes": {
-      "iso": "ISO Image",
-      "vztmpl": "Container Template"
+      "iso": "ISO image",
+      "vztmpl": "Container template"
     },
     "dropzone": {
       "selectFile": "Click to select a file",
@@ -503,7 +514,7 @@
       "vmFallback": "VM {{vmid}}",
       "ct": "CT",
       "vm": "VM",
-      "nodeUptime": "Node: {{node}} · Uptime: {{uptime}}",
+      "nodeUptime": "Node: {{node}} · uptime: {{uptime}}",
       "ipSuffix": " · IP: {{ip}}"
     },
     "tabs": {
@@ -518,42 +529,43 @@
       "reboot": "Reboot"
     },
     "confirms": {
-      "shutdown": "Shutdown {{kind}} {{vmid}}?",
+      "shutdown": "Shut down {{kind}} {{vmid}}?",
       "reboot": "Reboot {{kind}} {{vmid}}?",
       "deleteRule": "Delete firewall rule #{{pos}}?",
       "regenerate": "Regenerate the Cloud-Init drive? This will re-create the drive image with the current settings."
     },
     "overview": {
       "cpu": "CPU",
-      "cpuValue": "{{percent}}% of {{cores}} core(s)",
+      "cpuValue_one": "{{percent}}% of {{count}} core",
+      "cpuValue_other": "{{percent}}% of {{count}} cores",
       "memory": "Memory",
       "memoryValue": "{{used}} MB / {{total}} MB",
       "disk": "Disk",
       "diskValue": "{{used}} GB / {{total}} GB",
       "node": "Node",
       "uptime": "Uptime: {{uptime}}",
-      "networkIn": "Network In",
-      "networkOut": "Network Out",
-      "ipAddress": "IP Address",
-      "osType": "OS Type",
-      "haState": "HA State",
+      "networkIn": "Network in",
+      "networkOut": "Network out",
+      "ipAddress": "IP address",
+      "osType": "OS type",
+      "haState": "HA state",
       "lock": "Lock",
       "tags": "Tags"
     },
     "firewall": {
-      "heading": "Guest Firewall Rules",
-      "addRule": "Add Rule",
+      "heading": "Guest firewall rules",
+      "addRule": "Add rule",
       "cancel": "Cancel",
       "action": "Action",
       "direction": "Direction",
       "inbound": "Inbound",
       "outbound": "Outbound",
       "protocol": "Protocol",
-      "destPort": "Dest Port",
+      "destPort": "Dest port",
       "sourceOptional": "Source (optional)",
       "commentOptional": "Comment (optional)",
       "commentPlaceholder": "Allow HTTP",
-      "createRule": "Create Rule",
+      "createRule": "Create rule",
       "loadError": "Failed to load firewall rules.",
       "empty": "No firewall rules configured for this guest.",
       "colDir": "Dir",
@@ -572,19 +584,19 @@
       "pending": "pending"
     },
     "cloudInit": {
-      "heading": "Cloud-Init Configuration",
+      "heading": "Cloud-init configuration",
       "loadError": "Failed to load Cloud-Init config.",
       "user": "User",
       "password": "Password",
       "passwordPlaceholder": "Leave blank to keep current, type new to change",
-      "sshKeys": "SSH Public Keys",
+      "sshKeys": "SSH public keys",
       "sshKeysPlaceholder": "Leave blank to keep current, paste new keys to replace",
-      "ipConfig": "IP Config (ipconfig0)",
+      "ipConfig": "IP config (ipconfig0)",
       "ipConfigPlaceholder": "Leave blank to keep, or: ip=dhcp / ip=10.0.0.1/24,gw=10.0.0.1",
       "nameserver": "Nameserver",
-      "searchDomain": "Search Domain",
+      "searchDomain": "Search domain",
       "save": "Save",
-      "regenerateDrive": "Regenerate Drive"
+      "regenerateDrive": "Regenerate drive"
     },
     "toasts": {
       "cloudInitSaved": "Cloud-Init config saved",
@@ -599,21 +611,22 @@
   },
   "KioskMode": {
     "header": {
-      "title": "FreeSDN Hypervisor"
+      "title": "FreeSDN hypervisor"
     },
     "error": {
       "connectionLost": "Connection lost · dashboard data unavailable",
-      "autoRetrying": "Auto-retrying every 10 seconds..."
+      "autoRetrying": "Auto-retrying every 10 seconds…"
     },
     "metrics": {
-      "cpuUsage": "CPU Usage",
-      "memoryUsage": "Memory Usage",
-      "storageUsage": "Storage Usage",
+      "cpuUsage": "CPU usage",
+      "memoryUsage": "Memory usage",
+      "storageUsage": "Storage usage",
       "cores": "{{count}} cores",
+      "cores_one": "{{count}} core",
       "total": "{{value}} total",
-      "nodeStatus": "Node Status",
+      "nodeStatus": "Node status",
       "nodesOnline": "{{online}} / {{total}} online",
-      "virtualMachines": "Virtual Machines",
+      "virtualMachines": "Virtual machines",
       "containers": "Containers",
       "running": "running"
     }
@@ -622,10 +635,10 @@
     "noData": "No data available",
     "errorState": "Could not load monitoring data. The node or VM may be unreachable.",
     "timeframes": {
-      "hour": "Last Hour",
-      "day": "Last Day",
-      "week": "Last Week",
-      "month": "Last Month"
+      "hour": "Last hour",
+      "day": "Last day",
+      "week": "Last week",
+      "month": "Last month"
     },
     "controls": {
       "timeframe": "Timeframe:",
@@ -636,11 +649,11 @@
     },
     "charts": {
       "cpu": {
-        "title": "CPU Usage",
+        "title": "CPU usage",
         "cpu": "CPU"
       },
       "memory": {
-        "title": "Memory Usage",
+        "title": "Memory usage",
         "used": "Used",
         "total": "Total"
       },
@@ -656,9 +669,9 @@
       }
     },
     "alerts": {
-      "title": "Alert Settings",
-      "cpuThreshold": "CPU Threshold (%)",
-      "memoryThreshold": "Memory Threshold (%)",
+      "title": "Alert settings",
+      "cpuThreshold": "CPU threshold (%)",
+      "memoryThreshold": "Memory threshold (%)",
       "fireAfter": "Fire after N breaches",
       "resolveAfter": "Resolve after N normal",
       "hysteresisInfo": "Hysteresis prevents alert flapping. An alert fires only after the threshold is breached for N consecutive readings, and resolves only after N consecutive normal readings."
@@ -695,14 +708,15 @@
     },
     "actions": {
       "refresh": "Refresh",
-      "pruneBackups": "Prune Backups",
+      "pruneBackups": "Prune backups",
       "cancel": "Cancel",
-      "pruneNow": "Prune Now"
+      "pruneNow": "Prune now"
     },
     "summary": {
-      "totalBackups": "Total Backups",
+      "totalBackups": "Total backups",
       "keep": "Keep",
-      "remove": "Remove"
+      "remove": "Remove",
+      "storageRetention": "These counts follow the storage's own retention settings. Prune backups previews the values you choose."
     },
     "empty": {
       "noStorage": {
@@ -715,11 +729,12 @@
         "noPbsConfigured": "No PBS storage is configured on this node."
       },
       "noStorageOnNode": "No backup-capable storage found on this node.",
-      "noSnapshots": "No backup snapshots found in this storage."
+      "noSnapshots": "No backup snapshots found in this storage.",
+      "noSnapshotsForVmid": "No backup snapshots for VMID {{vmid}} in this storage."
     },
     "pruneError": "Failed to load prune preview. The storage may not support prune operations.",
     "table": {
-      "title": "Backup Prune Preview",
+      "title": "Backup prune preview",
       "vmid": "VMID",
       "type": "Type",
       "created": "Created",
@@ -731,18 +746,26 @@
       "remove": "Remove"
     },
     "dialog": {
-      "title": "Prune Backups",
+      "title": "Prune backups",
       "descriptionPrefix": "Configure retention policy and prune backups on",
       "descriptionSuffix": "This will permanently delete backups marked for removal.",
-      "keepLast": "Keep Last",
-      "keepDaily": "Keep Daily",
-      "keepWeekly": "Keep Weekly",
-      "keepMonthly": "Keep Monthly",
-      "filteringToVmid": "Filtering to VMID:"
+      "keepLast": "Keep last",
+      "keepDaily": "Keep daily",
+      "keepWeekly": "Keep weekly",
+      "keepMonthly": "Keep monthly",
+      "filteringToVmid": "Filtering to VMID:",
+      "previewNeedsKeep": "Enter at least one keep value.",
+      "previewLoading": "Checking what these values remove…",
+      "previewFailed": "The preview failed: {{reason}}",
+      "previewNothing_one": "With these values, nothing is removed from {{count}} backup.",
+      "previewNothing_other": "With these values, nothing is removed from {{count}} backups.",
+      "previewResult_one": "With these values, {{remove}} of {{count}} backup is removed.",
+      "previewResult_other": "With these values, {{remove}} of {{count}} backups are removed.",
+      "keepRange": "Each keep value is a whole number from 1 to 365."
     }
   },
   "ReplicationTab": {
-    "title": "Replication Jobs",
+    "title": "Replication jobs",
     "jobCount": {
       "one": "{{count}} job",
       "other": "{{count}} jobs"
@@ -762,7 +785,7 @@
       "schedule": "Schedule",
       "rate": "Rate",
       "status": "Status",
-      "lastSync": "Last Sync"
+      "lastSync": "Last sync"
     },
     "empty": {
       "title": "No replication jobs",
@@ -776,7 +799,7 @@
     }
   },
   "SdnTab": {
-    "heading": "Software-Defined Networking",
+    "heading": "Software-defined networking",
     "errorState": {
       "message": "Could not fetch SDN data from the cluster."
     },
@@ -785,7 +808,7 @@
       "no": "No"
     },
     "actions": {
-      "createZone": "Create Zone",
+      "createZone": "Create zone",
       "createVnet": "Create VNet",
       "applySdn": "Apply SDN",
       "cancel": "Cancel"
@@ -797,21 +820,21 @@
     },
     "toasts": {
       "sdnApplied": {
-        "title": "SDN Applied",
+        "title": "SDN applied",
         "description": "SDN configuration applied to cluster."
       },
       "applyFailed": {
-        "title": "Apply Failed",
+        "title": "Apply failed",
         "description": "Could not apply SDN configuration"
       },
       "zoneCreated": {
-        "title": "Zone Created"
+        "title": "Zone created"
       },
       "vnetCreated": {
-        "title": "VNet Created"
+        "title": "VNet created"
       },
       "createFailed": {
-        "title": "Create Failed"
+        "title": "Create failed"
       },
       "createZoneFailed": {
         "description": "Could not create SDN zone"
@@ -820,13 +843,13 @@
         "description": "Could not create SDN VNet"
       },
       "zoneDeleted": {
-        "title": "Zone Deleted"
+        "title": "Zone deleted"
       },
       "vnetDeleted": {
-        "title": "VNet Deleted"
+        "title": "VNet deleted"
       },
       "deleteFailed": {
-        "title": "Delete Failed"
+        "title": "Delete failed"
       }
     },
     "zones": {
@@ -855,13 +878,13 @@
         "vnet": "VNet",
         "zone": "Zone",
         "tag": "Tag",
-        "vlanAware": "VLAN Aware",
+        "vlanAware": "VLAN aware",
         "state": "State",
         "actions": "Actions"
       }
     },
     "controllers": {
-      "title": "SDN Controllers",
+      "title": "SDN controllers",
       "empty": {
         "title": "No SDN controllers",
         "description": "No SDN controllers configured for this cluster."
@@ -874,10 +897,10 @@
       }
     },
     "zoneDialog": {
-      "title": "Create SDN Zone",
+      "title": "Create SDN zone",
       "description": "Create a new SDN zone for the cluster.",
       "fields": {
-        "name": "Zone Name",
+        "name": "Zone name",
         "type": "Type",
         "nodes": "Nodes (comma-separated, optional)",
         "bridge": "Bridge (optional)",
@@ -888,12 +911,12 @@
       "title": "Create SDN VNet",
       "description": "Create a new virtual network in an SDN zone.",
       "fields": {
-        "name": "VNet Name",
+        "name": "VNet name",
         "zone": "Zone",
         "zonePlaceholder": "Select zone",
         "alias": "Alias (optional)",
-        "tag": "VLAN Tag (optional)",
-        "vlanAware": "VLAN Aware"
+        "tag": "VLAN tag (optional)",
+        "vlanAware": "VLAN aware"
       }
     }
   },
@@ -901,7 +924,7 @@
     "status": {
       "active": "Active",
       "expired": "Expired",
-      "none": "No Subscription",
+      "none": "No subscription",
       "unknown": "Unknown"
     },
     "errors": {
@@ -909,20 +932,20 @@
       "partialBanner": "One or more subscription queries failed, the counts below may be incomplete. Affected nodes show \"Unknown\" status in the table."
     },
     "table": {
-      "title": "Node Subscriptions",
+      "title": "Node subscriptions",
       "node": "Node",
       "status": "Status",
       "level": "Level",
       "product": "Product",
       "serverId": "Server ID",
       "key": "Key",
-      "nextDueDate": "Next Due Date"
+      "nextDueDate": "Next due date"
     }
   },
   "TemplatesTab": {
     "actions": {
       "deploy": "Deploy",
-      "deploying": "Deploying...",
+      "deploying": "Deploying…",
       "cancel": "Cancel"
     },
     "error": {
@@ -935,18 +958,19 @@
     "card": {
       "fallbackName": "Template {{vmid}}",
       "cores": "{{count}} cores",
+      "cores_one": "{{count}} core",
       "memoryMb": "{{value}} MB",
       "diskGb": "{{value}} GB"
     },
     "dialog": {
-      "title": "Deploy from Template",
+      "title": "Deploy from template",
       "description": "Clone \"{{name}}\" (#{{vmid}}) into a new {{target}}",
       "targetContainer": "container",
       "targetVm": "VM",
       "newVmid": "New VMID",
       "nextPlaceholder": "Next: {{vmid}}",
       "name": "Name",
-      "targetNode": "Target Node",
+      "targetNode": "Target node",
       "sameNode": "Same node",
       "fullClone": "Full clone (independent copy)"
     },
@@ -963,11 +987,11 @@
   "UpdatesTab": {
     "toast": {
       "refreshed": {
-        "title": "APT Refreshed",
+        "title": "APT refreshed",
         "description": "Package index refreshed on {{node}}"
       },
       "refreshFailed": {
-        "title": "Refresh Failed",
+        "title": "Refresh failed",
         "description": "Could not refresh APT on {{node}}"
       }
     },
@@ -975,9 +999,10 @@
       "fetch": "Could not fetch APT update data from one or more nodes."
     },
     "summary": {
-      "title": "Update Summary",
+      "title": "Update summary",
       "updatesAvailable": "updates available",
-      "ofNodes": "of {{total}} nodes"
+      "ofNodes": "of {{total}} nodes",
+      "ofNodes_one": "of {{total}} node"
     },
     "actions": {
       "refreshNode": "Refresh {{node}}"
@@ -988,8 +1013,8 @@
     "table": {
       "node": "Node",
       "package": "Package",
-      "currentVersion": "Current Version",
-      "availableVersion": "Available Version",
+      "currentVersion": "Current version",
+      "availableVersion": "Available version",
       "origin": "Origin"
     }
   },
@@ -1016,23 +1041,23 @@
     },
     "actions": {
       "create": "Create",
-      "newVm": "New Virtual Machine",
-      "newContainer": "New Container",
+      "newVm": "New virtual machine",
+      "newContainer": "New container",
       "kiosk": "Kiosk",
-      "kioskTooltip": "Kiosk Mode (NOC display)",
-      "addHypervisor": "Add Hypervisor",
+      "kioskTooltip": "Kiosk mode (NOC display)",
+      "addHypervisor": "Add hypervisor",
       "refresh": "Refresh",
       "edit": "Edit",
       "delete": "Delete",
       "cancel": "Cancel",
       "close": "Close",
-      "creating": "Creating..."
+      "creating": "Creating…"
     },
     "tabs": {
-      "fleet": "Fleet Overview",
+      "fleet": "Fleet overview",
       "dashboard": "Dashboard",
       "nodes": "Nodes",
-      "vms": "Virtual Machines",
+      "vms": "Virtual machines",
       "containers": "Containers",
       "storage": "Storage",
       "tasks": "Tasks",
@@ -1047,9 +1072,9 @@
       "subscriptions": "Subscriptions",
       "sdn": "SDN",
       "replication": "Replication",
-      "clusterLog": "Cluster Log",
+      "clusterLog": "Cluster log",
       "ceph": "Ceph",
-      "backupAge": "Backup Age",
+      "backupAge": "Backup age",
       "pbs": "PBS"
     },
     "stats": {
@@ -1063,6 +1088,7 @@
       "cluster": "Cluster",
       "ha": "HA",
       "coresCount": "{{count}} cores",
+      "coresCount_one": "{{count}} core",
       "quorate": "Quorate",
       "noQuorum": "No quorum",
       "active": "Active",
@@ -1091,16 +1117,17 @@
       "loadError": "Failed to load fleet dashboard",
       "emptyTitle": "No Proxmox clusters",
       "emptyDescription": "Add Proxmox controllers to see fleet overview.",
-      "taskStatistics": "Task Statistics",
-      "nodeCount": "{{count}} node(s)",
+      "taskStatistics": "Task statistics",
+      "nodeCount_one": "{{count}} node",
+      "nodeCount_other": "{{count}} nodes",
       "noQuorumSuffix": " (no quorum!)",
       "vmsCts": "VMs/CTs"
     },
     "dashboard": {
       "loadError": "Failed to load dashboard",
-      "cpuUsage": "CPU Usage",
-      "memoryUsage": "Memory Usage",
-      "storageUsage": "Storage Usage"
+      "cpuUsage": "CPU usage",
+      "memoryUsage": "Memory usage",
+      "storageUsage": "Storage usage"
     },
     "nodes": {
       "loadError": "Failed to load nodes",
@@ -1109,19 +1136,20 @@
       "reboot": "Reboot",
       "shutdown": "Shutdown",
       "cpuCores": "CPU ({{count}} cores)",
+      "cpuCores_one": "CPU ({{count}} core)",
       "uptime": "Uptime",
       "guests": "Guests",
       "version": "Version",
-      "memoryByGuest": "Memory by Guest ({{count}} running)",
+      "memoryByGuest": "Memory by guest ({{count}} running)",
       "rebootConfirm": {
         "title": "Reboot node {{node}}",
         "description": "Rebooting node \"{{node}}\" cycles every VM and container running on it. Operator should already have HA failover OR a maintenance window in place.",
         "confirmLabel": "Reboot node"
       },
       "shutdownConfirm": {
-        "title": "Shutdown node {{node}}",
+        "title": "Shut down node {{node}}",
         "description": "Shutting down node \"{{node}}\" stops ALL VMs and containers on it. The node will require manual power-on (or out-of-band IPMI) to come back. Verify HA failover is configured before proceeding.",
-        "confirmLabel": "Shutdown node"
+        "confirmLabel": "Shut down node"
       }
     },
     "nodeDetail": {
@@ -1131,13 +1159,16 @@
       "network": "Network",
       "sensors": "Sensors",
       "processor": "Processor",
-      "rootFilesystem": "Root Filesystem",
+      "rootFilesystem": "Root filesystem",
       "coresUsed": "{{count}} cores · {{percent}}% used",
+      "coresUsed_one": "{{count}} core · {{percent}}% used",
       "usedPercent": "{{value}} used ({{percent}}%)",
       "vmsRunning": "{{total}} VMs · {{running}} running",
+      "vmsRunning_one": "{{total}} VM · {{running}} running",
       "ctsRunning": "{{total}} CTs · {{running}} running",
-      "pveVersion": "PVE Version",
-      "topGuestsByMemory": "Top Guests by Memory",
+      "ctsRunning_one": "{{total}} CT · {{running}} running",
+      "pveVersion": "PVE version",
+      "topGuestsByMemory": "Top guests by memory",
       "noServices": "No services data available.",
       "service": "Service",
       "state": "State",
@@ -1147,7 +1178,7 @@
       "serial": "Serial",
       "health": "Health",
       "noSmart": "No SMART attributes available for this disk.",
-      "smartAttributes": "SMART Attributes",
+      "smartAttributes": "SMART attributes",
       "attribute": "Attribute",
       "value": "Value",
       "worst": "Worst",
@@ -1157,11 +1188,23 @@
       "interface": "Interface",
       "address": "Address",
       "gateway": "Gateway",
-      "bridgePorts": "Bridge Ports",
+      "bridgePorts": "Bridge ports",
       "active": "Active",
       "noGuestsOnNode": "No {{type}} on this node",
       "noSensors": "No sensor data available for this node.",
-      "sensorIndex": "Sensor {{index}}"
+      "sensorIndex": "Sensor {{index}}",
+      "sensorLabels": {
+        "cpuTemp": "CPU temperature",
+        "load1": "Load average (1m)",
+        "load5": "Load average (5m)",
+        "load15": "Load average (15m)",
+        "cpuCores": "CPU cores",
+        "cpuSockets": "CPU sockets",
+        "cpuFrequency": "CPU frequency",
+        "cpuModel": "CPU model",
+        "pveVersion": "PVE version",
+        "kernel": "Kernel"
+      }
     },
     "vmTable": {
       "loadError": "Failed to load {{label}}",
@@ -1178,22 +1221,22 @@
       "reboot": "Reboot",
       "suspend": "Suspend",
       "forceStop": "Force-stop",
-      "forceStopMenu": "Force Stop",
+      "forceStopMenu": "Force stop",
       "resume": "Resume",
-      "createSnapshot": "Create Snapshot",
+      "createSnapshot": "Create snapshot",
       "snapshots": "Snapshots",
       "clone": "Clone",
       "migrate": "Migrate",
-      "resizeDisk": "Resize Disk",
-      "backupNow": "Backup Now",
-      "editConfig": "Edit Config",
+      "resizeDisk": "Resize disk",
+      "backupNow": "Back up now",
+      "editConfig": "Edit config",
       "console": "Console (VNC)",
       "delete": "Delete",
       "rollback": "Rollback"
     },
     "vmConfirm": {
       "shutdown": {
-        "title": "Shutdown VM {{vmid}}",
+        "title": "Shut down VM {{vmid}}",
         "description": "Sends a graceful shutdown signal to {{name}} ({{kind}} {{vmid}}) on node {{node}}. The guest OS gets a chance to flush and exit cleanly. If it ignores the signal the VM stays running."
       },
       "reboot": {
@@ -1212,7 +1255,7 @@
     "storage": {
       "loadError": "Failed to load storage",
       "emptyTitle": "No storage pools found",
-      "uploadIso": "Upload ISO/Template",
+      "uploadIso": "Upload ISO/template",
       "shared": "Shared",
       "nodeColon": "Node: {{node}}",
       "contentColon": "Content: {{content}}",
@@ -1226,7 +1269,7 @@
         "all": "All",
         "templates": "Templates",
         "backups": "Backups",
-        "diskImages": "Disk Images",
+        "diskImages": "Disk images",
         "snippets": "Snippets"
       }
     },
@@ -1239,13 +1282,13 @@
       "taskWord": "task",
       "stopConfirm": {
         "title": "Stop running task",
-        "description": "Cancels {{type}} {{upid}}... mid-execution. The operation may leave partial state (a half-applied snapshot, an interrupted backup, etc.) that requires manual cleanup.",
+        "description": "Cancels {{type}} {{upid}}… mid-execution. The operation may leave partial state (a half-applied snapshot, an interrupted backup, etc.) that requires manual cleanup.",
         "confirmLabel": "Stop task"
       }
     },
     "backup": {
-      "heading": "Backup Jobs",
-      "createJob": "Create Job",
+      "heading": "Backup jobs",
+      "createJob": "Create job",
       "loadError": "Failed to load backup jobs",
       "emptyTitle": "No backup jobs configured",
       "emptyDescription": "Create a backup job to protect your VMs and containers.",
@@ -1260,9 +1303,9 @@
       }
     },
     "firewall": {
-      "heading": "Cluster Firewall Rules",
-      "addRule": "Add Rule",
-      "createRule": "Create Rule",
+      "heading": "Cluster firewall rules",
+      "addRule": "Add rule",
+      "createRule": "Create rule",
       "loadError": "Failed to load firewall rules",
       "emptyTitle": "No firewall rules",
       "emptyDescription": "Cluster-level firewall rules appear here.",
@@ -1281,20 +1324,20 @@
     },
     "ha": {
       "loadError": "Failed to load HA resources",
-      "resourcesHeading": "HA Resources",
-      "addResource": "Add Resource",
+      "resourcesHeading": "HA resources",
+      "addResource": "Add resource",
       "resourcesEmptyTitle": "No HA resources",
       "resourcesEmptyDescription": "Add VMs/CTs to HA for automatic failover and recovery.",
       "state": "State",
       "group": "Group",
       "request": "Request",
-      "maxRelocate": "Max Relocate",
-      "maxRestart": "Max Restart",
-      "groupsHeading": "HA Groups",
-      "addGroup": "Add Group",
+      "maxRelocate": "Max relocate",
+      "maxRestart": "Max restart",
+      "groupsHeading": "HA groups",
+      "addGroup": "Add group",
       "noGroups": "No HA groups configured.",
       "nodes": "Nodes",
-      "noFailback": "No Failback",
+      "noFailback": "No failback",
       "restricted": "Restricted",
       "removeResourceConfirm": {
         "title": "Remove HA management",
@@ -1305,6 +1348,30 @@
         "title": "Delete HA group {{group}}",
         "description": "Removes HA group \"{{group}}\". Any HA-managed VM/CT that referenced this group loses its preferred-nodes/priority configuration and may fail to migrate or restart on the right host. Verify no HA resource references this group before deleting.",
         "confirmLabel": "Delete group"
+      },
+      "rulesHeading": "HA rules",
+      "noRules": "No HA rules configured.",
+      "rule": "Rule",
+      "ruleType": "Type",
+      "ruleResources": "Resources",
+      "ruleTarget": "Nodes or affinity",
+      "strict": "Strict",
+      "ruleEnabled": "Enabled",
+      "ruleDisabled": "Disabled",
+      "ruleTypes": {
+        "node-affinity": "Node affinity",
+        "resource-affinity": "Resource affinity"
+      },
+      "affinities": {
+        "positive": "Keep together",
+        "negative": "Keep apart"
+      },
+      "groupsLoadError": "Failed to load HA groups and rules",
+      "rulesIntro": "Proxmox VE 9 replaced HA groups with HA rules. A rule names HA resources, so add a guest to HA first.",
+      "addRule": "Add HA rule",
+      "nodeAffinities": {
+        "positive": "Run on these nodes",
+        "negative": "Keep off these nodes"
       }
     },
     "pools": {
@@ -1312,7 +1379,8 @@
       "emptyTitle": "No resource pools",
       "emptyDescription": "Create resource pools in Proxmox VE Datacenter → Permissions → Pools.",
       "noDescription": "No description",
-      "membersCount": "{{count}} members"
+      "membersCount": "{{count}} members",
+      "membersCount_one": "{{count}} member"
     },
     "toast": {
       "vmCreationStarted": "VM creation started",
@@ -1360,6 +1428,8 @@
       "restoreFailed": "Restore failed",
       "consoleOpened": "Console opened in new window",
       "consoleFailed": "Console failed",
+      "consolePopupBlocked": "The browser blocked the console window. Allow pop-ups for this site and try again.",
+      "consoleNoTicket": "Proxmox did not return a console ticket for this guest.",
       "restoreStaged": {
         "title": "Restore staged",
         "description": "Review and apply it from Pending Changes. A restore overwrites the target guest."
@@ -1377,11 +1447,12 @@
       "intentChanged": "This request has already been submitted. Review its result before changing the request."
     },
     "snapshotDialog": {
-      "title": "Create Snapshot",
+      "title": "Create snapshot",
       "description": "Create a point-in-time snapshot for VM {{vmid}} on {{node}}",
-      "nameLabel": "Snapshot Name",
+      "nameLabel": "Snapshot name",
       "descLabel": "Description (optional)",
-      "descPlaceholder": "Before upgrade..."
+      "descPlaceholder": "Before upgrade…",
+      "nameRule": "Starts with a letter, then letters, digits, \"-\" or \"_\" (at least 2 characters)."
     },
     "snapshotListDialog": {
       "title": "Snapshots · VM {{vmid}}",
@@ -1389,8 +1460,8 @@
       "empty": "No snapshots found.",
       "created": "Created",
       "rollbackConfirm": {
-        "title": "Rollback to snapshot {{name}}",
-        "description": "Reverts {{kind}} {{vmid}} on node {{node}} to the state captured in snapshot \"{{name}}\". The current running state, including ALL changes since this snapshot was taken, will be DISCARDED. Operator should stop the VM first to avoid filesystem corruption."
+        "title": "Roll back to snapshot {{name}}",
+        "description": "Reverts {{kind}} {{vmid}} on node {{node}} to the state captured in snapshot \"{{name}}\". The current running state, including ALL changes since this snapshot was taken, will be DISCARDED. Operator should stop the VM first to avoid filesystem corruption. Proxmox keeps the guest's current description; everything else in its configuration returns to the snapshot."
       },
       "deleteConfirm": {
         "title": "Delete snapshot {{name}}",
@@ -1404,102 +1475,123 @@
       "newVmid": "New VMID",
       "vmidPlaceholder": "e.g. 200",
       "fullClone": "Full clone (independent copy)",
-      "cloning": "Cloning..."
+      "cloning": "Cloning…"
     },
     "migrateDialog": {
       "title": "Migrate VM {{vmid}}",
       "description": "Migrate from {{node}} to another node",
-      "targetNode": "Target Node",
+      "targetNode": "Target node",
       "selectTargetNode": "Select target node",
       "onlineMigration": "Online migration (live)",
-      "migrating": "Migrating...",
+      "migrating": "Migrating…",
       "restartMigration": "Allow container shutdown and restart",
       "restartWarning": "Container migration is not live. Enable restart migration to allow downtime for running containers; otherwise only stopped containers can migrate."
     },
     "resizeDialog": {
-      "title": "Resize Disk · VM {{vmid}}",
+      "title": "Resize disk · VM {{vmid}}",
       "description": "Extend disk size on {{node}}",
       "sizeHint": "Use +10G to add 10GB, or 50G for absolute size",
-      "resizing": "Resizing...",
+      "resizing": "Resizing…",
       "resize": "Resize",
       "reviewedSize": "Reviewed disk size: {{size}} GiB. The guest filesystem may need a separate expansion."
     },
     "backupDialog": {
-      "title": "Backup VM {{vmid}}",
+      "title": "Back up VM {{vmid}}",
       "description": "Run a manual backup on {{node}}",
       "compression": "Compression",
       "modeSnapshot": "Snapshot",
       "modeSuspend": "Suspend",
       "modeStop": "Stop",
       "compressNone": "None",
-      "starting": "Starting...",
-      "startBackup": "Start Backup"
+      "starting": "Starting…",
+      "startBackup": "Start backup"
     },
     "firewallDialog": {
-      "title": "Add Firewall Rule",
+      "title": "Add firewall rule",
       "description": "Create a new firewall rule on {{node}}",
       "direction": "Direction",
       "inbound": "Inbound",
       "outbound": "Outbound",
       "sourceOptional": "Source (optional)",
       "destOptional": "Destination (optional)",
-      "dportOptional": "Destination Port (optional)",
+      "dportOptional": "Destination port (optional)",
       "commentOptional": "Comment (optional)",
       "commentPlaceholder": "Allow HTTP"
     },
     "taskLogDialog": {
-      "title": "Task Log",
+      "title": "Task log",
       "empty": "No log entries."
     },
     "createDialog": {
-      "titleVm": "Create Virtual Machine",
-      "titleCt": "Create Container",
+      "titleVm": "Create virtual machine",
+      "titleCt": "Create container",
       "descriptionVm": "Create a new QEMU/KVM virtual machine on the selected node.",
       "descriptionCt": "Create a new LXC container on the selected node.",
       "hostname": "Hostname",
       "selectNode": "Select node",
-      "osTemplate": "OS Template",
+      "osTemplate": "OS template",
       "osTemplateHint": "Full path to container template (storage:vztmpl/filename)",
-      "isoImage": "ISO Image (optional)",
+      "isoImage": "ISO image (optional)",
       "isoHint": "Full path to ISO file (storage:iso/filename)",
-      "cpuCores": "CPU Cores",
+      "cpuCores": "CPU cores",
       "memoryMb": "Memory (MB)",
-      "rootDiskSize": "Root Disk Size",
-      "diskSize": "Disk Size",
+      "rootDiskSize": "Root disk size",
+      "diskSize": "Disk size",
       "diskHintCt": "Size in GB (number only)",
       "diskHintVm": "e.g. 32G, 100G",
       "startAfterCreation": "Start after creation",
       "createVm": "Create VM",
-      "createCt": "Create Container"
+      "createCt": "Create container"
     },
     "haResourceDialog": {
-      "description": "Add a VM or container to High Availability management.",
+      "description": "Add a VM or container to high availability management.",
       "serviceId": "Service ID (SID)",
       "sidHint": "Format: vm:VMID or ct:VMID",
-      "haGroupOptional": "HA Group (optional)",
+      "haGroupOptional": "HA group (optional)",
       "noneAnyNode": "None (any node)",
       "none": "None",
       "emptyForNoGroup": "Leave empty for no group",
-      "adding": "Adding..."
+      "adding": "Adding…",
+      "rulesPlacement": "Proxmox VE 9 places HA resources by HA rules, not groups. To prefer or pin nodes for this resource, add it to a rule in Proxmox VE."
     },
     "haGroupDialog": {
-      "title": "Create HA Group",
+      "title": "Create HA group",
       "description": "Define a group of nodes for HA resource placement.",
-      "groupName": "Group Name",
+      "groupName": "Group name",
       "nodesHint": "Comma-separated node list with optional priority (node:priority)",
       "noFailback": "No failback",
       "restricted": "Restricted (only run on group nodes)",
       "commentPlaceholder": "Production cluster nodes",
-      "createGroup": "Create Group"
+      "createGroup": "Create group"
     },
     "restoreDialog": {
-      "title": "Restore from Backup",
+      "title": "Restore from backup",
       "description": "Restore a VM/CT from a backup archive.",
       "archive": "Archive",
       "vmidRequired": "VMID (required)",
-      "targetStorage": "Target Storage",
+      "targetStorage": "Target storage",
       "startAfterRestore": "Start after restore",
       "uniqueMac": "Unique MAC addresses"
+    },
+    "haRuleDialog": {
+      "createTitle": "Add HA rule",
+      "editTitle": "Edit HA rule {{name}}",
+      "description": "Set where HA keeps these guests. Review reads the cluster first; nothing is sent until you confirm.",
+      "name": "Rule name",
+      "nameHint": "Starts with a letter; letters, digits, - and _; 2 to 63 characters.",
+      "nameTaken": "A rule with this name already exists.",
+      "typeFixed": "A rule's type cannot change. To change it, delete the rule and add a new one.",
+      "nodeAffinityHint": "Ties the guests to nodes you pick.",
+      "resourceAffinityHint": "Keeps the guests on one node, or on different nodes.",
+      "noResources": "No guest is under HA yet. Add one under HA resources first.",
+      "resourcesHint": "Only HA resources can be named.",
+      "twoResourcesHint": "Pick at least two HA resources.",
+      "affinity": "Affinity",
+      "priorityFor": "Priority on {{node}}",
+      "priorityPlaceholder": "Priority",
+      "priorityHint": "Optional, 0 to {{max}}; the higher number wins.",
+      "strict": "Strict: never run these guests on any other node",
+      "disabled": "Disabled: Proxmox keeps the rule but does not apply it"
     }
   },
   "DeleteGuestDialog": {
@@ -1523,7 +1615,7 @@
     "submit": "Submit creation",
     "frozen": "This review is fixed. After a lost response, resubmit this same intent; do not open a new creation request until Pending Changes has been checked.",
     "receipt": "Creation receipt recorded. Accepted does not mean the guest or its applications are ready. Follow this operation in Pending Changes.",
-    "invalid": "Enter a valid VMID, node, name, disk size and (for containers) template before review.",
+    "invalid": "Enter a valid VMID, node, name, disk size and (for containers) template before review. A virtual machine takes 1 to 512 CPU cores, a container 1 to 128. A name uses letters, digits and hyphens, with dots between parts.",
     "suggestFailed": "Could not suggest an ID. Enter and review an explicit ID.",
     "changed": "Controller changed. Close and review on the intended controller.",
     "password": "Container root password (optional)",
@@ -1534,7 +1626,7 @@
     "review": "Review impact",
     "warning": "Node power can interrupt every guest and cluster access. HA changes can start, stop or move workloads. Verify maintenance, backups and recovery access before proceeding.",
     "limits": "This review does not prove remaining quorum, storage availability, fencing safety or complete guest visibility under every ACL. External changes can race the final check.",
-    "manual": "Node power has no provider task ID. Completion remains unknown until you verify the host through an independent management path and resolve the receipt in Pending Changes.",
+    "manual": "FreeSDN watches the node from the cluster for up to 15 minutes: a reboot counts as done when the node answers with a new boot time, a shutdown when the cluster reports the node offline. A single node, or the node FreeSDN talks to, cannot be watched that way: verify it through an independent management path and resolve the receipt in Pending Changes. Until the change is confirmed or resolved, FreeSDN refuses further writes to this Proxmox controller.",
     "ha": "HA readback verifies configuration only, not workload health or successful failover. Group operations require the legacy group API. Resource removal never purges HA rules.",
     "failed": "Impact review unavailable. No command was sent. Close this dialog and review again.",
     "loading": "Reading cluster impact…",
@@ -1547,7 +1639,32 @@
     "resources": "HA configuration",
     "options": "Frozen operation parameters",
     "quorum": "Current quorum",
-    "retry": "The response was lost or rejected. Inspect Pending Changes. A manual retry here reuses the same request ID and reviewed parameters."
+    "retry": "The response was lost or rejected. Inspect Pending Changes. A manual retry here reuses the same request ID and reviewed parameters.",
+    "ruleMoves": "An enabled rule takes effect at once: Proxmox can move running guests to follow it.",
+    "actions": {
+      "node": {
+        "reboot": "Reboot node",
+        "shutdown": "Shut down node"
+      },
+      "ha": {
+        "resource": {
+          "create": "Add HA resource",
+          "delete": "Remove HA resource"
+        },
+        "group": {
+          "create": "Add HA group",
+          "delete": "Delete HA group"
+        },
+        "rule": {
+          "create": "Add HA rule",
+          "update": "Change HA rule",
+          "delete": "Delete HA rule"
+        }
+      }
+    },
+    "standalone": "standalone node, no cluster",
+    "quorate": "yes",
+    "notQuorate": "no"
   },
   "CertificateOperationDialog": {
     "title": "Review certificate operation",
@@ -1568,7 +1685,9 @@
     "retry": "The response was not received. Inspect Pending Changes first. Retrying here uses the same request ID and frozen intent; do not start a new operation blindly.",
     "receipt": "Request recorded. Acceptance does not prove activation. Follow the operation in Pending Changes; unresolved results require independent verification.",
     "submit": "Submit reviewed certificate change",
-    "remove": "Remove custom certificate"
+    "remove": "Remove custom certificate",
+    "offEndpoint": "{{node}} is not the node FreeSDN connects to ({{endpoint}}), so FreeSDN cannot check the result itself. The change will end as \"Outcome unverified\", and later Proxmox writes wait until you check {{node}} and mark it resolved in Pending changes.",
+    "afterOffEndpoint": "For up to a minute after the change, Proxmox may refuse reads of {{node}} while it learns the new certificate. Check {{node}}, then mark the change resolved in Pending changes."
   },
   "StorageOperationDialog": {
     "upload": "Review storage upload",
@@ -1582,7 +1701,8 @@
     "changed": "The target changed. Close this dialog and review again.",
     "failed": "No verified receipt was received. Inspect Pending Changes before starting another request. Retrying here keeps the same request ID and file.",
     "cancel": "Cancel",
-    "submit": "Submit reviewed operation"
+    "submit": "Submit reviewed operation",
+    "sizeLine": "{{size}} ({{bytes}} bytes) · {{type}}"
   },
   "ReviewedBackupJob": {
     "create": "Create reviewed backup schedule",
@@ -1626,7 +1746,7 @@
     "scope": "Firewall scope",
     "cluster": "Cluster",
     "refresh": "Refresh rules",
-    "pending": "Pending Changes",
+    "pending": "Pending changes",
     "enable": "Review firewall enable",
     "disable": "Review firewall disable",
     "add": "Review new rule",
@@ -1687,7 +1807,7 @@
     "frr": "FRR routing",
     "changed": "Difference reported",
     "unchanged": "No difference reported",
-    "lines": "{{added}} added lines, {{removed}} removed lines"
+    "lines": "{{added}}, {{removed}}"
   },
   "SdnDependencies": {
     "title": "SDN dependency coverage",
@@ -1758,6 +1878,7 @@
     "guest_inventory": "Visible guest inventory",
     "node_inventory": "Visible node inventory",
     "selection": "Selected {{selected}} of {{total}} visible entries (limit {{limit}}); {{omitted}} omitted by the selection limit.",
+    "selection_one": "Selected {{selected}} of {{total}} visible entry (limit {{limit}}); {{omitted}} omitted by the selection limit.",
     "coverage": "Hidden or unselected guests and nodes, snapshots, passthrough devices, host pending diffs, management paths, nested SDN policies, provider versions and live connectivity remain unverified.",
     "vnets": "VNets · {{view}}",
     "visibleVnets": "Visible VNet identities: {{count}}",
@@ -1809,6 +1930,7 @@
       "unavailable": "No usable observations"
     },
     "collected": "Collection started {{time}} · observation age {{age}} seconds",
+    "collected_one": "Collection started {{time}} · observation age {{age}} second",
     "visibleScope": "Counts include only resources visible to the controller credential. Collection time does not establish the age of native samples; this is not an atomic snapshot.",
     "storageScope": "Disk capacity describes node filesystems, not datastore capacity or safe workload placement.",
     "registrationScope": "Fleet totals are by registered controller. Physical clusters are not deduplicated; multiple registrations can count the same infrastructure more than once. Node coverage excludes failed controllers whose node counts are unknown.",
@@ -1823,6 +1945,7 @@
       "unavailable": "Unavailable"
     },
     "contributors": "{{observed}} of {{expected}} known nodes contributed",
+    "contributors_one": "{{observed}} of {{expected}} known node contributed",
     "reasons": {
       "missing_statistics": "Missing statistics",
       "invalid_statistics": "Invalid statistics",
@@ -1834,6 +1957,7 @@
     "readSucceeded": "Read succeeded",
     "readFailed": "Read failed",
     "controllerCoverage": "{{observed}} of {{total}} controllers observed; {{failed}} failed",
+    "controllerCoverage_one": "{{observed}} of {{total}} controller observed; {{failed}} failed",
     "separateTasks": "Task counts have a separate collection lifecycle and are not qualified by the dashboard observation above.",
     "loading": "Waiting for a dashboard observation",
     "exitKiosk": "Exit kiosk mode",
@@ -1844,5 +1968,13 @@
     },
     "haServices": "Visible HA services",
     "haBoundary": "Visible entries do not establish HA health or failover readiness."
+  },
+  "RefusedReceipt": {
+    "title": "This change failed.",
+    "loading": "Reading the reason from Pending changes.",
+    "seePending": "Pending changes shows why. Read the configuration again and review the change again before retrying."
+  },
+  "GuestName": {
+    "invalid": "A name uses letters, digits and hyphens, with dots between parts and no spaces, as Proxmox requires."
   }
 }

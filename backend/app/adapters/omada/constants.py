@@ -104,11 +104,42 @@ OMADA_ERROR_CSRF_INVALID: Final[int] = -1002
 OMADA_ERROR_PERMISSION_DENIED: Final[int] = -1003
 OMADA_ERROR_LOGIN_FAILED: Final[int] = -30101
 OMADA_ERROR_ACCOUNT_LOCKED: Final[int] = -30109
-OMADA_ERROR_INVALID_PARAMS: Final[int] = -40001
-OMADA_ERROR_NOT_FOUND: Final[int] = -40002
-OMADA_ERROR_DUPLICATE: Final[int] = -40003
-OMADA_ERROR_DEVICE_BUSY: Final[int] = -40004
-OMADA_ERROR_DEVICE_OFFLINE: Final[int] = -40005
+#: -40001..-40005 are 6.3's QoS queue profile and switch QoS rule refusals, which
+#: FreeSDN does not write (read from the lab 6.3.0.111 controller's own error table,
+#: 2026-12-19). They were named INVALID_PARAMS, NOT_FOUND, DUPLICATE, DEVICE_BUSY and
+#: DEVICE_OFFLINE and answered with FreeSDN's own words; the controller's are shown.
+OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS: Final[int] = -40001
+OMADA_ERROR_QUEUE_PROFILE_NOT_FOUND: Final[int] = -40002
+OMADA_ERROR_QUEUE_PROFILE_NAME_NOT_FOUND: Final[int] = -40003
+OMADA_ERROR_COS_SETTING_NOT_FOUND: Final[int] = -40004
+OMADA_ERROR_SWITCH_QOS_RULE_NOT_FOUND: Final[int] = -40005
+#: 6.x refuses to export or delete an automatic backup while their schedule is off
+#: ("Backup Schedule is disabled."; lab 6.3.0.111, 2026-12-16): a refusal, nothing done.
+OMADA_ERROR_AUTO_BACKUP_OFF: Final[int] = -30313
+#: Refusals of the 6.3 WireGuard and RADIUS forms (lab 6.3.0.111, 2026-12-16), each
+#: answered before anything is made: a name the site has (-33006; RADIUS -34004), a
+#: RADIUS profile with no server (-34011), a listen port in use (-43204), a public key
+#: the interface has (-43205), a host-name endpoint on a gateway without domain support
+#: (-43206), an endpoint without its port (-43207), a gateway without WireGuard
+#: (-43208, DEVICE_NOT_SUPPORT_WG, read from the 6.3.0.111 controller's own error table),
+#: allowed addresses that overlap another peer's (-43209); a gateway setting on a site
+#: with no adopted gateway (-33001);
+#: a URL filter rule whose source the site does not hold (-33603) or that it does not hold
+#: (-33605).
+OMADA_ERROR_KNOWN_REFUSALS: Final[tuple[int, ...]] = (
+    -33001,
+    -33006,
+    -33603,
+    -33605,
+    -34004,
+    -34011,
+    -43204,
+    -43205,
+    -43206,
+    -43207,
+    -43208,
+    -43209,
+)
 
 # Mapping from Omada error codes to domain exception class names.
 # Used by OmadaApiClient._handle_error_code() for structured translation.
@@ -119,11 +150,13 @@ OMADA_ERROR_TO_DOMAIN: Final[dict[int, str]] = {
     OMADA_ERROR_PERMISSION_DENIED: "OmadaAuthorizationError",
     OMADA_ERROR_LOGIN_FAILED: "OmadaAuthError",
     OMADA_ERROR_ACCOUNT_LOCKED: "OmadaAuthError",
-    OMADA_ERROR_INVALID_PARAMS: "OmadaValidationError",
-    OMADA_ERROR_NOT_FOUND: "OmadaNotFoundError",
-    OMADA_ERROR_DUPLICATE: "OmadaValidationError",
-    OMADA_ERROR_DEVICE_BUSY: "OmadaApiError",
-    OMADA_ERROR_DEVICE_OFFLINE: "OmadaDeviceOfflineError",
+    OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS: "OmadaValidationError",
+    OMADA_ERROR_QUEUE_PROFILE_NOT_FOUND: "OmadaNotFoundError",
+    OMADA_ERROR_QUEUE_PROFILE_NAME_NOT_FOUND: "OmadaApiError",
+    OMADA_ERROR_COS_SETTING_NOT_FOUND: "OmadaApiError",
+    OMADA_ERROR_SWITCH_QOS_RULE_NOT_FOUND: "OmadaApiError",
+    OMADA_ERROR_AUTO_BACKUP_OFF: "OmadaApiError",
+    **dict.fromkeys(OMADA_ERROR_KNOWN_REFUSALS, "OmadaApiError"),
 }
 
 # Retryable HTTP status codes (gateway/server errors)
@@ -246,8 +279,8 @@ PATH_CLIENT_HISTORY: Final[str] = "/sites/{site_id}/insight/clients"
 PATH_CLIENT_CMD: Final[str] = "/sites/{site_id}/cmd/clients/{mac}"
 
 # Port profile endpoints
-PATH_PORT_PROFILES: Final[str] = "/sites/{site_id}/setting/lan/profileOverrides"
-PATH_PORT_PROFILE: Final[str] = "/sites/{site_id}/setting/lan/profileOverrides/{profile_id}"
+PATH_PORT_PROFILES: Final[str] = "/sites/{site_id}/setting/lan/profiles"
+PATH_PORT_PROFILE: Final[str] = "/sites/{site_id}/setting/lan/profiles/{profile_id}"
 
 # Gateway config endpoints
 PATH_WAN_CONFIG: Final[str] = "/sites/{site_id}/setting/wan"

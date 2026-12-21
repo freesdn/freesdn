@@ -24,6 +24,14 @@ interface DatabaseStepProps {
   onPrevious: () => void;
 }
 
+/** A database engine as its project spells it (`postgresql` -> "PostgreSQL"). */
+const DATABASE_NAMES: Record<string, string> = { postgresql: 'PostgreSQL', postgres: 'PostgreSQL', timescaledb: 'TimescaleDB', sqlite: 'SQLite', mysql: 'MySQL', mariadb: 'MariaDB' };
+
+function databaseName(type: string | null | undefined): string {
+  const key = (type ?? 'postgresql').toLowerCase();
+  return DATABASE_NAMES[key] ?? type ?? 'PostgreSQL';
+}
+
 export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
   const { t } = useTranslation('setup');
   const [loading, setLoading] = useState(true);
@@ -112,7 +120,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
               <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                 <div className="flex items-center gap-3">
                   {data.connected ? (
-                    <CheckCircle2 className="h-5 w-5 text-green-500" />
+                    <CheckCircle2 className="h-5 w-5 text-success" />
                   ) : (
                     <XCircle className="h-5 w-5 text-destructive" />
                   )}
@@ -133,18 +141,18 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   {/* Database Type */}
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
-                      <CheckCircle2 className="h-5 w-5 text-green-500" />
+                      <CheckCircle2 className="h-5 w-5 text-success" />
                       <div>
                         <p className="font-medium">{t('DatabaseStep.databaseType.label')}</p>
                         <p className="text-sm text-muted-foreground">
                           {data.database_version
                             ? (data.database_version.match(/^(PostgreSQL\s+\d+\.\d+)/) || [])[1] || data.database_version
-                            : data.database_type}
+                            : databaseName(data.database_type)}
                         </p>
                       </div>
                     </div>
                     <Badge variant="default">
-                      {(data.database_type ?? 'postgresql').charAt(0).toUpperCase() + (data.database_type ?? 'postgresql').slice(1)}
+                      {databaseName(data.database_type)}
                     </Badge>
                   </div>
 
@@ -152,7 +160,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
                       {data.timescale_enabled ? (
-                        <CheckCircle2 className="h-5 w-5 text-green-500" />
+                        <CheckCircle2 className="h-5 w-5 text-success" />
                       ) : (
                         <XCircle className="h-5 w-5 text-destructive" />
                       )}
@@ -179,7 +187,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
                       {data.logdb_connected ? (
-                        <CheckCircle2 className="h-5 w-5 text-green-500" />
+                        <CheckCircle2 className="h-5 w-5 text-success" />
                       ) : (
                         <XCircle className="h-5 w-5 text-destructive" />
                       )}
@@ -201,9 +209,9 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
                       {data.schema_current ? (
-                        <CheckCircle2 className="h-5 w-5 text-green-500" />
+                        <CheckCircle2 className="h-5 w-5 text-success" />
                       ) : (
-                        <XCircle className="h-5 w-5 text-yellow-500" />
+                        <XCircle className="h-5 w-5 text-warning" />
                       )}
                       <div>
                         <p className="font-medium">{t('DatabaseStep.migrations.label')}</p>
@@ -234,11 +242,11 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
               )}
 
               {migrating && (
-                <div className="p-4 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+                <div className="p-4 bg-info/10 border border-info/20 rounded-lg">
                   <div className="flex items-center gap-3">
-                    <Loader2 className="h-5 w-5 text-blue-500 animate-spin flex-shrink-0" />
+                    <Loader2 className="h-5 w-5 text-info animate-spin flex-shrink-0" />
                     <div>
-                      <p className="text-sm font-medium text-blue-600 dark:text-blue-400">
+                      <p className="text-sm font-medium text-info">
                         {t('DatabaseStep.migrations.runningBanner.title')}
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">

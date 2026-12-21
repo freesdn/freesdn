@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
@@ -58,6 +58,10 @@ import { useAuthStore } from '../../stores/authStore';
 import { api, notificationApi } from '../../lib/api';
 import { SiteSelector } from './SiteSelector';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { cn } from '@/lib/utils';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { humanizeValue } from '@/lib/statusText';
 
 // NOTE: The backend returns these field names, ``body`` (not ``message``),
 // ``read`` (not ``is_read``), no ``icon``. The shared
@@ -116,6 +120,8 @@ const getSeverityBadgeColor = (severity: string) => {
 };
 
 export function TopBar({ connectionStatus }: TopBarProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('common');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -350,11 +356,12 @@ export function TopBar({ connectionStatus }: TopBarProps) {
   return (
     <header className="h-16 border-b border-border bg-background/95 backdrop-blur-sm sticky top-0 z-30">
       <div className="flex h-full items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
-        {/* Left: Mobile hamburger + Site selector */}
-        <div className="flex items-center gap-2">
+        {/* Left: Mobile hamburger + Site selector. min-w-0 lets the site name truncate so the actions on the right
+            always fit (at 320px the user menu ended 7px off screen and the page scrolled sideways). */}
+        <div className="flex min-w-0 items-center gap-2">
           <button
             onClick={toggleSidebarMobile}
-            className="lg:hidden inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
+            className="lg:hidden inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
             aria-label={t('TopBar.aria.openMenu')}
           >
             <Menu className="h-5 w-5" />
@@ -379,7 +386,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
         </div>
 
         {/* Right side actions */}
-        <div className="flex items-center gap-1 sm:gap-3">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-3">
           {/* Connection Status · hidden on the smallest screens to free up gutter */}
           <TooltipProvider>
             <Tooltip>
@@ -474,9 +481,11 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               {/* Active / Archive tab toggle. Switching tabs resets the
                   paging cursor so we don't show past the end of the
                   dataset. */}
-              <div className="flex border-b text-xs">
+              <div role="tablist" className="flex border-b text-xs">
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={!showArchive}
                   className={`flex-1 px-3 py-2 transition-colors ${
                     !showArchive
                       ? 'border-b-2 border-primary text-foreground font-medium'
@@ -492,6 +501,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={showArchive}
                   className={`flex-1 px-3 py-2 transition-colors ${
                     showArchive
                       ? 'border-b-2 border-primary text-foreground font-medium'
@@ -518,9 +529,9 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                   notifications.map((notification: BellNotification) => (
                     <div
                       key={notification.id}
-                      className={`px-3 py-3 border-b last:border-b-0 hover:bg-muted/50 transition-colors cursor-pointer ${
+                      className={cn(`px-3 py-3 border-b last:border-b-0 hover:bg-muted/50 transition-colors cursor-pointer ${
                         !notification.read ? 'bg-primary/5' : ''
-                      }`}
+                      }`, PRESSABLE_FOCUS)}
                       onClick={() => {
                         if (!notification.read) {
                           markAsRead(notification.id);
@@ -529,7 +540,15 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                           navigate(notification.action_url);
                           setShowNotifications(false);
                         }
-                      }}
+                      }} {...pressable(() => {
+                        if (!notification.read) {
+                          markAsRead(notification.id);
+                        }
+                        if (notification.action_url) {
+                          navigate(notification.action_url);
+                          setShowNotifications(false);
+                        }
+                      }, { role: null })}
                     >
                       <div className="flex items-start gap-3">
                         <div className="mt-0.5">
@@ -538,7 +557,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <p className="text-sm font-medium truncate">
+                              <p title={notification.title} className="text-sm font-medium truncate">
                                 {notification.title}
                               </p>
                               <span className={`w-1.5 h-1.5 rounded-full ${getSeverityBadgeColor(notification.severity)}`} />
@@ -566,8 +585,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                               {formatTimeAgo(notification.created_at)}
                             </p>
                             {notification.category && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground capitalize">
-                                {notification.category.replace('_', ' ')}
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                                {humanizeValue(notification.category)}
                               </span>
                             )}
                           </div>
@@ -615,7 +634,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                   <p className="text-sm font-medium">
                     {user?.first_name} {user?.last_name}
                   </p>
-                  <p className="text-xs text-muted-foreground truncate">
+                  <p title={user?.email} className="text-xs text-muted-foreground truncate">
                     {user?.email}
                   </p>
                 </div>
@@ -671,12 +690,12 @@ export function TopBar({ connectionStatus }: TopBarProps) {
             </div>
             <div className="space-y-2">
               <Label>{t('TopBar.profileDialog.fullName')}</Label>
-              <Input value={`${user?.first_name || ''} ${user?.last_name || ''}`} disabled />
+              <Input aria-label={t('TopBar.profileDialog.fullName')} value={`${user?.first_name || ''} ${user?.last_name || ''}`} disabled />
             </div>
             <div className="space-y-2">
               <Label>{t('TopBar.profileDialog.email')}</Label>
               <div className="flex gap-2">
-                <Input value={user?.email || ''} disabled className="flex-1" />
+                <Input aria-label={t('TopBar.profileDialog.email')} value={user?.email || ''} disabled className="flex-1" />
                 <Button variant="outline" size="sm" onClick={() => { setShowProfileDialog(false); setShowChangeEmailDialog(true); }}>
                   {t('TopBar.profileDialog.change')}
                 </Button>
@@ -684,7 +703,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
             </div>
             <div className="space-y-2">
               <Label>{t('TopBar.profileDialog.role')}</Label>
-              <Input
+              <Input aria-label={t('TopBar.profileDialog.role')}
                 value={user?.is_superuser ? t('TopBar.roles.superAdmin') : user?.is_org_admin ? t('TopBar.roles.orgAdmin') : t('TopBar.roles.user')}
                 disabled
               />
@@ -692,14 +711,14 @@ export function TopBar({ connectionStatus }: TopBarProps) {
             <div className="space-y-2">
               <Label>{t('TopBar.profileDialog.mfaStatus')}</Label>
               <div className="flex items-center gap-2">
-                <Input
+                <Input aria-label={t('TopBar.profileDialog.mfaStatus')}
                   value={user?.mfa_enabled ? t('TopBar.profileDialog.enabled') : t('TopBar.profileDialog.disabled')}
                   disabled
                   className="flex-1"
                 />
-                <Button variant="outline" size="sm" onClick={() => navigate('/settings/security')}>
+                <Button asChild variant="outline" size="sm"><Link to="/settings/security">
                   {user?.mfa_enabled ? t('TopBar.profileDialog.manage') : t('TopBar.profileDialog.enable')}
-                </Button>
+                </Link></Button>
               </div>
             </div>
           </div>
@@ -728,6 +747,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               {t('TopBar.emailDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleChangeEmail(); }}>
           <div className="space-y-4 py-4">
             {error && (
               <div className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
@@ -741,12 +761,13 @@ export function TopBar({ connectionStatus }: TopBarProps) {
             )}
             <div className="space-y-2">
               <Label>{t('TopBar.emailDialog.currentEmail')}</Label>
-              <Input value={user?.email || ''} disabled />
+              <Input aria-label={t('TopBar.emailDialog.currentEmail')} value={user?.email || ''} disabled />
             </div>
             <div className="space-y-2">
               <Label htmlFor="newEmail">{t('TopBar.emailDialog.newEmail')}</Label>
               <Input
                 id="newEmail"
+                autoComplete="email"
                 type="email"
                 placeholder={t('TopBar.emailDialog.newEmailPlaceholder')}
                 value={newEmail}
@@ -755,14 +776,15 @@ export function TopBar({ connectionStatus }: TopBarProps) {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowChangeEmailDialog(false)}>
+            <Button type="button" variant="outline" onClick={() => setShowChangeEmailDialog(false)}>
               {t('TopBar.actions.cancel')}
             </Button>
-            <Button onClick={handleChangeEmail} disabled={isLoading}>
+            <Button type="submit" disabled={isLoading}>
               {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Mail className="mr-2 h-4 w-4" />}
               {t('TopBar.emailDialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -775,6 +797,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               {t('TopBar.passwordDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleChangePassword(); }}>
           <div className="space-y-4 py-4">
             {error && (
               <div className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
@@ -791,6 +814,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               <Input 
                 id="currentPassword"
                 type="password"
+                autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
               />
@@ -800,6 +824,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               <Input 
                 id="newPassword"
                 type="password"
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
@@ -809,20 +834,22 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               <Input 
                 id="confirmPassword"
                 type="password"
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowChangePasswordDialog(false)}>
+            <Button type="button" variant="outline" onClick={() => setShowChangePasswordDialog(false)}>
               {t('TopBar.actions.cancel')}
             </Button>
-            <Button onClick={handleChangePassword} disabled={isLoading}>
+            <Button type="submit" disabled={isLoading}>
               {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Key className="mr-2 h-4 w-4" />}
               {t('TopBar.passwordDialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -842,7 +869,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               </div>
             )}
             <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4">
-              <h4 className="font-medium text-destructive mb-2">{t('TopBar.deleteDialog.warningHeading')}</h4>
+              <h3 className="font-medium text-destructive mb-2">{t('TopBar.deleteDialog.warningHeading')}</h3>
               <ul className="text-sm text-muted-foreground space-y-1">
                 <li>{t('TopBar.deleteDialog.warningData')}</li>
                 <li>{t('TopBar.deleteDialog.warningKeys')}</li>
@@ -853,7 +880,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               <Label htmlFor="deleteConfirm">
                 {t('TopBar.deleteDialog.confirmPrefix')} <span className="font-mono font-bold">DELETE</span> {t('TopBar.deleteDialog.confirmSuffix')}
               </Label>
-              <Input
+              <Input verbatim
                 id="deleteConfirm"
                 value={deleteConfirmation}
                 onChange={(e) => setDeleteConfirmation(e.target.value)}

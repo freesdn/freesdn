@@ -2,12 +2,14 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Native camera automation must authorize the stored author before I/O."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 
+from app.services import automation
 from app.services.automation import Action, ActionType, AutomationEngine
 
 CAMERA_ACTIONS = [
@@ -183,6 +185,8 @@ async def test_authorized_camera_action_uses_current_context_and_disconnects(
         user_role="org_admin",
     )
     f.connect.assert_awaited_once_with(f.camera, f.db)
+    # Let go apart (G03-4): once its task has run.
+    await asyncio.wait_for(asyncio.gather(*automation._CLOSING), 5)
     f.adapter.disconnect.assert_awaited_once()
 
 
@@ -243,3 +247,119 @@ async def test_read_only_mode_refuses_an_automation_camera_configuration_change(
     )
     assert result.success is False
     f.adapter.set_motion_detection.assert_not_awaited()
+
+
+@pytest.mark.parametrize("move", [{"ptz_action": "left"}, {"ptz_action": "preset", "preset": 2}])
+async def test_read_only_mode_refuses_an_automation_ptz_move(camera_authorization, move):
+    """A PTZ move or preset is a live device action: while read-only mode is on an
+    automation rule cannot make it, and the camera is not looked up or reached
+    (owner, 2026-12-12; the handler passes force, which used to let it through)."""
+    f = camera_authorization
+    f.mode["read_only"] = True
+    result = await f.engine._execute_action(
+        Action(
+            action_type=ActionType.CAMERA_PTZ,
+            params={"camera_id": str(f.camera.id), "actor_id": str(uuid4()), **move},
+        ),
+        f.context,
+    )
+    assert result.success is False
+    assert "Read-only mode is on" in (result.error or "")
+    f.connect.assert_not_awaited()
+    f.adapter.ptz_control.assert_not_awaited()
+    f.adapter.goto_preset.assert_not_awaited()
+
+
+async def _started(*mocks: AsyncMock) -> bool:
+    """Whether each stalled cleanup has begun in its own task (a few loop turns)."""
+    for _ in range(50):
+        if all(mock.await_count for mock in mocks):
+            return True
+        await asyncio.sleep(0)
+    return False
+
+
+async def _never_done(*_a, **_kw) -> None:
+    # Stalls well past the action's 3 s, yet ends: on code that waits for it, the stop
+    # that ends the wait runs the rest of the way out, and an endless one hangs there.
+    await asyncio.sleep(5)
+
+
+@pytest.mark.parametrize("action_type,permission,flag", CAMERA_ACTIONS)
+async def test_a_camera_action_returns_while_it_is_still_being_let_go(
+    camera_authorization, action_type, permission, flag
+):
+    """a camera action waited for the camera
+    to be let go and its session to close after it had its result, and a stop there
+    left a done action's outcome unknown. Both happen apart now."""
+    f = camera_authorization
+    f.adapter.disconnect = AsyncMock(side_effect=_never_done)
+    f.db.close = AsyncMock(side_effect=_never_done)
+    f.db.__aexit__ = AsyncMock(side_effect=_never_done)
+    try:
+        result = await asyncio.wait_for(
+            f.engine._execute_action(
+                Action(
+                    action_type=action_type,
+                    params={"camera_id": str(f.camera.id), "actor_id": str(uuid4())},
+                ),
+                f.context,
+            ),
+            3,
+        )
+        assert result.success is True
+        # Let go and closed all the same, apart (not left undone).
+        assert await _started(f.adapter.disconnect, f.db.close)
+    finally:
+        for task in list(automation._CLOSING):
+            task.cancel()
+        await asyncio.wait_for(asyncio.gather(*automation._CLOSING, return_exceptions=True), 5)
+
+
+async def test_an_alert_created_returns_while_its_session_is_still_closing(monkeypatch):
+    """G03-4: alert.create read its alert back after the commit and waited for its
+    session to close; a stop in either left a made alert's action unknown."""
+    db = MagicMock()
+    db.commit = AsyncMock()
+    db.refresh = AsyncMock(side_effect=_never_done)
+    db.close = AsyncMock(side_effect=_never_done)
+    db.__aenter__ = AsyncMock(return_value=db)
+    db.__aexit__ = AsyncMock(side_effect=_never_done)
+    monkeypatch.setattr("app.db.async_session_factory", MagicMock(return_value=db))
+    monkeypatch.setattr(automation, "_system_alert_rule_id", AsyncMock(return_value=uuid4()))
+    try:
+        result = await asyncio.wait_for(
+            AutomationEngine()._execute_action(
+                Action(action_type=ActionType.ALERT_CREATE, params={"title": "t"}),
+                {"organization_id": str(uuid4())},
+            ),
+            3,
+        )
+        assert result.success is True
+        (alert,) = [c.args[0] for c in db.add.call_args_list]
+        assert result.output["alert_id"] == str(alert.id)
+        db.commit.assert_awaited_once()
+        db.refresh.assert_not_awaited()
+        assert await _started(db.close)  # closed all the same, apart
+    finally:
+        for task in list(automation._CLOSING):
+            task.cancel()
+        await asyncio.wait_for(asyncio.gather(*automation._CLOSING, return_exceptions=True), 5)
+
+
+async def test_read_only_mode_lets_an_automation_ptz_stop_through(camera_authorization):
+    """Owner, 2026-12-17 night (SORT row 74): a stop is the one live action read-only
+    mode lets through; moves and presets stay refused (test above)."""
+    f = camera_authorization
+    f.mode["read_only"] = True
+    result = await f.engine._execute_action(
+        Action(
+            action_type=ActionType.CAMERA_PTZ,
+            params={"camera_id": str(f.camera.id), "ptz_action": "stop"},
+        ),
+        f.context,
+    )
+    assert result.success is True, result.error
+    f.adapter.ptz_control.assert_awaited_once()
+    assert f.adapter.ptz_control.await_args.kwargs["action"] == "stop"
+    f.adapter.goto_preset.assert_not_awaited()

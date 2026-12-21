@@ -33,6 +33,8 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 
@@ -50,9 +52,10 @@ import { useConfirm } from '@/hooks';
 import { hypervisorApi } from '@/lib/api';
 import type { HypervisorVM } from '@/lib/api';
 import { FirewallPanel } from './FirewallPanel';
-import { formatBytes, formatUptime } from './helpers';
+import { clearableCloudInit, formatBytes, formatUptime } from './helpers';
 import { statusBadge } from './StatusBadge';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDecimal } from '@/lib/number';
 
 interface GuestDetailDrawerProps {
   vm: HypervisorVM;
@@ -151,15 +154,21 @@ export function GuestDetailDrawer({
     }
   }, [ciData, activeSection]);
 
+  // Nothing typed differs from what Proxmox holds (the secret fields start blank): Save has nothing to stage.
+  const ciUnchanged = !ciPassword && !ciSshKeys && !ciIpConfig
+    && ciUser.trim() === (ciData?.ciuser || '')
+    && ciNameserver.trim() === (ciData?.nameserver || '')
+    && ciSearchDomain.trim() === (ciData?.searchdomain || '');
+
   const updateCiMutation = useMutation({
     mutationFn: () =>
       hypervisorApi.updateCloudInit(controllerId, vm.node, vm.vmid, {
-        ciuser: ciUser || undefined,
+        ciuser: clearableCloudInit(ciUser, ciData.ciuser),
         cipassword: ciPassword || undefined,
         sshkeys: ciSshKeys ? encodeURIComponent(ciSshKeys) : undefined,
         ipconfig0: ciIpConfig || undefined,
-        nameserver: ciNameserver || undefined,
-        searchdomain: ciSearchDomain || undefined,
+        nameserver: clearableCloudInit(ciNameserver, ciData.nameserver),
+        searchdomain: clearableCloudInit(ciSearchDomain, ciData.searchdomain),
       }),
     onSuccess: () => {
       toast({ title: t('GuestDetailDrawer.toasts.cloudInitSaved') });
@@ -266,12 +275,15 @@ export function GuestDetailDrawer({
         </div>
 
         {/* Section tabs */}
-        <div className="flex gap-1 mt-4 border-b pb-0 overflow-x-auto">
+        <div role="tablist" className="flex gap-1 mt-4 border-b pb-0 overflow-x-auto">
           {sectionTabs.map((tab) => {
             const Icon = tab.icon;
             return (
               <button
                 key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={activeSection === tab.key}
                 onClick={() => setActiveSection(tab.key)}
                 className={`flex items-center gap-1.5 px-3 py-2 text-sm transition-colors border-b-2 -mb-px ${
                   activeSection === tab.key
@@ -294,7 +306,7 @@ export function GuestDetailDrawer({
                 <p className="text-xs text-muted-foreground">{t('GuestDetailDrawer.overview.cpu')}</p>
                 <Progress value={vm.cpu_percent} className="h-2 mt-1" />
                 <p className="text-sm mt-1">
-                  {t('GuestDetailDrawer.overview.cpuValue', { percent: vm.cpu_percent.toFixed(1), cores: vm.cpu_cores })}
+                  {t('GuestDetailDrawer.overview.cpuValue', { percent: formatDecimal(vm.cpu_percent, 1), count: vm.cpu_cores })}
                 </p>
               </div>
               <div>
@@ -308,7 +320,7 @@ export function GuestDetailDrawer({
                 <p className="text-xs text-muted-foreground">{t('GuestDetailDrawer.overview.disk')}</p>
                 <Progress value={vm.disk_percent} className="h-2 mt-1" />
                 <p className="text-sm mt-1">
-                  {t('GuestDetailDrawer.overview.diskValue', { used: vm.disk_used_gb.toFixed(1), total: vm.disk_gb.toFixed(1) })}
+                  {t('GuestDetailDrawer.overview.diskValue', { used: formatDecimal(vm.disk_used_gb, 1), total: formatDecimal(vm.disk_gb, 1) })}
                 </p>
               </div>
               <div>
@@ -383,7 +395,7 @@ export function GuestDetailDrawer({
         {/* ── Config section ───────────────────────────────────────────────── */}
         {activeSection === 'config' && (
           <div className="space-y-4 mt-4">
-            <h4 className="text-sm font-medium">{t('GuestDetailDrawer.config.heading')}</h4>
+            <h3 className="text-sm font-medium">{t('GuestDetailDrawer.config.heading')}</h3>
             {configError ? (
               <p className="text-sm text-destructive py-4">{t('GuestDetailDrawer.config.loadError')}</p>
             ) : configLoading ? (
@@ -408,7 +420,7 @@ export function GuestDetailDrawer({
                         <TableCell className="font-mono text-xs font-medium">
                           {key}
                           {pendingKeys.has(key) && (
-                            <Badge variant="outline" className="ml-1 text-[9px] text-amber-600">
+                            <Badge variant="outline" className="ml-1 text-[9px] text-warning">
                               {t('GuestDetailDrawer.config.pending')}
                             </Badge>
                           )}
@@ -429,7 +441,7 @@ export function GuestDetailDrawer({
         {/* ── Cloud-Init section ──────────────────────────────────────────── */}
         {activeSection === 'cloudinit' && vm.vm_type !== 'lxc' && (
           <div className="space-y-4 mt-4">
-            <h4 className="text-sm font-medium">{t('GuestDetailDrawer.cloudInit.heading')}</h4>
+            <h3 className="text-sm font-medium">{t('GuestDetailDrawer.cloudInit.heading')}</h3>
             {ciError ? (
               <p className="text-sm text-destructive py-4">{t('GuestDetailDrawer.cloudInit.loadError')}</p>
             ) : ciLoading ? (
@@ -438,7 +450,7 @@ export function GuestDetailDrawer({
               <div className="space-y-3">
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.user')}</Label>
-                  <Input
+                  <Input verbatim aria-label={t('GuestDetailDrawer.cloudInit.user')}
                     className="h-8"
                     value={ciUser}
                     onChange={(e) => setCiUser(e.target.value)}
@@ -447,7 +459,7 @@ export function GuestDetailDrawer({
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.password')}</Label>
-                  <Input
+                  <Input aria-label={t('GuestDetailDrawer.cloudInit.password')}
                     className="h-8"
                     type="password"
                     value={ciPassword}
@@ -458,7 +470,7 @@ export function GuestDetailDrawer({
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.sshKeys')}</Label>
-                  <Textarea
+                  <Textarea spellCheck={false} aria-label={t('GuestDetailDrawer.cloudInit.sshKeys')}
                     className="text-xs font-mono min-h-[80px]"
                     value={ciSshKeys}
                     onChange={(e) => setCiSshKeys(e.target.value)}
@@ -467,7 +479,7 @@ export function GuestDetailDrawer({
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.ipConfig')}</Label>
-                  <Input
+                  <Input aria-label={t('GuestDetailDrawer.cloudInit.ipConfig')}
                     className="h-8 font-mono"
                     value={ciIpConfig}
                     onChange={(e) => setCiIpConfig(e.target.value)}
@@ -476,7 +488,7 @@ export function GuestDetailDrawer({
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.nameserver')}</Label>
-                  <Input
+                  <CheckedInput check="addressList" aria-label={t('GuestDetailDrawer.cloudInit.nameserver')}
                     className="h-8 font-mono"
                     value={ciNameserver}
                     onChange={(e) => setCiNameserver(e.target.value)}
@@ -485,7 +497,7 @@ export function GuestDetailDrawer({
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.searchDomain')}</Label>
-                  <Input
+                  <Input verbatim aria-label={t('GuestDetailDrawer.cloudInit.searchDomain')}
                     className="h-8"
                     value={ciSearchDomain}
                     onChange={(e) => setCiSearchDomain(e.target.value)}
@@ -496,7 +508,7 @@ export function GuestDetailDrawer({
                   <Button
                     size="sm"
                     onClick={() => updateCiMutation.mutate()}
-                    disabled={updateCiMutation.isPending}
+                    disabled={updateCiMutation.isPending || ciUnchanged || netProblem('addressList', ciNameserver)}
                   >
                     {updateCiMutation.isPending ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />

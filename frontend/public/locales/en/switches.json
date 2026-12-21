@@ -3,33 +3,33 @@
     "actions": {
       "back": "Back",
       "refresh": "Refresh",
-      "refreshing": "Refreshing...",
+      "refreshing": "Refreshing…",
       "retry": "Retry",
       "cancel": "Cancel",
-      "saveChanges": "Save Changes",
+      "saveChanges": "Save changes",
       "update": "Update",
       "create": "Create",
       "delete": "Delete",
       "manage": "Manage",
       "export": "Export",
-      "addSwitch": "Add Switch"
+      "addSwitch": "Add switch"
     },
     "menu": {
       "configureStp": "Configure STP",
-      "viewMacTable": "View MAC Table",
-      "portMirroring": "Port Mirroring"
+      "viewMacTable": "View MAC table",
+      "portMirroring": "Port mirroring"
     },
     "capabilities": {
-      "limitedTitle": "Limited Capabilities",
-      "portControlLabel": "Port Control:",
-      "poeControlLabel": "PoE Control:",
+      "limitedTitle": "Limited capabilities",
+      "portControlLabel": "Port control:",
+      "poeControlLabel": "PoE control:",
       "portNotSupported": "Port management not supported for this device",
       "poeNotSupported": "PoE management not supported for this device"
     },
     "summary": {
       "ports": "Ports",
       "portsDownDisabled": "{{down}} down, {{disabled}} disabled",
-      "poePower": "PoE Power",
+      "poePower": "PoE power",
       "ofBudget": "of {{budget}}W budget",
       "cpu": "CPU",
       "memory": "Memory",
@@ -43,7 +43,7 @@
       "profiles": "Profiles",
       "network": "Network",
       "config": "Config",
-      "configHistory": "Config History",
+      "configHistory": "Config history",
       "logs": "Logs",
       "clients": "Clients",
       "diagnostics": "Diagnostics",
@@ -62,14 +62,14 @@
         "poe": "PoE",
         "security": "Security"
       },
-      "portName": "Port Name",
+      "portName": "Port name",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional description",
-      "portEnabled": "Port Enabled",
-      "flowControl": "Flow Control",
+      "portEnabled": "Port enabled",
+      "flowControl": "Flow control",
       "flowControlHint": "802.3x pause frames",
       "mtuHint": "Frame size (1500 = standard, 9216 = jumbo)",
-      "vlanMode": "VLAN Mode",
+      "vlanMode": "VLAN mode",
       "vlanModeAccess": "Access",
       "vlanModeTrunk": "Trunk",
       "vlanModeHybrid": "Hybrid",
@@ -78,31 +78,31 @@
       "taggedVlansPlaceholder": "e.g., 10, 20, 30",
       "voiceVlan": "Voice VLAN",
       "optional": "Optional",
-      "poeEnabled": "PoE Enabled",
-      "poeMode": "PoE Mode",
-      "poeModeAuto": "Auto Detect",
+      "poeEnabled": "PoE enabled",
+      "poeMode": "PoE mode",
+      "poeModeAuto": "Auto detect",
       "poeModeManual": "Manual",
       "poeModeFixed": "Fixed",
-      "powerLimit": "Power Limit (W)",
+      "powerLimit": "Power limit (W)",
       "priority": "Priority",
       "priorityLow": "Low",
       "priorityMedium": "Medium",
       "priorityHigh": "High",
       "priorityCritical": "Critical",
       "priorityHint": "Higher priority ports receive power first when budget is constrained",
-      "portSecurity": "Port Security",
+      "portSecurity": "Port security",
       "portSecurityHint": "Limit MAC addresses on this port",
-      "macAddressLimit": "MAC Address Limit",
-      "rateLimiting": "Rate Limiting",
+      "macAddressLimit": "MAC address limit",
+      "rateLimiting": "Rate limiting",
       "rateLimitingHint": "Per-port bandwidth control",
       "ingress": "Ingress (kbps)",
       "egress": "Egress (kbps)",
-      "stormControl": "Storm Control",
+      "stormControl": "Storm control",
       "stormControlHint": "Prevent broadcast/multicast storms",
-      "broadcastThreshold": "Broadcast Threshold (pps)",
-      "multicastThreshold": "Multicast Threshold (pps)",
-      "unknownUnicastThreshold": "Unknown Unicast Threshold (pps)",
-      "portIsolation": "Port Isolation",
+      "broadcastThreshold": "Broadcast threshold (pps)",
+      "multicastThreshold": "Multicast threshold (pps)",
+      "unknownUnicastThreshold": "Unknown unicast threshold (pps)",
+      "portIsolation": "Port isolation",
       "portIsolationHint": "Prevent communication with other isolated ports"
     },
     "lagDialog": {
@@ -114,10 +114,10 @@
       "namePlaceholder": "e.g. Server Uplink",
       "mode": "Mode",
       "modeStatic": "Static",
-      "lacpMode": "LACP Mode",
+      "lacpMode": "LACP mode",
       "lacpActive": "Active",
       "lacpPassive": "Passive",
-      "memberPorts": "Member Ports",
+      "memberPorts": "Member ports",
       "selected": "Selected: {{ports}}",
       "none": "None"
     },
@@ -133,14 +133,15 @@
       "message": "Could not fetch switch data. Check your connection and try again."
     },
     "stats": {
-      "totalSwitches": "Total Switches",
+      "totalSwitches": "Total switches",
       "onlineCount": "{{count}} online",
-      "activePorts": "Active Ports",
+      "activePorts": "Active ports",
       "portsUpTotal": "Ports up / total",
-      "poePower": "PoE Power",
+      "poePower": "PoE power",
       "ofBudget": "of {{budget}}W budget",
-      "portProfiles": "Port Profiles",
-      "portsUsing": "{{count}} ports using"
+      "portProfiles": "Port profiles",
+      "portsUsing": "{{count}} ports using",
+      "portsUsing_one": "{{count}} port using"
     },
     "empty": {
       "title": "No switches found",
@@ -148,6 +149,7 @@
     },
     "list": {
       "portsUp": "{{up}}/{{total}} ports up",
+      "portsUp_one": "{{up}}/{{total}} port up",
       "uptime": "Uptime",
       "cpu": "CPU",
       "memory": "Memory",
@@ -155,14 +157,14 @@
       "firmware": "Firmware",
       "update": "Update",
       "vlans": "VLANs",
-      "portStatus": "Port Status",
+      "portStatus": "Port status",
       "portUp": "Port up",
       "portDown": "Port down",
       "portDisabled": "Port disabled"
     },
     "toast": {
       "switchRefreshed": "Switch data refreshed",
-      "switchRefreshedDesc": "{{clients}} clients, {{entries}} MAC entries synced",
+      "switchRefreshedDesc": "{{clients}}, {{entries}} synced",
       "switchRefreshFailed": "Failed to refresh switch data",
       "ledUpdated": "LED setting updated",
       "ledUpdateFailed": "Failed to update LED setting",
@@ -188,62 +190,68 @@
       "vlanAssignmentsFailed": "Failed to update VLAN assignments",
       "portConfigSaved": "Port configuration saved",
       "portConfigSaveFailed": "Failed to save port configuration",
-      "profileApplied": "Profile applied to {{count}} port(s)"
+      "profileApplied_one": "Profile applied to {{count}} port",
+      "profileApplied_other": "Profile applied to {{count}} ports"
     },
     "applyProfile": {
-      "title": "Apply Port Profile",
-      "description": "Apply a saved profile to {{count}} selected port(s).",
+      "title": "Apply port profile",
+      "description_one": "Apply a saved profile to {{count}} selected port.",
+      "description_other": "Apply a saved profile to {{count}} selected ports.",
       "profileLabel": "Profile",
       "profilePlaceholder": "Select a profile",
       "noProfiles": "No profiles available. Create one in the Profiles tab first.",
-      "apply": "Apply Profile"
+      "apply": "Apply profile"
     }
   },
   "AdvancedTab": {
     "common": {
       "apply": "Apply",
-      "applying": "Applying..."
+      "applying": "Applying…"
     },
     "oui": {
-      "title": "OUI-Based VLAN Assignment",
+      "title": "OUI-based VLAN assignment",
       "description": "Automatically assign VLANs to ports based on connected device MAC OUI prefix",
-      "prefixLabel": "OUI Prefix",
+      "prefixLabel": "OUI prefix",
       "vlanLabel": "VLAN",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "e.g. IP Phones",
-      "addMapping": "Add Mapping",
+      "addMapping": "Add mapping",
       "preview": "Preview",
       "previewToast": "Preview: {{count}} ports would change",
+      "previewToast_one": "Preview: {{count}} port would change",
       "previewFailed": "OUI VLAN preview failed",
       "appliedToast": "Applied VLAN changes to {{count}} ports",
+      "appliedToast_one": "Applied VLAN changes to {{count}} port",
       "applyFailed": "OUI VLAN assignment failed"
     },
     "cli": {
-      "title": "CLI Configuration Profile",
+      "title": "CLI configuration profile",
       "description": "Apply batch port configuration to multiple ports at once",
-      "profileNameLabel": "Profile Name",
+      "profileNameLabel": "Profile name",
       "profileNamePlaceholder": "e.g. Security Hardening",
-      "portRangeLabel": "Port Range (comma-separated)",
+      "portRangeLabel": "Port range (comma-separated)",
       "configLabel": "Configuration (JSON)",
       "keysHint": "Keys: {{keys}}",
-      "applyProfile": "Apply Profile",
+      "applyProfile": "Apply profile",
       "appliedToast": "Profile applied: {{succeeded}}/{{total}} ports",
+      "appliedToast_one": "Profile applied: {{succeeded}}/{{total}} port",
       "invalidJson": "Invalid JSON config",
       "applyFailed": "Profile apply failed"
     }
   },
   "ConfigHistoryTab": {
     "empty": {
-      "title": "No Config History",
+      "title": "No config history",
       "description": "No configuration versions have been recorded for this switch yet. Config snapshots are created when changes are detected or backups are triggered."
     },
     "card": {
-      "title": "Configuration History",
-      "versionsRecorded": "{{count}} versions recorded"
+      "title": "Configuration history",
+      "versionsRecorded": "{{count}} versions recorded",
+      "versionsRecorded_one": "{{count}} version recorded"
     },
     "table": {
       "version": "Version",
-      "changeType": "Change Type",
+      "changeType": "Change type",
       "by": "By",
       "firmware": "Firmware",
       "date": "Date",
@@ -274,51 +282,52 @@
       "no": "No"
     },
     "stp": {
-      "title": "STP / RSTP Configuration",
+      "title": "STP / RSTP configuration",
       "description": "Spanning Tree Protocol settings",
       "mode": "Mode",
       "priority": "Priority",
-      "helloTime": "Hello Time",
-      "forwardDelay": "Forward Delay",
-      "maxAge": "Max Age",
-      "rootBridge": "Root Bridge",
-      "loading": "Loading STP configuration..."
+      "helloTime": "Hello time",
+      "forwardDelay": "Forward delay",
+      "maxAge": "Max age",
+      "rootBridge": "Root bridge",
+      "loading": "Loading STP configuration…"
     },
     "igmp": {
-      "title": "IGMP Snooping",
+      "title": "IGMP snooping",
       "description": "Multicast group management",
       "enabled": "Enabled",
       "version": "Version",
-      "fastLeave": "Fast Leave",
+      "fastLeave": "Fast leave",
       "querier": "Querier",
-      "queryInterval": "Query Interval",
-      "loading": "Loading IGMP configuration..."
+      "queryInterval": "Query interval",
+      "loading": "Loading IGMP configuration…"
     },
     "mirror": {
-      "title": "Port Mirroring",
+      "title": "Port mirroring",
       "description": "Traffic mirroring sessions",
-      "destinationPort": "Destination Port",
+      "destinationPort": "Destination port",
       "portValue": "Port {{port}}",
-      "sourcePorts": "Source Ports",
-      "loading": "Loading mirror configuration..."
+      "sourcePorts": "Source ports",
+      "loading": "Loading mirror configuration…"
     },
     "qos": {
-      "title": "QoS Configuration",
+      "title": "QoS configuration",
       "description": "Quality of Service settings",
       "mode": "Mode",
-      "trustMode": "Trust Mode",
-      "loading": "Loading QoS configuration..."
+      "trustMode": "Trust mode",
+      "loading": "Loading QoS configuration…"
     },
     "dhcp": {
-      "title": "DHCP Snooping",
+      "title": "DHCP snooping",
       "description": "DHCP security filtering",
       "verifyMac": "Verify MAC",
-      "trustedPorts": "Trusted Ports",
-      "loading": "Loading DHCP snooping config..."
+      "trustedPorts": "Trusted ports",
+      "loading": "Loading DHCP snooping config…"
     },
     "acl": {
-      "title": "ACL Rules",
+      "title": "ACL rules",
       "rulesConfigured": "{{count}} rules configured",
+      "rulesConfigured_one": "{{count}} rule configured",
       "any": "any",
       "empty": "No ACL rules configured",
       "columns": {
@@ -333,13 +342,13 @@
     }
   },
   "DiagnosticsTab": {
-    "targetLabel": "Target IP / Hostname",
+    "targetLabel": "Target IP / hostname",
     "cableTest": {
-      "title": "Cable Test",
+      "title": "Cable test",
       "description": "Test cable quality on a port",
-      "portNumber": "Port Number",
-      "run": "Run Cable Test",
-      "running": "Testing...",
+      "portNumber": "Port number",
+      "run": "Run cable test",
+      "running": "Testing…",
       "toastComplete": "Cable test complete",
       "toastFailed": "Cable test failed"
     },
@@ -347,8 +356,8 @@
       "title": "Ping",
       "description": "Ping from this device",
       "placeholder": "e.g. 8.8.8.8",
-      "run": "Run Ping",
-      "running": "Pinging...",
+      "run": "Run ping",
+      "running": "Pinging…",
       "toastComplete": "Ping test complete",
       "toastFailed": "Ping test failed"
     },
@@ -356,13 +365,13 @@
       "title": "Traceroute",
       "description": "Trace route from this device",
       "placeholder": "e.g. 1.1.1.1",
-      "run": "Run Traceroute",
-      "running": "Tracing...",
+      "run": "Run traceroute",
+      "running": "Tracing…",
       "toastComplete": "Traceroute complete",
       "toastFailed": "Traceroute failed"
     },
     "results": {
-      "title": "Diagnostic Results"
+      "title": "Diagnostic results"
     }
   },
   "LagsTab": {
@@ -372,14 +381,14 @@
       "delete": "Delete"
     },
     "empty": {
-      "title": "No Link Aggregation Groups",
+      "title": "No link aggregation groups",
       "description": "Create LAGs to bundle ports for increased bandwidth and redundancy."
     },
     "card": {
       "subtitle": "LAG {{lagId}} • {{mode}}"
     },
     "fields": {
-      "memberPorts": "Member Ports:",
+      "memberPorts": "Member ports:",
       "active": "Active:",
       "speed": "Speed:",
       "speedValue": "{{value}} Mbps",
@@ -388,14 +397,16 @@
   },
   "LogsTab": {
     "alerts": {
-      "title": "Active Alerts",
+      "title": "Active alerts",
       "count": "{{count}} alerts",
+      "count_one": "{{count}} alert",
       "noDescription": "No description",
       "empty": "No active alerts"
     },
     "events": {
-      "title": "Event Log",
+      "title": "Event log",
       "count": "{{count}} recent events",
+      "count_one": "{{count}} recent event",
       "empty": "No events recorded",
       "columns": {
         "time": "Time",
@@ -408,20 +419,22 @@
   },
   "NetworkTab": {
     "lldp": {
-      "title": "LLDP Neighbors",
+      "title": "LLDP neighbors",
       "discovered": "{{count}} discovered neighbors",
+      "discovered_one": "{{count}} discovered neighbor",
       "portFallback": "Port {{index}}",
       "empty": "No LLDP neighbors detected",
       "columns": {
         "port": "Port",
-        "neighborDevice": "Neighbor Device",
-        "neighborPort": "Neighbor Port",
+        "neighborDevice": "Neighbor device",
+        "neighborPort": "Neighbor port",
         "ip": "IP"
       }
     },
     "routes": {
-      "title": "Static Routes",
+      "title": "Static routes",
       "configured": "{{count}} routes configured",
+      "configured_one": "{{count}} route configured",
       "empty": "No static routes configured",
       "status": {
         "active": "Active",
@@ -436,15 +449,16 @@
       }
     },
     "dhcp": {
-      "title": "DHCP Configuration",
+      "title": "DHCP configuration",
       "empty": "No DHCP configuration available"
     },
     "mac": {
-      "title": "MAC Address Table",
+      "title": "MAC address table",
       "entries": "{{count}} entries",
+      "entries_one": "{{count}} entry",
       "empty": "No MAC table entries",
       "columns": {
-        "macAddress": "MAC Address",
+        "macAddress": "MAC address",
         "vlan": "VLAN",
         "port": "Port",
         "type": "Type"
@@ -453,73 +467,73 @@
   },
   "OverviewTab": {
     "portStatus": {
-      "title": "Port Status",
+      "title": "Port status",
       "description": "Active link distribution",
       "up": "Up",
       "down": "Down",
       "disabled": "Disabled",
-      "linkSpeeds": "Link Speeds"
+      "linkSpeeds": "Link speeds"
     },
     "poe": {
-      "title": "PoE Power Analysis",
+      "title": "PoE power analysis",
       "description": "Budget utilization & distribution",
       "ofBudget": "of {{budget}}W budget ({{pct}}%)",
       "delivering": "Delivering",
       "idle": "Idle",
-      "off": "PoE Off",
-      "topConsumers": "Top Consumers"
+      "off": "PoE off",
+      "topConsumers": "Top consumers"
     },
     "traffic": {
-      "title": "Traffic Summary",
+      "title": "Traffic summary",
       "description": "Aggregate port throughput",
       "totalTx": "Total TX",
       "totalRx": "Total RX",
-      "topPorts": "Top Ports by Traffic",
+      "topPorts": "Top ports by traffic",
       "noData": "No port data available"
     },
     "device": {
-      "title": "Device Information",
+      "title": "Device information",
       "description": "Hardware & network details",
       "model": "Model",
       "vendor": "Vendor",
-      "serialNumber": "Serial Number",
-      "macAddress": "MAC Address",
-      "ipAddress": "IP Address",
-      "ipv6Address": "IPv6 Address",
+      "serialNumber": "Serial number",
+      "macAddress": "MAC address",
+      "ipAddress": "IP address",
+      "ipv6Address": "IPv6 address",
       "controllerIp": "Controller IP",
       "firmware": "Firmware",
-      "hardwareVersion": "Hardware Version",
-      "totalPorts": "Total Ports",
+      "hardwareVersion": "Hardware version",
+      "totalPorts": "Total ports",
       "site": "Site",
       "vlans": "VLANs",
       "clients": "Clients",
-      "fanStatus": "Fan Status",
+      "fanStatus": "Fan status",
       "status": "Status",
       "temperature": "Temperature",
       "updateAvailable": "Firmware update available",
       "locatorLed": "Locator LED",
-      "ledActivating": "Activating...",
+      "ledActivating": "Activating…",
       "flashLed": "Flash LED"
     },
     "lldp": {
-      "title": "Connected Devices (LLDP)",
+      "title": "Connected devices (LLDP)",
       "discovered_one": "{{count}} discovered neighbor",
       "discovered_other": "{{count}} discovered neighbors",
-      "localPort": "Local Port",
+      "localPort": "Local port",
       "neighbor": "Neighbor",
-      "remotePort": "Remote Port",
+      "remotePort": "Remote port",
       "speed": "Speed",
       "poe": "PoE"
     }
   },
   "PortsTab": {
     "toolbar": {
-      "searchPlaceholder": "Search ports...",
-      "applyProfile": "Apply Profile ({{count}})",
-      "clearSelection": "Clear Selection"
+      "searchPlaceholder": "Search ports…",
+      "applyProfile": "Apply profile ({{count}})",
+      "clearSelection": "Clear selection"
     },
     "portStatus": {
-      "title": "Port Status",
+      "title": "Port status",
       "description": "Click on a port to configure • Shift+click to multi-select"
     },
     "legend": {
@@ -532,8 +546,8 @@
         "disconnected": "Disconnected"
       },
       "icons": {
-        "poeDelivering": "PoE Delivering",
-        "lagMember": "LAG Member",
+        "poeDelivering": "PoE delivering",
+        "lagMember": "LAG member",
         "sfp": "SFP",
         "uplink": "Uplink"
       }
@@ -554,8 +568,8 @@
       "connection": "Connection",
       "speed": "Speed",
       "type": "Type",
-      "txSum": "TX Sum",
-      "rxSum": "RX Sum",
+      "txSum": "TX sum",
+      "rxSum": "RX sum",
       "actions": "Actions",
       "trunk": "Trunk",
       "access": "Access",
@@ -567,18 +581,18 @@
       "off": "Off"
     },
     "traffic": {
-      "txBytes": "TX Bytes",
-      "txPackets": "TX Packets",
-      "txErrors": "TX Errors",
-      "rxBytes": "RX Bytes",
-      "rxPackets": "RX Packets",
-      "rxErrors": "RX Errors",
+      "txBytes": "TX bytes",
+      "txPackets": "TX packets",
+      "txErrors": "TX errors",
+      "rxBytes": "RX bytes",
+      "rxPackets": "RX packets",
+      "rxErrors": "RX errors",
       "utilization": "Utilization"
     },
     "actions": {
       "configure": "Configure",
-      "bouncePort": "Bounce Port",
-      "poePowerCycle": "PoE Power Cycle",
+      "bouncePort": "Bounce port",
+      "poePowerCycle": "PoE power cycle",
       "disable": "Disable",
       "enable": "Enable",
       "disablePoe": "Disable PoE",
@@ -589,39 +603,39 @@
   },
   "ProfilesTab": {
     "actions": {
-      "createProfile": "Create Profile",
+      "createProfile": "Create profile",
       "edit": "Edit",
       "duplicate": "Duplicate",
       "delete": "Delete"
     },
     "empty": {
-      "title": "No Port Profiles",
+      "title": "No port profiles",
       "description": "Create port profiles to quickly configure multiple ports."
     },
     "fields": {
-      "profileType": "Profile Type:",
+      "profileType": "Profile type:",
       "portsUsing": "Ports using:"
     }
   },
   "SwitchClientsTab": {
     "stats": {
-      "totalClients": "Total Clients",
+      "totalClients": "Total clients",
       "wired": "Wired",
       "wireless": "Wireless",
-      "totalTraffic": "Total Traffic",
-      "downloadUpload": "Download / Upload"
+      "totalTraffic": "Total traffic",
+      "downloadUpload": "Download / upload"
     },
     "columns": {
       "client": "Client",
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
       "connection": "Connection",
       "vlan": "VLAN",
       "signal": "Signal",
       "activity": "Activity",
       "traffic": "Traffic",
       "uptime": "Uptime",
-      "lastSeen": "Last Seen"
+      "lastSeen": "Last seen"
     },
     "connectionType": {
       "wired": "Wired",
@@ -632,10 +646,10 @@
       "wired": "Wired",
       "wireless": "Wireless"
     },
-    "unknownDevice": "Unknown Device",
+    "unknownDevice": "Unknown device",
     "port": "Port {{port}}",
     "dbm": "{{value}} dBm",
-    "searchPlaceholder": "Search clients by name, IP, MAC, SSID...",
+    "searchPlaceholder": "Search clients by name, IP, MAC, SSID…",
     "itemName": "clients",
     "empty": {
       "title": "No clients connected",
@@ -644,12 +658,13 @@
   },
   "VlansTab": {
     "view": {
-      "matrix": "Matrix View",
-      "list": "List View"
+      "matrix": "Matrix view",
+      "list": "List view"
     },
     "matrix": {
       "changes": "{{count}} changes",
-      "title": "VLAN-to-Port Assignment Matrix",
+      "changes_one": "{{count}} change",
+      "title": "VLAN-to-Port assignment Matrix",
       "toggleHint": "Click cells to toggle:",
       "untagged": "Untagged (native)",
       "tagged": "Tagged",
@@ -659,11 +674,11 @@
     },
     "actions": {
       "discard": "Discard",
-      "applyChanges": "Apply Changes",
-      "viewPorts": "View Ports"
+      "applyChanges": "Apply changes",
+      "viewPorts": "View ports"
     },
     "list": {
-      "title": "VLAN Configuration",
+      "title": "VLAN configuration",
       "description": "VLANs assigned to ports on this switch",
       "portCounts": "{{untagged}} untagged, {{tagged}} tagged",
       "dhcp": "DHCP",

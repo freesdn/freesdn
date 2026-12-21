@@ -155,7 +155,8 @@ async def test_smtp_diagnostics_are_safe_and_keep_reply_classification(
     }[kind]
     smtp = MagicMock()
     smtp.return_value.__enter__.return_value.login.side_effect = error
-    monkeypatch.setattr(smtplib, "SMTP", smtp)
+    monkeypatch.setattr(nt, "_open_smtp", smtp)
+    monkeypatch.setattr(nt, "_smtp_address", AsyncMock(return_value="192.0.2.25"))
     instance = nt.SMTPProvider(
         {
             "host": "owned.invalid",

@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,18 @@ REASON = "Debian has published no fixed package; the binary is never executed by
 def report(tmp_path, *vulns):
     path = tmp_path / "image-findings.json"
     path.write_text(
-        json.dumps({"Results": [{"Type": "debian", "Vulnerabilities": list(vulns)}]}),
+        json.dumps(
+            {
+                "Results": [
+                    {
+                        "Target": "freesdn-postgres:security (debian 13.2)",
+                        "Class": "os-pkgs",
+                        "Type": "debian",
+                        "Vulnerabilities": list(vulns),
+                    }
+                ]
+            }
+        ),
         encoding="utf-8",
     )
     return path
@@ -98,6 +110,76 @@ def test_a_report_that_is_not_trivy_json_cannot_pass(tmp_path):
     bogus = tmp_path / "image-findings.json"
     bogus.write_text("{}", encoding="utf-8")
     assert run(bogus, review(tmp_path)) == 2
+
+
+def test_a_clean_image_with_packages_passes(tmp_path):
+    # Trivy 0.76.2 on a clean image: one os-pkgs target, no Vulnerabilities key.
+    clean = tmp_path / "image-findings.json"
+    clean.write_text(
+        json.dumps({"Results": [{"Target": "x", "Class": "os-pkgs", "Type": "alpine"}]}),
+        encoding="utf-8",
+    )
+    assert run(clean, review(tmp_path)) == 0
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        None,
+        [],
+        [{"Target": "x", "Class": "config"}],
+        ["os-pkgs"],
+        [{"Target": "x", "Class": "os-pkgs", "Vulnerabilities": "none"}],
+    ],
+    ids=["null", "empty", "no-package-target", "not-objects", "vulnerabilities-not-a-list"],
+)
+def test_a_scan_that_saw_nothing_cannot_pass(tmp_path, capsys, results):
+    # A scan of an empty image, a wrong reference or an unsupported OS reports
+    # no package target; zero findings from it must not read as a clean image.
+    blind = tmp_path / "image-findings.json"
+    blind.write_text(json.dumps({"Results": results}), encoding="utf-8")
+    assert run(blind, review(tmp_path)) == 2
+    assert "cannot evaluate" in capsys.readouterr().err
+
+
+def test_a_report_without_results_cannot_pass(tmp_path, capsys):
+    # Trivy 0.76.2 on an image with no packages omits Results entirely.
+    blind = tmp_path / "image-findings.json"
+    blind.write_text(
+        json.dumps({"SchemaVersion": 2, "ArtifactName": "freesdn-x:security", "Metadata": {}}),
+        encoding="utf-8",
+    )
+    assert run(blind, review(tmp_path)) == 2
+    assert "found no packages" in capsys.readouterr().err
+
+
+REPO = Path(__file__).parents[2]
+TRIVY_EXCEPTIONS = REPO / ".trivyignore.yaml"
+
+
+@pytest.mark.skipif(not TRIVY_EXCEPTIONS.exists(), reason="no Trivy exceptions file")
+def test_trivy_exceptions_name_their_files_and_expire():
+    # A plain .trivyignore suppresses an advisory everywhere it appears; every
+    # exception must instead name the one file it covers, so the same advisory
+    # in any other go.mod or lock file still fails the scan.
+    yaml = pytest.importorskip("yaml")
+    assert not (REPO / ".trivyignore").exists(), "use .trivyignore.yaml with paths"
+    data = yaml.safe_load(TRIVY_EXCEPTIONS.read_text(encoding="utf-8"))
+    assert set(data) == {"vulnerabilities"}, "only vulnerability exceptions belong here"
+    reviews = {r.vuln_id: r for r in gate.load_reviews(REVIEW_FILE)}
+    horizon = date.today() + timedelta(days=gate.MAX_REVIEW_DAYS)
+    for entry in data["vulnerabilities"]:
+        vid, paths = entry["id"], entry.get("paths") or []
+        assert paths, f"{vid}: name the files it covers"
+        for path in paths:
+            assert not set(path) & set("*?["), f"{vid}: {path} is a pattern, name the file"
+            assert (REPO / path).is_file(), f"{vid}: {path} does not exist"
+        expires = entry.get("expired_at")
+        assert isinstance(expires, date), f"{vid}: expired_at must be a date"
+        assert expires <= horizon, f"{vid}: expires after the next monthly security train"
+        assert len(str(entry.get("statement", ""))) >= 40, f"{vid}: say why"
+        if vid in reviews:
+            assert expires <= reviews[vid].review_by, f"{vid}: outlives its image review"
 
 
 @pytest.mark.skipif(not REVIEW_FILE.exists(), reason="review file not present")

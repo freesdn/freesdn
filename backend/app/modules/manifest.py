@@ -174,7 +174,7 @@ class ModuleManifest:
     Example:
         manifest = ModuleManifest(
             id="network",
-            name="Network Management",
+            name="Network management",
             version="1.0.0",
             description="Manage VLANs, WiFi, switches, and PoE",
             category=ModuleCategory.NETWORK,

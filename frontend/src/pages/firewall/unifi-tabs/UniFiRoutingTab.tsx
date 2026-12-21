@@ -17,6 +17,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api/client';
@@ -32,6 +34,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiRoute {
@@ -111,7 +114,7 @@ export function UniFiRoutingTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchRoutes(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -158,7 +161,9 @@ export function UniFiRoutingTab({
   const canStage =
     form.name.trim().length > 0 &&
     form.network.trim().length > 0 &&
-    form.nexthop.trim().length > 0;
+    form.nexthop.trim().length > 0 &&
+    !netProblem('address', form.network) &&
+    !netProblem('address', form.nexthop);
 
   return (
     <Card>
@@ -174,7 +179,7 @@ export function UniFiRoutingTab({
             {t('UniFiRoutingTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -215,7 +220,7 @@ export function UniFiRoutingTab({
               <Label htmlFor="route-network" className="text-xs">
                 {t('UniFiRoutingTab.fields.network')}
               </Label>
-              <Input
+              <CheckedInput check="address"
                 id="route-network"
                 placeholder="192.168.50.0/24"
                 value={form.network}
@@ -230,7 +235,7 @@ export function UniFiRoutingTab({
             <Label htmlFor="route-nexthop" className="text-xs">
               {t('UniFiRoutingTab.fields.nexthop')}
             </Label>
-            <Input
+            <CheckedInput check="address"
               id="route-nexthop"
               placeholder="10.0.0.1"
               value={form.nexthop}
@@ -255,8 +260,7 @@ export function UniFiRoutingTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiRoutingTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiRoutingTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiRoutingTab.unknownError'))}
           </div>
         )}
 
@@ -295,7 +299,7 @@ export function UniFiRoutingTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
+                    <Button aria-label={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

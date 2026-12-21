@@ -59,6 +59,7 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
 )
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +157,7 @@ class UniFiProtectAdapter(BaseAdapter):
         headers: dict[str, str] | None = None
         event_hooks: dict[str, list[Any]] | None = None
         if pinned:
-            headers = {"Host": host if port == 443 else f"{host}:{port}"}
+            headers = {"Host": url_host(host) if port == 443 else f"{url_host(host)}:{port}"}
 
             async def _tls_name(request: httpx.Request) -> None:
                 request.extensions["sni_hostname"] = host
@@ -164,7 +165,7 @@ class UniFiProtectAdapter(BaseAdapter):
             event_hooks = {"request": [_tls_name]}
 
         scheme = "https"
-        self.base_url = f"{scheme}://{target}:{port}"
+        self.base_url = f"{scheme}://{url_host(target)}:{port}"
         self._client = build_async_client(
             base_url=self.base_url,
             headers=headers,
@@ -418,7 +419,7 @@ class UniFiProtectAdapter(BaseAdapter):
             return ""
         # Protect RTSP doesn't embed credentials — the URL itself is
         # the secret. We return as-is.
-        return f"rtsp://{self.host}:7447/{alias}"
+        return f"rtsp://{url_host(self.host)}:7447/{alias}"
 
     def get_rtsp_url_safe(
         self,
@@ -437,7 +438,7 @@ class UniFiProtectAdapter(BaseAdapter):
         if not cam:
             return ""
         # Show host + sentinel alias, NOT the real rtspAlias.
-        return f"rtsp://{self.host}:7447/<rtspAlias>"
+        return f"rtsp://{url_host(self.host)}:7447/<rtspAlias>"
 
     # ── Storage info ─────────────────────────────────────────────────
 

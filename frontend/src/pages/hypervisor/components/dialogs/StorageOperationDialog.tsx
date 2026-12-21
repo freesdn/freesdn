@@ -5,11 +5,16 @@ import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { hypervisorApi } from '@/lib/api';
 import { newHypervisorRequestId, type StorageReviewIntent } from '@/lib/api/hypervisor';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { useUIStore } from '@/stores';
+import { isRefusedReceipt, RefusedReceipt } from '../RefusedReceipt';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { formatLocale } from '@/lib/formatLocale';
+import { formatBytes } from '@/lib/bytes';
+import { NativeSelect } from '@/components/ui/native-select';
 
 export function StorageOperationDialog({ controllerId, node, storage, action, volume = '', onClose, onTracked }: {
   controllerId: string; node: string; storage: string; action: 'upload' | 'delete'; volume?: string;
@@ -46,7 +51,8 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       if (!file) throw new Error('Upload source unavailable');
       return hypervisorApi.uploadToStorage(target.controllerId, target.node, target.storage, file, body);
     },
-    onSuccess: () => { draft.current = null; setFile(null); onTracked(); },
+    // A 202 can carry a failed change (FreeSDN's recheck or Proxmox refused it): stay open and say why.
+    onSuccess: (response) => { draft.current = null; setFile(null); if (!isRefusedReceipt(response.data)) onTracked(); },
   });
   const pending = review.isPending || mutation.isPending;
   const startReview = () => {
@@ -67,7 +73,7 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       <p>{target.node} · {target.storage}</p>
       <p className="text-sm">{t('StorageOperationDialog.limits')}</p>
       {target.action === 'upload' && <fieldset disabled={frozen || pending || changed} className="space-y-3">
-        <div><Label htmlFor="storage-content">{t('UploadDialog.fields.contentType')}</Label><select id="storage-content" value={content} onChange={(e) => setContent(e.target.value as 'iso' | 'vztmpl')} className="w-full rounded border bg-background p-2"><option value="iso">ISO</option><option value="vztmpl">{t('UploadDialog.contentTypes.vztmpl')}</option></select></div>
+        <div><Label htmlFor="storage-content">{t('UploadDialog.fields.contentType')}</Label><NativeSelect id="storage-content" value={content} onChange={(e) => setContent(e.target.value as 'iso' | 'vztmpl')} className="w-full"><option value="iso">ISO</option><option value="vztmpl">{t('UploadDialog.contentTypes.vztmpl')}</option></NativeSelect></div>
         <div><Label htmlFor="storage-file">{t('UploadDialog.fields.file')}</Label><Input id="storage-file" type="file" accept={content === 'iso' ? '.iso' : '.tar.gz,.tar.xz,.tar.zst'} onChange={(e) => setFile(e.target.files?.[0] || null)} /></div>
         <p className="text-xs">{t('StorageOperationDialog.filePolicy')}</p>
       </fieldset>}
@@ -75,14 +81,17 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       {(review.isError || (review.isSuccess && !valid)) && <p role="alert">{t('StorageOperationDialog.reviewFailed')}</p>}
       {valid && reviewed && <div className="space-y-3">
         <p className="font-mono break-all">{reviewed.snapshot.volume}</p>
-        <p>{reviewed.snapshot.size.toLocaleString()} bytes · {reviewed.snapshot.storage_type}</p>
+        <p>{t('StorageOperationDialog.sizeLine', { size: formatBytes(reviewed.snapshot.size), bytes: reviewed.snapshot.size.toLocaleString(formatLocale()), type: reviewed.snapshot.storage_type })}</p>
         <p className="text-xs font-mono break-all">{reviewed.expected_digest}</p>
         <Label htmlFor="storage-confirm">{t('StorageOperationDialog.confirm', { volume: expectedVolume })}</Label>
         <Input id="storage-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending || changed} autoComplete="off" />
       </div>}
+      {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {changed && <p role="alert">{t('StorageOperationDialog.changed')}</p>}
       {mutation.isError && <p role="alert">{t('StorageOperationDialog.failed')}</p>}
-      <DialogFooter><Button variant="outline" disabled={pending} onClick={onClose}>{t('StorageOperationDialog.cancel')}</Button><Button variant={action === 'delete' ? 'destructive' : 'default'} disabled={!valid || pending || changed || readOnly || confirmation !== expectedVolume} onClick={() => mutation.mutate()}>{t('StorageOperationDialog.submit')}</Button></DialogFooter>
+      {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
+      {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={target.controllerId} receipt={mutation.data.data} />}
+      <DialogFooter><Button variant="outline" disabled={pending} onClick={onClose}>{t('StorageOperationDialog.cancel')}</Button><Button variant={action === 'delete' ? 'destructive' : 'default'} disabled={!valid || pending || changed || readOnly || confirmation !== expectedVolume || !!mutation.data} onClick={() => mutation.mutate()}>{t('StorageOperationDialog.submit')}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

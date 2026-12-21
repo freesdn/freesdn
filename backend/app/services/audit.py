@@ -31,10 +31,15 @@ from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.redaction import mask_config
 from app.core.security_utils import escape_like
+from app.core.url_secrets import reply_text
 from app.models.security_audit import AUDIT_APPEND_SEQUENCE, AuditLogRecord, SecurityEventRecord
 
 logger = logging.getLogger(__name__)
+
+#: What a hidden value in an audit row reads as.
+_AUDIT_MASK = "[REDACTED]"
 
 
 # =============================================================================
@@ -562,15 +567,27 @@ class AuditService:
                     # of strings, nested dict). This catches the common
                     # pluralised cases like ``"keys": [...]`` or
                     # ``"tokens": [...]``.
-                    sanitized[key] = "[REDACTED]"
+                    sanitized[key] = _AUDIT_MASK
                 else:
                     sanitized[key] = sanitize_value(value)
             return sanitized
 
-        entry.changes = sanitize_dict(entry.changes)
-        entry.previous_state = sanitize_dict(entry.previous_state)
-        entry.new_state = sanitize_dict(entry.new_state)
-        entry.extra_metadata = sanitize_dict(entry.extra_metadata) or {}
+        # Free text is also hidden whole where it may hold a credential, whatever its
+        # key (N7): the value of any key the central matcher calls a secret's (a PSK,
+        # an SNMP community, a passphrase), any text with a URL login or a
+        # credential-named parameter (app/core/url_secrets.py), including a JSON head
+        # a caller truncated to a string, and the error message, which is often an
+        # exception's text. Every row passes here (``log`` and ``persist_record``),
+        # and audit rows are shown to every reader and exported.
+        def hide(value: Any) -> Any:
+            return mask_config(sanitize_dict(value), _AUDIT_MASK) if value else value
+
+        entry.changes = hide(entry.changes)
+        entry.previous_state = hide(entry.previous_state)
+        entry.new_state = hide(entry.new_state)
+        entry.extra_metadata = hide(entry.extra_metadata) or {}
+        if entry.error_message:
+            entry.error_message = mask_config(entry.error_message, _AUDIT_MASK)
 
     async def _store_entry(self, entry: AuditEntry, *, strict: bool = False) -> None:
         """Persist a single audit entry to the database immediately.
@@ -1275,9 +1292,9 @@ class AuditService:
             meta, rows = await audit_chain.snapshot(self.db, start_id, end_id, size)
             state = audit_chain.verified_snapshot_state(meta)
         except audit_chain.AuditSnapshotRowError as exc:
-            return report(False, exc.row, str(exc))
+            return report(False, exc.row, reply_text(exc))
         except ValueError as exc:
-            return report(False, reason=str(exc))
+            return report(False, reason=reply_text(exc))
         if not meta["start_exists"]:
             return report(False, reason="start_id does not exist")
         if not meta["end_exists"]:

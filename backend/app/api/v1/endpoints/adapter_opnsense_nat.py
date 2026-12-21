@@ -34,7 +34,10 @@ from app.schemas.gateway_vpn import (
     PendingChangeRequest,
     PendingChangeResponse,
 )
-from app.services.adapter_opnsense_nat import GatewayOpnsenseNatService
+from app.services.adapter_opnsense_nat import (
+    GatewayOpnsenseNatService,
+    refuse_unknown_nat_fields,
+)
 from app.services.adapter_staging import AdapterStagingService
 
 router = APIRouter(
@@ -91,6 +94,9 @@ async def stage_opnsense_nat_change(
                 detail=("OPNsense NAT update/delete requires target_id"),
             )
         validate_id(body.target_id, label="target_id")
+    if operation in ("create", "update"):
+        # OPNsense ignores a field its model lacks: refused before it is recorded.
+        refuse_unknown_nat_fields(feature, body.payload or {}, staged=True)
     svc = GatewayOpnsenseNatService(session)
     change = await svc.stage_change(
         feature=feature,

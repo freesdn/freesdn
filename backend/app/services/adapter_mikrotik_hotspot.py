@@ -23,7 +23,9 @@ Supported features::
 
 Production safety: every write is staged. The applier passes
 ``force=True`` so the read-only gate at the client layer lets the
-sanctioned write through.
+sanctioned write through. A hotspot server that would run on the
+interface FreeSDN reaches the router through is refused (409): it would
+block FreeSDN as a host that has not logged in.
 """
 
 from __future__ import annotations
@@ -35,6 +37,12 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_clears import refuse_emptied_fields
+from app.services.adapter_mikrotik_interfaces import (
+    _switches_off,
+    management_address,
+    refuse_management_lockout,
+)
 from app.services.adapter_redaction import redact_secrets
 
 # the shared ``redact_secrets`` helper now covers
@@ -70,6 +78,53 @@ def _redact_items(items: list[Any]) -> list[Any]:
     return [_mask_routeros(redact_secrets(i)) for i in items]
 
 
+async def refuse_hotspot_lockout(
+    client: Any,
+    address: str | None,
+    *,
+    operation: str,
+    target_id: str | None,
+    payload: dict[str, Any],
+) -> None:
+    """Refuse a hotspot server that would run on the interface FreeSDN reaches the router
+    through.
+
+    A running hotspot server sends every host on its interface that has not logged in to
+    its login page and rejects that host's other traffic to the router, FreeSDN's REST
+    calls included; only the router's console could undo it. A server created or edited
+    switched off passes, and so does an edit that leaves a running server where it is
+    (FreeSDN still reaches the router, so something already lets it through). RouterOS
+    creates a server switched off unless told otherwise (recorded on 7.25), so a create
+    that does not say ``disabled`` passes; switching it on there is refused.
+    """
+    if not address or operation not in ("create", "update"):
+        return
+    before: dict[str, Any] = {}
+    if operation == "update":
+        before = next(
+            (
+                row
+                for row in await client.get_hotspot_servers()
+                if isinstance(row, dict) and row.get(".id") == target_id
+            ),
+            {},
+        )
+    interface = str(payload.get("interface", before.get("interface", "")) or "")
+    if not interface:
+        return
+    # Without ``disabled`` an edit keeps the server's state, and a new one starts off.
+    off = not before or _switches_off(before)
+    if "disabled" in payload:
+        off = _switches_off(payload)
+    if off:
+        return
+    if before and not _switches_off(before) and before.get("interface") == interface:
+        return
+    await refuse_management_lockout(
+        client, "", address, name=interface, change="running a hotspot server on it"
+    )
+
+
 _APPLY: dict[tuple[str, str], str] = {
     # Hotspot server (per-interface)
     ("mikrotik.hotspot.server", "create"): "add_hotspot_server",
@@ -97,6 +152,43 @@ class GatewayMikrotikHotspotService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik Hotspot config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
+
+    async def _management_address(self, client: Any) -> str | None:
+        return await management_address(str(getattr(client, "host", "") or ""))
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse a hotspot change that could never apply before it is staged.
+
+        RouterOS keeps no comment on a hotspot server and refuses the whole change
+        ("unknown parameter comment", 7.25), so such a change could never apply. An
+        edit that empties a field RouterOS cannot clear is refused too
+        (``adapter_mikrotik_clears``).
+        """
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if (
+            feature == "mikrotik.hotspot.server"
+            and isinstance(payload, dict)
+            and "comment" in payload
+        ):
+            raise HTTPException(
+                400,
+                detail=(
+                    "RouterOS keeps no comment on a hotspot server and refuses a change "
+                    "that sets one: leave the comment out; nothing was staged"
+                ),
+            )
+        refuse_emptied_fields(feature, operation, payload, staged=True)
+        return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -226,6 +318,8 @@ class GatewayMikrotikHotspotService(GatewayServiceBase):
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # A change staged before the stage-time check (adapter_mikrotik_clears).
+            refuse_emptied_fields(c.feature, c.operation, payload, staged=False)
             target_id = c.target_id
 
             method_name = _APPLY.get((c.feature, c.operation))
@@ -241,6 +335,15 @@ class GatewayMikrotikHotspotService(GatewayServiceBase):
                     detail=(
                         f"MikroTik adapter has no method {method_name!r}; missing implementation"
                     ),
+                )
+
+            if c.feature == "mikrotik.hotspot.server" and c.operation in ("create", "update"):
+                await refuse_hotspot_lockout(
+                    client,
+                    await self._management_address(client),
+                    operation=c.operation,
+                    target_id=target_id,
+                    payload=payload,
                 )
 
             # All hotspot features are row-scoped:

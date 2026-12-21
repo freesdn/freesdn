@@ -23,9 +23,7 @@
       "editGateway": "Editar gateway",
       "syncNow": "Sincronizar ahora",
       "delete": "Eliminar",
-      "editRule": "Editar regla",
       "viewLogs": "Ver registros",
-      "deleteRule": "Eliminar regla",
       "viewTraffic": "Ver tráfico",
       "settings": "Configuración",
       "acknowledge": "Reconocer"
@@ -70,11 +68,17 @@
     },
     "addDialog": {
       "title": "Agregar gateway de firewall",
-      "description": "Integra un firewall OPNsense, pfSense, MikroTik u OpenWRT para gestionarlo desde FreeSDN."
+      "description": "Integra un firewall OPNsense, pfSense, MikroTik u OpenWrt para gestionarlo desde FreeSDN."
     },
     "editDialog": {
       "title": "Editar gateway · {{name}}",
-      "description": "Actualiza la configuración de conexión, las credenciales o la configuración de sincronización."
+      "description": "Actualiza la configuración de conexión, las credenciales o la configuración de sincronización.",
+      "moveNeedsSecret": {
+        "apiSecret": "Una dirección nueva necesita otra vez el secreto de API: el guardado nunca se envía a una dirección nueva.",
+        "apiKey": "Una dirección nueva necesita otra vez la clave de API: la guardada nunca se envía a una dirección nueva.",
+        "password": "Una dirección nueva necesita otra vez la contraseña: la guardada nunca se envía a una dirección nueva.",
+        "username": "Una dirección nueva necesita otra vez el nombre de usuario."
+      }
     },
     "fields": {
       "name": "Nombre",
@@ -100,7 +104,7 @@
       "descriptionPlaceholder": "Descripción breve",
       "siteLocationOptional": "Sitio / Ubicación (opcional)",
       "siteLocation": "Sitio / Ubicación",
-      "assignToSite": "Asignar a un sitio...",
+      "assignToSite": "Asignar a un sitio…",
       "noSite": "Sin sitio",
       "siteBindHint": "Vincula este gateway a un sitio para la referencia entre dispositivos",
       "siteBindHintOmada": "Vincula a un sitio para la referencia entre dispositivos con Omada y otros controladores",
@@ -146,29 +150,32 @@
     },
     "gateways": {
       "title": "Gateways",
-      "searchPlaceholder": "Buscar gateways..."
+      "searchPlaceholder": "Buscar gateways…"
     },
     "rules": {
       "title": "Reglas de firewall",
-      "searchPlaceholder": "Buscar reglas..."
+      "searchPlaceholder": "Buscar reglas…",
+      "recordOnly": "Estos son los registros de reglas de FreeSDN. No se envían a ninguna puerta de enlace.",
+      "gatewayRulesLink": "Para cambiar las reglas propias de una puerta de enlace, ábrala desde Gateways.",
+      "readOnly": "La lista es de solo lectura."
     },
     "nat": {
       "title": "Reglas NAT",
-      "searchPlaceholder": "Buscar reglas NAT..."
+      "searchPlaceholder": "Buscar reglas NAT…"
     },
     "vpn": {
       "title": "Túneles VPN",
       "description": "Conexiones VPN de sitio a sitio y de acceso remoto",
-      "searchPlaceholder": "Buscar túneles VPN..."
+      "searchPlaceholder": "Buscar túneles VPN…"
     },
     "ids": {
       "title": "Alertas IDS/IPS",
       "description": "Alertas de detección y prevención de intrusiones",
-      "searchPlaceholder": "Buscar alertas de IDS..."
+      "searchPlaceholder": "Buscar alertas de IDS…"
     },
     "logs": {
       "title": "Registros de firewall",
-      "searchPlaceholder": "Buscar registros por IP, protocolo..."
+      "searchPlaceholder": "Buscar registros por IP, protocolo…"
     },
     "gatewayColumns": {
       "gateway": "Gateway",
@@ -232,11 +239,9 @@
     },
     "confirm": {
       "deleteGateway": "¿Eliminar el gateway \"{{name}}\"? Esta acción no se puede deshacer.",
-      "deleteRule": "¿Eliminar la regla \"{{name}}\"?",
       "deleteGatewayTitle": "¿Eliminar el gateway \"{{name}}\"?",
       "deleteGatewayBody": "FreeSDN deja de gestionar y supervisar este gateway y lo quita de la lista de dispositivos y de los mapas de roles de sitio. No se cambia nada en el propio gateway.",
-      "deleteGatewayAction": "Eliminar gateway",
-      "deleteRuleBody": "Esto solo elimina el registro de la regla en FreeSDN. No se cambia nada en el gateway."
+      "deleteGatewayAction": "Eliminar gateway"
     },
     "errors": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -248,7 +253,9 @@
       "connectionFailed": "Conexión fallida",
       "testFailed": "Prueba fallida",
       "connectionTestFailed": "La prueba de conexión falló",
-      "gatewayFallback": "Gateway"
+      "gatewayFallback": "Gateway",
+      "syncDone": "Sincronización terminada",
+      "syncFailed": "La sincronización falló"
     }
   },
   "MikroTikFirewallTab": {
@@ -300,14 +307,14 @@
     },
     "filter": {
       "title": "Reglas de filtro",
-      "description": "Cadenas ``/ip/firewall/filter`` · arrastre el control para reordenar y luego prepare el nuevo orden",
+      "description": "Reglas de filtrado por cadena. Arrastre el asa para reordenar y luego prepare el nuevo orden.",
       "loadError": "No se pudieron cargar las reglas de filtro",
       "emptyTitle": "Sin reglas de filtro",
       "emptyDescription": "La cadena /ip/firewall/filter está vacía."
     },
     "nat": {
       "title": "Reglas NAT",
-      "description": "Cadenas ``/ip/firewall/nat`` · srcnat y dstnat",
+      "description": "Reglas NAT de origen y de destino por cadena.",
       "loadError": "No se pudieron cargar las reglas NAT",
       "emptyTitle": "Sin reglas NAT",
       "emptyDescription": "Las cadenas /ip/firewall/nat están vacías."
@@ -341,12 +348,12 @@
     "filterDialog": {
       "editTitle": "Editar regla de filtro",
       "addTitle": "Agregar regla de filtro",
-      "description": "Prepare un cambio en RouterOS ``/ip/firewall/filter``."
+      "description": "Prepare un cambio en RouterOS /ip/firewall/filter."
     },
     "natDialog": {
       "editTitle": "Editar regla NAT",
       "addTitle": "Agregar regla NAT",
-      "description": "Prepare un cambio en RouterOS ``/ip/firewall/nat``."
+      "description": "Prepare un cambio en RouterOS /ip/firewall/nat."
     },
     "deleteDialog": {
       "title": "Preparar eliminación · {{kind}}?",
@@ -380,9 +387,7 @@
       "version": "Versión",
       "storedVersion": "{{version}} (guardada)",
       "lastSync": "Última sincronización",
-      "never": "Nunca",
-      "capabilities": "Capacidades",
-      "noneDetected": "Ninguna detectada"
+      "never": "Nunca"
     },
     "tabs": {
       "overview": "Resumen",
@@ -417,8 +422,8 @@
       "status": "Estado",
       "duration": "Duración",
       "itemsSynced": "Elementos sincronizados",
-      "failed": "Fallidos",
-      "error": "Error"
+      "error": "Error",
+      "notStored": "No guardado: {{sections}}"
     },
     "logColumns": {
       "time": "Hora",
@@ -435,8 +440,6 @@
       "connectionFailed": "Conexión fallida",
       "error": "Error",
       "testFailed": "La prueba falló",
-      "syncTriggered": "Sincronización iniciada",
-      "syncTriggeredDesc": "Se ha iniciado la sincronización completa.",
       "syncFailed": "La sincronización falló",
       "syncFailedDesc": "No se pudo iniciar la sincronización",
       "operationFailed": "La operación falló",
@@ -450,7 +453,9 @@
       "rebootInitiatedDesc": "La puerta de enlace se está reiniciando · estará desconectada brevemente.",
       "rebootFailed": "El reinicio falló",
       "diagnosticFailed": "{{label}} falló",
-      "deviceBusy": "Puerta de enlace ocupada"
+      "deviceBusy": "Puerta de enlace ocupada",
+      "syncDone": "Sincronización terminada",
+      "syncStatusOnly": "FreeSDN leyó el estado de la puerta de enlace. La sincronización completa de reglas aún no está disponible."
     },
     "resources": {
       "firewallRule": "Regla de firewall",
@@ -493,6 +498,19 @@
       "intro": "Esto reiniciará",
       "target": "({{vendor}} en {{host}}).",
       "warning": "La puerta de enlace estará desconectada de 1 a 3 minutos. Todos los túneles VPN y sesiones activas se interrumpirán."
+    },
+    "syncSections": {
+      "firewall_rules": "reglas de firewall",
+      "nat_rules": "reglas NAT",
+      "interfaces": "interfaces",
+      "dhcp_leases": "concesiones DHCP",
+      "vpn_tunnels": "túneles VPN"
+    },
+    "download": {
+      "started": "Descarga de la configuración iniciada",
+      "protect": "Proteja este archivo: puede contener contraseñas, claves y otros secretos de la puerta de enlace.",
+      "failed": "No se pudo descargar la configuración",
+      "failureHelp": "No se pudo descargar la configuración. Compruebe sus permisos y la conexión con la puerta de enlace."
     }
   },
   "GatewaySystemTab": {
@@ -507,9 +525,9 @@
       "checkUpdates": "Buscar actualizaciones",
       "downloadConfig": "Descargar configuración",
       "halt": "Detener",
-      "haltConfirm": "Esto DETENDRÁ (apagará) la puerta de enlace. ¿Está seguro?",
+      "haltConfirm": "Esto DETENDRÁ la puerta de enlace. ¿Está seguro?",
       "haltTitle": "¿Detener esta puerta de enlace?",
-      "haltBody": "La puerta de enlace se apaga de inmediato. Todas las redes que se enrutan a través de ella pierden la conectividad y FreeSDN no puede volver a encenderla: alguien tiene que encenderla en el propio equipo.",
+      "haltBody": "La puerta de enlace se detiene de inmediato. Todas las redes que se enrutan a través de ella pierden la conectividad y FreeSDN no puede volver a iniciarla: alguien tiene que hacerlo en el propio equipo. Una puerta de enlace puede seguir encendida tras detenerse (una máquina virtual suele hacerlo); entonces hay que apagarla y volver a encenderla.",
       "haltAction": "Detener puerta de enlace"
     },
     "packages": {
@@ -539,10 +557,11 @@
       "columns": {
         "name": "Nombre",
         "dn": "DN",
-        "keyLength": "Longitud de clave",
+        "keyLength": "Clave",
         "inUse": "En uso",
         "ca": "CA",
-        "type": "Tipo"
+        "type": "Tipo",
+        "expires": "Vence"
       },
       "unavailable": "El inventario de confianza no está disponible. No se puede confirmar ningún recuento.",
       "retry": "Reintentar comprobación de confianza"
@@ -588,7 +607,34 @@
     "ha": {
       "title": "Alta disponibilidad y sincronización de configuración",
       "description": "Estado de HA con CARP y sincronización de configuración",
-      "empty": "HA/sincronización de configuración no disponible. Esto puede requerir configuración de CARP."
+      "empty": "HA/sincronización de configuración no disponible. Esto puede requerir configuración de CARP.",
+      "fields": {
+        "enabled": "Habilitado",
+        "disable_preempt": "Preferencia desactivada",
+        "disconnect_dialup": "Desconectar acceso telefónico en la conmutación",
+        "pfsync_enabled": "Sincronización de estado (pfsync)",
+        "pfsync_interface": "Interfaz de pfsync",
+        "pfsync_peer": "Par de pfsync",
+        "sync_interface": "Interfaz de sincronización",
+        "remote_system": "Destino de sincronización",
+        "remote_user": "Usuario de sincronización",
+        "sync_config_to_ip": "Sincronizar configuración con",
+        "sync_rules": "Sincronizar reglas de firewall",
+        "sync_schedules": "Sincronizar horarios",
+        "sync_aliases": "Sincronizar alias",
+        "sync_nat": "Sincronizar NAT",
+        "sync_dhcpd": "Sincronizar servidor DHCP",
+        "sync_openvpn": "Sincronizar OpenVPN",
+        "sync_ipsec": "Sincronizar IPsec",
+        "sync_static_routes": "Sincronizar rutas estáticas",
+        "sync_users": "Sincronizar usuarios y grupos",
+        "sync_auth_servers": "Sincronizar servidores de autenticación",
+        "sync_vlans": "Sincronizar IP virtuales",
+        "pfsync_version": "Versión de pfsync",
+        "pfsync_defer": "Retener paquetes hasta sincronizar",
+        "verify_peer": "Verificar certificado del par",
+        "sync_items": "Secciones sincronizadas"
+      }
     },
     "lifecycle": {
       "title": "Ciclo de vida del certificado",
@@ -611,6 +657,15 @@
       "unknown": "Caducidad desconocida",
       "unknownExpiry": "No se pudieron leer algunas fechas de caducidad. Compruébelas en la puerta de enlace.",
       "empty": "No se devolvieron certificados."
+    },
+    "changelog": {
+      "title": "Registros de cambios del firmware",
+      "description": "Las notas de versión que este firewall ha descargado de su réplica de actualizaciones.",
+      "empty": "Ninguno descargado todavía. OPNsense muestra sus registros de cambios cuando los ha obtenido de su réplica de actualizaciones.",
+      "fields": {
+        "version": "Versión",
+        "date": "Fecha"
+      }
     }
   },
   "GatewayServicesTab": {
@@ -626,7 +681,19 @@
     "captivePortal": {
       "title": "Portal cautivo",
       "description": "Zonas WiFi para invitados y sesiones activas",
-      "zoneFallback": "Zona {{n}}"
+      "zoneFallback": "Zona {{n}}",
+      "sessionsTitle": "Conectados ahora",
+      "sessionsEmpty": "Nadie ha iniciado sesión en el portal.",
+      "anonymous": "Sin nombre",
+      "col": {
+        "user": "Usuario",
+        "ip": "Dirección IP",
+        "mac": "Dirección MAC",
+        "zone": "Zona",
+        "since": "Inicio de sesión",
+        "in": "Entrada",
+        "out": "Salida"
+      }
     },
     "services": {
       "title": "Servicios del sistema",
@@ -737,11 +804,11 @@
       "description": "Puertos físicos · contadores de solo lectura y estado del enlace",
       "loadError": "No se pudieron cargar las interfaces ethernet",
       "emptyTitle": "Sin interfaces ethernet",
-      "emptyDescription": "RouterOS no devolvió filas de /interface/ethernet."
+      "emptyDescription": "RouterOS no devolvió interfaces Ethernet."
     },
     "bridges": {
       "title": "Puentes",
-      "description": "Interfaces de puente L2 · las operaciones CRUD se preparan mediante Cambios pendientes",
+      "description": "Puentes de capa 2. Los cambios se preparan en Cambios pendientes.",
       "loadError": "No se pudieron cargar los puentes",
       "emptyTitle": "No hay puentes configurados",
       "emptyDescription": "Agregue un puente para agrupar puertos en un único segmento L2."
@@ -751,7 +818,7 @@
       "description": "Interfaces inalámbricas de /interface · solo lectura con conmutador de habilitar/deshabilitar",
       "loadError": "No se pudieron cargar las interfaces",
       "emptyTitle": "Sin interfaces inalámbricas",
-      "emptyDescription": "No se encontraron filas de tipo inalámbrico. Es posible que el paquete inalámbrico no esté instalado en este RouterOS."
+      "emptyDescription": "No se encontraron interfaces inalámbricas. Es posible que el paquete wireless no esté instalado en este router."
     },
     "bridgeDialog": {
       "addTitle": "Agregar puente",
@@ -799,17 +866,17 @@
     },
     "simple": {
       "title": "Colas simples",
-      "description": "Filas de ``/queue/simple`` · límites de tasa por destino · CRUD completo",
+      "description": "Límites de velocidad por destino. Agregar, editar y eliminar.",
       "loadError": "No se pudieron cargar las colas simples",
       "emptyTitle": "Sin colas simples",
-      "emptyDescription": "No hay filas /queue/simple en este router."
+      "emptyDescription": "No hay colas simples en este router."
     },
     "tree": {
       "title": "Árbol de colas (HTB)",
-      "description": "Filas de ``/queue/tree`` · solo lectura por ahora. Un editor jerárquico está previsto; se muestra aquí para que los operadores puedan revisar el árbol activo.",
+      "description": "Solo lectura por ahora. Se prevé un editor jerárquico; el árbol activo se muestra aquí para su revisión.",
       "loadError": "No se pudo cargar el árbol de colas",
       "emptyTitle": "Sin árbol de colas",
-      "emptyDescription": "No hay filas /queue/tree en este router."
+      "emptyDescription": "No hay árbol de colas en este router."
     },
     "columns": {
       "name": "Nombre",
@@ -832,7 +899,7 @@
     "dialog": {
       "editTitle": "Editar cola simple",
       "addTitle": "Agregar cola simple",
-      "description": "Prepara un cambio en RouterOS ``/queue/simple``."
+      "description": "Prepara un cambio en RouterOS /queue/simple."
     },
     "form": {
       "name": "Nombre",
@@ -891,14 +958,14 @@
     },
     "static": {
       "title": "Entradas DNS estáticas",
-      "description": "Filas /ip/dns/static · CRUD completo",
+      "description": "Entradas DNS estáticas. Agregar, editar y eliminar.",
       "loadError": "No se pudieron cargar las entradas DNS estáticas",
       "emptyTitle": "Sin entradas DNS estáticas",
-      "emptyDescription": "No hay filas /ip/dns/static en este router."
+      "emptyDescription": "No hay entradas DNS estáticas en este router."
     },
     "cache": {
       "title": "Caché DNS",
-      "description": "Filas /ip/dns/cache · solo lectura · actualizar a demanda",
+      "description": "Respuestas DNS en caché. Solo lectura; actualice cuando lo necesite.",
       "loadError": "No se pudo cargar la caché DNS",
       "emptyTitle": "La caché DNS está vacía",
       "emptyDescription": "Sin entradas en caché: RouterOS no ha resuelto nada recientemente."
@@ -935,7 +1002,7 @@
     "leases": {
       "title": "Concesiones DHCP",
       "description": "Asignaciones DHCP activas",
-      "searchPlaceholder": "Buscar concesiones...",
+      "searchPlaceholder": "Buscar concesiones…",
       "unknownStatus": "desconocido",
       "columns": {
         "ipAddress": "Dirección IP",
@@ -950,7 +1017,7 @@
       "title": "Asignaciones estáticas",
       "description": "Direcciones DHCP reservadas (MAC → IP)",
       "addMapping": "Agregar asignación",
-      "searchPlaceholder": "Buscar asignaciones estáticas...",
+      "searchPlaceholder": "Buscar asignaciones estáticas…",
       "columns": {
         "mac": "MAC",
         "ip": "IP",
@@ -972,10 +1039,18 @@
         "dnsServers": "Servidores DNS"
       }
     },
+    "keaV6Subnets": {
+      "title": "Kea · subredes DHCPv6",
+      "description": "Subredes IPv6 en las que el servidor DHCP Kea asigna direcciones y prefijos",
+      "empty": "No hay subredes DHCPv6 de Kea configuradas.",
+      "columns": {
+        "pdPools": "Delegación de prefijos"
+      }
+    },
     "keaLeases": {
-      "title": "Kea · Concesiones activas",
-      "description": "Concesiones IPv4 activas del servidor DHCP Kea",
-      "empty": "No se encontraron concesiones DHCP de Kea activas.",
+      "title": "Kea · concesiones",
+      "description": "Concesiones IPv4 del servidor DHCP Kea, con su estado",
+      "empty": "No se encontraron concesiones DHCP de Kea.",
       "columns": {
         "ipAddress": "Dirección IP",
         "macAddress": "Dirección MAC",
@@ -983,6 +1058,23 @@
         "state": "Estado",
         "expires": "Vence",
         "subnetId": "ID de subred"
+      },
+      "states": {
+        "active": "Activa",
+        "declined": "Rechazada",
+        "expired": "Caducada"
+      }
+    },
+    "keaReservations": {
+      "title": "Kea · reservas estáticas",
+      "description": "Direcciones fijas que el servidor DHCP Kea da a dispositivos conocidos",
+      "empty": "No hay reservas estáticas de Kea.",
+      "columns": {
+        "ipAddress": "Dirección IP",
+        "macAddress": "Dirección MAC",
+        "hostname": "Nombre de host",
+        "subnet": "Subred",
+        "description": "Descripción"
       }
     },
     "relay": {
@@ -1031,7 +1123,10 @@
     "values": {
       "yes": "Sí",
       "no": "No"
-    }
+    },
+    "automatic": "Automática",
+    "readOnly": "Solo lectura",
+    "automaticHint": "OPNsense crea o conserva esta regla por sí mismo y su API no puede cambiarla. Cámbiala en OPNsense."
   },
   "UniFiDevicesTab": {
     "title": "Dispositivos UniFi",
@@ -1128,7 +1223,6 @@
       "never": "Nunca",
       "lastError": "Último error",
       "lastSeen": "Visto por última vez",
-      "capabilities": "Capacidades",
       "lastSkipped": "Última sincronización omitida"
     },
     "wanHealth": {
@@ -1154,7 +1248,23 @@
     },
     "liveStatus": {
       "title": "Estado del sistema en vivo",
-      "description": "Datos en tiempo real de la puerta de enlace"
+      "description": "Datos en tiempo real de la puerta de enlace",
+      "system": {
+        "messages": "Mensajes del sistema",
+        "platform": "Plataforma",
+        "cpu": "CPU",
+        "cpuUsage": "Uso de CPU",
+        "loadAverage": "Carga media (1 / 5 / 15 min)",
+        "memory": "Memoria",
+        "swap": "Swap",
+        "disk": "Disco",
+        "mbuf": "Búferes de red (mbuf)",
+        "temperature": "Temperatura",
+        "uptime": "Tiempo activo",
+        "kernelPti": "PTI del kernel",
+        "mdsMitigation": "Mitigación MDS"
+      },
+      "fullReply": "Respuesta completa"
     },
     "common": {
       "unknown": "Desconocido",
@@ -1174,7 +1284,8 @@
       "revert": "Revertir",
       "createBackup": "Crear copia de seguridad",
       "cancel": "Cancelar",
-      "deleteBackup": "Eliminar la copia de seguridad {{filename}}"
+      "deleteBackup": "Eliminar la copia de seguridad {{filename}}",
+      "exportConfig": "Exportar configuración"
     },
     "backups": {
       "creationUnsupported": "Este adaptador no admite la creación de copias de seguridad guardadas. El historial disponible y la exportación de la configuración son operaciones independientes.",
@@ -1191,34 +1302,57 @@
       "changesDetected": "Cambios detectados",
       "noChanges": "Sin cambios",
       "unavailable": "La comparación no está disponible. Es necesario recuperar correctamente ambos documentos de configuración; no se puede determinar si hay cambios.",
-      "retry": "Reintentar comparación"
+      "retry": "Reintentar comparación",
+      "comparedWith": "Comparado con la configuración guardada el {{timestamp}}: {{description}}"
     },
     "revertDialog": {
       "title": "¿Revertir configuración?",
       "prefix": "¿Revertir la configuración a la copia de seguridad",
       "suffix": "? Esto sobrescribe la configuración en ejecución (reglas, certificados, usuarios, VPN): es destructivo y no se puede deshacer."
-    }
+    },
+    "sizeExact": "{{bytes}} bytes"
   },
   "GatewayAliasesTab": {
     "title": "Alias de firewall",
     "description": "Grupos con nombre de hosts, redes o puertos usados en las reglas",
-    "searchPlaceholder": "Buscar alias...",
+    "descriptionOpenwrt": "Conjuntos de direcciones con nombre (ipsets de fw4) de hosts o redes usados en las reglas",
+    "searchPlaceholder": "Buscar alias…",
     "columns": {
       "name": "Nombre",
       "type": "Tipo",
+      "family": "Familia",
       "content": "Contenido",
       "description": "Descripción",
       "enabled": "Habilitado"
     },
     "actions": {
       "addAlias": "Agregar alias"
+    },
+    "builtIn": "Integrado",
+    "builtInHint": "OPNsense crea este alias por sí mismo y su API no puede cambiarlo. Cámbialo en OPNsense.",
+    "types": {
+      "host": "Host(s)",
+      "network": "Red(es)",
+      "port": "Puerto(s)",
+      "url": "URL (IP)",
+      "urltable": "Tabla URL (IP)",
+      "urljson": "Tabla URL en JSON (IP)",
+      "geoip": "GeoIP",
+      "mac": "Dirección MAC",
+      "external": "Externo (avanzado)",
+      "dynipv6host": "Host IPv6 dinámico",
+      "networkgroup": "Grupo de redes",
+      "asn": "ASN de BGP",
+      "authgroup": "Grupo de autenticación",
+      "internal": "Interno (automático)"
     }
   },
   "GatewayResourceDialogs": {
     "toast": {
       "successTitle": "Éxito",
       "errorTitle": "Error",
-      "operationFailed": "La operación falló"
+      "operationFailed": "La operación falló",
+      "alreadyExisted": "Ya existía; no se cambió nada."
     },
     "actions": {
       "cancel": "Cancelar",
@@ -1241,7 +1375,18 @@
       "yes": "Sí",
       "no": "No",
       "active": "Activo",
-      "alertOnly": "Solo alerta"
+      "alertOnly": "Solo alerta",
+      "both": "Ambas",
+      "in": "Entrada",
+      "out": "Salida",
+      "targetPipe": "Tubería: {{name}}",
+      "targetQueue": "Cola: {{name}}",
+      "matcher": {
+        "default": "Predeterminado",
+        "ac": "Aho-Corasick",
+        "ac-ks": "Aho-Corasick, variante de Ken Steele",
+        "hs": "Hyperscan"
+      }
     },
     "fields": {
       "action": "Acción",
@@ -1275,6 +1420,7 @@
       "keepalive": "Keep-alive (s)",
       "role": "Rol",
       "tunnelNetwork": "Red del túnel",
+      "wireGuardServer": "Servidor",
       "localNetwork": "Red local",
       "gateway": "Puerta de enlace",
       "bandwidth": "Ancho de banda",
@@ -1283,7 +1429,17 @@
       "idsEnabled": "IDS habilitado",
       "ipsMode": "Modo IPS (descartar paquetes)",
       "patternMatcher": "Comparador de patrones",
-      "interfacesCsv": "Interfaces (separadas por comas)"
+      "interfacesCsv": "Interfaces (separadas por comas)",
+      "pipe": "Tubería",
+      "weight": "Peso",
+      "shaperTarget": "Tubería o cola",
+      "direction": "Dirección (en la interfaz)",
+      "sequence": "Orden",
+      "sqmInterface": "Interfaz (SQM de OpenWrt)",
+      "certificate": "Certificado",
+      "remoteServer": "Dirección del servidor",
+      "ruleEnabled": "Habilitada",
+      "logMatches": "Registrar coincidencias"
     },
     "placeholders": {
       "any": "cualquiera",
@@ -1293,7 +1449,12 @@
       "base64PublicKey": "Clave pública Base64",
       "officeVpn": "VPN de oficina",
       "uploadLimit": "Límite de subida",
-      "aliasEntry": "10.0.0.1 o 192.168.1.0/24"
+      "aliasEntry": "10.0.0.1 o 192.168.1.0/24",
+      "chooseServer": "Elige un servidor",
+      "choosePipe": "Elige una tubería",
+      "chooseTarget": "Elige una tubería o cola",
+      "positionLast": "Después de la última regla",
+      "chooseCertificate": "Elija un certificado"
     },
     "delete": {
       "title": "Eliminar {{resource}}",
@@ -1304,7 +1465,12 @@
     "rule": {
       "title": "Enviar regla de firewall",
       "description": "Crear una nueva regla de firewall en la puerta de enlace",
-      "successMsg": "Regla de firewall enviada"
+      "successMsg": "Regla de firewall enviada",
+      "positionHint": "Los números más bajos se evalúan primero; la columna Orden de la pestaña de reglas muestra los números actuales. Si se deja vacío, OPNsense añade la regla después de todas las existentes, donde una regla de bloqueo no afecta al tráfico que una regla anterior ya permite.",
+      "titleEdit": "Editar regla de firewall",
+      "descriptionEdit": "Cambia la regla en la puerta de enlace. Solo se escriben los campos que cambias.",
+      "updated": "Regla de firewall actualizada",
+      "moveHint": "Los números más bajos se comprueban primero; la columna Orden de la pestaña de reglas muestra los números actuales. Cambia el número para mover la regla."
     },
     "dnsOverride": {
       "titleNew": "Nueva sustitución de host DNS",
@@ -1337,59 +1503,91 @@
     "sourceNat": {
       "title": "Nueva regla NAT de origen",
       "description": "Enmascarar o traducir el tráfico saliente",
-      "created": "Regla NAT de origen creada"
+      "created": "Regla NAT de origen creada",
+      "titleEdit": "Editar regla de NAT de origen",
+      "updated": "Regla de NAT de origen actualizada"
     },
     "alias": {
       "titleNew": "Nuevo alias",
       "titleEdit": "Editar alias",
       "description": "Grupo con nombre de hosts, redes o puertos",
+      "descriptionOpenwrt": "Conjunto con nombre de hosts o redes",
       "created": "Alias creado",
       "updated": "Alias actualizado",
       "addEntry": "Agregar entrada",
       "contentLabel": "Contenido",
       "contentDescription": "Agrega un host, red o puerto por fila.",
+      "contentDescriptionOpenwrt": "Añada un host o una red por fila, todos IPv4 o todos IPv6. Un conjunto conserva su familia una vez creado.",
       "emptyTitle": "Aún no hay entradas",
       "emptyDescription": "Haz clic en Agregar entrada para crear el primer elemento.",
       "entryLabel": "Entrada {{index}}",
       "removeEntry": "Quitar entrada {{index}}"
     },
-    "aliasTypes": {
-      "host": "Host(s)",
-      "network": "Red(es)",
-      "port": "Puerto(s)",
-      "url": "Tabla de URL",
-      "external": "Externo"
-    },
     "wireGuardServer": {
       "title": "Nuevo servidor WireGuard",
       "description": "Crear una nueva interfaz de túnel WireGuard",
-      "created": "Servidor WireGuard creado"
+      "created": "Servidor WireGuard creado",
+      "titleEdit": "Editar servidor WireGuard",
+      "updated": "Servidor WireGuard actualizado"
     },
     "wireGuardPeer": {
       "title": "Nuevo par WireGuard",
       "description": "Agregar un par a un servidor WireGuard",
-      "created": "Par WireGuard creado"
+      "created": "Par WireGuard creado",
+      "titleEdit": "Editar par WireGuard",
+      "updated": "Par WireGuard actualizado"
     },
     "openVpn": {
       "title": "Nueva instancia de OpenVPN",
       "description": "Crear un servidor o cliente OpenVPN",
-      "created": "Instancia de OpenVPN creada"
+      "created": "Instancia de OpenVPN creada",
+      "noCertificates": "El firewall no tiene ningún certificado firmado por una autoridad de certificación. Cree uno en System > Trust en OPNsense y vuelva aquí.",
+      "noCertificatesPfsense": "El firewall no tiene ningún certificado firmado por una autoridad de certificación. Cree uno en System > Certificates en pfSense y vuelva aquí.",
+      "certificatesFailed": "No se pudieron leer los certificados del firewall. Cierre este diálogo y vuelva a intentarlo.",
+      "titleEdit": "Editar instancia de OpenVPN",
+      "descriptionEdit": "Cambie la instancia tal como la guarda el cortafuegos. Un servidor sigue siendo un servidor.",
+      "updated": "Instancia de OpenVPN actualizada",
+      "keepCertificate": "Mantener el certificado actual"
     },
     "staticRoute": {
       "title": "Nueva ruta estática",
       "description": "Agregar una ruta configurada manualmente",
-      "created": "Ruta estática creada"
+      "created": "Ruta estática creada",
+      "titleEdit": "Editar ruta estática",
+      "descriptionEdit": "Cambie la ruta tal como la guarda el gateway",
+      "updated": "Ruta estática actualizada",
+      "interfaceHint": "La red por la que sale la ruta. Una ruta nueva va en lan si no eliges otra."
     },
     "shaperPipe": {
       "title": "Nueva tubería de modelado",
       "description": "Tubería limitadora de ancho de banda",
-      "created": "Tubería de modelado creada"
+      "created": "Tubería de modelado creada",
+      "titleEdit": "Editar canal del limitador",
+      "descriptionEdit": "Cambie el canal tal como lo guarda el cortafuegos",
+      "updated": "Canal del limitador actualizado"
+    },
+    "shaperQueue": {
+      "title": "Nueva cola de modelado",
+      "description": "Reparte el ancho de banda de una tubería por peso",
+      "created": "Cola de modelado creada",
+      "titleEdit": "Editar cola del limitador",
+      "descriptionEdit": "Cambie la cola tal como la guarda el cortafuegos",
+      "updated": "Cola del limitador actualizada"
+    },
+    "shaperRule": {
+      "title": "Nueva regla de modelado",
+      "description": "Envía el tráfico que coincide a una tubería o cola",
+      "created": "Regla de modelado creada",
+      "titleEdit": "Editar regla del limitador",
+      "descriptionEdit": "Cambie la regla tal como la guarda el cortafuegos.",
+      "updated": "Regla del limitador actualizada"
     },
     "ids": {
       "title": "Editar configuración IDS/IPS",
       "description": "Actualizar la configuración de detección de intrusiones",
       "updated": "Configuración de IDS actualizada"
-    }
+    },
+    "writesNow": "Al guardar, se escribe en la puerta de enlace de inmediato. No queda pendiente de revisión."
   },
   "MikroTikIpTab": {
     "loading": "Cargando configuración L3 de RouterOS…",
@@ -1443,11 +1641,11 @@
     },
     "addresses": {
       "title": "Direcciones IP",
-      "description": "Filas /ip/address · crear + eliminar (RouterOS no tiene un PATCH estable para esta tabla)",
+      "description": "Solo agregar y eliminar: RouterOS no ofrece una forma estable de editar una dirección.",
       "add": "Agregar dirección",
       "loadError": "No se pudieron cargar las direcciones IP",
       "emptyTitle": "Sin direcciones IP",
-      "emptyDescription": "No hay filas /ip/address en este router.",
+      "emptyDescription": "No hay direcciones IP en este router.",
       "fallbackLabel": "dirección",
       "deleteAria": "Eliminar dirección IP {{label}}",
       "columns": {
@@ -1460,11 +1658,11 @@
     },
     "routes": {
       "title": "Rutas estáticas",
-      "description": "Filas /ip/route · CRUD completo",
+      "description": "Rutas estáticas. Agregar, editar y eliminar.",
       "add": "Agregar ruta",
       "loadError": "No se pudieron cargar las rutas",
       "emptyTitle": "Sin rutas",
-      "emptyDescription": "No hay filas /ip/route en este router.",
+      "emptyDescription": "No hay rutas en este router.",
       "fallbackLabel": "ruta",
       "rowLabel": "{{dst}} vía {{gateway}}",
       "editAria": "Editar ruta {{label}}",
@@ -1479,7 +1677,7 @@
     },
     "pools": {
       "title": "Pools de IP",
-      "description": "Filas /ip/pool · usadas por DHCP y PPP",
+      "description": "Grupos de direcciones usados por DHCP y PPP.",
       "add": "Agregar pool",
       "loadError": "No se pudieron cargar los pools de IP",
       "emptyTitle": "Sin pools de IP",
@@ -1564,11 +1762,11 @@
     },
     "servers": {
       "title": "Servidores DHCP",
-      "description": "Instancias `/ip/dhcp-server` · CRUD completo",
+      "description": "Servidores DHCP. Agregar, editar y eliminar.",
       "add": "Agregar servidor",
       "loadError": "No se pudieron cargar los servidores DHCP",
       "emptyTitle": "Sin servidores DHCP",
-      "emptyDescription": "No hay filas /ip/dhcp-server en este router.",
+      "emptyDescription": "No hay servidores DHCP en este router.",
       "fallbackLabel": "servidor",
       "editAria": "Editar servidor DHCP {{label}}",
       "deleteAria": "Eliminar servidor DHCP {{label}}"
@@ -1588,7 +1786,7 @@
       "description": "Concesiones dinámicas de RouterOS · solo lectura con acción \"Hacer estático\"",
       "loadError": "No se pudieron cargar las concesiones DHCP",
       "emptyTitle": "Sin concesiones activas",
-      "emptyDescription": "No hay filas de concesiones dinámicas en este router en este momento."
+      "emptyDescription": "No hay concesiones dinámicas en este router en este momento."
     },
     "leaseColumns": {
       "ip": "IP",
@@ -1601,7 +1799,7 @@
     },
     "static": {
       "title": "Asignaciones estáticas",
-      "description": "Filas `/ip/dhcp-server/lease` con dynamic=false · CRUD completo",
+      "description": "Concesiones fijadas a una dirección MAC. Agregar, editar y eliminar.",
       "add": "Agregar asignación",
       "emptyTitle": "Sin asignaciones estáticas",
       "emptyDescription": "Agrega una para vincular una MAC a una IP.",
@@ -1620,7 +1818,7 @@
     "serverDialog": {
       "editTitle": "Editar servidor DHCP",
       "addTitle": "Agregar servidor DHCP",
-      "description": "Prepara un cambio en `/ip/dhcp-server` de RouterOS."
+      "description": "Prepara un cambio en /ip/dhcp-server de RouterOS."
     },
     "serverForm": {
       "name": "Nombre",
@@ -1632,7 +1830,7 @@
     "staticDialog": {
       "editTitle": "Editar asignación estática",
       "addTitle": "Agregar asignación estática",
-      "description": "Prepara un cambio en `/ip/dhcp-server/lease` de RouterOS (dynamic=false)."
+      "description": "Prepare una concesión estática en este router."
     },
     "staticForm": {
       "address": "Dirección IP",
@@ -1693,7 +1891,7 @@
     },
     "currentState": {
       "title": "Estado actual",
-      "description": "/system/package/update · versión de RouterOS instalada + última comprobación.",
+      "description": "La versión de RouterOS instalada y la última comprobación de actualizaciones.",
       "loadError": "No se pudo cargar el estado del firmware",
       "empty": {
         "title": "Estado del firmware no disponible",
@@ -1720,7 +1918,7 @@
     },
     "packages": {
       "title": "Paquetes instalados",
-      "description": "/system/package · habilitar / deshabilitar / desinstalar por paquete. Deshabilitar un paquete surte efecto en el próximo reinicio.",
+      "description": "Habilite, deshabilite o desinstale cada paquete. Deshabilitar un paquete surte efecto en el próximo reinicio.",
       "loadError": "No se pudieron cargar los paquetes instalados",
       "empty": {
         "title": "No se reportaron paquetes",
@@ -1745,6 +1943,14 @@
       "tokenLabel": "Token de confirmación",
       "targetVersion": "Versión de destino:",
       "from": "desde"
+    },
+    "packageDialog": {
+      "disableTitle": "¿Desactivar el paquete {{name}}?",
+      "disableDescription": "RouterOS desactiva el paquete en el próximo reinicio, no ahora. Hasta que se vuelva a activar y el router se reinicie, todo lo que ofrece el paquete deja de funcionar.",
+      "disableConfirm": "Preparar desactivación",
+      "uninstallTitle": "¿Desinstalar el paquete {{name}}?",
+      "uninstallDescription": "RouterOS elimina el paquete en el próximo reinicio, no ahora. Para recuperarlo hay que subir su .npk de la misma versión de RouterOS y reiniciar de nuevo.",
+      "uninstallConfirm": "Preparar desinstalación"
     }
   },
   "AddGatewayPage": {
@@ -1762,21 +1968,22 @@
     "actions": {
       "back": "Atrás",
       "next": "Siguiente",
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "addGateway": "Agregar gateway"
     },
     "vendors": {
       "auth": {
         "apiKey": "Autenticación con API Key",
-        "basic": "Usuario/Contraseña"
+        "basic": "Usuario/Contraseña",
+        "apiKeyOrBasic": "API Key o Usuario/Contraseña"
       },
       "opnsense": {
         "description": "Plataforma de firewall y enrutamiento de código abierto de Deciso B.V.",
         "docs": "Crea una API key en System → Access → Users → API keys"
       },
       "pfsense": {
-        "description": "Firewall de nivel empresarial de Netgate (requiere pfSense Plus con API REST)",
-        "docs": "Genera credenciales de API en System → REST API → Settings"
+        "description": "Firewall de código abierto de Netgate (pfSense CE 2.8.1 o 2.9.x con el paquete REST API v2)",
+        "docs": "Instala el paquete REST API de pfSense (v2). Usa un usuario local de pfSense o una API key de System → REST API → Keys."
       },
       "mikrotik": {
         "description": "Plataforma de red basada en RouterOS (API REST v7.1+)",
@@ -1807,14 +2014,13 @@
       "title": "Probar conexión",
       "description": "Verifica que FreeSDN pueda alcanzar tu {{vendor}} en {{host}}:{{port}}",
       "prompt": "Haz clic en el botón de abajo para probar la conexión",
-      "testing": "Probando...",
+      "testing": "Probando…",
       "testButton": "Probar conexión",
-      "connecting": "Conectando a {{host}}...",
+      "connecting": "Conectando a {{host}}…",
       "resultSuccess": "Conexión exitosa",
       "resultFailed": "Conexión fallida",
       "failedFallback": "La prueba de conexión falló",
       "retest": "Volver a probar",
-      "detectedCapabilities": "Capacidades detectadas",
       "details": {
         "hostname": "Nombre de host",
         "version": "Versión",
@@ -1901,7 +2107,9 @@
         "dst": "DST"
       },
       "dstUnknown": "desconocido",
-      "ntpNotice": "Los servidores NTP se gestionan a través de la canalización de cambios preparados. Los valores actuales no se muestran en esta lectura agregada: edite para sobrescribir los servidores primario / secundario y aplique desde el panel de Cambios pendientes."
+      "ntpNotice": "Los servidores NTP se gestionan a través de la canalización de cambios preparados. Los valores actuales no se muestran en esta lectura agregada: edite para sobrescribir los servidores primario / secundario y aplique desde el panel de Cambios pendientes.",
+      "dstOn": "En vigor",
+      "dstOff": "No está en vigor"
     },
     "resource": {
       "title": "Uso de recursos",
@@ -1957,7 +2165,8 @@
     },
     "status": {
       "running": "En ejecución",
-      "stopped": "Detenido"
+      "stopped": "Detenido",
+      "disabled": "Deshabilitado"
     },
     "actions": {
       "start": "Iniciar",
@@ -1966,7 +2175,8 @@
       "updateRules": "Actualizar reglas",
       "edit": "Editar",
       "clearAlerts": "Borrar alertas",
-      "cancel": "Cancelar"
+      "cancel": "Cancelar",
+      "editNeedsRead": "Hay que leer la configuración de IDS de la puerta de enlace antes de poder editarla."
     },
     "alertColumns": {
       "time": "Hora",
@@ -1993,21 +2203,25 @@
     "alerts": {
       "title": "Alertas de IDS ({{count}})",
       "description": "Alertas recientes de detección de intrusiones",
-      "searchPlaceholder": "Buscar alertas..."
+      "searchPlaceholder": "Buscar alertas…"
     },
     "rulesets": {
       "title": "Conjuntos de reglas de IDS",
-      "description": "Categorías de reglas instaladas",
+      "description": "Conjuntos de reglas que el firewall puede descargar",
       "columns": {
         "name": "Nombre",
         "description": "Descripción",
-        "enabled": "Habilitado"
-      }
+        "enabled": "Habilitado",
+        "downloaded": "Descargado"
+      },
+      "summary": "{{enabled}} de {{count}} activados. Solo los conjuntos activados se usan para la detección.",
+      "documentation": "Documentación",
+      "notDownloaded": "Sin descargar"
     },
     "rules": {
       "title": "Reglas de IDS ({{count}})",
       "description": "Reglas de detección individuales",
-      "searchPlaceholder": "Buscar reglas de IDS...",
+      "searchPlaceholder": "Buscar reglas de IDS…",
       "toggle": "Alternar",
       "columns": {
         "sid": "SID",
@@ -2033,7 +2247,9 @@
         "source": "Origen"
       },
       "alertWindow": "Se muestran {{shown}} de {{total}} alertas. Solo se recuperan los primeros 50 registros.",
-      "decisionWindow": "Se muestran {{shown}} de {{total}} decisiones. Solo se recuperan los primeros 50 registros."
+      "alertWindow_one": "Se muestra {{shown}} de {{total}} alerta. Solo se recuperan los primeros 50 registros.",
+      "decisionWindow": "Se muestran {{shown}} de {{total}} decisiones. Solo se recuperan los primeros 50 registros.",
+      "decisionWindow_one": "Se muestra {{shown}} de {{total}} decisión. Solo se recuperan los primeros 50 registros."
     },
     "dialogs": {
       "clearAlerts": {
@@ -2060,7 +2276,11 @@
       "health": "Estado",
       "healthy": "Correcto",
       "degraded": "Degradado",
-      "pfStates": "Estados PF"
+      "pfStates": "Estados PF",
+      "hottestSensor_one": "El más caliente de {{count}} sensor",
+      "hottestSensor_other": "El más caliente de {{count}} sensores",
+      "diskUsedOf": "{{used}} de {{total}} usados",
+      "pfLimit": "Límite {{limit}}"
     },
     "traffic": {
       "title": "Estadísticas de tráfico",
@@ -2071,7 +2291,12 @@
       "noData": "Sin datos de tráfico"
     },
     "healthCheck": {
-      "title": "Detalles de la comprobación de estado"
+      "title": "Detalles de la comprobación de estado",
+      "fields": {
+        "reachable": "Accesible",
+        "hostname": "Nombre de host",
+        "uptime": "Tiempo activo"
+      }
     },
     "gatewayHealth": {
       "title": "Estado de la puerta de enlace",
@@ -2080,7 +2305,7 @@
       "monitor": "Monitor",
       "latency": "Latencia",
       "loss": "Pérdida",
-      "stddev": "Desv. estándar"
+      "stddev": "Fluctuación"
     },
     "monit": {
       "title": "Monit",
@@ -2130,13 +2355,25 @@
     },
     "graph": {
       "title": "Gráfico de topología",
-      "description": "Vecinos detectados por LLDP, CDP y MNDP. El dispositivo informó {{count}} vecino(s).",
+      "description_one": "Vecinos detectados por LLDP, CDP y MNDP. El dispositivo informó {{count}} vecino.",
+      "description_other": "Vecinos detectados por LLDP, CDP y MNDP. El dispositivo informó {{count}} vecinos.",
       "loadError": "Error al cargar la topología",
       "legend": "Leyenda:",
       "empty": {
         "title": "No se detectaron vecinos",
         "description": "El dispositivo aún no ha visto ningún vecino L2. Esto es normal en redes aisladas (CHR de laboratorio) o antes de que circule tráfico LLDP/CDP/MNDP. Verifique que la detección esté habilitada en el ámbito de interfaz correcto."
-      }
+      },
+      "partial": {
+        "message": "No se pudo leer parte de la topología ({{reads}}). El gráfico muestra lo que sí respondió.",
+        "retry": "Reintentar",
+        "reads": {
+          "identity": "identidad del router",
+          "interfaces": "interfaces",
+          "neighbors": "vecinos",
+          "lldp_neighbors": "vecinos LLDP"
+        }
+      },
+      "otherProtocol": "Otro"
     },
     "settings": {
       "title": "Ajustes de detección de vecinos",
@@ -2152,7 +2389,7 @@
     },
     "lldp": {
       "title": "LLDP por interfaz",
-      "description": "/interface/lldp/interface, cada interfaz con un vecino LLDP visible.",
+      "description": "Cada interfaz con un vecino LLDP visible.",
       "loadError": "Error al cargar las interfaces LLDP",
       "empty": {
         "title": "Sin vecinos LLDP",
@@ -2167,9 +2404,9 @@
     },
     "dialog": {
       "title": "Editar ajustes de detección de vecinos",
-      "description": "Prepara un cambio en /ip/neighbor/discovery-settings. Los campos vacíos dejan el valor existente sin cambios.",
+      "description": "Prepara un cambio en /ip/neighbor/discovery-settings. Solo se envían los campos que cambie.",
       "protocolLabel": "Protocolos habilitados",
-      "protocolHelp": "Lista separada por comas. RouterOS admite lldp, cdp, mndp.",
+      "protocolHelp": "Lista separada por comas. RouterOS admite lldp, cdp, mndp. Déjela vacía para desactivar el descubrimiento de vecinos.",
       "scopeLabel": "Lista de interfaces",
       "scopeHelp": "Use all para escuchar en todas partes, o el nombre de una lista de interfaces definida.",
       "badge": "Los bordes del gráfico de topología se colorean según el protocolo de origen.",
@@ -2190,6 +2427,7 @@
       "protocol": "Protocolo",
       "source": "Origen",
       "destination": "Destino",
+      "direction": "Dirección",
       "queue": "Cola"
     },
     "values": {
@@ -2309,8 +2547,10 @@
   "GatewayRulesTab": {
     "title": "Reglas de firewall",
     "liveRulesFrom": "Reglas en vivo de {{vendor}}",
+    "orderNote": "OPNsense evalúa primero sus reglas automáticas (listadas bajo la tabla) y después las demás por número de orden; una regla nueva sin orden va después de ellas.",
+    "automatic": "Automática",
     "pushRule": "Enviar regla",
-    "searchPlaceholder": "Buscar reglas...",
+    "searchPlaceholder": "Buscar reglas…",
     "notSuffix": " (no)",
     "columns": {
       "action": "Acción",
@@ -2322,8 +2562,13 @@
       "gateway": "Puerta de enlace",
       "description": "Descripción",
       "enabled": "Habilitado",
-      "log": "Registro"
-    }
+      "log": "Registro",
+      "order": "Orden"
+    },
+    "automaticGroup": "Reglas automáticas ({{count}})",
+    "automaticNote": "OPNsense crea estas reglas por sí mismo. Solo se pueden cambiar en OPNsense.",
+    "readOnly": "Solo lectura",
+    "readOnlyHint": "La API de OPNsense no puede cambiar esta regla (la conserva su página de reglas antigua). Cámbiala en OPNsense."
   },
   "GatewayLogsTab": {
     "title": "Registros del sistema y firewall",
@@ -2332,8 +2577,8 @@
       "firewall": "Firewall",
       "system": "Sistema"
     },
-    "searchFirewall": "Buscar registros del firewall...",
-    "searchSystem": "Buscar registros del sistema...",
+    "searchFirewall": "Buscar registros del firewall…",
+    "searchSystem": "Buscar registros del sistema…",
     "loading": "Cargando los registros actuales…",
     "unavailable": "Los registros no están disponibles. No se ha confirmado una lectura vacía correcta.",
     "retry": "Reintentar registros"
@@ -2349,8 +2594,11 @@
       "interfaces": "Interfaces",
       "firewall": "Firewall",
       "portForwards": "Reenvío de puertos",
+      "sourceNat": "NAT de origen",
+      "routes": "Rutas estáticas",
       "dhcpLeases": "Concesiones DHCP",
       "dhcpStatic": "DHCP estático",
+      "aliases": "Alias",
       "arp": "ARP / Vecinos"
     },
     "actions": {
@@ -2393,6 +2641,7 @@
     "interfaces": {
       "title": "Interfaces de red",
       "count": "{{n}} interfaces",
+      "count_one": "{{n}} interfaz",
       "empty": "No hay interfaces.",
       "col": {
         "interface": "Interfaz",
@@ -2405,6 +2654,7 @@
     "firewall": {
       "title": "Reglas de firewall",
       "count": "{{n}} reglas",
+      "count_one": "{{n}} regla",
       "newRule": "Nueva regla",
       "empty": "No hay reglas de firewall.",
       "confirmDelete": "¿Preparar la eliminación de la regla '{{name}}'?",
@@ -2419,6 +2669,7 @@
     "portForwards": {
       "title": "Reenvío de puertos",
       "count": "{{n}} reenvíos",
+      "count_one": "{{n}} reenvío",
       "newForward": "Nuevo reenvío",
       "empty": "No hay reenvíos de puertos configurados.",
       "confirmDelete": "¿Preparar la eliminación del reenvío de puertos '{{name}}'?",
@@ -2433,17 +2684,24 @@
     "dhcp": {
       "title": "Concesiones DHCP",
       "count": "{{n}} concesiones",
+      "count_one": "{{n}} concesión",
       "empty": "No hay concesiones DHCP activas.",
       "col": {
         "hostname": "Nombre de host",
         "ipAddress": "Dirección IP",
         "mac": "MAC",
         "expires": "Expira"
+      },
+      "expiry": {
+        "unlimited": "Sin límite",
+        "expired": "Caducada",
+        "in": "en {{span}}"
       }
     },
     "arp": {
       "title": "ARP / Vecinos",
       "count": "{{n}} entradas",
+      "count_one": "{{n}} entrada",
       "empty": "La tabla ARP está vacía.",
       "col": {
         "ipAddress": "Dirección IP",
@@ -2454,6 +2712,7 @@
     "dhcpStatic": {
       "title": "Hosts estáticos DHCP",
       "count": "{{n}} reservas",
+      "count_one": "{{n}} reserva",
       "newReservation": "Nueva reserva",
       "emptyPrefix": "No hay reservas estáticas. Haz clic en",
       "emptySuffix": "para agregar una.",
@@ -2467,8 +2726,15 @@
     "ruleDialog": {
       "title": "Nueva regla de firewall",
       "name": "Nombre",
-      "zoneSrc": "Zona (origen)",
-      "target": "Destino",
+      "zoneSrc": "Zona de origen",
+      "zoneDest": "Zona de destino",
+      "zoneDestEmpty": "Vacía: este router",
+      "target": "Acción",
+      "targets": {
+        "accept": "Aceptar",
+        "drop": "Descartar",
+        "reject": "Rechazar"
+      },
       "protocol": "Protocolo",
       "destPort": "Puerto de destino",
       "submit": "Preparar regla"
@@ -2493,7 +2759,45 @@
     "confirmStaged": {
       "body": "Todavía no cambia nada en el router. La eliminación queda en Cambios pendientes hasta que la apliques allí.",
       "action": "Preparar eliminación"
-    }
+    },
+    "protocols": {
+      "tcpUdp": "TCP y UDP",
+      "tcp": "TCP",
+      "udp": "UDP",
+      "icmp": "ICMP",
+      "any": "Cualquiera"
+    },
+    "sourceNat": {
+      "title": "NAT de origen",
+      "description": "Redirecciones de fw4 que reescriben el origen del tráfico que sale por una zona. Los reenvíos de puertos tienen su propia pestaña.",
+      "add": "Nuevo NAT de origen",
+      "empty": "Este router no tiene reglas de NAT de origen.",
+      "any": "cualquiera",
+      "col": {
+        "name": "Nombre",
+        "zone": "Zona de salida",
+        "source": "Origen",
+        "destination": "Destino",
+        "proto": "Proto",
+        "rewrite": "Reescribir a",
+        "enabled": "Habilitada"
+      }
+    },
+    "routes": {
+      "title": "Rutas estáticas",
+      "description": "Rutas de netifd, cada una en una interfaz lógica.",
+      "empty": "Este router no tiene rutas estáticas.",
+      "col": {
+        "network": "Red",
+        "gateway": "Puerta de enlace",
+        "interface": "Interfaz",
+        "metric": "Métrica",
+        "description": "Descripción",
+        "enabled": "Habilitada"
+      },
+      "add": "Nueva ruta"
+    },
+    "stagedHint": "Al guardar, el cambio queda preparado; el router cambia solo cuando lo aplica desde Cambios pendientes."
   },
   "MikroTikSnmpTab": {
     "loading": "Cargando SNMP de RouterOS…",
@@ -2522,7 +2826,7 @@
     },
     "server": {
       "title": "Servidor SNMP",
-      "description": "Instancia única /snmp · habilita el daemon y define los metadatos de trap-community / contacto / ubicación.",
+      "description": "Active el servicio SNMP y configure la comunidad de traps, el contacto y la ubicación.",
       "body": "Usa el cuadro de diálogo para actualizar el estado de habilitación del servidor SNMP y los metadatos básicos. La lectura de /snmp/settings forma parte del dominio de seguridad existente: los operadores pueden verificar el cambio preparado en la cola de cambios pendientes antes de aplicarlo."
     },
     "traps": {
@@ -2540,7 +2844,7 @@
     },
     "v3Users": {
       "title": "Usuarios SNMPv3",
-      "description": "Filas v3 de /snmp/community · autenticación + cifrado por usuario. Las contraseñas son de solo escritura y nunca se muestran.",
+      "description": "Usuarios SNMPv3, cada uno con su propia autenticación y cifrado. Las contraseñas son de solo escritura y nunca se muestran.",
       "loadError": "No se pudieron cargar los usuarios SNMPv3",
       "empty": {
         "title": "No hay usuarios SNMPv3 definidos",
@@ -2560,7 +2864,9 @@
       "trapCommunity": "Comunidad de trap",
       "contact": "Contacto",
       "location": "Ubicación",
-      "locationPlaceholder": "rack-3 / piso 2"
+      "locationPlaceholder": "rack-3 / piso 2",
+      "loading": "Cargando la configuración SNMP actual del router…",
+      "loadError": "No se pudo leer la configuración SNMP actual del router"
     },
     "trapDialog": {
       "addTitle": "Agregar destino de trap",
@@ -2620,7 +2926,6 @@
       "pool": "Grupo",
       "profile": "Perfil",
       "enabled": "Habilitado",
-      "comment": "Comentario",
       "actions": "Acciones",
       "rateLimit": "Límite de tasa",
       "sessionTimeout": "Tiempo de sesión",
@@ -2637,7 +2942,6 @@
       "interface": "Interfaz",
       "addressPool": "Grupo de direcciones",
       "profile": "Perfil",
-      "comment": "Comentario",
       "rateLimit": "Límite de tasa (rx/tx)",
       "sessionTimeout": "Tiempo de sesión",
       "idleTimeout": "Tiempo de inactividad",
@@ -2645,17 +2949,17 @@
     },
     "servers": {
       "title": "Servidores de hotspot",
-      "description": "enlaces por interfaz · CRUD completo",
+      "description": "Servidores hotspot por interfaz. Agregar, editar y eliminar.",
       "loadError": "Error al cargar los servidores de hotspot",
       "emptyTitle": "Sin servidores de hotspot",
-      "emptyDescription": "No hay filas /ip/hotspot en este router."
+      "emptyDescription": "No hay servidores hotspot en este router."
     },
     "profiles": {
       "title": "Perfiles de usuario",
-      "description": "plantillas de tasa / cuota · CRUD completo",
+      "description": "Plantillas de velocidad y cuota. Agregar, editar y eliminar.",
       "loadError": "Error al cargar los perfiles de usuario del hotspot",
       "emptyTitle": "Sin perfiles de usuario",
-      "emptyDescription": "No hay filas /ip/hotspot/user/profile en este router."
+      "emptyDescription": "No hay perfiles de usuario hotspot en este router."
     },
     "active": {
       "title": "Usuarios activos",
@@ -2670,17 +2974,20 @@
       "editServer": "Editar servidor de hotspot {{name}}",
       "deleteServer": "Eliminar servidor de hotspot {{name}}",
       "editProfile": "Editar perfil de hotspot {{name}}",
-      "deleteProfile": "Eliminar perfil de hotspot {{name}}"
+      "deleteProfile": "Eliminar perfil de hotspot {{name}}",
+      "switchOnServer": "Encender el servidor hotspot {{name}}",
+      "switchOffServer": "Apagar el servidor hotspot {{name}}"
     },
     "serverDialog": {
       "addTitle": "Agregar servidor de hotspot",
       "editTitle": "Editar servidor de hotspot",
-      "description": "Preparar un cambio en RouterOS ``/ip/hotspot``."
+      "description": "Preparar un cambio en RouterOS /ip/hotspot.",
+      "startsOff": "RouterOS crea el servidor apagado: enciéndalo desde su fila una vez aplicado el cambio."
     },
     "profileDialog": {
       "addTitle": "Agregar perfil de usuario",
       "editTitle": "Editar perfil de usuario",
-      "description": "Preparar un cambio en RouterOS ``/ip/hotspot/user/profile``."
+      "description": "Preparar un cambio en RouterOS /ip/hotspot/user/profile."
     },
     "deleteDialog": {
       "title": "¿Preparar eliminación?",
@@ -2710,7 +3017,10 @@
       "profileDeleteStaged": "Eliminación de perfil de usuario preparada",
       "profileCreateFailed": "Error al preparar la creación del perfil",
       "profileUpdateFailed": "Error al preparar la actualización del perfil",
-      "profileDeleteFailed": "Error al preparar la eliminación del perfil"
+      "profileDeleteFailed": "Error al preparar la eliminación del perfil",
+      "serverSwitchOnStaged": "Encendido del servidor hotspot preparado",
+      "serverSwitchOffStaged": "Apagado del servidor hotspot preparado",
+      "serverSwitchFailed": "No se pudo preparar el cambio de estado del servidor"
     }
   },
   "MikroTikBackupTab": {
@@ -2721,12 +3031,11 @@
     "actions": {
       "createBinary": "Crear copia binaria",
       "exportConfig": "Exportar configuración (.rsc)",
-      "uploadBackup": "Subir copia de seguridad",
       "refresh": "Actualizar"
     },
     "savedBackups": {
       "title": "Copias de seguridad guardadas",
-      "description": "`/file` filtrado a `.backup` y `.rsc`. La restauración requiere confirmación escrita y reinicia el dispositivo con la configuración guardada."
+      "description": "Archivos .backup y .rsc guardados. La restauración pide escribir una confirmación y reinicia el router con la configuración guardada."
     },
     "errors": {
       "loadBackups": "No se pudieron cargar las copias de seguridad"
@@ -2753,8 +3062,6 @@
       "createError": "No se pudo poner en cola la copia de seguridad",
       "exportSuccess": "Exportación de texto en cola",
       "exportError": "No se pudo poner en cola la exportación",
-      "uploadSuccess": "Subida de copia de seguridad en cola",
-      "uploadError": "No se pudo poner en cola la subida",
       "deleteSuccess": "Eliminación de copia de seguridad en cola",
       "deleteError": "No se pudo poner en cola la eliminación",
       "restoreSuccess": "Restauración de copia de seguridad en cola",
@@ -2765,7 +3072,7 @@
     },
     "createDialog": {
       "title": "Crear copia binaria",
-      "description": "Pone en cola una llamada `/system/backup/save`. El archivo `.backup` resultante se almacena en RouterOS y contiene el estado completo del sistema.",
+      "description": "Pone en cola una llamada /system/backup/save. El archivo .backup resultante se almacena en RouterOS y contiene el estado completo del sistema.",
       "nameLabel": "Nombre de archivo (sin extensión)",
       "namePlaceholder": "pre-actualizacion",
       "passwordLabel": "Contraseña (opcional · cifra la copia de seguridad)",
@@ -2774,21 +3081,12 @@
     },
     "exportDialog": {
       "title": "Exportar configuración como .rsc",
-      "description": "Pone en cola una llamada `/export`. El resultado es un script de RouterOS legible guardado en un archivo `.rsc` que puedes revisar antes de reimportar.",
-      "commentLabel": "Comentario",
-      "commentPlaceholder": "instantánea de configuración",
-      "encryptedLabel": "Exportación cifrada (contraseñas y claves incluidas como texto cifrado)",
+      "description": "Prepara un /export de RouterOS en un archivo .rsc del router: un script legible de la configuración. Las contraseñas y claves se omiten.",
+      "fileLabel": "Nombre de archivo (opcional)",
+      "filePlaceholder": "config-snapshot",
+      "fileHint": "RouterOS añade .rsc. Déjelo vacío para usar freesdn-export con la fecha y la hora.",
+      "fileInvalid": "Use un nombre de archivo simple, sin carpetas ni \"..\".",
       "submit": "Poner exportación en cola"
-    },
-    "uploadDialog": {
-      "title": "Subir copia de seguridad",
-      "description": "Sube un archivo de copia de seguridad al almacenamiento de RouterOS. El archivo se procesa como texto utf-8; para binarios `.backup`, cópialos mediante SCP / Winbox.",
-      "chooseFileLabel": "Elegir archivo",
-      "nameLabel": "Nombre de archivo de destino",
-      "namePlaceholder": "restore.rsc",
-      "charsLoaded": "{{count}} caracteres cargados",
-      "noFileSelected": "Ningún archivo seleccionado.",
-      "submit": "Poner subida en cola"
     },
     "deleteDialog": {
       "title": "Eliminar copia de seguridad",
@@ -2824,7 +3122,11 @@
       "peer": "Par",
       "lastHandshake": "Último handshake",
       "transferRx": "Transferencia RX",
-      "transferTx": "Transferencia TX"
+      "transferTx": "Transferencia TX",
+      "localNetwork": "Red local",
+      "remoteNetwork": "Red remota",
+      "mode": "Modo",
+      "proposal": "Propuesta"
     },
     "actions": {
       "server": "Servidor",
@@ -2842,7 +3144,9 @@
       "disabled": "Deshabilitado",
       "enabled": "Habilitado",
       "running": "En ejecución",
-      "stopped": "Detenido"
+      "stopped": "Detenido",
+      "online": "En línea",
+      "offline": "Sin conexión"
     },
     "common": {
       "yes": "Sí",
@@ -2857,11 +3161,16 @@
     },
     "handshakes": {
       "title": "Handshakes de WireGuard",
-      "description": "Marcas de tiempo del último handshake de cada par"
+      "description": "Marcas de tiempo del último handshake de cada par",
+      "never": "Nunca"
     },
     "openvpn": {
       "title": "OpenVPN",
-      "summary": "{{instances}} instancias, {{sessions}} sesiones activas",
+      "summary": "{{instances}}, {{sessions}}",
+      "instanceCount_one": "{{count}} instancia",
+      "instanceCount_other": "{{count}} instancias",
+      "sessionCount_one": "{{count}} sesión activa",
+      "sessionCount_other": "{{count}} sesiones activas",
       "instanceFallback": "Instancia {{index}}",
       "tunnel": "Túnel",
       "protocol": "Protocolo",
@@ -2869,10 +3178,24 @@
       "local": "Local",
       "activeSessions": "Sesiones activas",
       "connected": "Conectado",
-      "empty": "No hay instancias de OpenVPN configuradas"
+      "empty": "No hay instancias de OpenVPN configuradas",
+      "mode": "Modo",
+      "roles": {
+        "server": "Servidor",
+        "client": "Cliente"
+      },
+      "modes": {
+        "p2p_tls": "Punto a punto (SSL/TLS)",
+        "p2p_shared_key": "Punto a punto (clave compartida)",
+        "server_tls": "Acceso remoto (SSL/TLS)",
+        "server_user": "Acceso remoto (autenticación de usuario)",
+        "server_tls_user": "Acceso remoto (SSL/TLS + autenticación de usuario)"
+      }
     },
     "ipsec": {
       "title": "IPsec",
+      "activeSas_one": "{{count}} SA activa",
+      "activeSas_other": "{{count}} SA activas",
       "description": "Túneles de Fase 1 y Fase 2",
       "phase1": "Fase 1",
       "phase2": "Fase 2",
@@ -2880,7 +3203,32 @@
     },
     "ipsecStatus": {
       "title": "Estado en vivo de IPsec",
-      "description": "Estado de túneles en tiempo real desde el gateway"
+      "description": "Estado de túneles en tiempo real desde el gateway",
+      "sad": "Asociaciones de seguridad (SAD)",
+      "spd": "Políticas (SPD)",
+      "noSas": "No hay asociaciones de seguridad instaladas.",
+      "noPolicies": "No hay políticas instaladas.",
+      "spdNotReported": "pfSense no informa de sus políticas IPsec.",
+      "fields": {
+        "src": "Origen",
+        "dst": "Destino",
+        "dir": "Dirección",
+        "proto": "Protocolo",
+        "spi": "SPI",
+        "reqid": "ID de solicitud",
+        "connection": "Conexión",
+        "state": "Estado",
+        "version": "Versión de IKE",
+        "local_host": "Dirección local",
+        "local_id": "ID local",
+        "remote_host": "Dirección remota",
+        "remote_id": "ID remoto",
+        "encryption": "Cifrado",
+        "integrity": "Integridad",
+        "dh_group": "Grupo DH",
+        "established": "Establecida (s)",
+        "child_sas": "SA hijas"
+      }
     },
     "tailscale": {
       "title": "Tailscale",
@@ -2897,97 +3245,71 @@
       "exitNodePeers": "Pares de nodo de salida"
     },
     "rawStatus": {
-      "title": "Estado sin procesar de VPN"
+      "title": "Respuesta VPN completa",
+      "description": "Todo lo que respondió la puerta de enlace sobre la VPN, incluido lo que muestran las tablas de arriba. Las claves privadas y los secretos están ocultos.",
+      "show": "Mostrar la respuesta completa"
+    },
+    "copyPublicKey": "Copiar clave pública",
+    "tailnet": {
+      "title": "Tailnet",
+      "unread": "El cliente de Tailscale de la puerta de enlace no informó de su tailnet: está detenido o no se pudo leer su estado.",
+      "state": "Estado",
+      "thisNode": "Esta puerta de enlace",
+      "addresses": "Direcciones de Tailscale",
+      "magicDns": "Sufijo de MagicDNS",
+      "peersOnline": "Pares en línea",
+      "noPeers": "No hay otros dispositivos en la tailnet.",
+      "peersCaption": "Pares de la tailnet que ve esta puerta de enlace",
+      "os": "SO",
+      "exitNode": "Nodo de salida"
+    },
+    "netbird": {
+      "title": "NetBird",
+      "description": "El complemento os-netbird de esta puerta de enlace: su configuración, el servicio y la malla según su cliente.",
+      "enabled": "Activado",
+      "wireguardPort": "Puerto de WireGuard",
+      "accessLan": "Acceso a la LAN",
+      "serverRoutes": "Acepta rutas del servidor",
+      "clientRoutes": "Acepta rutas de clientes",
+      "blockInbound": "Bloquea entrantes",
+      "noMesh": "Sin estado de la malla: el servicio de NetBird está detenido o sin sesión iniciada.",
+      "management": "Gestión",
+      "signal": "Señalización",
+      "managementUrl": "Servidor de gestión",
+      "thisPeer": "Esta puerta de enlace",
+      "address": "Dirección de NetBird",
+      "version": "Versión del cliente",
+      "peersConnected": "Pares conectados",
+      "noPeers": "No hay otros pares en la malla.",
+      "peersCaption": "Pares de NetBird que ve esta puerta de enlace",
+      "routes": "Redes"
+    },
+    "mesh": {
+      "name": "Nombre",
+      "address": "Dirección",
+      "status": "Estado",
+      "path": "Ruta",
+      "online": "En línea",
+      "offline": "Sin conexión",
+      "connected": "Conectado",
+      "disconnected": "Desconectado",
+      "connecting": "Conectando",
+      "idle": "Inactivo",
+      "direct": "Directa",
+      "relayed": "Retransmitida",
+      "relayedVia": "Retransmitida por {{relay}}",
+      "ofTotal": "{{n}} de {{total}}",
+      "shownOf": "Se muestran {{shown}} de {{total}} pares."
     }
   },
   "GatewayListPage": {
-    "header": {
-      "title": "Puertas de enlace",
-      "subtitle": "Administra las integraciones de firewall y router"
-    },
-    "actions": {
-      "addGateway": "Agregar puerta de enlace",
-      "viewDetails": "Ver detalles",
-      "testConnection": "Probar conexión",
-      "syncNow": "Sincronizar ahora",
-      "delete": "Eliminar"
-    },
-    "errors": {
-      "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
-    },
-    "stats": {
-      "totalGateways": "Total de puertas de enlace",
-      "online": "En línea",
-      "offlineCount": "{{count}} sin conexión",
-      "allReachable": "Todas las puertas de enlace accesibles",
-      "syncOk": "Sincronización correcta",
-      "failedCount": "{{count}} con error",
-      "platforms": "Plataformas",
-      "noGateways": "Aún no hay puertas de enlace"
-    },
-    "table": {
-      "title": "Puertas de enlace de firewall",
-      "description": "Plataformas de firewall y router integradas conectadas a FreeSDN",
-      "searchPlaceholder": "Buscar puertas de enlace..."
-    },
-    "filter": {
-      "allPlatforms": "Todas las plataformas"
-    },
-    "columns": {
-      "gateway": "Puerta de enlace",
-      "platform": "Plataforma",
-      "status": "Estado",
-      "version": "Versión",
-      "sync": "Sincronización"
-    },
-    "status": {
-      "online": "En línea",
-      "offline": "Sin conexión",
-      "unknown": "Desconocido"
-    },
     "syncStatus": {
       "idle": "Inactiva",
       "syncing": "Sincronizando",
       "success": "Sincronizada",
       "failed": "Con error",
-      "never": "Nunca"
-    },
-    "gatewayFallback": "Puerta de enlace",
-    "toasts": {
-      "error": "Error",
-      "deleteFailed": "No se pudo eliminar la puerta de enlace",
-      "deleted": {
-        "title": "Puerta de enlace eliminada",
-        "description": "La integración de la puerta de enlace se ha eliminado."
-      },
-      "syncStarted": {
-        "title": "Sincronización iniciada",
-        "description": "Se ha activado la sincronización de la puerta de enlace."
-      },
-      "syncFailed": {
-        "title": "Error de sincronización",
-        "description": "No se pudo iniciar la sincronización"
-      },
-      "connectionOk": {
-        "title": "Conexión correcta",
-        "description": "{{hostname}} · {{version}} ({{latency}}ms)"
-      },
-      "connectionFailed": {
-        "title": "Error de conexión"
-      },
-      "testFailed": {
-        "title": "Error en la prueba",
-        "description": "La prueba de conexión falló"
-      }
-    },
-    "dialogs": {
-      "delete": {
-        "title": "Eliminar puerta de enlace",
-        "confirmPrefix": "¿Seguro que deseas eliminar",
-        "confirmSuffix": "? Esto desconectará la integración de la puerta de enlace. El dispositivo de firewall real no se verá afectado.",
-        "cancel": "Cancelar",
-        "confirm": "Eliminar"
-      }
+      "never": "Nunca",
+      "partial": "Parcial"
     }
   },
   "GatewayInterfacesTab": {
@@ -3051,7 +3373,8 @@
       "ipv6Address": "Dirección IPv6",
       "expire": "Caducidad",
       "linkLocal": "Enlace local",
-      "bridgeId": "ID de puente"
+      "bridgeId": "ID de puente",
+      "traffic": "Tráfico entrada / salida"
     }
   },
   "MikroTikVpnTab": {
@@ -3078,7 +3401,7 @@
     },
     "l2tp": {
       "title": "Servidor L2TP",
-      "description": "``/interface/l2tp-server/server`` · configuración única",
+      "description": "Configuración del servidor L2TP.",
       "loadError": "No se pudo cargar el servidor L2TP",
       "emptyTitle": "Servidor L2TP no disponible",
       "emptyDescription": "Sin respuesta de /interface/l2tp-server/server: es posible que el paquete del servidor L2TP no esté instalado."
@@ -3086,7 +3409,7 @@
     "pptp": {
       "title": "Servidor PPTP",
       "deprecated": "Obsoleto",
-      "description": "``/interface/pptp-server/server`` · conservado para clientes heredados · solo MS-CHAPv2; se recomienda L2TP/IPsec o WireGuard.",
+      "description": "Configuración del servidor PPTP, mantenida para clientes antiguos. Solo MS-CHAPv2; es preferible L2TP/IPsec o WireGuard.",
       "loadError": "No se pudo cargar el servidor PPTP",
       "emptyTitle": "Servidor PPTP no disponible",
       "emptyDescription": "Sin respuesta de /interface/pptp-server/server: es posible que el paquete del servidor PPTP no esté instalado."
@@ -3113,6 +3436,11 @@
       "l2tpStageFailed": "No se pudo preparar la actualización de L2TP",
       "pptpStaged": "Actualización del servidor PPTP preparada",
       "pptpStageFailed": "No se pudo preparar la actualización de PPTP"
+    },
+    "ipsecModes": {
+      "no": "Desactivado",
+      "yes": "Activado",
+      "required": "Obligatorio"
     }
   },
   "GatewayDnsTab": {
@@ -3144,7 +3472,7 @@
       "title": "Anulaciones de host",
       "description": "Registros DNS A/AAAA personalizados",
       "add": "Agregar anulación",
-      "searchPlaceholder": "Buscar anulaciones de host..."
+      "searchPlaceholder": "Buscar anulaciones de host…"
     },
     "domainOverrides": {
       "title": "Anulaciones de dominio",
@@ -3257,10 +3585,12 @@
     "fields": {
       "view": "Vista",
       "name": "Nombre",
-      "namePlaceholder": "p. ej. Permitir LAN a WAN"
+      "namePlaceholder": "p. ej. Permitir LAN a WAN",
+      "groupType": "Tipo de grupo"
     },
     "form": {
-      "create": "Crear {{resource}}"
+      "create": "Crear {{resource}}",
+      "createOnConsole": "Un {{resource}} necesita ajustes que este formulario aún no recoge, y el controlador rechaza uno creado solo con un nombre. Créelo en la consola de UniFi."
     },
     "actions": {
       "stageCreate": "Preparar creación",
@@ -3284,7 +3614,13 @@
       "stageFailed": {
         "title": "No se pudo preparar el cambio"
       }
-    }
+    },
+    "groupTypes": {
+      "address-group": "Direcciones IPv4",
+      "ipv6-address-group": "Direcciones IPv6",
+      "port-group": "Puertos"
+    },
+    "emptyNoCreate": "No hay entradas para este recurso."
   },
   "UniFiTrafficTab": {
     "title": "Tráfico UniFi",
@@ -3313,7 +3649,8 @@
       "namePlaceholder": "p. ej. Limitar VLAN de invitados"
     },
     "form": {
-      "create": "Crear {{resource}}"
+      "create": "Crear {{resource}}",
+      "createOnConsole": "Un {{resource}} necesita ajustes que este formulario aún no recoge, y el controlador rechaza uno creado solo con un nombre. Créelo en la consola de UniFi."
     },
     "actions": {
       "stageCreate": "Preparar creación",
@@ -3337,7 +3674,8 @@
       "stageFailed": {
         "title": "No se pudo preparar el cambio"
       }
-    }
+    },
+    "emptyNoCreate": "No hay entradas para este recurso."
   },
   "UniFiDnsTab": {
     "title": "DNS UniFi",
@@ -3364,7 +3702,8 @@
     },
     "form": {
       "createStatic": "Crear registro estático",
-      "createDynamic": "Crear registro dinámico"
+      "createDynamic": "Crear registro dinámico",
+      "dynamicOnConsole": "El DNS dinámico necesita el proveedor, su usuario y su contraseña, que este formulario aún no recoge. Configúrelo en la consola de UniFi."
     },
     "actions": {
       "stageCreate": "Preparar creación",
@@ -3388,7 +3727,8 @@
       "stageFailed": {
         "title": "No se pudo preparar el cambio"
       }
-    }
+    },
+    "emptyNoCreate": "No hay registros de este tipo."
   },
   "UniFiRoutingTab": {
     "title": "Enrutamiento UniFi",
@@ -3437,11 +3777,11 @@
   "UniFiVpnTab": {
     "title": "VPN UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara la creación/eliminación de redes VPN. Los detalles de pares y claves se ajustan en la vista previa del panel.",
+    "description": "Lista las redes VPN y prepara su eliminación.",
     "loading": "Cargando…",
     "loadError": "No se pudieron cargar las redes VPN:",
     "unknownError": "Error desconocido",
-    "empty": "No hay redes VPN. Prepare una creación con el formulario de arriba.",
+    "empty": "No hay redes VPN.",
     "status": {
       "disabled": "deshabilitada"
     },
@@ -3475,7 +3815,8 @@
       "stageFailed": {
         "title": "No se pudo preparar el cambio"
       }
-    }
+    },
+    "createOnConsole": "Una VPN necesita su propósito y su tipo tal como los nombra el controlador, que esta página aún no recoge. Cree las VPN en la consola de UniFi; aquí se listan y se pueden eliminar."
   },
   "UniFiSwitchTab": {
     "title": "Puertos de switch UniFi",
@@ -3488,6 +3829,7 @@
     "portLabel": "puerto {{port}}",
     "portShort": "P{{port}}",
     "portCount": "{{count}} puertos",
+    "portCount_one": "{{count}} puerto",
     "status": {
       "disabled": "deshabilitado"
     },
@@ -3629,6 +3971,7 @@
     "unknownError": "Error desconocido",
     "empty": "No hay grupos de WLAN. Prepare una creación con el formulario de arriba.",
     "wlanCount": "{{count}} SSIDs",
+    "wlanCount_one": "{{count}} SSID",
     "fields": {
       "name": "Nombre",
       "namePlaceholder": "Predeterminado"
@@ -3675,19 +4018,21 @@
     "routingTable": {
       "title": "Tabla de enrutamiento",
       "description": "Tabla de enrutamiento completa del kernel",
-      "searchPlaceholder": "Buscar rutas...",
+      "searchPlaceholder": "Buscar rutas…",
       "columns": {
         "destination": "Destino",
         "gateway": "Puerta de enlace",
         "interface": "Interfaz",
         "flags": "Indicadores",
+        "metric": "Métrica",
+        "mtu": "MTU",
         "type": "Tipo"
       }
     },
     "arpTable": {
       "title": "Tabla ARP",
       "description": "Asignaciones de direcciones IP a MAC",
-      "searchPlaceholder": "Buscar ARP...",
+      "searchPlaceholder": "Buscar ARP…",
       "permanent": "Permanente",
       "dynamic": "Dinámica",
       "columns": {
@@ -3719,15 +4064,21 @@
     "connections": {
       "title": "Conexiones activas (estados PF)",
       "description": "Conexiones de red actuales rastreadas por el firewall",
-      "searchPlaceholder": "Buscar conexiones...",
+      "truncated": "Se muestran los primeros {{shown}} de {{count}} estados: el firewall cortó la lista en ese límite.",
+      "searchPlaceholder": "Buscar conexiones…",
       "columns": {
         "protocol": "Protocolo",
         "source": "Origen",
         "destination": "Destino",
         "state": "Estado",
         "direction": "Dirección",
-        "bytes": "Bytes"
-      }
+        "bytes": "Bytes",
+        "interface": "Interfaz",
+        "rule": "Regla",
+        "age": "Antigüedad",
+        "expiresIn": "Caduca en"
+      },
+      "natAs": "como {{address}}"
     }
   },
   "UniFiRadiusTab": {
@@ -3859,15 +4210,55 @@
     "description": "Eventos de sincronización recientes",
     "actions": {
       "syncNow": "Sincronizar ahora"
-    }
+    },
+    "empty": "Aún no hay sincronizaciones registradas."
   },
   "GatewayLiveRead": {
-    "loading": "Cargando el estado de la puerta de enlace...",
+    "loading": "Cargando el estado de la puerta de enlace…",
+    "reading": "Leyendo de la puerta de enlace…",
+    "readFailed": "No se pudo leer esto de la puerta de enlace.",
     "unavailable": "El estado de la puerta de enlace no está disponible. Reintente la lectura o compruebe la conexión y compatibilidad del dispositivo.",
     "retry": "Reintentar",
     "running": "En ejecución",
     "stopped": "Detenido",
     "summary": "Resumen en vivo del dispositivo",
-    "busy": "La puerta de enlace está ocupada con otra solicitud. No se le envió nada; se reintentará en breve."
+    "busy": "La puerta de enlace está ocupada con otra solicitud. No se le envió nada; se reintentará en breve.",
+    "notSupported": "No es compatible con esta puerta de enlace.",
+    "none": "La puerta de enlace no devolvió ninguno."
+  },
+  "GatewayCredentials": {
+    "mode": {
+      "label": "Iniciar sesión con",
+      "api_key": "API key",
+      "basic": "Usuario y contraseña"
+    },
+    "hint": {
+      "pfsense": {
+        "api_key": "Solo una API key de REST API v2 (las claves v2 no tienen secreto). Activa primero la autenticación por clave en System → REST API → Settings.",
+        "basic": "Un usuario local de pfSense. HTTP Basic es el método de autenticación predeterminado de la REST API."
+      }
+    },
+    "pfsenseApiKeyPlaceholder": "API key de System → REST API → Keys",
+    "editReplaceHint": "Una nueva API key reemplaza el usuario y la contraseña guardados, y un nuevo usuario y contraseña reemplazan la API key guardada."
+  },
+  "MikroTikServicesCard": {
+    "title": "Servicios IP",
+    "description": "Servicios de administración en los que escucha RouterOS y las direcciones desde las que los acepta.",
+    "columns": {
+      "service": "Servicio",
+      "port": "Puerto",
+      "allowedFrom": "Permitido desde",
+      "certificate": "Certificado",
+      "state": "Estado"
+    },
+    "anyAddress": "Cualquier dirección",
+    "enabled": "Habilitado",
+    "disabled": "Deshabilitado",
+    "unavailable": "Los servicios IP no están disponibles."
+  },
+  "MikroTikEdit": {
+    "cannotClearTitle": "Este campo no se puede vaciar desde aquí",
+    "cannotClear": "RouterOS no acepta {{fields}} vacío: rechaza el valor o lo toma como el inicio de un nombre. No se preparó nada: indique un valor o cámbielo en el router.",
+    "nothingChanged": "No hubo cambios, así que no se preparó nada"
   }
 }

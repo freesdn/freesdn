@@ -2,6 +2,8 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getDeviceTypeLabel } from '@/components/ui/device-type-icon';
+import { typeLabel } from '@/components/ui/type-badge';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ChevronUp, ChevronDown, ChevronsUpDown } from 'lucide-react';
@@ -12,6 +14,9 @@ import { cn } from '@/lib/utils';
 import { enterpriseApi, type DeviceHealthListResponse } from '@/lib/api';
 import { HealthStatusBadge } from './HealthStatusBadge';
 import { DeviceHealthDrawer } from './DeviceHealthDrawer';
+import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { formatLocale } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 interface DeviceHealthTableProps {
   siteId?: string;
@@ -34,10 +39,10 @@ type SortField =
 
 function scoreCellColor(score: number | null): string {
   if (score === null || score === undefined) return '';
-  if (score >= 90) return 'bg-green-500/10 text-green-700 dark:text-green-400';
-  if (score >= 70) return 'bg-amber-500/10 text-amber-700 dark:text-amber-400';
-  if (score >= 50) return 'bg-orange-500/10 text-orange-700 dark:text-orange-400';
-  return 'bg-red-500/10 text-red-700 dark:text-red-400';
+  if (score >= 90) return 'bg-success/10 text-success';
+  if (score >= 70) return 'bg-warning/10 text-warning';
+  if (score >= 50) return 'bg-degraded/10 text-degraded';
+  return 'bg-destructive/10 text-destructive';
 }
 
 function ScoreCell({ value }: { value: number | null }) {
@@ -56,11 +61,11 @@ const STATUS_OPTIONS = ['all', 'healthy', 'warning', 'degraded', 'critical', 'un
 
 export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
   const { t } = useTranslation('enterprise');
-  const [page, setPage] = useState(0);
-  const [sortField, setSortField] = useState<SortField>('health_score');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [page, setPage] = useRememberedState<number>('page', 0);
+  const [sortField, setSortField] = useRememberedState<SortField>('healthSortField', 'health_score');
+  const [sortDir, setSortDir] = useRememberedState<'asc' | 'desc'>('healthSortDir', 'asc');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
+  const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
 
   const params = useMemo(
@@ -128,6 +133,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
         {/* Filters */}
         <div className="flex flex-wrap gap-3 mb-4">
           <select
+            aria-label={t('DeviceHealthTable.headers.status')}
             className="rounded-md border bg-background px-3 py-1.5 text-sm"
             value={statusFilter}
             onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}
@@ -139,13 +145,14 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
             ))}
           </select>
           <select
+            aria-label={t('DeviceHealthTable.headers.type')}
             className="rounded-md border bg-background px-3 py-1.5 text-sm"
             value={typeFilter}
             onChange={(e) => { setTypeFilter(e.target.value); setPage(0); }}
           >
             <option value="all">{t('DeviceHealthTable.allTypes')}</option>
             {deviceTypes.map((dt) => (
-              <option key={dt} value={dt}>{dt}</option>
+              <option key={dt} value={dt}>{typeLabel(dt)}</option>
             ))}
           </select>
         </div>
@@ -175,7 +182,11 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                     <th className="pb-2 pr-3 font-medium">{t('DeviceHealthTable.headers.site')}</th>
                     <th className="pb-2 pr-3 font-medium">{t('DeviceHealthTable.headers.type')}</th>
                     {columns.map((col) => (
-                      <th key={col.field} className="pb-2 pr-2 font-medium whitespace-nowrap">
+                      <th
+                        key={col.field}
+                        className="pb-2 pr-2 font-medium whitespace-nowrap"
+                        aria-sort={sortField === col.field ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      >
                         <button
                           className="inline-flex items-center hover:text-foreground"
                           onClick={() => handleSort(col.field)}
@@ -193,8 +204,9 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                   {data.devices.map((device) => (
                     <tr
                       key={device.device_id}
-                      className="border-b last:border-0 hover:bg-muted/50 cursor-pointer"
+                      className={cn('border-b last:border-0 hover:bg-muted/50 cursor-pointer', PRESSABLE_ROW_FOCUS)}
                       onClick={() => setSelectedDeviceId(device.device_id)}
+                      {...pressable(() => setSelectedDeviceId(device.device_id), { role: null })}
                     >
                       <td className="py-2 pr-3">
                         <Link
@@ -207,8 +219,8 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                       <td className="py-2 pr-3 text-muted-foreground">
                         {device.site_name ?? '-'}
                       </td>
-                      <td className="py-2 pr-3 text-muted-foreground capitalize">
-                        {device.device_type}
+                      <td className="py-2 pr-3 text-muted-foreground">
+                        {getDeviceTypeLabel(device.device_type)}
                       </td>
                       <td className="py-2 pr-2">
                         <span
@@ -230,7 +242,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                         <HealthStatusBadge status={device.health_status} />
                       </td>
                       <td className="py-2 text-xs text-muted-foreground whitespace-nowrap">
-                        {new Date(device.updated_at).toLocaleString([], {
+                        {new Date(device.updated_at).toLocaleString(formatLocale(), {
                           month: 'short',
                           day: 'numeric',
                           hour: '2-digit',

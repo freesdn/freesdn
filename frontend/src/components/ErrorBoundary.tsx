@@ -166,7 +166,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 onClick={() => window.location.reload()}
                 className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90"
               >
-                {tr('ErrorBoundary.actions.refreshPage', 'Refresh Page')}
+                {tr('ErrorBoundary.actions.refreshPage', 'Refresh page')}
               </button>
               <button
                 onClick={() => {
@@ -238,7 +238,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           <p className="font-medium text-destructive">
             {tr('ErrorBoundary.section.title', 'This section failed to load')}
           </p>
-          <p className="text-xs text-muted-foreground mt-0.5 truncate">
+          <p title={this.state.error.message} className="text-xs text-muted-foreground mt-0.5 line-clamp-3 break-words">
             {this.state.error.message}
           </p>
         </div>

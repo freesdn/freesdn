@@ -12,6 +12,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { isBareIpv6 } from '@/lib/hostUrl';
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
@@ -49,7 +50,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { SearchBar } from '@/components/ui/search-bar';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { MaturityBadge } from '@/components/ui/maturity-badge';
 import { Progress } from '@/components/ui/progress';
@@ -64,18 +67,21 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
-import { cn } from '@/lib/utils';
+import { cn, isBlank, trimFormText } from '@/lib/utils';
 import { useAuthStore } from '@/stores/authStore';
+import { useSiteStore } from '@/stores/siteStore';
 import { cameraDiscoveryApi, camerasApi, nvrApi, sitePickerQuery, sitesApi, type DiscoveredChannel, type NVRConnectionTestRequest, type NVRConnectionTestResponse, type NVRDiscoveryResponse, type NVRImportResponse, type StandaloneCameraImportResponse } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDecimal } from '@/lib/number';
 
 // ─── Host / IP validation ────────────────────────────────────────────────────
-// Accept an IPv4 address or a DNS hostname (RFC-1123 labels). Used to gate the
+// Accept an IPv4 address, a DNS hostname (RFC-1123 labels) or a bare IPv6 address
+// (the camera clients bracket it in their URLs since 41207d39d). Used to gate the
 // test/discover buttons and to refine the manual-add ip_address field.
 const HOST_RE =
   /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)$/;
 
-const isValidHost = (v: string): boolean => HOST_RE.test(v.trim());
+const isValidHost = (v: string): boolean => HOST_RE.test(v.trim()) || isBareIpv6(v);
 
 // ─── Site Select with Quick-Create ──────────────────────────────────────────
 
@@ -131,7 +137,7 @@ function SiteSelectWithCreate({
     return (
       <div className="space-y-2">
         <div className="flex gap-2">
-          <Input
+          <Input aria-label={t('AddDeviceDialog.site.namePlaceholder')}
             value={newSiteName}
             onChange={(e) => setNewSiteName(e.target.value)}
             placeholder={t('AddDeviceDialog.site.namePlaceholder')}
@@ -150,12 +156,12 @@ function SiteSelectWithCreate({
           >
             {createMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : t('AddDeviceDialog.site.create')}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => { setCreating(false); setNewSiteName(''); }} className="shrink-0 px-2">
+          <Button aria-label={t('common:cancel')} title={t('common:cancel')} size="sm" variant="ghost" onClick={() => { setCreating(false); setNewSiteName(''); }} className="shrink-0 px-2">
             <XCircle className="h-4 w-4" />
           </Button>
         </div>
         {createMutation.isError && (
-          <p className="text-xs text-red-500">
+          <p className="text-xs text-destructive">
             {getApiErrorMessage(createMutation.error, t('AddDeviceDialog.site.createError'))}
           </p>
         )}
@@ -166,7 +172,7 @@ function SiteSelectWithCreate({
   return (
     <div className="flex gap-2">
       <Select value={value} onValueChange={onValueChange}>
-        <SelectTrigger className="flex-1">
+        <SelectTrigger aria-label={t('common:filterLabels.site')} aria-required="true" className="flex-1">
           <SelectValue placeholder={sitesLoading ? t('AddDeviceDialog.site.loading') : sites.length === 0 ? t('AddDeviceDialog.site.noSitesCreate') : t('AddDeviceDialog.site.selectPlaceholder')} />
         </SelectTrigger>
         <SelectContent>
@@ -188,7 +194,7 @@ function SiteSelectWithCreate({
         variant="outline"
         onClick={() => setCreating(true)}
         className="shrink-0 h-9 w-9"
-        title={t('AddDeviceDialog.site.quickCreateTitle')}
+        aria-label={t('AddDeviceDialog.site.quickCreateTitle')} title={t('AddDeviceDialog.site.quickCreateTitle')}
       >
         <Plus className="h-4 w-4" />
       </Button>
@@ -208,6 +214,7 @@ interface ManualCameraForm {
   name: string;
   ip_address: string;
   port: number;
+  web_port: number | null;
   username: string;
   password: string;
   camera_type: string;
@@ -291,9 +298,11 @@ const buildManualSchema = (t: (key: string) => string) =>
     name: z.string().min(1, t('AddDeviceDialog.manual.validation.nameRequired')),
     ip_address: z
       .string()
+      .trim()
       .min(1, t('AddDeviceDialog.manual.validation.ipRequired'))
       .refine((v) => isValidHost(v), t('AddDeviceDialog.manual.validation.ipInvalid')),
     port: z.coerce.number().int().min(1).max(65535),
+    web_port: z.number().int().min(1).max(65535).nullable(),
     username: z.string(),
     password: z.string(),
     camera_type: z.string().min(1),
@@ -307,6 +316,7 @@ const manualDefaults: ManualFormValues = {
   name: '',
   ip_address: '',
   port: 554,
+  web_port: null,
   username: 'admin',
   password: '',
   camera_type: 'ip_camera',
@@ -317,12 +327,14 @@ const manualDefaults: ManualFormValues = {
 
 function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () => void }) {
   const { t } = useTranslation('common');
+  // Start on the site picked in the header (All Sites leaves it to the user).
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const manualSchema = useMemo(() => buildManualSchema(t), [t]);
   const form = useForm<ManualFormValues>({
     // Cast: zod's resolver type is invariant on the input shape (port: unknown
     // because of z.coerce). Same pattern used by the FormDialog primitive.
     resolver: zodResolver(manualSchema as never) as never,
-    defaultValues: manualDefaults,
+    defaultValues: { ...manualDefaults, site_id: selectedSiteId ?? '' },
     mode: 'onSubmit',
   });
   const [showPassword, setShowPassword] = useState(false);
@@ -358,9 +370,9 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
             name="name"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('AddDeviceDialog.manual.cameraName')} <span className="text-red-500">*</span></FormLabel>
+                <FormLabel>{t('AddDeviceDialog.manual.cameraName')} <span className="text-destructive">*</span></FormLabel>
                 <FormControl>
-                  <Input placeholder={t('AddDeviceDialog.manual.cameraNamePlaceholder')} {...field} />
+                  <Input aria-required="true" placeholder={t('AddDeviceDialog.manual.cameraNamePlaceholder')} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -371,7 +383,7 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
             name="site_id"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('AddDeviceDialog.common.site')} <span className="text-red-500">*</span></FormLabel>
+                <FormLabel>{t('AddDeviceDialog.common.site')} <span className="text-destructive">*</span></FormLabel>
                 <SiteSelectWithCreate value={field.value} onValueChange={field.onChange} />
                 <FormMessage />
               </FormItem>
@@ -385,9 +397,9 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
             name="ip_address"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('AddDeviceDialog.manual.ipAddress')} <span className="text-red-500">*</span></FormLabel>
+                <FormLabel>{t('AddDeviceDialog.manual.ipAddress')} <span className="text-destructive">*</span></FormLabel>
                 <FormControl>
-                  <Input placeholder="192.168.1.100" {...field} />
+                  <Input verbatim aria-required="true" placeholder="192.168.1.100" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -398,10 +410,37 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
             name="port"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('AddDeviceDialog.common.port')}</FormLabel>
+                {/* A manually added camera's port is where its video stream is read (rtsp://host:port). */}
+                <FormLabel>{t('AddDeviceDialog.manual.rtspPort')}</FormLabel>
                 <FormControl>
                   <Input type="number" min={1} max={65535} {...field} />
                 </FormControl>
+                <p className="text-xs text-muted-foreground">{t('AddDeviceDialog.manual.rtspPortHint')}</p>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="web_port"
+            render={({ field }) => (
+              <FormItem>
+                {/* The camera's web API (Hikvision ISAPI, ONVIF); empty sends null and the backend's default applies. */}
+                <FormLabel>{t('AddDeviceDialog.manual.webPort')}</FormLabel>
+                <FormControl>
+                  <IntegerInput
+                    ref={field.ref}
+                    name={field.name}
+                    min={1}
+                    max={65535}
+                    value={field.value}
+                    onValueChange={field.onChange}
+                    onClear={() => field.onChange(null)}
+                    onBlur={field.onBlur}
+                    placeholder={t('AddDeviceDialog.manual.webPortPlaceholder')}
+                  />
+                </FormControl>
+                <p className="text-xs text-muted-foreground">{t('AddDeviceDialog.manual.webPortHint')}</p>
                 <FormMessage />
               </FormItem>
             )}
@@ -428,23 +467,24 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('AddDeviceDialog.common.password')}</FormLabel>
-                <FormControl>
-                  <div className="relative">
-                    <Input
+                <div className="relative">
+                  <FormControl>
+                    <Input className="pr-10"
                       type={showPassword ? 'text' : 'password'}
-                      autoComplete="off"
+                      autoComplete="new-password"
                       {...field}
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? t('AddDeviceDialog.common.hidePassword') : t('AddDeviceDialog.common.showPassword')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </FormControl>
+                  </FormControl>
+                  <button
+                    type="button"
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? t('AddDeviceDialog.common.hidePassword') : t('AddDeviceDialog.common.showPassword')}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
                 <FormMessage />
               </FormItem>
             )}
@@ -516,7 +556,7 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
         </div>
 
         {serverError && (
-          <div className="flex items-center gap-2 text-red-500 text-sm p-3 bg-red-500/5 rounded-lg border border-red-500/20">
+          <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
             <AlertCircle className="h-4 w-4 shrink-0" />
             {serverError}
           </div>
@@ -552,7 +592,8 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
   const [selectedChannels, setSelectedChannels] = useState<Set<number>>(new Set());
   const [importResult, setImportResult] = useState<NVRImportResponse | null>(null);
   const [cameraImportResult, setCameraImportResult] = useState<StandaloneCameraImportResponse | null>(null);
-  const [siteId, setSiteId] = useState('');
+  // Start on the site picked in the header (All Sites leaves it to the user).
+  const [siteId, setSiteId] = useState(() => useSiteStore.getState().selectedSiteId ?? '');
   const [nvrName, setNvrName] = useState('');
   const [cameraName, setCameraName] = useState('');
   const [channelSearch, setChannelSearch] = useState('');
@@ -565,8 +606,8 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
   const filteredChannels = useMemo(() => {
     if (!discovery) return [];
     return discovery.channels.filter((ch) => {
-      if (channelSearch) {
-        const q = channelSearch.toLowerCase();
+      const q = channelSearch.trim().toLowerCase();
+      if (q) {
         const nameMatch = ch.name.toLowerCase().includes(q);
         const ipMatch = (ch.source_ip || '').toLowerCase().includes(q);
         const chMatch = String(ch.channel_id).includes(q);
@@ -647,12 +688,12 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
 
   const handleTestConnection = () => {
     setTestResult(null);
-    testMutation.mutate(connForm);
+    testMutation.mutate(trimFormText(connForm));
   };
 
   const handleDiscover = () => {
     discoverMutation.reset();
-    discoverMutation.mutate(connForm);
+    discoverMutation.mutate(trimFormText(connForm));
   };
 
   // ── Step 2: Channel selection ───────────────────────
@@ -705,9 +746,9 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
   const importMutation = useMutation({
     mutationFn: () =>
       nvrApi.import({
-        host: connForm.host,
+        host: connForm.host.trim(),
         port: connForm.port,
-        username: connForm.username,
+        username: connForm.username.trim(),
         password: connForm.password,
         site_id: siteId,
         name: nvrName || undefined,
@@ -725,9 +766,9 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
   const cameraImportMutation = useMutation({
     mutationFn: () =>
       nvrApi.importCamera({
-        host: connForm.host,
+        host: connForm.host.trim(),
         port: connForm.port,
-        username: connForm.username,
+        username: connForm.username.trim(),
         password: connForm.password,
         site_id: siteId,
         name: cameraName || undefined,
@@ -811,7 +852,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
                       className="w-full flex items-center justify-between rounded px-2 py-1.5 text-left text-xs hover:bg-muted transition-colors"
                     >
                       <span className="font-mono">{d.ip}</span>
-                      <span className="text-muted-foreground truncate ml-2">
+                      <span title={[d.vendor, d.model].filter(Boolean).join(' · ') || t('AddDeviceDialog.discover.scan.unknownDevice')} className="text-muted-foreground truncate ml-2">
                         {[d.vendor, d.model].filter(Boolean).join(' · ') || t('AddDeviceDialog.discover.scan.unknownDevice')}
                       </span>
                     </button>
@@ -828,31 +869,32 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
             <div className="sm:col-span-2 space-y-2">
               <Label>{t('AddDeviceDialog.discover.connect.ipAddress')}</Label>
-              <Input
+              <Input verbatim aria-label={t('AddDeviceDialog.discover.connect.ipAddress')}
                 value={connForm.host}
                 onChange={(e) => updateConn({ host: e.target.value })}
                 placeholder="192.168.1.64"
               />
               {connForm.host.trim() !== '' && !isValidHost(connForm.host) && (
-                <p className="text-xs text-amber-500">{t('AddDeviceDialog.discover.connect.invalidHost')}</p>
+                <p className="text-xs text-warning">{t('AddDeviceDialog.discover.connect.invalidHost')}</p>
               )}
             </div>
             <div className="space-y-2">
-              <Label>{t('AddDeviceDialog.common.port')}</Label>
-              <Input
-                type="number"
+              {/* Discovery talks to the device's web API (ISAPI), so this is its web port. */}
+              <Label>{t('AddDeviceDialog.discover.connect.webPort')}</Label>
+              <IntegerInput aria-label={t('AddDeviceDialog.discover.connect.webPort')}
                 value={connForm.port}
-                onChange={(e) => updateConn({ port: Number(e.target.value) })}
+                onValueChange={(n) => updateConn({ port: n })}
                 min={1}
                 max={65535}
               />
+              <p className="text-xs text-muted-foreground">{t('AddDeviceDialog.discover.connect.webPortHint')}</p>
             </div>
           </div>
 
           <form onSubmit={e => e.preventDefault()} className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div className="space-y-2">
               <Label>{t('AddDeviceDialog.common.username')}</Label>
-              <Input
+              <Input aria-label={t('AddDeviceDialog.common.username')}
                 value={connForm.username}
                 onChange={(e) => updateConn({ username: e.target.value })}
               />
@@ -860,17 +902,18 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             <div className="space-y-2">
               <Label>{t('AddDeviceDialog.common.password')}</Label>
               <div className="relative">
-                <Input
+                <Input className="pr-10" aria-label={t('AddDeviceDialog.common.password')}
                   type={showPassword ? 'text' : 'password'}
                   value={connForm.password}
                   onChange={(e) => updateConn({ password: e.target.value })}
-                  autoComplete="off"
+                  autoComplete="new-password"
                 />
                 <button
                   type="button"
+                  aria-pressed={showPassword}
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? t('AddDeviceDialog.common.hidePassword') : t('AddDeviceDialog.common.showPassword')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -881,12 +924,12 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           {testResult && (
             <Card className={cn(
               'border',
-              testResult.success ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-red-500/30 bg-red-500/5',
+              testResult.success ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5',
             )}>
               <CardContent noOffset>
                 {testResult.success ? (
                   <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-emerald-500 font-medium">
+                    <div className="flex items-center gap-2 text-success font-medium">
                       <CheckCircle className="h-4 w-4" />
                       {t('AddDeviceDialog.discover.connect.success')}
                     </div>
@@ -900,7 +943,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
                     </div>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-2 text-red-500">
+                  <div className="flex items-center gap-2 text-destructive">
                     <XCircle className="h-4 w-4" />
                     <span className="font-medium">{t('AddDeviceDialog.discover.connect.failed')}</span>
                     <span className="text-sm">{testResult.error}</span>
@@ -911,14 +954,14 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           )}
 
           {testMutation.isError && (
-            <div className="flex items-center gap-2 text-red-500 text-sm p-3 bg-red-500/5 rounded-lg border border-red-500/20">
+            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(testMutation.error, t('AddDeviceDialog.discover.connect.testError'))}
             </div>
           )}
 
           {discoverMutation.isError && (
-            <div className="flex items-center gap-2 text-red-500 text-sm p-3 bg-red-500/5 rounded-lg border border-red-500/20">
+            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(discoverMutation.error, t('AddDeviceDialog.discover.connect.discoverError'))}
             </div>
@@ -929,7 +972,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             <Button
               variant="outline"
               onClick={handleTestConnection}
-              disabled={!isValidHost(connForm.host) || !connForm.username || !connForm.password || testMutation.isPending}
+              disabled={!isValidHost(connForm.host) || isBlank(connForm.username) || !connForm.password || testMutation.isPending}
             >
               {testMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               <Wifi className="h-4 w-4 mr-2" />
@@ -937,7 +980,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             </Button>
             <Button
               onClick={handleDiscover}
-              disabled={!isValidHost(connForm.host) || !connForm.username || !connForm.password || discoverMutation.isPending}
+              disabled={!isValidHost(connForm.host) || isBlank(connForm.username) || !connForm.password || discoverMutation.isPending}
             >
               {discoverMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               <Search className="h-4 w-4 mr-2" />
@@ -951,11 +994,11 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
       {step === 'channels' && discovery && (
         <div className="space-y-4">
           {/* NVR info card */}
-          <Card className="border-blue-500/20 bg-blue-500/5">
+          <Card className="border-info/20 bg-info/5">
             <CardContent noOffset>
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-blue-500/10">
-                  <ServerCog className="h-5 w-5 text-blue-500" />
+                <div className="p-2 rounded-lg bg-info/10">
+                  <ServerCog className="h-5 w-5 text-info" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="font-medium">{discovery.nvr.name || connForm.host}</div>
@@ -967,7 +1010,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
                   <div className="text-right text-sm">
                     <div className="flex items-center gap-1 text-muted-foreground">
                       <HardDrive className="h-3.5 w-3.5" />
-                      {discovery.storage.used_gb?.toFixed(0)} / {discovery.storage.total_gb?.toFixed(0)} GB
+                      {discovery.storage.used_gb == null ? '-' : formatDecimal(discovery.storage.used_gb, 0)} / {discovery.storage.total_gb == null ? '-' : formatDecimal(discovery.storage.total_gb, 0)} GB
                     </div>
                     <Progress
                       value={discovery.storage.percent_used || 0}
@@ -982,12 +1025,12 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           {/* Site + NVR name */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>{t('AddDeviceDialog.common.site')} <span className="text-red-500">*</span></Label>
+              <Label>{t('AddDeviceDialog.common.site')} <span className="text-destructive">*</span></Label>
               <SiteSelectWithCreate value={siteId} onValueChange={setSiteId} />
             </div>
             <div className="space-y-2">
               <Label>{t('AddDeviceDialog.discover.channels.nvrName')}</Label>
-              <Input
+              <Input aria-label={t('AddDeviceDialog.discover.channels.nvrName')}
                 value={nvrName}
                 onChange={(e) => setNvrName(e.target.value)}
                 placeholder={t('AddDeviceDialog.discover.channels.nvrNamePlaceholder')}
@@ -1041,15 +1084,14 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={channelSearch}
-                  onChange={(e) => setChannelSearch(e.target.value)}
-                  placeholder={t('AddDeviceDialog.discover.channels.searchPlaceholder')}
-                  className="pl-8 h-8 text-sm"
-                />
-              </div>
+              <SearchBar
+                size="sm"
+                className="flex-1"
+                value={channelSearch}
+                onChange={setChannelSearch}
+                placeholder={t('AddDeviceDialog.discover.channels.searchPlaceholder')}
+                resultCount={filteredChannels.length}
+              />
               <Button variant="outline" size="sm" className="h-8 text-xs" onClick={allFilteredSelected ? deselectAll : selectAll}>
                 {allFilteredSelected ? t('AddDeviceDialog.discover.channels.deselectAll') : t('AddDeviceDialog.discover.channels.selectAll')}
               </Button>
@@ -1081,7 +1123,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           </div>
 
           {importMutation.isError && (
-            <div className="flex items-center gap-2 text-red-500 text-sm p-3 bg-red-500/5 rounded-lg border border-red-500/20">
+            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(importMutation.error, t('AddDeviceDialog.discover.channels.importError'))}
             </div>
@@ -1112,11 +1154,11 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
       {step === 'camera-confirm' && discovery && (
         <div className="space-y-4">
           {/* Camera info card */}
-          <Card className="border-amber-500/20 bg-amber-500/5">
+          <Card className="border-warning/20 bg-warning/5">
             <CardContent noOffset>
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-amber-500/10">
-                  <Camera className="h-5 w-5 text-amber-500" />
+                <div className="p-2 rounded-lg bg-warning/10">
+                  <Camera className="h-5 w-5 text-warning" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
@@ -1131,9 +1173,9 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             </CardContent>
           </Card>
 
-          <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+          <div className="rounded-lg border border-warning/20 bg-warning/5 p-3">
             <div className="flex items-start gap-2 text-sm">
-              <AlertCircle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
+              <AlertCircle className="h-4 w-4 text-warning mt-0.5 shrink-0" />
               <span className="text-muted-foreground">
                 {t('AddDeviceDialog.discover.cameraConfirm.info')}
               </span>
@@ -1142,12 +1184,12 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>{t('AddDeviceDialog.common.site')} <span className="text-red-500">*</span></Label>
+              <Label>{t('AddDeviceDialog.common.site')} <span className="text-destructive">*</span></Label>
               <SiteSelectWithCreate value={siteId} onValueChange={setSiteId} />
             </div>
             <div className="space-y-2">
               <Label>{t('AddDeviceDialog.discover.cameraConfirm.cameraName')}</Label>
-              <Input
+              <Input aria-label={t('AddDeviceDialog.discover.cameraConfirm.cameraName')}
                 value={cameraName}
                 onChange={(e) => setCameraName(e.target.value)}
                 placeholder={discovery.nvr.name || t('AddDeviceDialog.discover.cameraConfirm.cameraNamePlaceholder')}
@@ -1156,7 +1198,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           </div>
 
           {cameraImportMutation.isError && (
-            <div className="flex items-center gap-2 text-red-500 text-sm p-3 bg-red-500/5 rounded-lg border border-red-500/20">
+            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(cameraImportMutation.error, t('AddDeviceDialog.discover.cameraConfirm.importError'))}
             </div>
@@ -1184,11 +1226,11 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
       {/* ──── Step 2c: Unknown device · let the user choose ──── */}
       {step === 'unknown-choice' && discovery && (
         <div className="space-y-4">
-          <Card className="border-amber-500/20 bg-amber-500/5">
+          <Card className="border-warning/20 bg-warning/5">
             <CardContent noOffset>
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-amber-500/10">
-                  <AlertCircle className="h-5 w-5 text-amber-500" />
+                <div className="p-2 rounded-lg bg-warning/10">
+                  <AlertCircle className="h-5 w-5 text-warning" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
@@ -1203,9 +1245,9 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             </CardContent>
           </Card>
 
-          <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+          <div className="rounded-lg border border-warning/20 bg-warning/5 p-3">
             <div className="flex items-start gap-2 text-sm">
-              <AlertCircle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
+              <AlertCircle className="h-4 w-4 text-warning mt-0.5 shrink-0" />
               <span className="text-muted-foreground">
                 {t('AddDeviceDialog.discover.unknownChoice.info')}
               </span>
@@ -1218,7 +1260,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
               onClick={() => setStep('camera-confirm')}
               className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center hover:border-primary/50 hover:bg-muted/40 transition-colors"
             >
-              <Camera className="h-6 w-6 text-amber-500" />
+              <Camera className="h-6 w-6 text-warning" />
               <span className="text-sm font-medium">{t('AddDeviceDialog.discover.unknownChoice.asCamera')}</span>
               <span className="text-xs text-muted-foreground">{t('AddDeviceDialog.discover.unknownChoice.asCameraHint')}</span>
             </button>
@@ -1227,7 +1269,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
               onClick={() => { setSelectedChannels(new Set()); setStep('channels'); }}
               className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center hover:border-primary/50 hover:bg-muted/40 transition-colors"
             >
-              <ServerCog className="h-6 w-6 text-blue-500" />
+              <ServerCog className="h-6 w-6 text-info" />
               <span className="text-sm font-medium">{t('AddDeviceDialog.discover.unknownChoice.asNvr')}</span>
               <span className="text-xs text-muted-foreground">{t('AddDeviceDialog.discover.unknownChoice.asNvrHint')}</span>
             </button>
@@ -1246,7 +1288,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
       {step === 'done' && !(importResult || cameraImportResult) && (
         <div className="space-y-4">
           <div className="flex flex-col items-center py-6 text-center">
-            <AlertCircle className="h-8 w-8 text-amber-500 mb-4" />
+            <AlertCircle className="h-8 w-8 text-warning mb-4" />
             <h3 className="text-lg font-semibold">{t('AddDeviceDialog.discover.done.errorTitle')}</h3>
             <p className="text-muted-foreground text-sm mt-1">
               {t('AddDeviceDialog.discover.done.errorDescription')}
@@ -1261,8 +1303,8 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
       {step === 'done' && (importResult || cameraImportResult) && (
         <div className="space-y-4">
           <div className="flex flex-col items-center py-6 text-center">
-            <div className="p-3 rounded-full bg-emerald-500/10 mb-4">
-              <CheckCircle className="h-8 w-8 text-emerald-500" />
+            <div className="p-3 rounded-full bg-success/10 mb-4">
+              <CheckCircle className="h-8 w-8 text-success" />
             </div>
             <h3 className="text-lg font-semibold">{t('AddDeviceDialog.discover.done.completeTitle')}</h3>
             <p className="text-muted-foreground text-sm mt-1">
@@ -1295,7 +1337,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           <div className="border rounded-lg divide-y max-h-[200px] overflow-auto">
             {importResult ? importResult.cameras.map((cam) => (
               <div key={cam.id} className="flex items-center gap-3 px-4 py-2.5">
-                <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0" />
+                <CheckCircle className="h-4 w-4 text-success shrink-0" />
                 <span className="text-sm font-medium flex-1">{cam.name}</span>
                 {cam.channel_id != null && (
                   <Badge variant="outline" className="text-xs">{t('AddDeviceDialog.discover.done.channelBadge', { id: cam.channel_id })}</Badge>
@@ -1303,7 +1345,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
               </div>
             )) : cameraImportResult ? (
               <div className="flex items-center gap-3 px-4 py-2.5">
-                <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0" />
+                <CheckCircle className="h-4 w-4 text-success shrink-0" />
                 <span className="text-sm font-medium flex-1">{cameraImportResult.camera_name}</span>
                 <Badge variant="secondary" className="text-xs">{t('AddDeviceDialog.discover.done.standalone')}</Badge>
               </div>
@@ -1333,7 +1375,7 @@ function StepIndicator({ step, label, active, done }: { step: number; label: str
         className={cn(
           'flex items-center justify-center h-6 w-6 shrink-0 rounded-full text-xs font-semibold border',
           active && 'bg-primary text-primary-foreground border-primary',
-          done && 'bg-emerald-500 text-white border-emerald-500',
+          done && 'bg-success text-success-foreground border-success',
           !active && !done && 'border-muted-foreground/40',
         )}
       >
@@ -1372,7 +1414,7 @@ function ChannelRow({
       </div>
       <div className="flex-1 min-w-0">
         <div className="text-sm font-medium flex items-center gap-2">
-          <span className="truncate">{channel.name}</span>
+          <span title={channel.name} className="truncate">{channel.name}</span>
           <Badge variant="outline" className="text-[10px] font-normal shrink-0">
             {t('AddDeviceDialog.discover.done.channelBadge', { id: channel.channel_id })}
           </Badge>
@@ -1389,9 +1431,9 @@ function ChannelRow({
           <Badge variant="secondary" className="text-[10px]">{t('AddDeviceDialog.channelRow.audio')}</Badge>
         )}
         {channel.online ? (
-          <Wifi className="h-3.5 w-3.5 text-emerald-500" />
+          <Wifi className="h-3.5 w-3.5 text-success" />
         ) : (
-          <WifiOff className="h-3.5 w-3.5 text-red-500" />
+          <WifiOff className="h-3.5 w-3.5 text-destructive" />
         )}
       </div>
     </label>
@@ -1403,7 +1445,7 @@ function Detail({ label, value }: { label: string; value?: string | null }) {
   return (
     <div className="flex items-baseline gap-1">
       <span className="text-muted-foreground">{label}:</span>
-      <span className="font-medium truncate">{value}</span>
+      <span title={value} className="font-medium truncate">{value}</span>
     </div>
   );
 }

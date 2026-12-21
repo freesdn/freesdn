@@ -7,7 +7,6 @@
  * happens through the Pending Changes view.
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -52,7 +51,10 @@ import {
 } from '@/lib/api/gatewayVpn';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { humanizeValue } from '@/lib/statusText';
+import { typeLabel } from '@/components/ui/type-badge';
 
 const PROTOCOLS: { id: VPNProtocol; label: string; hasUsers: boolean }[] = [
   { id: 'ipsec', label: 'IPsec', hasUsers: false },
@@ -64,16 +66,17 @@ const PROTOCOLS: { id: VPNProtocol; label: string; hasUsers: boolean }[] = [
   { id: 'gre', label: 'GRE', hasUsers: false },
 ];
 
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = [...PROTOCOLS.map((p) => p.id), 'pending'];
+
 export default function GatewayVPNPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
-  const [activeProtocol, setActiveProtocol] = useState<VPNProtocol>('ipsec');
+  const { controllerId, setControllerId, siteId, setSiteId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const ready = controllerId && siteId;
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-vpn', selectedSiteId],
     // Gateway VPN only supports Omada controllers (backend rejects others
     // with 400). Constrain the picker so non-Omada controllers aren't
@@ -104,6 +107,9 @@ export default function GatewayVPNPage() {
         </CardHeader>
         <CardContent>
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={controllers as Array<{ id: string; name: string; site_id?: string }>}
             controllerId={controllerId}
             onControllerChange={setControllerId}
@@ -113,7 +119,7 @@ export default function GatewayVPNPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={Globe}
           title={t('GatewayVPNPage.pickControllerAndSite')}
@@ -122,8 +128,8 @@ export default function GatewayVPNPage() {
 
       {ready && (
         <Tabs
-          value={activeProtocol}
-          onValueChange={(v) => setActiveProtocol(v as VPNProtocol)}
+          value={tab}
+          onValueChange={setTab}
           className="w-full"
         >
           <TabsList className="flex-wrap">
@@ -231,8 +237,8 @@ function ProtocolView({
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base capitalize">
-            {t('GatewayVPNPage.protocolConfiguration', { protocol })}
+          <CardTitle className="text-base">
+            {t('GatewayVPNPage.protocolConfiguration', { protocol: typeLabel(protocol) })}
           </CardTitle>
           <CardDescription>
             {t('GatewayVPNPage.protocolConfigDescription')}
@@ -406,7 +412,7 @@ function PendingPanel({
             {t('GatewayVPNPage.pendingChangesDescription')}
           </CardDescription>
         </div>
-        <Button variant="ghost" size="sm" onClick={onRefresh}>
+        <Button aria-label={t('common:refresh')} variant="ghost" size="sm" onClick={onRefresh}>
           <RefreshCw className="h-4 w-4" />
         </Button>
       </CardHeader>
@@ -441,7 +447,7 @@ function PendingPanel({
                     {String(it.feature ?? '-')}
                   </TableCell>
                   <TableCell>
-                    <Badge variant="outline">{String(it.operation ?? '-')}</Badge>
+                    <Badge variant="outline">{it.operation ? humanizeValue(String(it.operation)) : '-'}</Badge>
                   </TableCell>
                   <TableCell className="font-mono text-xs">
                     {String(it.target_id ?? '-')}

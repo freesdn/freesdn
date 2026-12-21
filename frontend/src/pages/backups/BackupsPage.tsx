@@ -11,7 +11,6 @@ import { useAuthStore, type User } from '@/stores/authStore';
 import {
   Archive,
   Plus,
-  Search,
   Filter,
   MoreVertical,
   Download,
@@ -39,14 +38,17 @@ import {
   Info,
   History,
   FolderSync,
+  ExternalLink,
 } from 'lucide-react';
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { Button } from '@/components/ui/button';
+import { SearchBar } from '@/components/ui/search-bar';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import {
   DropdownMenu,
@@ -78,7 +80,7 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Card, CardContent } from '@/components/ui/card';
 import { StatsGrid } from '@/components/ui/stats-grid';
-import { api, getApiErrorMessage, backupApi } from '@/lib/api';
+import { api, getApiErrorMessage, parseApiError, backupApi } from '@/lib/api';
 import type { BackupManifestPreview, RestoreJob } from '@/lib/api';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
@@ -88,6 +90,15 @@ import { beginVaultExport } from '@/lib/api/vaultExportTransport';
 import { VaultExportDialog, type OwnedVaultScope } from './VaultExportDialog';
 import { DatabaseBackupStatusCard } from './DatabaseBackupStatusCard';
 import { DeviceConfigBackupsSection } from './DeviceConfigBackupsSection';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { Skeleton } from '@/components/ui/skeleton';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
+import { humanizeValue } from '@/lib/statusText';
 
 interface Backup {
   id: string;
@@ -327,15 +338,12 @@ const defaultRestoreOptions: RestoreOptions = {
 
 function formatBytes(bytes: number | null): string {
   if (!bytes) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  return formatByteSize(bytes, { decimals: 2 });
 }
 
 function formatDate(date: string | null): string {
   if (!date) return '-';
-  return new Date(date).toLocaleString();
+  return formatDateTime(new Date(date));
 }
 
 // Human labels for the DB enum strings we'd otherwise render raw
@@ -354,7 +362,7 @@ function humanizeBackupType(t: TFn, type: string | null | undefined): string {
   if (!type) return '-';
   const keySuffix = BACKUP_TYPE_LABEL_KEYS[type];
   if (keySuffix) return t(`BackupsPage.backupTypeLabels.${keySuffix}`);
-  return type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return humanizeValue(type);
 }
 
 const STORAGE_TYPE_LABEL_KEYS: Record<string, string> = {
@@ -371,7 +379,7 @@ function humanizeStorageType(t: TFn, type: string | null | undefined): string {
   if (!type) return '-';
   const keySuffix = STORAGE_TYPE_LABEL_KEYS[type];
   if (keySuffix) return t(`BackupsPage.storageTypeLabels.${keySuffix}`);
-  return type.replace(/_/g, ' ');
+  return humanizeValue(type);
 }
 
 function formatRelativeTime(t: TFn, date: string | null): string {
@@ -410,7 +418,7 @@ function getNextCronRun(t: TFn, cronExpression: string | null | undefined): stri
     return t('BackupsPage.cron.dayOfMonthAt', { ordinal, time: `${hour}:${minute.padStart(2, '0')}` });
   }
   if (hour.includes('/')) {
-    return t('BackupsPage.cron.everyNHours', { n: hour.split('/')[1] });
+    return t('BackupsPage.cron.everyNHours', { count: Number(hour.split('/')[1]), n: hour.split('/')[1] });
   }
   return t('BackupsPage.cron.dailyAt', { time: `${hour}:${minute.padStart(2, '0')}` });
 }
@@ -434,6 +442,8 @@ function mayDispatchArchive(actor: ArchiveActor | null, secrets: boolean): boole
 }
 
 export default function BackupsPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('backup');
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -455,10 +465,10 @@ export default function BackupsPage() {
       cancelled: 'BackupsPage.status.cancelled',
     };
     const key = map[status];
-    return key ? t(key) : status.replace('_', ' ');
+    return key ? t(key) : humanizeValue(status);
   };
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedBackupIds, setSelectedBackupIds] = useState<Set<string>>(new Set());
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [archiveFormEpoch, setArchiveFormEpoch] = useState(0);
@@ -477,6 +487,17 @@ export default function BackupsPage() {
   };
   useEffect(() => () => { vaultOwned.current?.dispose(); vaultOwned.current = null; }, []);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  // Why the delete could not remove the backup (its destination cannot prune, or did not confirm the file is gone):
+  // the record can then only be forgotten, which leaves the file alone. Kept with the backup it is about: a delete
+  // still running when its dialog is closed may answer while another backup's dialog is open (review 2026-12-19).
+  const [refusal, setRefusal] = useState<{ id: string; message: string } | null>(null);
+  const deleteRefusal = refusal && refusal.id === deleteConfirmId ? refusal.message : null;
+  const closeDelete = () => {
+    setDeleteConfirmId(null);
+    setRefusal(null);
+  };
+  // A late answer closes only the dialog of the backup it is about.
+  const closeDeleteOf = (id: string) => setDeleteConfirmId((cur) => (cur === id ? null : cur));
   const [restoreDialogBackup, setRestoreDialogBackup] = useState<Backup | null>(null);
   
   // New state for enhanced features
@@ -555,7 +576,7 @@ export default function BackupsPage() {
   });
 
   // Fetch storage locations
-  const { data: storageLocations, isError: storageError, refetch: _refetchStorageLocations } = useQuery({
+  const { data: storageLocations, isLoading: storageLoading, isError: storageError, refetch: _refetchStorageLocations } = useQuery({
     queryKey: ['storage-locations', { siteId: selectedSiteId }],
     queryFn: async () => {
       const response = await api.get('/backups/storage-locations');
@@ -605,19 +626,54 @@ export default function BackupsPage() {
     mutationFn: async (id: string) => {
       await api.delete(`/backups/${id}`);
     },
-    onSuccess: () => {
+    onSuccess: (_data: void, id: string) => {
       queryClient.invalidateQueries({ queryKey: ['backups'] });
       queryClient.invalidateQueries({ queryKey: ['backup-stats'] });
-      setDeleteConfirmId(null);
+      closeDeleteOf(id);
       toast({
         title: t('BackupsPage.toasts.backupDeleted.title'),
         description: t('BackupsPage.toasts.backupDeleted.message'),
       });
     },
-    onError: (error: any) => {
+    onError: (error: any, id: string) => {
+      const status = error?.response?.status;
+      // Forgetting is offered only where it can work: the backend itself said the destination could not remove
+      // the file (its error envelope carries a request id; a proxy's bare 503 says nothing), and the backup is not
+      // held for remote-write recovery, which the forget refuses with the same 409.
+      const explained = parseApiError(error).requestId !== null;
+      const held = (backupsData?.items ?? []).some(
+        (b: { id: string; remote_write_recovery_required?: boolean }) => b.id === id && b.remote_write_recovery_required,
+      );
+      if ((status === 409 || status === 503) && explained && !held) {
+        setRefusal({ id, message: getApiErrorMessage(error, t('BackupsPage.toasts.deleteBackupFailed')) });
+        return;
+      }
       toast({
         title: t('BackupsPage.toasts.error'),
         description: getApiErrorMessage(error, t('BackupsPage.toasts.deleteBackupFailed')),
+        variant: 'destructive',
+      });
+    },
+  });
+
+  // Forget a backup's record, leaving its file where it is: for a record the delete cannot remove.
+  const forgetMutation = useMutation({
+    mutationFn: async (id: string) => {
+      await api.post(`/backups/${id}/forget`);
+    },
+    onSuccess: (_data: void, id: string) => {
+      queryClient.invalidateQueries({ queryKey: ['backups'] });
+      queryClient.invalidateQueries({ queryKey: ['backup-stats'] });
+      closeDeleteOf(id);
+      toast({
+        title: t('BackupsPage.toasts.backupForgotten.title'),
+        description: t('BackupsPage.toasts.backupForgotten.message'),
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: t('BackupsPage.toasts.error'),
+        description: getApiErrorMessage(error, t('BackupsPage.toasts.forgetBackupFailed')),
         variant: 'destructive',
       });
     },
@@ -872,7 +928,8 @@ export default function BackupsPage() {
   };
 
   const resetScheduleForm = () => {
-    setScheduleFormData(defaultScheduleFormData);
+    // A new schedule starts on the site picked in the header (All Sites leaves it to the user).
+    setScheduleFormData({ ...defaultScheduleFormData, site_id: selectedSiteId ?? '' });
     setEditingSchedule(null);
   };
 
@@ -1144,7 +1201,9 @@ export default function BackupsPage() {
               rel="noopener noreferrer"
               className="font-medium underline underline-offset-2"
             >
-              the backup &amp; restore guide
+              {t('BackupsPage.scopeBanner.guideLink')}
+              <ExternalLink className="ml-0.5 inline h-3 w-3 align-baseline" aria-hidden="true" />
+              <NewTabHint />
             </a>.
           </AlertDescription>
         </Alert>
@@ -1205,12 +1264,10 @@ export default function BackupsPage() {
                 {isImporting ? t('BackupsPage.quickActions.reading') : t('BackupsPage.quickActions.importConfig')}
               </Button>
               <div className="w-px h-6 bg-border" />
-              <Link to="/backups/storage-locations">
-                <Button variant="outline" size="sm" className="gap-2">
+              <Button asChild variant="outline" size="sm" className="gap-2"><Link to="/backups/storage-locations">
                   <FolderSync className="h-4 w-4" />
                   {t('BackupsPage.actions.storageLocations')}
-                </Button>
-              </Link>
+                </Link></Button>
             </div>
           </CardContent>
         </Card>
@@ -1218,11 +1275,13 @@ export default function BackupsPage() {
         {/* Stats Cards */}
         <StatsGrid
           columns={4}
+          // A failed read with nothing cached has no count to give (error-state sweep, 2026-12-19).
           stats={[
-            { title: t('BackupsPage.stats.totalBackups'), value: stats.total_backups || 0, icon: Archive, variant: 'primary' },
-            { title: t('BackupsPage.stats.completed'), value: stats.completed_backups || 0, icon: CheckCircle, variant: 'success' },
-            { title: t('BackupsPage.stats.failed'), value: stats.failed_backups || 0, icon: XCircle, variant: 'destructive' },
+            { title: t('BackupsPage.stats.totalBackups'), value: stats.total_backups || 0, icon: Archive, variant: 'primary', unavailable: statsError && !statsData },
+            { title: t('BackupsPage.stats.completed'), value: stats.completed_backups || 0, icon: CheckCircle, variant: 'success', unavailable: statsError && !statsData },
+            { title: t('BackupsPage.stats.failed'), value: stats.failed_backups || 0, icon: XCircle, variant: 'destructive', unavailable: statsError && !statsData },
             {
+              unavailable: statsError && !statsData && backupsError && !backupsData,
               title: t('BackupsPage.stats.storageUsed'),
               value: formatBytes(totalStorageUsed),
               icon: HardDrive,
@@ -1235,7 +1294,7 @@ export default function BackupsPage() {
         />
 
         {/* Storage Locations CTA */}
-        {(!storageLocations || storageLocations.length === 0) ? (
+        {(storageError || storageLoading) && !storageLocations ? null : (!storageLocations || storageLocations.length === 0) ? (
           <div className="relative overflow-hidden rounded-lg border border-dashed border-primary/40 bg-primary/5 p-6">
             <div className="flex items-center gap-4">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/10">
@@ -1247,12 +1306,10 @@ export default function BackupsPage() {
                   {t('BackupsPage.storageCta.noneDescription')}
                 </p>
               </div>
-              <Link to="/backups/storage-locations">
-                <Button className="gap-2 shrink-0">
+              <Button asChild className="gap-2 shrink-0"><Link to="/backups/storage-locations">
                   <Settings2 className="h-4 w-4" />
                   {t('BackupsPage.storageCta.configure')}
-                </Button>
-              </Link>
+                </Link></Button>
             </div>
           </div>
         ) : (
@@ -1269,12 +1326,10 @@ export default function BackupsPage() {
                   <p className="text-xs text-muted-foreground">{t('BackupsPage.storageCta.configuredForBackups')}</p>
                 </div>
               </div>
-              <Link to="/backups/storage-locations">
-                <Button variant="outline" size="sm" className="gap-2">
+              <Button asChild variant="outline" size="sm" className="gap-2"><Link to="/backups/storage-locations">
                   <Settings2 className="h-4 w-4" />
                   {t('BackupsPage.storageCta.manage')}
-                </Button>
-              </Link>
+                </Link></Button>
             </CardContent>
           </Card>
         )}
@@ -1306,8 +1361,14 @@ export default function BackupsPage() {
                         // Without h-full the wrapper is auto-height and a
                         // ``height: X%`` child collapses to 0px → invisible
                         // bars (the empty-timeline bug).
-                        className="flex-1 h-full flex items-end group relative cursor-pointer"
-                        onClick={() => setViewHistoryBackup(backup)}
+                        className={cn('flex-1 h-full flex items-end group relative cursor-pointer', PRESSABLE_FOCUS)}
+                        onClick={() => setViewHistoryBackup(backup)} {...pressable(() => setViewHistoryBackup(backup))}
+                        // The tooltip is hidden from the accessibility tree until hover: the bar names itself.
+                        aria-label={t('BackupsPage.timeline.barLabel', {
+                          name: backup.name,
+                          size: formatBytes(backup.file_size),
+                          when: formatRelativeTime(t, backup.created_at),
+                        })}
                       >
                         <div
                           className={cn(
@@ -1317,7 +1378,7 @@ export default function BackupsPage() {
                           style={{ height: `${height}%` }}
                         />
                         {/* Tooltip */}
-                        <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block z-10">
+                        <div aria-hidden="true" className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block group-focus-visible:block z-10">
                           <div className="bg-popover border border-border rounded-lg p-2 shadow-lg text-xs whitespace-nowrap">
                             <p className="font-medium">{backup.name}</p>
                             <p className="text-muted-foreground">{formatBytes(backup.file_size)}</p>
@@ -1349,17 +1410,16 @@ export default function BackupsPage() {
                 <div className="space-y-4">
             {/* Filters */}
             <div className="flex items-center gap-4">
-              <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder={t('BackupsPage.filters.searchPlaceholder')}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-10"
-                />
-              </div>
+              <SearchBar
+                className="flex-1 max-w-md"
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder={t('BackupsPage.filters.searchPlaceholder')}
+                resultCount={backupsData?.total ?? backups.length}
+                resultsPending={backupsLoading}
+              />
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-[180px]">
+                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[180px]">
                   <Filter className="h-4 w-4 mr-2" />
                   <SelectValue placeholder={t('BackupsPage.filters.statusPlaceholder')} />
                 </SelectTrigger>
@@ -1383,6 +1443,8 @@ export default function BackupsPage() {
                   />
                 ))}
               </div>
+            ) : backups.length === 0 && backupsError ? (
+              <ErrorState onRetry={() => void refetchBackups()} variant="card" />
             ) : backups.length === 0 ? (
               <EmptyState
                 icon={Archive}
@@ -1422,7 +1484,7 @@ export default function BackupsPage() {
                             {backup.backup_type === 'rollback_slot' && (
                               <Badge
                                 variant="outline"
-                                className="text-[10px] border-amber-500/40 text-amber-500"
+                                className="text-[10px] border-warning/40 text-warning"
                                 title={t('BackupsPage.rollbackBadge.tooltip')}
                               >
                                 {t('BackupsPage.rollbackBadge.label')}
@@ -1448,7 +1510,7 @@ export default function BackupsPage() {
                           <div className="hidden w-32 sm:block">
                             <Progress value={backup.progress} className="h-2" />
                             <span className="text-xs text-muted-foreground">
-                              {backup.progress}%
+                              {formatPercent(backup.progress)}
                             </span>
                           </div>
                         )}
@@ -1553,6 +1615,8 @@ export default function BackupsPage() {
                   />
                 ))}
               </div>
+            ) : schedules.length === 0 && schedulesError ? (
+              <ErrorState onRetry={() => void refetchSchedules()} variant="card" />
             ) : schedules.length === 0 ? (
               <EmptyState
                 icon={Calendar}
@@ -1574,7 +1638,7 @@ export default function BackupsPage() {
                       "bg-card border rounded-lg p-4 transition-all",
                       schedule.is_enabled 
                         ? "border-primary/30 hover:border-primary/50" 
-                        : "border-border hover:border-border/80 opacity-75"
+                        : "border-dashed border-border bg-muted/30 hover:border-border/80"
                     )}
                   >
                     <div className="flex items-start justify-between">
@@ -1622,7 +1686,7 @@ export default function BackupsPage() {
                               <span>{t('BackupsPage.schedules.retainDays', { count: schedule.retention_days })}</span>
                             </div>
                             {schedule.is_encrypted && (
-                              <div className="flex items-center gap-1 text-green-500">
+                              <div className="flex items-center gap-1 text-success">
                                 <Shield className="h-3.5 w-3.5" />
                                 <span>{t('BackupsPage.common.encrypted')}</span>
                               </div>
@@ -1648,12 +1712,12 @@ export default function BackupsPage() {
                         </div>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="h-8 w-8">
+                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            <DropdownMenuItem
+                            <DropdownMenuItem disabled={toggleScheduleMutation.isPending}
                               onClick={() => toggleScheduleMutation.mutate({ id: schedule.id, is_enabled: !schedule.is_enabled })}
                             >
                               {schedule.is_enabled ? (
@@ -1728,7 +1792,15 @@ export default function BackupsPage() {
               </div>
             </div>
 
-            {completedBackups.length === 0 ? (
+            {completedBackups.length === 0 && backupsLoading ? (
+              <div className="space-y-2" aria-busy="true">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-14 w-full" />
+                ))}
+              </div>
+            ) : completedBackups.length === 0 && backupsError ? (
+              <ErrorState onRetry={() => void refetchBackups()} variant="card" />
+            ) : completedBackups.length === 0 ? (
               <EmptyState
                 icon={History}
                 title={t('BackupsPage.empty.noHistory.title')}
@@ -1758,7 +1830,7 @@ export default function BackupsPage() {
                       {/* Backup info */}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium text-foreground truncate">{backup.name}</span>
+                          <span title={backup.name} className="font-medium text-foreground truncate">{backup.name}</span>
                           <StatusBadge variant={BACKUP_STATUS_VARIANT[backup.status] || 'neutral'} size="sm">
                             {statusLabel(backup.status)}
                           </StatusBadge>
@@ -1780,7 +1852,7 @@ export default function BackupsPage() {
                           {backup.is_encrypted && (
                             <>
                               <span>•</span>
-                              <span className="flex items-center gap-1 text-green-500">
+                              <span className="flex items-center gap-1 text-success">
                                 <Shield className="h-3 w-3" />
                                 {t('BackupsPage.common.encrypted')}
                               </span>
@@ -1788,14 +1860,14 @@ export default function BackupsPage() {
                           )}
                         </div>
                         {backup.error_message && (
-                          <p className="text-sm text-destructive mt-1 truncate">{backup.error_message}</p>
+                          <p title={backup.error_message} className="text-sm text-destructive mt-1 line-clamp-3 break-words">{backup.error_message}</p>
                         )}
                       </div>
                       
                       {/* Actions */}
                       {backup.status === 'completed' && (
                         <div className="flex items-center gap-2">
-                          <Button 
+                          <Button aria-label={t('common:download')} 
                             variant="ghost" 
                             size="sm"
                             disabled={!mayAccessArchive(archiveUser, backup.include_secrets)}
@@ -1803,7 +1875,7 @@ export default function BackupsPage() {
                           >
                             <Download className="h-4 w-4" />
                           </Button>
-                          <Button 
+                          <Button aria-label={t('common:restore')} 
                             variant="ghost" 
                             size="sm"
                             onClick={() => {
@@ -2149,7 +2221,7 @@ export default function BackupsPage() {
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
                         <span className="text-sm">{t('BackupsPage.include.devices')}</span>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        <Switch aria-label={t('BackupsPage.include.devices')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
                   />
@@ -2159,7 +2231,7 @@ export default function BackupsPage() {
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
                         <span className="text-sm">{t('BackupsPage.include.vlans')}</span>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        <Switch aria-label={t('BackupsPage.include.vlans')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
                   />
@@ -2169,7 +2241,7 @@ export default function BackupsPage() {
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
                         <span className="text-sm">{t('BackupsPage.include.ssids')}</span>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        <Switch aria-label={t('BackupsPage.include.ssids')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
                   />
@@ -2179,7 +2251,7 @@ export default function BackupsPage() {
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
                         <span className="text-sm">{t('BackupsPage.include.users')}</span>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        <Switch aria-label={t('BackupsPage.include.users')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
                   />
@@ -2189,7 +2261,7 @@ export default function BackupsPage() {
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
                         <span className="text-sm">{t('BackupsPage.include.automation')}</span>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        <Switch aria-label={t('BackupsPage.include.automation')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
                   />
@@ -2202,7 +2274,7 @@ export default function BackupsPage() {
         {/* Delete Confirmation Dialog */}
         <Dialog
           open={!!deleteConfirmId}
-          onOpenChange={() => setDeleteConfirmId(null)}
+          onOpenChange={closeDelete}
         >
           <DialogContent>
             <DialogHeader>
@@ -2211,17 +2283,37 @@ export default function BackupsPage() {
                 {t('BackupsPage.deleteDialog.description')}
               </DialogDescription>
             </DialogHeader>
+            {deleteRefusal && (
+              <Alert className="border-warning/40 [&>svg]:text-warning">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle>{t('BackupsPage.deleteDialog.refusedTitle')}</AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p>{deleteRefusal}</p>
+                  <p>{t('BackupsPage.deleteDialog.forgetExplain')}</p>
+                </AlertDescription>
+              </Alert>
+            )}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setDeleteConfirmId(null)}>
+              <Button variant="outline" onClick={closeDelete}>
                 {t('BackupsPage.actions.cancel')}
               </Button>
-              <Button
-                variant="destructive"
-                onClick={() => deleteConfirmId && deleteMutation.mutate(deleteConfirmId)}
-                disabled={deleteMutation.isPending}
-              >
-                {t('BackupsPage.actions.deleteBackup')}
-              </Button>
+              {deleteRefusal ? (
+                <Button
+                  variant="destructive"
+                  onClick={() => deleteConfirmId && forgetMutation.mutate(deleteConfirmId)}
+                  disabled={forgetMutation.isPending}
+                >
+                  {t('BackupsPage.actions.forgetRecord')}
+                </Button>
+              ) : (
+                <Button
+                  variant="destructive"
+                  onClick={() => deleteConfirmId && deleteMutation.mutate(deleteConfirmId)}
+                  disabled={deleteMutation.isPending}
+                >
+                  {t('BackupsPage.actions.deleteBackup')}
+                </Button>
+              )}
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -2265,7 +2357,7 @@ export default function BackupsPage() {
                 {restoreDialogBackup?.is_encrypted && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('BackupsPage.restoreDialog.security')}</span>
-                    <span className="flex items-center gap-1 text-green-500">
+                    <span className="flex items-center gap-1 text-success">
                       <Shield className="h-3.5 w-3.5" />
                       {t('BackupsPage.common.encrypted')}
                     </span>
@@ -2337,7 +2429,7 @@ export default function BackupsPage() {
                             className={`flex items-start justify-between p-3 rounded-lg border ${
                               c.restorable
                                 ? 'bg-muted/30 border-border'
-                                : 'bg-muted/10 border-dashed border-border/60 opacity-70'
+                                : 'bg-muted/10 border-dashed border-border/60'
                             }`}
                           >
                             <div className="flex items-start gap-3">
@@ -2349,8 +2441,8 @@ export default function BackupsPage() {
                                 aria-label={t('BackupsPage.restoreDialog.restoreModuleAria', { module: c.id })}
                               />
                               <div>
-                                <div className="text-sm font-medium capitalize flex items-center gap-2">
-                                  {c.id}
+                                <div className="text-sm font-medium flex items-center gap-2">
+                                  {humanizeValue(c.id)}
                                   <Badge variant="outline" className="text-[10px]">
                                     {t('BackupsPage.restoreDialog.schemaBadge', { version: c.schema_version })}
                                   </Badge>
@@ -2366,7 +2458,7 @@ export default function BackupsPage() {
                                   )}
                                 </p>
                                 {!c.restorable && c.incompatibility_reason && (
-                                  <p className="text-xs text-yellow-500 mt-1 flex items-start gap-1">
+                                  <p className="text-xs text-warning mt-1 flex items-start gap-1">
                                     <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
                                     {c.incompatibility_reason}
                                   </p>
@@ -2377,7 +2469,7 @@ export default function BackupsPage() {
                         );
                       })}
                       {restorableIds.length === 0 && (
-                        <div className="text-xs text-yellow-500 p-2">
+                        <div className="text-xs text-warning p-2">
                           {t('BackupsPage.restoreDialog.noRestorableModules')}
                         </div>
                       )}
@@ -2396,7 +2488,7 @@ export default function BackupsPage() {
                       <Server className="h-4 w-4 text-muted-foreground" />
                       <span className="text-sm">{t('BackupsPage.include.devices')}</span>
                     </div>
-                    <Switch
+                    <Switch aria-label={t('BackupsPage.include.devices')}
                       checked={restoreOptions.restore_devices}
                       onCheckedChange={(checked) =>
                         updateRestoreOption({ restore_devices: checked })
@@ -2408,7 +2500,7 @@ export default function BackupsPage() {
                       <Database className="h-4 w-4 text-muted-foreground" />
                       <span className="text-sm">{t('BackupsPage.include.vlans')}</span>
                     </div>
-                    <Switch
+                    <Switch aria-label={t('BackupsPage.include.vlans')}
                       checked={restoreOptions.restore_vlans}
                       onCheckedChange={(checked) =>
                         updateRestoreOption({ restore_vlans: checked })
@@ -2420,7 +2512,7 @@ export default function BackupsPage() {
                       <Cloud className="h-4 w-4 text-muted-foreground" />
                       <span className="text-sm">{t('BackupsPage.include.ssids')}</span>
                     </div>
-                    <Switch
+                    <Switch aria-label={t('BackupsPage.include.ssids')}
                       checked={restoreOptions.restore_ssids}
                       onCheckedChange={(checked) =>
                         updateRestoreOption({ restore_ssids: checked })
@@ -2432,7 +2524,7 @@ export default function BackupsPage() {
                       <Settings2 className="h-4 w-4 text-muted-foreground" />
                       <span className="text-sm">{t('BackupsPage.include.automation')}</span>
                     </div>
-                    <Switch
+                    <Switch aria-label={t('BackupsPage.include.automation')}
                       checked={restoreOptions.restore_automation}
                       onCheckedChange={(checked) =>
                         updateRestoreOption({ restore_automation: checked })
@@ -2451,7 +2543,7 @@ export default function BackupsPage() {
                       <span className="text-sm font-medium">{t('BackupsPage.restoreDialog.overwriteTitle')}</span>
                       <p className="text-xs text-muted-foreground">{t('BackupsPage.restoreDialog.overwriteHelp')}</p>
                     </div>
-                    <Switch
+                    <Switch aria-label={t('BackupsPage.restoreDialog.overwriteTitle')}
                       checked={restoreOptions.overwrite_existing}
                       onCheckedChange={(checked) =>
                         updateRestoreOption({ overwrite_existing: checked })
@@ -2462,9 +2554,9 @@ export default function BackupsPage() {
               </div>
 
               {/* Warning */}
-              <div className="bg-yellow-500/10 border border-yellow-500/20 rounded-lg p-3 flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
-                <div className="text-sm text-yellow-400">
+              <div className="bg-warning/10 border border-warning/20 rounded-lg p-3 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-warning mt-0.5 shrink-0" />
+                <div className="text-sm text-warning">
                   <strong>{t('BackupsPage.restoreDialog.warningLabel')}</strong> {t('BackupsPage.restoreDialog.warningText')}
                 </div>
               </div>
@@ -2526,7 +2618,7 @@ export default function BackupsPage() {
                             ) : (
                               <CheckCircle className="h-3.5 w-3.5 text-success shrink-0" />
                             )}
-                            <span className="font-medium capitalize">{c.contributor_id}</span>
+                            <span className="font-medium">{humanizeValue(c.contributor_id)}</span>
                           </div>
                           <div className="flex items-center gap-3 text-right">
                             {created > 0 && <span className="text-success">+{created}</span>}
@@ -2567,12 +2659,12 @@ export default function BackupsPage() {
                             key={`${item.cid}-${i}`}
                             className={cn(
                               'flex items-start gap-1 text-xs',
-                              item.kind === 'error' ? 'text-destructive' : 'text-yellow-500',
+                              item.kind === 'error' ? 'text-destructive' : 'text-warning',
                             )}
                           >
                             <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
                             <span>
-                              <span className="font-medium capitalize">{item.cid}:</span>{' '}
+                              <span className="font-medium">{humanizeValue(item.cid)}:</span>{' '}
                               {item.msg}
                             </span>
                           </p>
@@ -2592,7 +2684,7 @@ export default function BackupsPage() {
                   <Input
                     id="restore-passphrase"
                     type="password"
-                    autoComplete="off"
+                    autoComplete="new-password"
                     value={restoreOptions.passphrase}
                     onChange={(e) =>
                       setRestoreOptions((o) => ({ ...o, passphrase: e.target.value }))
@@ -2702,6 +2794,7 @@ export default function BackupsPage() {
                 {t('BackupsPage.scheduleDialog.description')}
               </DialogDescription>
             </DialogHeader>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleScheduleSubmit(); }}>
 
             <div className="space-y-6 py-4">
               {/* Basic Info */}
@@ -2721,7 +2814,7 @@ export default function BackupsPage() {
                     value={scheduleFormData.backup_type}
                     onValueChange={(value) => setScheduleFormData({ ...scheduleFormData, backup_type: value })}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="schedule-type" aria-label={t('BackupsPage.createDialog.backupTypeLabel')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2747,7 +2840,7 @@ export default function BackupsPage() {
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <Label className="text-base">{t('BackupsPage.scheduleDialog.scheduleLabel')}</Label>
-                  <Button
+                  <Button type="button"
                     variant="ghost"
                     size="sm"
                     onClick={() => setShowCronHelp(!showCronHelp)}
@@ -2776,7 +2869,7 @@ export default function BackupsPage() {
                       value=""
                       onValueChange={(value) => setScheduleFormData({ ...scheduleFormData, cron_expression: value })}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label={t('BackupsPage.scheduleDialog.quickPresets')}>
                         <SelectValue placeholder={t('BackupsPage.scheduleDialog.selectPreset')} />
                       </SelectTrigger>
                       <SelectContent>
@@ -2812,7 +2905,7 @@ export default function BackupsPage() {
                     value={scheduleFormData.timezone}
                     onValueChange={(value) => setScheduleFormData({ ...scheduleFormData, timezone: value })}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('BackupsPage.scheduleDialog.timezone')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2840,15 +2933,14 @@ export default function BackupsPage() {
                         <Database className="h-4 w-4" />
                         {t('BackupsPage.scheduleDialog.maxBackupsLabel')}
                       </Label>
-                      <Input
+                      <IntegerInput
                         id="max-backups"
-                        type="number"
                         min={1}
                         max={100}
                         value={scheduleFormData.max_backups}
-                        onChange={(e) => setScheduleFormData({
+                        onValueChange={(n) => setScheduleFormData({
                           ...scheduleFormData,
-                          max_backups: parseInt(e.target.value) || 7
+                          max_backups: n
                         })}
                       />
                       <p className="text-xs text-muted-foreground">
@@ -2860,15 +2952,14 @@ export default function BackupsPage() {
                         <Calendar className="h-4 w-4" />
                         {t('BackupsPage.scheduleDialog.retentionDaysLabel')}
                       </Label>
-                      <Input
+                      <IntegerInput
                         id="retention-days"
-                        type="number"
                         min={1}
                         max={365}
                         value={scheduleFormData.retention_days}
-                        onChange={(e) => setScheduleFormData({
+                        onValueChange={(n) => setScheduleFormData({
                           ...scheduleFormData,
-                          retention_days: parseInt(e.target.value) || 30
+                          retention_days: n
                         })}
                       />
                       <p className="text-xs text-muted-foreground">
@@ -2887,7 +2978,7 @@ export default function BackupsPage() {
                     value={scheduleFormData.storage_type}
                     onValueChange={(value) => setScheduleFormData({ ...scheduleFormData, storage_type: value })}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('BackupsPage.createDialog.storageLabel')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2935,13 +3026,13 @@ export default function BackupsPage() {
                 </div>
                 <div className="flex items-center justify-between p-3 bg-muted/30 rounded-lg">
                   <div className="flex items-center gap-2">
-                    <Shield className="h-4 w-4 text-green-500" />
+                    <Shield className="h-4 w-4 text-success" />
                     <div>
                       <span className="text-sm font-medium">{t('BackupsPage.createDialog.encryptionLabel')}</span>
                       <p className="text-xs text-muted-foreground">{t('BackupsPage.scheduleDialog.encryptFilesHelp')}</p>
                     </div>
                   </div>
-                  <Switch
+                  <Switch aria-label={t('BackupsPage.createDialog.encryptionLabel')}
                     checked={scheduleFormData.is_encrypted}
                     onCheckedChange={(checked) => setScheduleFormData({ ...scheduleFormData, is_encrypted: checked })}
                   />
@@ -2983,6 +3074,7 @@ export default function BackupsPage() {
                         <span className="text-sm">{t(`BackupsPage.include.${labelKey}`)}</span>
                       </div>
                       <Switch
+                        aria-label={t(`BackupsPage.include.${labelKey}`)}
                         checked={scheduleFormData[key as keyof ScheduleFormData] as boolean}
                         onCheckedChange={(checked) => setScheduleFormData({ 
                           ...scheduleFormData, 
@@ -2996,7 +3088,7 @@ export default function BackupsPage() {
             </div>
 
             <DialogFooter>
-              <Button 
+              <Button type="button" 
                 variant="outline" 
                 onClick={() => {
                   setIsScheduleDialogOpen(false);
@@ -3007,7 +3099,7 @@ export default function BackupsPage() {
                 {t('BackupsPage.actions.cancel')}
               </Button>
               <Button
-                onClick={handleScheduleSubmit}
+                type="submit"
                 disabled={
                   createScheduleMutation.isPending ||
                   updateScheduleMutation.isPending ||
@@ -3024,6 +3116,7 @@ export default function BackupsPage() {
                 {editingSchedule ? t('BackupsPage.actions.updateSchedule') : t('BackupsPage.actions.createSchedule')}
               </Button>
             </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -3109,7 +3202,7 @@ export default function BackupsPage() {
                   {viewHistoryBackup.is_encrypted && (
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('BackupsPage.common.encrypted')}</span>
-                      <span className="text-green-500 flex items-center gap-1">
+                      <span className="text-success flex items-center gap-1">
                         <Shield className="h-3.5 w-3.5" />
                         {t('BackupsPage.detailDialog.yes')}
                       </span>
@@ -3206,7 +3299,7 @@ export default function BackupsPage() {
                   <div>
                     <p className="font-medium text-sm">{importFile.name}</p>
                     <p className="text-xs text-muted-foreground">
-                      {(importFile.size / 1024).toFixed(2)} KB
+                      {formatDecimal((importFile.size / 1024), 2)} KB
                     </p>
                   </div>
                 </div>
@@ -3246,9 +3339,9 @@ export default function BackupsPage() {
                 )}
 
                 {/* Warning */}
-                <div className="flex items-start gap-2 p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
-                  <AlertTriangle className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
-                  <p className="text-sm text-yellow-500">
+                <div className="flex items-start gap-2 p-3 bg-warning/10 border border-warning/20 rounded-lg">
+                  <AlertTriangle className="h-4 w-4 text-warning mt-0.5 shrink-0" />
+                  <p className="text-sm text-warning">
                     {t('BackupsPage.importDialog.warning')}
                   </p>
                 </div>

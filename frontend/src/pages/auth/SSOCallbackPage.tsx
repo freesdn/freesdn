@@ -9,13 +9,14 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { ssoApi } from '@/lib/ssoApi';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Loader2, AlertCircle, CheckCircle } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/api';
+import { safeReturnPath } from '@/lib/returnPath';
 
 type CallbackStatus = 'processing' | 'success' | 'error';
 
@@ -118,7 +119,7 @@ export default function SSOCallbackPage() {
         | undefined;
       if (ssoShape?.require_mfa === true && (ssoShape as { mfa_token?: string })?.mfa_token) {
         setMfaPending((ssoShape as { mfa_token: string }).mfa_token);
-        const next = searchParams.get('next');
+        const next = safeReturnPath(searchParams.get('next'));
         const target = next ? `/login?next=${encodeURIComponent(next)}` : '/login';
         navigate(target, { replace: true });
         return;
@@ -134,7 +135,7 @@ export default function SSOCallbackPage() {
       setStatus('success');
       // Redirect to dashboard after brief success flash
       setTimeout(() => {
-        navigate('/dashboard', { replace: true });
+        navigate(safeReturnPath(searchParams.get('next')) ?? '/dashboard', { replace: true });
       }, 500);
     } catch (e: unknown) {
       setStatus('error');
@@ -157,7 +158,7 @@ export default function SSOCallbackPage() {
 
         {status === 'success' && (
           <>
-            <CheckCircle className="mx-auto h-10 w-10 text-green-600" />
+            <CheckCircle className="mx-auto h-10 w-10 text-success" />
             <p className="mt-4 text-sm text-muted-foreground">
               {t('SSOCallbackPage.success')}
             </p>
@@ -173,12 +174,12 @@ export default function SSOCallbackPage() {
             <p className="mt-1 text-sm text-muted-foreground">
               {errorMsg}
             </p>
-            <Button
-              onClick={() => navigate('/login', { replace: true })}
+            <Button asChild
+
               className="mt-4"
-            >
+            ><Link to="/login" replace>
               {t('SSOCallbackPage.backToLogin')}
-            </Button>
+            </Link></Button>
           </>
         )}
         </CardContent>

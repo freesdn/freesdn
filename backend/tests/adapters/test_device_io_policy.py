@@ -112,6 +112,27 @@ async def test_opnsense_read_is_retried_after_a_dropped_connection(monkeypatch) 
     assert len(calls) == 2
 
 
+async def test_an_opnsense_answer_cut_short_is_sent_once_and_trips_no_breaker(
+    monkeypatch,
+) -> None:
+    """OPNsense 26.7 ends every chunked answer past 64 KB (KTLS). The box is up: it
+    was asked three times per read and five page loads opened the breaker, which then
+    refused every read of a working box for a minute."""
+
+    def handler(request, n):
+        raise httpx.RemoteProtocolError(
+            "peer closed connection without sending complete message body: incomplete chunked read",
+            request=request,
+        )
+
+    client, calls = _client(monkeypatch, handler)
+    for _ in range(6):
+        with pytest.raises(AdapterConnectionError, match="ended its answer"):
+            await client.get("/api/core/firmware/info")
+    assert len(calls) == 6
+    assert client._circuit.allow_request()
+
+
 @pytest.mark.parametrize("status,expected_calls", [(500, 1), (501, 1), (503, 3), (504, 3)])
 async def test_opnsense_read_retries_only_gateway_statuses(
     monkeypatch, status, expected_calls

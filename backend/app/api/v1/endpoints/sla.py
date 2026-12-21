@@ -18,9 +18,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db
+from app.core.channel_secrets import channels_for_storage, stored_channels_held
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
-from app.models.sla import SLABreach, SLAPolicyScope
+from app.models.sla import SLABreach, SLAPolicy, SLAPolicyScope
 from app.schemas.sla import (
     SLABreachAcknowledge,
     SLABreachListResponse,
@@ -31,7 +32,7 @@ from app.schemas.sla import (
     SLAPolicyResponse,
     SLAPolicyUpdate,
 )
-from app.services.sla import SLAMonitoringService
+from app.services.sla import SLAMonitoringService, unmeasured_threshold_error
 
 router = APIRouter()
 
@@ -86,8 +87,11 @@ async def _assert_policy_site_access(db: AsyncSession, user: Any, policy: Any) -
         # site_group (multi-site) / unknown -> fail closed for a site-limited caller.
         raise HTTPException(status_code=404, detail="SLA policy not found")
 
-    if owning is None or not user.can_access_site(owning):
+    if owning is None:
         raise HTTPException(status_code=404, detail="SLA policy not found")
+    # 404 for a site the caller does not see; 403 where its grant does not reach the
+    # request's need (S3).
+    assert_can_access_site(user, owning, detail="SLA policy not found")
 
 
 async def _verify_sla_scope(
@@ -365,11 +369,17 @@ async def create_sla_policy(
     # tenant's site_group / site / device_group. Per the templates &
     # SG patterns, validate ownership before insert.
     await _verify_sla_scope(db, body.scope, body.scope_id, org_id)
+    unmeasured = unmeasured_threshold_error(body.scope, body.thresholds)
+    if unmeasured:
+        raise HTTPException(status_code=422, detail=unmeasured)
 
     service = SLAMonitoringService(db)
     policy = await service.create_policy(
         organization_id=org_id,
-        data=body.model_dump(),
+        data={
+            **body.model_dump(),
+            "notification_channels": channels_for_storage(body.notification_channels, None),
+        },
         created_by=user.id,
     )
     await db.commit()
@@ -417,6 +427,13 @@ async def update_sla_policy(
 
     # SECURITY: if scope/scope_id is being changed, re-verify ownership.
     update_data = body.model_dump(exclude_unset=True)
+    if update_data.get("notification_channels") is not None:
+        # A setting the reply hid comes back as its mask: the stored value is kept.
+        update_data["notification_channels"] = channels_for_storage(
+            update_data["notification_channels"],
+            await stored_channels_held(db, SLAPolicy, existing.id) or {},
+            context=str(existing.id),
+        )
     if "scope" in update_data or "scope_id" in update_data:
         new_scope = update_data.get("scope", existing.scope)
         new_scope_id = update_data.get("scope_id", existing.scope_id)
@@ -425,6 +442,16 @@ async def update_sla_policy(
         # caller has no grant for.
         if new_scope == SLAPolicyScope.SITE.value:
             assert_can_access_site(user, new_scope_id, detail="SLA policy not found")
+    # Only when what is measured changes: an older policy can still be renamed.
+    if "scope" in update_data or update_data.get("thresholds") is not None:
+        unmeasured = unmeasured_threshold_error(
+            update_data.get("scope") or existing.scope,
+            update_data.get("thresholds")
+            if update_data.get("thresholds") is not None
+            else existing.thresholds,
+        )
+        if unmeasured:
+            raise HTTPException(status_code=422, detail=unmeasured)
 
     policy = await service.update_policy(policy_id, update_data)
     if not policy:

@@ -25,12 +25,14 @@
       "previewChanges": "预览更改",
       "restoreNow": "立即还原",
       "selectItem": "选择 {{name}}",
-      "menuFor": "{{name}} 的操作"
+      "menuFor": "{{name}} 的操作",
+      "forgetRecord": "忘记记录"
     },
     "common": {
       "encrypted": "已加密"
     },
     "scopeBanner": {
+      "guideLink": "备份与恢复指南",
       "title": "这是配置快照，而非完整系统备份",
       "part1Before": "此处的",
       "part1After": "归档文件导出站点、控制器、设备、用户和自动化规则--旨在在实例之间迁移配置或保留可移植的设置模板。对于灾难恢复（审计日志 + 哈希链、加密凭据、代理注册表、插件安装状态、各模块的 VoIP/摄像头/虚拟机管理程序数据），请使用",
@@ -42,9 +44,9 @@
     "quickActions": {
       "title": "快速操作",
       "subtitle": "即时导出或导入您的配置",
-      "exporting": "正在导出...",
+      "exporting": "正在导出…",
       "exportConfig": "导出配置",
-      "reading": "正在读取...",
+      "reading": "正在读取…",
       "importConfig": "导入配置"
     },
     "stats": {
@@ -67,7 +69,8 @@
       "title": "备份时间线",
       "lastN": "最近 {{count}} 个备份",
       "oldest": "最早",
-      "mostRecent": "最新"
+      "mostRecent": "最新",
+      "barLabel": "{{name}}，{{size}}，{{when}}。打开其历史记录"
     },
     "tabs": {
       "backups": "备份",
@@ -75,7 +78,7 @@
       "history": "历史记录"
     },
     "filters": {
-      "searchPlaceholder": "搜索备份...",
+      "searchPlaceholder": "搜索备份…",
       "statusPlaceholder": "按状态筛选",
       "allStatus": "所有状态"
     },
@@ -147,9 +150,9 @@
       "fullBackupLabel": "完整备份（包含所有密钥）",
       "fullBackupHelp": "包含每个凭据、VPN 密钥和用户登录。使用你设置的口令封装，可移植到其他实例。关闭 = 不含密钥的配置快照（.fsdn）。",
       "fullBackupWarnLabel": "此文件包含你的所有密码。",
-      "fullBackupWarnText": "任何拥有此 .fsdnvault 文件和口令的人都能接管你的整个部署——请像保管密码库一样保管它。常规配置备份（.fsdn）才是可安全分享的那个。",
+      "fullBackupWarnText": "任何拥有此 .fsdnvault 文件和口令的人都能接管你的整个部署，请像保管密码库一样保管它。常规配置备份（.fsdn）才是可安全分享的那个。",
       "passphraseLabel": "备份口令",
-      "passphrasePlaceholder": "至少 12 个字符——恢复时需要它"
+      "passphrasePlaceholder": "至少 12 个字符，恢复时需要它"
     },
     "backupTypeOptions": {
       "full": "完整备份",
@@ -186,7 +189,9 @@
     },
     "deleteDialog": {
       "title": "删除备份",
-      "description": "确定要删除此备份吗？此操作无法撤销。"
+      "description": "确定要删除此备份吗？此操作无法撤销。",
+      "refusedTitle": "未删除",
+      "forgetExplain": "你可以改为忘记此备份记录：FreeSDN 会将其从列表中移除，文件保留在原处。如果文件仍在，请自行在那里删除。"
     },
     "restoreDialog": {
       "title": "从备份还原",
@@ -211,7 +216,7 @@
       "warningLabel": "警告：",
       "warningText": "还原将修改您当前的配置。建议先运行模拟以预览更改。",
       "credentialNoteLabel": "不包含密钥。",
-      "credentialNoteText": "配置快照不包含控制器、设备、摄像头和 PBX 密码、VPN 密钥及其他机密——还原后需为已还原的控制器或设备重新输入。如需包含机密的完整灾难恢复，请使用 pg-backup 容器输出。",
+      "credentialNoteText": "配置快照不包含控制器、设备、摄像头和 PBX 密码、VPN 密钥及其他机密，还原后需为已还原的控制器或设备重新输入。如需包含机密的完整灾难恢复，请使用 pg-backup 容器输出。",
       "passphraseLabel": "备份口令（完整备份必填）",
       "passphrasePlaceholder": "创建此 .fsdnvault 时使用的口令",
       "confirmTypePrefix": "输入",
@@ -249,7 +254,7 @@
       "cronExampleLabel": "示例：",
       "cronExampleValue": "= 每天凌晨 2:00",
       "quickPresets": "快速预设",
-      "selectPreset": "选择预设...",
+      "selectPreset": "选择预设…",
       "cronExpressionLabel": "Cron 表达式",
       "timezone": "时区",
       "retentionPolicy": "保留策略",
@@ -326,7 +331,7 @@
       "metadataVersion": "版本：",
       "unknown": "未知",
       "warning": "导入将添加或更新配置。ID 匹配的现有项目可能会被覆盖。",
-      "importing": "正在导入...",
+      "importing": "正在导入…",
       "importNow": "立即导入"
     },
     "bulk": {
@@ -438,7 +443,12 @@
       "restoreUnconfirmed": {
         "title": "还原结果尚未确认",
         "message": "服务器未返回已完成的恢复报告。请在重试前检查还原任务。"
-      }
+      },
+      "backupForgotten": {
+        "title": "已忘记备份记录",
+        "message": "文件保留在原处。如果仍在，请在那里删除。"
+      },
+      "forgetBackupFailed": "无法忘记备份记录"
     },
     "restoreResult": {
       "header": "还原结果 · 请查看已应用和失败的部分"
@@ -468,7 +478,7 @@
       "close": "关闭"
     },
     "filters": {
-      "searchPlaceholder": "搜索存储位置...",
+      "searchPlaceholder": "搜索存储位置…",
       "allTypes": "所有类型",
       "refresh": "刷新"
     },
@@ -480,7 +490,7 @@
       "inactive": "停用",
       "connected": "已连接",
       "failed": "失败",
-      "testing": "测试中..."
+      "testing": "测试中…"
     },
     "footer": {
       "lastTested": "上次测试 {{date}}",
@@ -526,8 +536,8 @@
       "description": "描述",
       "descriptionPlaceholder": "可选描述",
       "storageType": "存储类型",
-      "storageTypePlaceholder": "选择存储类型...",
-      "loadingTypes": "正在加载存储类型...",
+      "storageTypePlaceholder": "选择存储类型…",
+      "loadingTypes": "正在加载存储类型…",
       "loadTypesFailed": "加载存储类型失败",
       "noTypesAvailable": "没有可用的存储类型",
       "cannotBeChanged": "（无法更改）",
@@ -568,7 +578,9 @@
       "deleteFailed": "删除存储位置失败。",
       "testFailed": {
         "title": "测试失败",
-        "message": "连接测试失败。"
+        "message": "连接测试失败。",
+        "notIssued": "存储测试未发出。请检查当前账户和位置。",
+        "unconfirmed": "存储测试结果未确认。该操作可能已执行；重复之前请先检查目标位置。"
       }
     }
   },
@@ -652,7 +664,8 @@
       "unreachable": "无法访问",
       "invalid_content": "导出内容无效",
       "export_failed": "导出失败",
-      "unsupported": "不支持"
+      "unsupported": "不支持",
+      "invalid_response": "响应无效"
     },
     "actions": {
       "history": "历史",

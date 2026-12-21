@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import FirewallPage from '../FirewallPage';
 import { gatewayApi } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, fillIn } from '@/test-utils';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -38,7 +38,7 @@ vi.mock('@/lib/api', async () => {
 
 const testConnection = vi.mocked(gatewayApi.testConnection);
 const create = vi.mocked(gatewayApi.create);
-const vendors = ['OPNsense', 'pfSense', 'MikroTik RouterOS', 'OpenWRT'] as const;
+const vendors = ['OPNsense', 'pfSense', 'MikroTik RouterOS', 'OpenWrt'] as const;
 const success = { data: { success: true, message: 'Verified synthetic gateway connection' } };
 
 beforeEach(() => {
@@ -51,22 +51,25 @@ beforeEach(() => {
 });
 
 async function openDialog(user: ReturnType<typeof userEvent.setup>) {
-  await user.click((await screen.findAllByRole('button', { name: 'Add Gateway' }))[0]);
-  return within(await screen.findByRole('dialog', { name: 'Add Firewall Gateway' }));
+  await user.click((await screen.findAllByRole('button', { name: 'Add gateway' }))[0]);
+  return within(await screen.findByRole('dialog', { name: 'Add firewall gateway' }));
 }
 
 async function fillGateway(user: ReturnType<typeof userEvent.setup>, vendor: typeof vendors[number] = 'OPNsense') {
   const dialog = await openDialog(user);
-  await user.type(dialog.getByLabelText('Name'), 'Owned gateway');
-  await user.type(dialog.getByLabelText('Host / IP'), 'gateway.example.test');
+  await fillIn(user, dialog.getByLabelText('Name'), 'Owned gateway');
+  await fillIn(user, dialog.getByLabelText('Host / IP'), 'gateway.example.test');
   await user.click(dialog.getAllByRole('combobox')[0]);
   await user.click(await screen.findByRole('option', { name: vendor }));
-  if (vendor === 'MikroTik RouterOS' || vendor === 'OpenWRT') {
-    await user.type(dialog.getByLabelText('Username'), 'fixture-operator');
-    await user.type(dialog.getByLabelText('Password'), 'fixture-secret');
+  if (vendor === 'MikroTik RouterOS' || vendor === 'OpenWrt') {
+    await fillIn(user, dialog.getByLabelText('Username'), 'fixture-operator');
+    await fillIn(user, dialog.getByLabelText('Password'), 'fixture-secret');
+  } else if (vendor === 'pfSense') {
+    // pfSense REST API v2: an API key alone (the default), no secret field.
+    await fillIn(user, dialog.getByLabelText('API key'), 'fixture-key');
   } else {
-    await user.type(dialog.getByLabelText('API Key'), 'fixture-key');
-    await user.type(dialog.getByLabelText('API Secret'), 'fixture-secret');
+    await fillIn(user, dialog.getByLabelText('API key'), 'fixture-key');
+    await fillIn(user, dialog.getByLabelText('API secret'), 'fixture-secret');
   }
   return dialog;
 }
@@ -76,10 +79,10 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user, vendor);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     await waitFor(() => expect(testConnection).toHaveBeenCalledOnce());
     expect(testConnection.mock.calls[0][0]).toMatchObject({ host: 'gateway.example.test', port: 443, verify_ssl: true });
-    await user.click(dialog.getByRole('button', { name: 'Add Gateway' }));
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0][0]).toMatchObject({ name: 'Owned gateway', host: 'gateway.example.test', verify_ssl: true });
   });
@@ -92,10 +95,10 @@ describe('Firewall gateway onboarding certificate policy', () => {
     expect(verify).toBeChecked();
     await user.click(verify);
     expect(dialog.getByRole('alert')).toHaveTextContent(/credentials.*interception/i);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     await waitFor(() => expect(testConnection).toHaveBeenCalledOnce());
     expect(testConnection.mock.calls[0][0].verify_ssl).toBe(false);
-    await user.click(dialog.getByRole('button', { name: 'Add Gateway' }));
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0][0].verify_ssl).toBe(false);
   });
@@ -104,7 +107,7 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Add Gateway' }));
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     const next = await openDialog(user);
     expect(next.getByLabelText('Name')).toHaveValue('');
@@ -118,9 +121,9 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     expect(await dialog.findByText('Synthetic certificate trust failure')).toBeInTheDocument();
-    await user.click(dialog.getByRole('button', { name: 'Add Gateway' }));
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0][0].verify_ssl).toBe(true);
   });
@@ -129,9 +132,9 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     expect(await dialog.findByText(success.data.message)).toBeInTheDocument();
-    await user.type(dialog.getByLabelText('Host / IP'), '.changed');
+    await fillIn(user, dialog.getByLabelText('Host / IP'), '.changed');
     expect(dialog.queryByText(success.data.message)).not.toBeInTheDocument();
   });
 
@@ -139,7 +142,7 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     expect(await dialog.findByText(success.data.message)).toBeInTheDocument();
     await user.click(dialog.getByRole('button', { name: 'Close dialog' }));
     const next = await openDialog(user);
@@ -152,12 +155,12 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     await waitFor(() => expect(testConnection).toHaveBeenCalledOnce());
     await user.click(dialog.getByRole('button', { name: 'Close dialog' }));
     const next = await fillGateway(user);
     await act(async () => { resolve(success as never); });
-    await waitFor(() => expect(next.getByRole('button', { name: 'Test Connection' })).toBeEnabled());
+    await waitFor(() => expect(next.getByRole('button', { name: 'Test connection' })).toBeEnabled());
     expect(next.queryByText(success.data.message)).not.toBeInTheDocument();
   });
 
@@ -167,11 +170,11 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     await waitFor(() => expect(testConnection).toHaveBeenCalledOnce());
-    await user.type(dialog.getByLabelText('Host / IP'), '.changed');
+    await fillIn(user, dialog.getByLabelText('Host / IP'), '.changed');
     await act(async () => { resolve(success as never); });
-    await waitFor(() => expect(dialog.getByRole('button', { name: 'Test Connection' })).toBeEnabled());
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Test connection' })).toBeEnabled());
     expect(dialog.queryByText(success.data.message)).not.toBeInTheDocument();
   });
 
@@ -179,7 +182,7 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     expect(await dialog.findByText(success.data.message)).toBeInTheDocument();
     await user.click(dialog.getByRole('checkbox', { name: 'Verify SSL certificate' }));
     expect(dialog.queryByText(success.data.message)).not.toBeInTheDocument();
@@ -190,12 +193,12 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     expect(await dialog.findByText(success.data.message)).toBeInTheDocument();
     testConnection.mockRejectedValueOnce(new Error('Synthetic test transport failure'));
-    await user.click(dialog.getByRole('button', { name: 'Test Connection' }));
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
     expect(await screen.findByText('Synthetic test transport failure')).toBeInTheDocument();
-    await waitFor(() => expect(dialog.getByRole('button', { name: 'Test Connection' })).toBeEnabled());
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Test connection' })).toBeEnabled());
     expect(dialog.queryByText(success.data.message)).not.toBeInTheDocument();
     expect(dialog.getByRole('checkbox', { name: 'Verify SSL certificate' })).toBeChecked();
   });
@@ -213,8 +216,57 @@ describe('Firewall gateway onboarding certificate policy', () => {
     const user = userEvent.setup();
     renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
     const dialog = await fillGateway(user);
-    await user.click(dialog.getByRole('button', { name: 'Add Gateway' }));
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0][0]).toMatchObject({ name: 'Owned gateway', host: 'gateway.example.test', vendor: 'opnsense', api_key: 'fixture-key', api_secret: 'fixture-secret' });
+  });
+});
+
+describe('pfSense gateway credentials (REST API v2)', () => {
+  it('offers an API key with no secret field and sends the key alone', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
+    const dialog = await fillGateway(user, 'pfSense');
+    expect(dialog.getByRole('radio', { name: 'API key' })).toHaveAttribute('aria-checked', 'true');
+    expect(dialog.queryByLabelText('API secret')).not.toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Test connection' }));
+    await waitFor(() => expect(testConnection).toHaveBeenCalledOnce());
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    for (const sent of [testConnection.mock.calls[0][0], create.mock.calls[0][0]]) {
+      expect(sent).toMatchObject({ vendor: 'pfsense', api_key: 'fixture-key' });
+      expect(sent).not.toHaveProperty('api_secret');
+      expect(sent).not.toHaveProperty('username');
+      expect(sent).not.toHaveProperty('password');
+    }
+  });
+
+  it('switches to a local user and never sends the key typed before', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
+    const dialog = await fillGateway(user, 'pfSense');
+    await user.click(dialog.getByRole('radio', { name: 'Username and password' }));
+    expect(dialog.queryByLabelText('API key')).not.toBeInTheDocument();
+    await fillIn(user, dialog.getByLabelText('Username'), 'fixture-operator');
+    await fillIn(user, dialog.getByLabelText('Password'), 'fixture-password');
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    const sent = create.mock.calls[0][0];
+    expect(sent).toMatchObject({ vendor: 'pfsense', username: 'fixture-operator', password: 'fixture-password' });
+    expect(sent).not.toHaveProperty('api_key');
+    expect(sent).not.toHaveProperty('api_secret');
+  });
+
+  it('does not send credentials typed for another vendor', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
+    const dialog = await fillGateway(user, 'OPNsense');
+    await user.click(dialog.getAllByRole('combobox')[0]);
+    await user.click(await screen.findByRole('option', { name: 'pfSense' }));
+    await user.click(dialog.getByRole('button', { name: 'Add gateway' }));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    const sent = create.mock.calls[0][0];
+    expect(sent).toMatchObject({ vendor: 'pfsense', api_key: 'fixture-key' });
+    expect(sent).not.toHaveProperty('api_secret');
   });
 });

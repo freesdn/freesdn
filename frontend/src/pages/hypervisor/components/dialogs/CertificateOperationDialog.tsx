@@ -3,7 +3,11 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
+import { ProviderTaskDetailText } from '@/components/gateways/ProviderTaskDetailText';
+import { isRefusedReceipt, RefusedReceipt } from '../RefusedReceipt';
 import { hypervisorApi } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { newHypervisorRequestId, type CertificateReviewIntent } from '@/lib/api/hypervisor';
 import { useUIStore } from '@/stores';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -11,6 +15,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Textarea } from '@/components/ui/textarea';
+import { formatDateTime } from '@/lib/formatLocale';
 
 export function CertificateOperationDialog({ controllerId, node, action, onClose, onTracked }: {
   controllerId: string; node: string; action: 'upload' | 'delete' | 'renew'; onClose: () => void; onTracked: () => void;
@@ -39,6 +45,10 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
     onSuccess: () => { setCert(''); setKey(''); },
   });
   const reviewed = review.data?.data;
+  // A certificate on a node FreeSDN does not talk to directly: FreeSDN cannot check the result itself, so the change
+  // ends "Outcome unverified" and holds later Proxmox writes until it is marked resolved (main agent, lab run
+  // 2026-12-08). Proxmox's proxying node may also refuse that node's reads (596) for up to a minute afterwards.
+  const offEndpoint = !!reviewed && reviewed.snapshot.endpoint_node !== target.node;
   const valid = reviewed && /^[a-f0-9]{64}$/.test(reviewed.expected_digest)
     && reviewed.snapshot.node === target.node && reviewed.snapshot.action === target.action;
   const mutation = useMutation({
@@ -74,8 +84,8 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       <p className="text-sm">{t(target.action === 'renew' ? 'CertificateOperationDialog.acmeWarning' : 'CertificateOperationDialog.restartWarning')}</p>
       {!reviewed && <fieldset disabled={frozen || pending || changed} className="space-y-3">
         {target.action === 'upload' && <>
-          <div><Label htmlFor="certificate-pem">{t('CertificatesTab.dialog.certLabel')}</Label><textarea id="certificate-pem" className="w-full rounded border p-2 font-mono text-xs" maxLength={65536} value={cert} onChange={(e) => setCert(e.target.value)} autoComplete="off" spellCheck={false} /></div>
-          <div><Label htmlFor="certificate-key">{t('CertificatesTab.dialog.keyLabel')}</Label><textarea id="certificate-key" className="w-full rounded border p-2 font-mono text-xs" maxLength={32768} value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} /></div>
+          <div><Label htmlFor="certificate-pem">{t('CertificatesTab.dialog.certLabel')}</Label><Textarea id="certificate-pem" className="font-mono text-xs" maxLength={65536} value={cert} onChange={(e) => setCert(e.target.value)} autoComplete="off" spellCheck={false} /></div>
+          <div><Label htmlFor="certificate-key">{t('CertificatesTab.dialog.keyLabel')}</Label><Textarea id="certificate-key" className="font-mono text-xs" maxLength={32768} value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} /></div>
           <div className="flex gap-2"><Checkbox id="certificate-overwrite" checked={overwrite} onCheckedChange={(v) => setOverwrite(v === true)} /><Label htmlFor="certificate-overwrite">{t('CertificatesTab.dialog.forceOverwrite')}</Label></div>
         </>}
         {target.action !== 'renew' && <div className="flex gap-2"><Checkbox id="certificate-restart" checked={restart} onCheckedChange={(v) => setRestart(v === true)} /><Label htmlFor="certificate-restart">{t('CertificatesTab.dialog.restartServices')}</Label></div>}
@@ -85,8 +95,9 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       {(review.isError || (review.isSuccess && !valid)) && <p role="alert">{t('CertificateOperationDialog.reviewFailed')}</p>}
       {valid && reviewed && <div className="space-y-3 text-sm">
         <p>{t('CertificateOperationDialog.endpoint')}: {reviewed.snapshot.endpoint_node}</p>
+        {offEndpoint && <p className="text-warning">{t('CertificateOperationDialog.offEndpoint', { node: target.node, endpoint: reviewed.snapshot.endpoint_node })}</p>}
         <p>{t('CertificateOperationDialog.options', { overwrite: String(reviewed.snapshot.overwrite), restart: String(reviewed.snapshot.restart), acmeForce: String(reviewed.snapshot.acme_force) })}</p>
-        {reviewed.snapshot.candidate && <div><h3 className="font-semibold">{t('CertificateOperationDialog.candidate')}</h3><p>{reviewed.snapshot.candidate.subject}</p><p>{reviewed.snapshot.candidate.san.join(', ')}</p><p>{new Date(reviewed.snapshot.candidate.notafter * 1000).toLocaleString()}</p><p className="font-mono break-all">{reviewed.snapshot.candidate.fingerprint}</p></div>}
+        {reviewed.snapshot.candidate && <div><h3 className="font-semibold">{t('CertificateOperationDialog.candidate')}</h3><p>{reviewed.snapshot.candidate.subject}</p><p>{reviewed.snapshot.candidate.san.join(', ')}</p><p>{formatDateTime(new Date(reviewed.snapshot.candidate.notafter * 1000))}</p><p className="font-mono break-all">{reviewed.snapshot.candidate.fingerprint}</p></div>}
         <details><summary>{t('CertificateOperationDialog.current')}</summary>{Object.entries(reviewed.snapshot.inventory).map(([name, info]) => <p className="break-all font-mono text-xs" key={name}>{name} · {info.fingerprint}</p>)}</details>
         {target.action === 'renew' && <p>{t('CertificateOperationDialog.domains')}: {reviewed.snapshot.expected_domains.join(', ')}</p>}
         <div><Label htmlFor="certificate-confirm">{t('CertificateOperationDialog.confirm', { node: target.node })}</Label><Input id="certificate-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending || !!mutation.data} autoComplete="off" /></div>
@@ -95,7 +106,9 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       {changed && <p role="alert">{t('CertificateOperationDialog.changed')}</p>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {mutation.isError && <p role="alert">{t('CertificateOperationDialog.retry')}</p>}
-      {mutation.data && <div role="status"><p>{t('CertificateOperationDialog.receipt')}</p><p>{mutation.data.data.status} · {mutation.data.data.change_id} · {mutation.data.data.provider_task?.status}</p></div>}
+      {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
+      {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={target.controllerId} receipt={mutation.data.data} />}
+      {mutation.data && !isRefusedReceipt(mutation.data.data) && <div role="status"><p>{t('CertificateOperationDialog.receipt')}</p>{offEndpoint && <p>{t('CertificateOperationDialog.afterOffEndpoint', { node: target.node })}</p>}<p>{statusText(t, mutation.data.data.status)} · <span className="font-mono">{mutation.data.data.change_id}</span>{mutation.data.data.provider_task ? <> · {statusText(t, mutation.data.data.provider_task.status)}</> : null}</p><ProviderTaskDetailText detail={mutation.data.data.provider_task?.detail} className="text-sm" /></div>}
       <DialogFooter><Button variant="outline" disabled={pending} onClick={close}>{t('HypervisorPage.actions.close')}</Button><Button disabled={!valid || pending || changed || readOnly || !!mutation.data || confirmation !== target.node} onClick={() => mutation.mutate()}>{t('CertificateOperationDialog.submit')}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;

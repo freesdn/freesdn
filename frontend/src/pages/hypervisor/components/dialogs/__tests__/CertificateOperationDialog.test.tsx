@@ -24,7 +24,7 @@ function setup(action: Action = 'upload') {
 }
 async function uploadReview(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText('Certificate (PEM)'), 'public-certificate');
-  await user.type(screen.getByLabelText('Private Key (PEM)'), 'private-key-fixture');
+  await user.type(screen.getByLabelText('Private key (PEM)'), 'private-key-fixture');
   await user.click(screen.getByRole('button', { name: 'Validate and review' }));
   await screen.findByText('Validated candidate certificate');
 }
@@ -41,7 +41,7 @@ describe('certificate operation review', () => {
     expect(button).toBeDisabled();
     await user.type(screen.getByLabelText('Type the exact node to confirm: pve1'), 'pve1');
     await user.click(button);
-    expect(await screen.findByText(/applied · receipt · pending/)).toBeInTheDocument();
+    expect((await screen.findByText(/^receipt$/)).parentElement).toHaveTextContent('Applied · receipt · Pending');
     expect(screen.getByText(/Acceptance does not prove activation/)).toBeInTheDocument();
     expect(hypervisorApi.uploadCustomCertificate).toHaveBeenCalledWith('controller', 'pve1', expect.objectContaining({ key: 'private-key-fixture', certificates: 'public-certificate', expected_digest: 'a'.repeat(64), force: true, confirmed: true, request_id: expect.any(String) }));
     expect(button).toBeDisabled();
@@ -66,7 +66,7 @@ describe('certificate operation review', () => {
     const method = action === 'delete' ? hypervisorApi.deleteCustomCertificate : hypervisorApi.renewAcmeCertificate;
     vi.mocked(method).mockResolvedValue(ok({ action, target: 'pve1', request_id: 'id', change_id: 'receipt', status: 'applied', message: 'Recorded', provider_task: { status: 'pending' } }));
     const { user } = setup(action);
-    expect(screen.queryByLabelText('Private Key (PEM)')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Private key (PEM)')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Validate and review' }));
     await user.type(await screen.findByLabelText('Type the exact node to confirm: pve1'), 'pve1');
     await user.click(screen.getByRole('button', { name: 'Submit reviewed certificate change' }));

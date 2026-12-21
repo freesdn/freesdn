@@ -35,14 +35,16 @@ export { discoveryApi } from './discovery';
 export { analyticsApi } from './analytics';
 export { systemApi, backupApi, storageLocationsApi, configApi, notificationApi, modulesApi } from './system';
 export { accessPointsApi, switchesApi, poeApi, networkApi } from './network';
-export { credentialsApi, securityAuditApi } from './security';
+export { credentialsApi } from './security';
 export { automationApi, webhooksApi, integrationsApi, firmwareApi } from './config';
 export { agentsApi, agentDownloadsApi } from './agents';
 export { voipApi } from './voip';
+export type { BulkPhoneResult } from './voip';
 export { vpnApi } from './vpn';
 export type { OverlayDiscoveredDevice, OverlayDiscoveryResult } from './vpn';
 export { firewallApi } from './firewall';
-export { gatewayApi, gatewayOrchApi } from './gateway';
+export { gatewayApi, gatewayOrchApi, throwIfSyncFailed } from './gateway';
+export type { GatewaySyncResult } from './gateway';
 export { mikrotikApi } from './mikrotik';
 export type {
   MikroTikListResponse,

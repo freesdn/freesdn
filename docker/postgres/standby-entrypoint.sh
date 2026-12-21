@@ -12,6 +12,9 @@
 #      of recovery.conf) to know "come up as a hot standby."
 #
 # On subsequent boots the data dir is already seeded; we just exec postgres.
+# Both start it with at least the primary's max_connections: a hot standby refuses
+# fewer. That is POSTGRES_MAX_CONNECTIONS (as docker-compose.yml gives the primary), or
+# the primary's own current limit when it is higher (start_limit below).
 #
 # Env vars expected (set by docker-compose.ha.yml):
 #   PRIMARY_HOST, PRIMARY_PORT
@@ -25,10 +28,42 @@ set -euo pipefail
 
 DATA_DIR="${PGDATA:-/var/lib/postgresql/data}"
 
+# The limit to start with: a hot standby with fewer connections than its primary
+# stops replaying, and an ALTER SYSTEM made on the primary after this standby was
+# seeded never reaches its data dir (postgresql.auto.conf is not replicated). The
+# highest of the floor, the primary's limit as of the last parameter change this
+# standby replayed (its control file, readable with the primary down) and the
+# primary's current limit, asked over a replication connection (SHOW is a replication
+# command; pg_hba lets this standby make that connection only). The runtime entrypoint
+# still keeps this cluster's own limit when that is higher.
+start_limit() {
+    local floor="${POSTGRES_MAX_CONNECTIONS:-400}" limit known="" primary="" value
+    limit=$floor
+    if [ -s "${DATA_DIR}/global/pg_control" ]; then
+        known=$(LC_ALL=C pg_controldata -D "${DATA_DIR}" 2>/dev/null \
+            | sed -n 's/^max_connections setting: *//p' || true)
+    fi
+    if [ -n "${PRIMARY_HOST:-}" ] && [ -n "${REPL_USER:-}" ]; then
+        primary=$(PGPASSWORD="${REPL_PASSWORD:-}" PGCONNECT_TIMEOUT=5 psql -XAtq \
+            "host=${PRIMARY_HOST} port=${PRIMARY_PORT:-5432} user=${REPL_USER} replication=true" \
+            -c "SHOW max_connections" 2>/dev/null || true)
+    fi
+    for value in "$known" "$primary"; do
+        if [[ "$value" =~ ^[0-9]+$ ]] && (( 10#$value > 10#$limit )); then
+            limit=$value
+        fi
+    done
+    if (( 10#$limit > 10#$floor )); then
+        echo "[standby-entrypoint] the primary allows ${limit} connections, more than ${floor}: starting with its limit" >&2
+    fi
+    printf '%s' "$limit"
+}
+
 # If the data dir already has a PG_VERSION file the standby has been seeded.
 if [ -s "${DATA_DIR}/PG_VERSION" ]; then
     echo "[standby-entrypoint] data dir already seeded - starting postgres"
-    exec docker-entrypoint.sh postgres
+    limit=$(start_limit)
+    exec docker-entrypoint.sh postgres -c "max_connections=${limit}"
 fi
 
 # First-boot bootstrap. Wait for primary to be reachable before pg_basebackup.
@@ -74,4 +109,5 @@ if [ ! -f "${DATA_DIR}/standby.signal" ]; then
 fi
 
 echo "[standby-entrypoint] bootstrap complete - starting postgres"
-exec docker-entrypoint.sh postgres
+limit=$(start_limit)
+exec docker-entrypoint.sh postgres -c "max_connections=${limit}"

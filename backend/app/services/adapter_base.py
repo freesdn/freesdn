@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -25,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import AdapterError, get_adapter
 from app.adapters.validation import validate_id, validate_mac
-from app.core.crypto import decrypt_credential, decrypt_dict, is_encrypted
+from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.device_slot import controller_slot_key
 from app.core.security_utils import resolve_and_pin_host, validate_target_host
 from app.core.site_access import assert_site_access_for_request
@@ -35,18 +36,6 @@ from app.services.device_live_read import take_device_turn
 
 if TYPE_CHECKING:
     from app.core.dependencies import CurrentUser
-
-# Vendor → controller_type mapping used when constructing a Controller
-# facade from a firewall.gateway_connections row. The facade just
-# re-uses the existing ``_get_client`` plumbing — the strings here
-# must match the controller_type strings the adapter registry knows
-# (see app.adapters.registry).
-_GATEWAY_VENDOR_TO_CONTROLLER_TYPE: dict[str, str] = {
-    "mikrotik": "mikrotik",
-    "opnsense": "opnsense",
-    "pfsense": "pfsense",
-    "openwrt": "openwrt",
-}
 
 # Hostnames / IPs that must NEVER be a controller target. Cloud
 # metadata endpoints (169.254.169.254, GCP, Azure) and the FreeSDN
@@ -78,6 +67,34 @@ __all__ = [
 ]
 
 
+def _pool_settings_key(
+    controller: Controller, common_kwargs: Mapping[str, Any], connects_to: str
+) -> str:
+    """What a pooled adapter is built with, as a digest: the address as saved and the
+    address it connects to (``_pin_controller_host``: a name whose DNS answer changed
+    connects somewhere else), the account and its secrets as stored
+    (encrypted, never the plaintext), the connection settings, and the controller's
+    reach revision (``app/core/controller_reach.py``).
+    The pool hands a connection out only for the same key and retires one built with
+    other settings: a save that moved the controller in another process left this
+    process's pooled connection pointed at the old address, and a write that passed
+    the reach check went there (US-2)."""
+    import hashlib
+    import json
+
+    parts = {
+        "type": getattr(controller, "controller_type", None),
+        "host": getattr(controller, "host", None),
+        "connects_to": connects_to,
+        "username": getattr(controller, "username", None) or "",
+        "secret": getattr(controller, "password", None) or "",
+        "client_secret": getattr(controller, "client_secret", None) or "",
+        "reach_revision": getattr(controller, "reach_revision", None),
+        **{key: value for key, value in common_kwargs.items() if key != "client_secret"},
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _decrypt(value: str | None) -> str:
     if not value:
         return ""
@@ -99,11 +116,25 @@ def _decrypt(value: str | None) -> str:
         ) from exc
 
 
+#: A staged change on a gateway needs the controller row paired with it, and a
+#: controller belongs to a site.
+GATEWAY_WITHOUT_SITE = (
+    "This gateway belongs to no site, and a staged change needs one: assign the gateway "
+    "to a site, then stage the change again. Nothing was staged"
+)
+
+
 class GatewayServiceBase:
     """Shared plumbing for adapter-fronted gateway services.
 
     Subclasses build their own read/stage methods on top.
     """
+
+    #: The staged writes a vendor service can apply: ``(feature, operation)`` to its
+    #: client method (its applier's table). When a service sets it, a change with no
+    #: entry is refused when it is staged (400, nothing stored) instead of being stored
+    #: and failing when applied.
+    STAGED_WRITES: ClassVar[Mapping[tuple[str, str], str] | None] = None
 
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -115,7 +146,7 @@ class GatewayServiceBase:
         # Keyed on (entity_id, organization_id, is_superuser) to keep
         # the super-admin bypass path's result distinct.
         self._resolved_cache: dict[
-            tuple[UUID, UUID, bool],
+            tuple[UUID, UUID | None, bool],
             Controller,
         ] = {}
 
@@ -161,7 +192,7 @@ class GatewayServiceBase:
     async def _resolve_controller_or_gateway(
         self,
         entity_id: UUID,
-        organization_id: UUID,
+        organization_id: UUID | None,  # None: a superuser without an organization
         *,
         is_superuser: bool = False,
     ) -> Controller:
@@ -293,61 +324,12 @@ class GatewayServiceBase:
         The decrypted password lives in ``config["password"]`` as
         **plaintext**. The downstream ``_decrypt`` helper in this
         module is a no-op on non-Fernet strings, so this works without
-        re-encrypting on the way through.
+        re-encrypting on the way through. The row pairing stores holds it sealed
+        (``paired_controller_fields``).
         """
-        vendor = (gw.vendor or "").lower()
-        controller_type = _GATEWAY_VENDOR_TO_CONTROLLER_TYPE.get(
-            vendor,
-            vendor,
-        )
+        from app.modules.firewall.paired_controller import gateway_controller_fields
 
-        creds_plain = decrypt_dict(gw.credentials or {}) or {}
-        if vendor in ("opnsense", "pfsense"):
-            # OPNsense / pfSense adapters accept username=api_key,
-            # password=api_secret. Map the gateway's credential keys
-            # into the slots the adapter expects.
-            username = creds_plain.get("api_key", "")
-            password = creds_plain.get("api_secret", "")
-        else:
-            # mikrotik / openwrt
-            username = creds_plain.get("username", "")
-            password = creds_plain.get("password", "")
-
-        # GatewayConnection has no dedicated ``use_ssl`` column — but
-        # some lab gateways (notably MikroTik CHR on port 80) speak
-        # plain HTTP. We honour two opt-outs:
-        #
-        # 1. ``gw.settings["use_ssl"] = False`` (explicit operator opt-out
-        #    via the settings JSONB on POST /firewall/gateways).
-        # 2. ``gw.port == 80`` (heuristic — RouterOS REST defaults to
-        #    HTTP on 80 when ``www-ssl`` is disabled).
-        #
-        # OPNsense / pfSense ship HTTPS-only by default; we leave the
-        # default at True for those.
-        settings = gw.settings or {}
-        if "use_ssl" in settings:
-            use_ssl = bool(settings["use_ssl"])
-        elif vendor in ("mikrotik", "openwrt") and gw.port == 80:
-            use_ssl = False
-        else:
-            use_ssl = True
-
-        facade = Controller(
-            id=gw.id,
-            site_id=gw.site_id,
-            name=gw.name,
-            controller_type=controller_type,
-            host=gw.host,
-            port=gw.port,
-            use_ssl=use_ssl,
-            verify_ssl=bool(gw.verify_ssl),
-            status="unknown",
-            config={
-                "username": username,
-                "password": password,
-                "connection_mode": "local",
-            },
-        )
+        facade = Controller(id=gw.id, status="unknown", **gateway_controller_fields(gw))
         # Mark explicitly so downstream code that inspects the facade
         # (e.g. logging) can tell it apart from a real Controller row.
         facade._is_gateway_facade = True  # type: ignore[attr-defined]
@@ -390,15 +372,21 @@ class GatewayServiceBase:
         gw = await self.db.get(GatewayConnection, gateway_id)
         if gw is None or gw.org_id != organization_id:
             raise HTTPException(404, detail="gateway not found")
+        if gw.site_id is None:
+            # A controller belongs to a site (core.controllers.site_id is NOT NULL):
+            # the INSERT below failed for a gateway without one, and the failure was
+            # answered as a pair-up race with "retry", which never helped (the lab
+            # CHR, 2026-12-09).
+            raise HTTPException(409, detail=GATEWAY_WITHOUT_SITE)
 
-        facade = self._gateway_to_controller_facade(gw)
-        # Promote the facade to a real persisted row by adding it to
-        # the session. The facade's ``id`` already equals the gateway's
-        # id, so the FK on adapter_pending_changes will resolve.
-        # Strip the facade marker — this is now a real Controller.
-        if hasattr(facade, "_is_gateway_facade"):
-            delattr(facade, "_is_gateway_facade")
-        self.db.add(facade)
+        from app.modules.firewall.paired_controller import paired_controller_fields
+
+        # A real row under the gateway's id, so the FK on adapter_pending_changes
+        # resolves. It holds the password sealed, like every controller row (the
+        # facade it was promoted from held it in plain text, and so did the row).
+        # Editing the gateway keeps it in step (refresh_paired_controller).
+        paired = Controller(id=gw.id, status="unknown", **paired_controller_fields(gw))
+        self.db.add(paired)
         # Concurrent first-stage on the same never-paired gateway: two
         # requests both pass the `existing is None` check and both call
         # `self.db.add(facade)` with the same PK. The first wins; the
@@ -420,7 +408,7 @@ class GatewayServiceBase:
                 409,
                 detail="gateway pair-up raced and was rolled back; retry",
             )
-        return facade
+        return paired
 
     @staticmethod
     def _validate_controller_host(host: str) -> None:
@@ -592,6 +580,13 @@ class GatewayServiceBase:
         # A page's live read waits briefly for the device's turn, or is
         # answered with its last response (app/services/device_live_read.py).
         await take_device_turn(controller_slot_key(controller))
+        if controller.controller_type == "unifi":
+            # One session per console, built with its site and mode, for the pages
+            # and the gateway alike (piece US the gateway's own pooled
+            # adapter had the default site and no settings binding).
+            from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
+
+            return (await shared_unifi_adapter(controller)).client
         # Belt-and-suspenders SSRF gate: even if a controller row was
         # somehow inserted with a forbidden host (DB seed, migration,
         # historical record before the validator existed), refuse to
@@ -629,6 +624,7 @@ class GatewayServiceBase:
         # re-raise, the broad except caught the AdapterError and the fallback's
         # mis-named, un-awaited get_adapter() raised TypeError → an opaque 500
         # for EVERY offline controller, masking the intended 502.)
+        settings_key = _pool_settings_key(controller, common_kwargs, effective_host)
         try:
             from app.adapters.pool import adapter_pool
 
@@ -638,6 +634,7 @@ class GatewayServiceBase:
                 host=effective_host,
                 username=username,
                 password=password,
+                settings_key=settings_key,
                 **common_kwargs,
             )
         except AdapterError:
@@ -664,6 +661,7 @@ class GatewayServiceBase:
                     adapter_id=controller.controller_type,
                     controller_id=str(controller.id),
                     host=effective_host,
+                    settings_key=settings_key,
                 )
         # Pool already ran ``connect()`` on first creation; subsequent
         # reuses skip the probe. Belt-and-suspenders: if a pooled
@@ -714,6 +712,11 @@ class GatewayServiceBase:
                 ),
             )
         await take_device_turn(controller_slot_key(controller))
+        if controller.controller_type == "unifi":
+            # The same one session as the pages (see _get_client).
+            from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
+
+            return await shared_unifi_adapter(controller)
         effective_host = self._pin_controller_host(controller)
         common_kwargs: dict[str, Any] = {
             "port": controller.port,
@@ -726,6 +729,7 @@ class GatewayServiceBase:
         # See _get_client for the full rationale: re-raise typed AdapterErrors
         # so the central handler maps them (502/504) and only fall back to a
         # direct, un-pooled adapter when the pool machinery itself errors.
+        settings_key = _pool_settings_key(controller, common_kwargs, effective_host)
         try:
             from app.adapters.pool import adapter_pool
 
@@ -735,6 +739,7 @@ class GatewayServiceBase:
                 host=effective_host,
                 username=username,
                 password=password,
+                settings_key=settings_key,
                 **common_kwargs,
             )
         except AdapterError:
@@ -759,6 +764,7 @@ class GatewayServiceBase:
                     adapter_id=controller.controller_type,
                     controller_id=str(controller.id),
                     host=effective_host,
+                    settings_key=settings_key,
                 )
         if not getattr(adapter, "_connected", False):
             try:
@@ -852,6 +858,36 @@ class GatewayServiceBase:
         omada_site_id = self._resolve_omada_site_id(ctrl, site) or ""
         return ctrl, client, omada_site_id
 
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Vendor hook: check and normalize a change before it is staged.
+
+        Returns the ``(payload, target_id)`` to store. The default stores the
+        change as given. A vendor overrides it to refuse a change that could
+        never apply (HTTPException) before anything is resolved or written,
+        e.g. pfSense deletes addressed by a list position instead of a stable
+        key (``adapter_pfsense_keys``). The default refuses a change its applier has
+        no entry for, when the service declares ``STAGED_WRITES``.
+        """
+        table = self.STAGED_WRITES
+        if table is not None and (feature, operation) not in table:
+            offered = sorted(op for name, op in table if name == feature)
+            raise HTTPException(
+                400,
+                detail=(
+                    f"{feature} cannot be staged as {operation!r}: "
+                    + (f"it takes {', '.join(offered)}" if offered else "FreeSDN cannot apply it")
+                    + "; nothing was staged"
+                ),
+            )
+        return payload, target_id
+
     async def stage_change(
         self,
         *,
@@ -879,6 +915,9 @@ class GatewayServiceBase:
         work for gateway ids via the per-method polymorphic resolver
         the vendor services use.
         """
+        payload, target_id = self.prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
         ctrl = await self._resolve_controller_or_gateway(
             controller_id,
             organization_id,

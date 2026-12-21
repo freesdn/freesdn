@@ -14,7 +14,8 @@ import { Ban, ShieldOff, Trash2, RefreshCw, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api/client';
@@ -30,6 +31,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiClient {
@@ -106,7 +108,7 @@ export function UniFiClientsTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchClients(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const stageMut = useMutation({
@@ -172,7 +174,7 @@ export function UniFiClientsTab({
             {t('UniFiClientsTab.description.rest')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -194,7 +196,7 @@ export function UniFiClientsTab({
             {t('UniFiClientsTab.stageByMac.label')}
           </Label>
           <div className="flex items-center gap-2">
-            <Input
+            <CheckedInput check="mac"
               id="unifi-manual-mac"
               placeholder="aa:bb:cc:dd:ee:ff"
               value={manualMac}
@@ -205,7 +207,7 @@ export function UniFiClientsTab({
               size="sm"
               variant="outline"
               onClick={() => openConfirm('block', manualMac, manualMac)}
-              disabled={!manualMac.trim()}
+              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
               title={t('UniFiClientsTab.actions.stageBlock')}
             >
               <Ban className="h-4 w-4 mr-1" /> {t('UniFiClientsTab.actions.block')}
@@ -214,7 +216,7 @@ export function UniFiClientsTab({
               size="sm"
               variant="outline"
               onClick={() => openConfirm('unblock', manualMac, manualMac)}
-              disabled={!manualMac.trim()}
+              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
               title={t('UniFiClientsTab.actions.stageUnblock')}
             >
               <ShieldOff className="h-4 w-4 mr-1" /> {t('UniFiClientsTab.actions.unblock')}
@@ -223,7 +225,7 @@ export function UniFiClientsTab({
               size="sm"
               variant="outline"
               onClick={() => openConfirm('forget', manualMac, manualMac)}
-              disabled={!manualMac.trim()}
+              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
               title={t('UniFiClientsTab.actions.stageForget')}
             >
               <Trash2 className="h-4 w-4 mr-1" /> {t('UniFiClientsTab.actions.forget')}
@@ -234,8 +236,7 @@ export function UniFiClientsTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiClientsTab.error.loadFailed')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiClientsTab.error.unknown')}
+            {getApiErrorMessage(query.error, t('UniFiClientsTab.error.unknown'))}
           </div>
         )}
 
@@ -301,7 +302,7 @@ export function UniFiClientsTab({
                         {t('UniFiClientsTab.actions.reconnect')}
                       </Button>
                     )}
-                    <Button
+                    <Button aria-label={t('UniFiClientsTab.actions.forget')}
                       size="sm"
                       variant="ghost"
                       onClick={() => openConfirm('forget', c.mac, label)}

@@ -8,7 +8,7 @@ commit:
 - A. Firmware lifecycle (``/system/package/update``, ``/system/package``)
 - B. Config backup / restore extended surface (``/file``)
 - C. Topology / neighbor discovery (``/ip/neighbor``)
-- G. SNMP trap-targets + SNMPv3 users (``/snmp``, ``/snmp/users``)
+- G. SNMP trap-targets + SNMPv3 users (``/snmp``, ``/snmp/community``)
 
 The HTTP layer is mocked at the ``client._client.request`` boundary
 exactly as ``test_mikrotik_wire_format`` does — these tests inherit
@@ -25,7 +25,7 @@ import pytest
 
 from app.adapters.apply_context import apply_window
 from app.adapters.exceptions import AdapterError
-from app.adapters.mikrotik.client import MikroTikClient
+from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
 
 
 def _client_with_mocked_http(
@@ -71,17 +71,21 @@ class TestFirmwareLifecycle:
         assert result == {"installed-version": "7.21.3"}
 
     @pytest.mark.asyncio
-    async def test_get_update_status_returns_empty_dict_on_error(self) -> None:
+    async def test_get_update_status_is_empty_only_without_the_menu(self) -> None:
+        # A RouterOS without the update menu answers 400 "no such command": no
+        # update info. A router error is raised (it read as "no info" before 27.01).
+        missing = {"error": 400, "message": "Bad Request", "detail": "no such command prefix"}
+        c, _ = _client_with_mocked_http(status_code=400, response_body=missing)
+        assert await c.get_update_status() == {}
         c, _ = _client_with_mocked_http(status_code=500, response_body={})
-        result = await c.get_update_status()
-        # 5xx on an optional endpoint must not raise — degrade to {}
-        assert result == {}
+        with pytest.raises(MikroTikAPIError):
+            await c.get_update_status()
 
     @pytest.mark.asyncio
     async def test_set_update_channel_uses_post_set(self) -> None:
         # PATCH on a singleton routes to POST /<path>/set per the
         # wire-format contract.
-        c, http = _client_with_mocked_http({})
+        c, http = _client_with_mocked_http([])
         await c.set_update_channel("stable", force=True)
         call = http.request.await_args
         assert call.args[0] == "POST"
@@ -104,9 +108,7 @@ class TestFirmwareLifecycle:
         # check-for-updates is a verb, not a sub-row, so the helper
         # emits PUT against the action path.
         assert call.args[0] == "POST"
-        assert call.args[1].endswith(
-            "/rest/system/package/update/check-for-updates"
-        )
+        assert call.args[1].endswith("/rest/system/package/update/check-for-updates")
 
     @pytest.mark.asyncio
     async def test_download_update_canonical(self) -> None:
@@ -122,9 +124,7 @@ class TestFirmwareLifecycle:
         await c.download_and_install_update(force=True)
         call = http.request.await_args
         assert call.args[0] == "POST"
-        assert call.args[1].endswith(
-            "/rest/system/package/update/install"
-        )
+        assert call.args[1].endswith("/rest/system/package/update/install")
 
     @pytest.mark.asyncio
     async def test_cancel_update_download_canonical(self) -> None:
@@ -136,9 +136,7 @@ class TestFirmwareLifecycle:
 
     @pytest.mark.asyncio
     async def test_get_installed_packages_uses_get(self) -> None:
-        c, http = _client_with_mocked_http(
-            [{"name": "system", "version": "7.21.3"}]
-        )
+        c, http = _client_with_mocked_http([{"name": "system", "version": "7.21.3"}])
         result = await c.get_installed_packages()
         call = http.request.await_args
         assert call.args[0] == "GET"
@@ -194,9 +192,7 @@ class TestFirmwareDualGate:
             ("uninstall_package", ("*1",)),
         ],
     )
-    async def test_refused_without_force(
-        self, method: str, args: tuple[Any, ...]
-    ) -> None:
+    async def test_refused_without_force(self, method: str, args: tuple[Any, ...]) -> None:
         c, _ = _client_with_mocked_http({})
         with pytest.raises(AdapterError) as exc:
             await getattr(c, method)(*args)
@@ -205,7 +201,7 @@ class TestFirmwareDualGate:
     @pytest.mark.asyncio
     @patch("app.adapters.mikrotik.client._is_adapter_read_only", lambda: True)
     async def test_allowed_in_staged_apply(self) -> None:
-        c, http = _client_with_mocked_http({})
+        c, http = _client_with_mocked_http([])
         # Picks one representative — the gate is shared.
         with apply_window():
             await c.set_update_channel("stable", force=True)
@@ -246,10 +242,14 @@ class TestBackupSurface:
         assert "credentials.txt" not in names
 
     @pytest.mark.asyncio
-    async def test_list_backups_returns_empty_on_router_error(self) -> None:
+    async def test_list_backups_raises_on_router_error(self) -> None:
+        # It answered [] before 27.01, so a delete read a failed listing as "the
+        # file is already gone" and reported success with nothing deleted.
         c, _ = _client_with_mocked_http(status_code=500, response_body={})
-        result = await c.list_backups()
-        assert result == []
+        with pytest.raises(MikroTikAPIError):
+            await c.list_backups()
+        with pytest.raises(MikroTikAPIError):
+            await c.delete_backup("nightly.backup", force=True)
 
     @pytest.mark.asyncio
     async def test_get_backup_metadata_validates_name(self) -> None:
@@ -264,9 +264,7 @@ class TestBackupSurface:
 
     @pytest.mark.asyncio
     async def test_get_backup_metadata_returns_row(self) -> None:
-        c, http = _client_with_mocked_http(
-            [{"name": "freesdn.backup", "size": "1024"}]
-        )
+        c, http = _client_with_mocked_http([{"name": "freesdn.backup", "size": "1024"}])
         result = await c.get_backup_metadata("freesdn.backup")
         call = http.request.await_args
         assert call.args[0] == "GET"
@@ -274,26 +272,27 @@ class TestBackupSurface:
         assert result == {"name": "freesdn.backup", "size": "1024"}
 
     @pytest.mark.asyncio
-    async def test_download_backup_content_returns_contents_string(
+    async def test_download_backup_file_returns_the_export_text(
         self,
     ) -> None:
         c, _ = _client_with_mocked_http(
             [{"name": "export.rsc", "contents": "/system identity\nset name=router01"}]
         )
-        result = await c.download_backup_content("export.rsc")
-        assert result == "/system identity\nset name=router01"
+        result = await c.download_backup_file("export.rsc")
+        assert result == b"/system identity\nset name=router01"
 
     @pytest.mark.asyncio
-    async def test_download_backup_content_returns_empty_on_absent(
+    async def test_download_backup_file_returns_none_on_absent(
         self,
     ) -> None:
         c, _ = _client_with_mocked_http([])
-        result = await c.download_backup_content("missing.rsc")
-        assert result == ""
+        result = await c.download_backup_file("missing.rsc")
+        assert result is None
 
     @pytest.mark.asyncio
     async def test_upload_backup_content_uses_put(self) -> None:
-        c, http = _client_with_mocked_http({})
+        # An add answers with the row it made (gate 10 piece 2).
+        c, http = _client_with_mocked_http({".id": "*F", "name": "restore.rsc"})
         await c.upload_backup_content(
             "restore.rsc", "/system identity\nset name=router01", force=True
         )
@@ -338,11 +337,9 @@ class TestBackupSurface:
             timeout=5,
         )
         list_resp = MagicMock(status_code=200, text="ok")
-        list_resp.json.return_value = [
-            {"name": "freesdn.backup", ".id": "*A"}
-        ]
+        list_resp.json.return_value = [{"name": "freesdn.backup", ".id": "*A"}]
         remove_resp = MagicMock(status_code=200, text="ok")
-        remove_resp.json.return_value = {}
+        remove_resp.json.return_value = []  # RouterOS acknowledges a removal with an empty list
         http = AsyncMock()
         http.is_closed = False
         http.request = AsyncMock(side_effect=[list_resp, remove_resp])
@@ -369,12 +366,21 @@ class TestBackupSurface:
         }
 
     @pytest.mark.asyncio
+    async def test_restore_of_an_unencrypted_backup_sends_an_empty_password(self) -> None:
+        # RouterOS 7.25 answers a load without the field with 400 "missing =password="
+        # (lab CHR, 2026-12-08): no unencrypted backup could be restored.
+        c, http = _client_with_mocked_http({})
+        await c.restore_backup("freesdn.backup", force=True)
+        assert http.request.await_args.kwargs["json"] == {
+            "name": "freesdn.backup",
+            "password": "",
+        }
+
+    @pytest.mark.asyncio
     async def test_export_config_to_text_normalises_list_response(
         self,
     ) -> None:
-        c, _ = _client_with_mocked_http(
-            ["/system identity", "set name=router01"]
-        )
+        c, _ = _client_with_mocked_http(["/system identity", "set name=router01"])
         result = await c.export_config_to_text(force=True)
         assert result == "/system identity\nset name=router01"
 
@@ -420,15 +426,11 @@ class TestTopologySurface:
     async def test_update_neighbor_discovery_settings_uses_post_set(
         self,
     ) -> None:
-        c, http = _client_with_mocked_http({})
-        await c.update_neighbor_discovery_settings(
-            {"protocol": "lldp"}, force=True
-        )
+        c, http = _client_with_mocked_http([])
+        await c.update_neighbor_discovery_settings({"protocol": "lldp"}, force=True)
         call = http.request.await_args
         assert call.args[0] == "POST"
-        assert call.args[1].endswith(
-            "/rest/ip/neighbor/discovery-settings/set"
-        )
+        assert call.args[1].endswith("/rest/ip/neighbor/discovery-settings/set")
         assert call.kwargs["json"] == {"protocol": "lldp"}
 
     @pytest.mark.asyncio
@@ -482,9 +484,7 @@ class TestTopologySurface:
         lldp_resp.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
-        http.request = AsyncMock(
-            side_effect=[ident_resp, iface_resp, neighbor_resp, lldp_resp]
-        )
+        http.request = AsyncMock(side_effect=[ident_resp, iface_resp, neighbor_resp, lldp_resp])
         c._client = http
         topo = await c.build_topology()
         # Envelope shape — degraded/degraded_reasons absent on clean run.
@@ -524,9 +524,7 @@ class TestTopologySurface:
         ok_resp.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
-        http.request = AsyncMock(
-            side_effect=[bad_resp, ok_resp, ok_resp, ok_resp]
-        )
+        http.request = AsyncMock(side_effect=[bad_resp, ok_resp, ok_resp, ok_resp])
         c._client = http
         topo = await c.build_topology()
         # Local node is still emitted with a fallback label
@@ -550,9 +548,7 @@ class TestTopologySurface:
 class TestSnmpSurface:
     @pytest.mark.asyncio
     async def test_get_snmp_trap_targets_parses_comma_list(self) -> None:
-        c, _ = _client_with_mocked_http(
-            [{"enabled": "true", "trap-target": "1.1.1.1,2.2.2.2"}]
-        )
+        c, _ = _client_with_mocked_http([{"enabled": "true", "trap-target": "1.1.1.1,2.2.2.2"}])
         result = await c.get_snmp_trap_targets()
         assert result == ["1.1.1.1", "2.2.2.2"]
 
@@ -575,11 +571,9 @@ class TestSnmpSurface:
             timeout=5,
         )
         get_resp = MagicMock(status_code=200, text="ok")
-        get_resp.json.return_value = [
-            {"enabled": "true", "trap-target": "1.1.1.1"}
-        ]
+        get_resp.json.return_value = [{"enabled": "true", "trap-target": "1.1.1.1"}]
         set_resp = MagicMock(status_code=200, text="ok")
-        set_resp.json.return_value = {}
+        set_resp.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
         http.request = AsyncMock(side_effect=[get_resp, set_resp])
@@ -604,11 +598,9 @@ class TestSnmpSurface:
             timeout=5,
         )
         get_resp = MagicMock(status_code=200, text="ok")
-        get_resp.json.return_value = [
-            {"trap-target": "1.1.1.1,2.2.2.2"}
-        ]
+        get_resp.json.return_value = [{"trap-target": "1.1.1.1,2.2.2.2"}]
         set_resp = MagicMock(status_code=200, text="ok")
-        set_resp.json.return_value = {}
+        set_resp.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
         http.request = AsyncMock(side_effect=[get_resp, set_resp])
@@ -630,11 +622,9 @@ class TestSnmpSurface:
             timeout=5,
         )
         get_resp = MagicMock(status_code=200, text="ok")
-        get_resp.json.return_value = [
-            {"trap-target": "1.1.1.1,2.2.2.2,3.3.3.3"}
-        ]
+        get_resp.json.return_value = [{"trap-target": "1.1.1.1,2.2.2.2,3.3.3.3"}]
         set_resp = MagicMock(status_code=200, text="ok")
-        set_resp.json.return_value = {}
+        set_resp.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
         http.request = AsyncMock(side_effect=[get_resp, set_resp])
@@ -643,54 +633,7 @@ class TestSnmpSurface:
         set_call = http.request.await_args_list[1]
         assert set_call.kwargs["json"] == {"trap-target": "1.1.1.1,3.3.3.3"}
 
-    @pytest.mark.asyncio
-    async def test_snmp_users_crud_wire_shape(self) -> None:
-        # ─ list
-        c, http = _client_with_mocked_http(
-            [{"name": "monitor", ".id": "*1"}]
-        )
-        users = await c.get_snmp_users()
-        get_call = http.request.await_args
-        assert get_call.args[0] == "GET"
-        assert get_call.args[1].endswith("/rest/snmp/users")
-        assert users == [{"name": "monitor", ".id": "*1"}]
-
-        # ─ add
-        c, http = _client_with_mocked_http(
-            {"name": "monitor", "auth-password": "***", ".id": "*1"}
-        )
-        result = await c.add_snmp_user(
-            {
-                "name": "monitor",
-                "auth-protocol": "SHA1",
-                "auth-password": "hunter2",
-            },
-            force=True,
-        )
-        call = http.request.await_args
-        assert call.args[0] == "PUT"
-        assert call.args[1].endswith("/rest/snmp/users")
-        # Echoed password gets redacted before returning to caller
-        assert result["auth-password"] != "hunter2"
-
-        # ─ update
-        c, http = _client_with_mocked_http({})
-        await c.update_snmp_user("*1", {"auth-protocol": "SHA256"}, force=True)
-        call = http.request.await_args
-        assert call.args[0] == "POST"
-        assert call.args[1].endswith("/rest/snmp/users/set")
-        assert call.kwargs["json"] == {
-            ".id": "*1",
-            "auth-protocol": "SHA256",
-        }
-
-        # ─ delete
-        c, http = _client_with_mocked_http({})
-        await c.delete_snmp_user("*1", force=True)
-        call = http.request.await_args
-        assert call.args[0] == "POST"
-        assert call.args[1].endswith("/rest/snmp/users/remove")
-        assert call.kwargs["json"] == {".id": "*1"}
+    # SNMPv3 users are /snmp/community entries: test_mikrotik_snmp_v3_users.py.
 
     @pytest.mark.asyncio
     async def test_add_snmp_trap_target_validates_host(self) -> None:
@@ -731,9 +674,7 @@ class TestDualGateOnNewWrites:
             ("delete_snmp_user", ("*1",)),
         ],
     )
-    async def test_refused_without_force(
-        self, method: str, args: tuple[Any, ...]
-    ) -> None:
+    async def test_refused_without_force(self, method: str, args: tuple[Any, ...]) -> None:
         c, _ = _client_with_mocked_http({})
         with pytest.raises(AdapterError) as exc:
             await getattr(c, method)(*args)

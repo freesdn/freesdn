@@ -26,11 +26,56 @@ from app.models.core import Controller, Site  # noqa: F401  (build_applier annot
 from app.services.adapter_base import GatewayServiceBase, _decrypt  # noqa: F401
 from app.services.adapter_redaction import redact_list, redact_secrets
 
+# (feature, operation) -> the Omada client method the applier calls.
+_APPLY: dict[tuple[str, str], str] = {
+    # IPsec
+    ("vpn.ipsec.config", "update"): "update_ipsec_config",
+    ("vpn.ipsec.policy", "create"): "create_ipsec_policy",
+    ("vpn.ipsec.policy", "update"): "update_ipsec_policy",
+    ("vpn.ipsec.policy", "delete"): "delete_ipsec_policy",
+    # OpenVPN
+    ("vpn.openvpn.config", "update"): "update_openvpn_config",
+    ("vpn.openvpn.user", "create"): "create_openvpn_user",
+    ("vpn.openvpn.user", "update"): "update_openvpn_user",
+    ("vpn.openvpn.user", "delete"): "delete_openvpn_user",
+    # L2TP
+    ("vpn.l2tp.config", "update"): "update_l2tp_config",
+    ("vpn.l2tp.user", "create"): "create_l2tp_user",
+    ("vpn.l2tp.user", "update"): "update_l2tp_user",
+    ("vpn.l2tp.user", "delete"): "delete_l2tp_user",
+    # PPTP
+    ("vpn.pptp.config", "update"): "update_pptp_config",
+    ("vpn.pptp.user", "create"): "create_pptp_user",
+    ("vpn.pptp.user", "update"): "update_pptp_user",
+    ("vpn.pptp.user", "delete"): "delete_pptp_user",
+    # WireGuard
+    ("vpn.wireguard.config", "update"): "update_wireguard_config",
+    # 6.3 keeps WireGuard as interfaces, each with its peers.
+    ("vpn.wireguard.interface", "create"): "create_wireguard_interface",
+    ("vpn.wireguard.interface", "update"): "update_wireguard_interface",
+    ("vpn.wireguard.interface", "delete"): "delete_wireguard_interface",
+    ("vpn.wireguard.peer", "create"): "create_wireguard_peer",
+    ("vpn.wireguard.peer", "update"): "update_wireguard_peer",
+    ("vpn.wireguard.peer", "delete"): "delete_wireguard_peer",
+    # SSL-VPN
+    ("vpn.sslvpn.config", "update"): "update_sslvpn_config",
+    ("vpn.sslvpn.user", "create"): "create_sslvpn_user",
+    ("vpn.sslvpn.user", "update"): "update_sslvpn_user",
+    ("vpn.sslvpn.user", "delete"): "delete_sslvpn_user",
+    # GRE
+    ("vpn.gre.tunnel", "create"): "create_gre_tunnel",
+    ("vpn.gre.tunnel", "update"): "update_gre_tunnel",
+    ("vpn.gre.tunnel", "delete"): "delete_gre_tunnel",
+}
+
 
 class GatewayVPNService(GatewayServiceBase):
     """Read live VPN config from the controller; stage every write."""
 
     SUPPORTED_CONTROLLER_TYPE = "omada"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Helpers ─────────────────────────────────────────────────────────
     # ``_get_controller``, ``_get_client``, ``_resolve_omada_site_id``
@@ -341,6 +386,10 @@ class GatewayVPNService(GatewayServiceBase):
         """Stage a VPN-related change. Reads are unrestricted; writes
         always come through here and never reach the controller without
         an explicit apply."""
+        # The shared stage-time check (this override skipped it: any feature staged).
+        payload, target_id = self.prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
         ctrl = await self._get_controller(controller_id, organization_id)
         omada_site_id = None
         if site_id is not None:
@@ -367,6 +416,30 @@ class GatewayVPNService(GatewayServiceBase):
             actor_id=actor_id,
         )
 
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Only the ``.config`` features are one setting; an update or a delete of any
+        other names what it changes, or it would reach the applier as a setting."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if operation in ("update", "delete") and not feature.endswith(".config"):
+            if target_id is None or not str(target_id).strip():
+                raise HTTPException(
+                    400,
+                    detail=(
+                        f"{feature} {operation} names what it changes in target_id; "
+                        "nothing was staged"
+                    ),
+                )
+        return payload, target_id
+
     # ── Build the per-feature applier (used only when force-apply runs) ─
 
     def build_applier(self, change: Any) -> Any:
@@ -388,43 +461,7 @@ class GatewayVPNService(GatewayServiceBase):
             target_id = c.target_id
 
             # Map (feature, operation) → client method name.
-            method_map: dict[tuple[str, str], str] = {
-                # IPsec
-                ("vpn.ipsec.config", "update"): "update_ipsec_config",
-                ("vpn.ipsec.policy", "create"): "create_ipsec_policy",
-                ("vpn.ipsec.policy", "update"): "update_ipsec_policy",
-                ("vpn.ipsec.policy", "delete"): "delete_ipsec_policy",
-                # OpenVPN
-                ("vpn.openvpn.config", "update"): "update_openvpn_config",
-                ("vpn.openvpn.user", "create"): "create_openvpn_user",
-                ("vpn.openvpn.user", "update"): "update_openvpn_user",
-                ("vpn.openvpn.user", "delete"): "delete_openvpn_user",
-                # L2TP
-                ("vpn.l2tp.config", "update"): "update_l2tp_config",
-                ("vpn.l2tp.user", "create"): "create_l2tp_user",
-                ("vpn.l2tp.user", "update"): "update_l2tp_user",
-                ("vpn.l2tp.user", "delete"): "delete_l2tp_user",
-                # PPTP
-                ("vpn.pptp.config", "update"): "update_pptp_config",
-                ("vpn.pptp.user", "create"): "create_pptp_user",
-                ("vpn.pptp.user", "update"): "update_pptp_user",
-                ("vpn.pptp.user", "delete"): "delete_pptp_user",
-                # WireGuard
-                ("vpn.wireguard.config", "update"): "update_wireguard_config",
-                ("vpn.wireguard.peer", "create"): "create_wireguard_peer",
-                ("vpn.wireguard.peer", "update"): "update_wireguard_peer",
-                ("vpn.wireguard.peer", "delete"): "delete_wireguard_peer",
-                # SSL-VPN
-                ("vpn.sslvpn.config", "update"): "update_sslvpn_config",
-                ("vpn.sslvpn.user", "create"): "create_sslvpn_user",
-                ("vpn.sslvpn.user", "update"): "update_sslvpn_user",
-                ("vpn.sslvpn.user", "delete"): "delete_sslvpn_user",
-                # GRE
-                ("vpn.gre.tunnel", "create"): "create_gre_tunnel",
-                ("vpn.gre.tunnel", "update"): "update_gre_tunnel",
-                ("vpn.gre.tunnel", "delete"): "delete_gre_tunnel",
-            }
-            method_name = method_map.get((feature, operation))
+            method_name = _APPLY.get((feature, operation))
             if method_name is None:
                 raise HTTPException(
                     400,

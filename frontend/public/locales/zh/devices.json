@@ -148,11 +148,11 @@
       },
       "rebootInitiated": {
         "title": "已发起重启",
-        "description": "正在重启 {{n}} 台设备。"
+        "description": "正在重启 {{count}} 台设备。"
       },
       "exportQueued": {
         "title": "导出已加入队列",
-        "description": "正在导出 {{n}} 条设备记录。"
+        "description": "正在导出 {{count}} 条设备记录。"
       },
       "bulkDelete": {
         "title": "批量删除",
@@ -282,7 +282,7 @@
     "tabs": {
       "overview": "概览",
       "network": "网络",
-      "ports": "端口（{{count}}）",
+      "ports": "端口",
       "system": "系统"
     },
     "identity": {
@@ -353,6 +353,7 @@
       "titleChange": "更换凭据",
       "titleAssign": "分配凭据",
       "description": "附加已存储的凭据，使适配器能够对 {{name}} 进行身份验证。在独立设备上执行配置备份、重启及其他受管操作时需要此项。",
+      "credentialLabel": "凭据",
       "selectPlaceholder": "选择凭据…",
       "noCredentials": "未找到凭据。请先在凭据页面创建一个。",
       "cancel": "取消",

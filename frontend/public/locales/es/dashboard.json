@@ -43,6 +43,7 @@
     "subtitle": {
       "global": "Vista global de todos los sitios",
       "site": "{{site}} · {{count}} dispositivos en línea",
+      "site_one": "{{site}} · {{count}} dispositivo en línea",
       "defaultSite": "Sitio"
     },
     "actions": {
@@ -74,12 +75,13 @@
       },
       "cameras": {
         "title": "Cámaras",
-        "subtitle": "{{count}} grabando"
+        "subtitle": "{{count}} en línea"
       }
     },
     "siteHealth": {
       "title": "Estado del sitio",
       "devicesOnline": "{{online}}/{{total}} dispositivos en línea",
+      "devicesOnline_one": "{{online}}/{{total}} dispositivo en línea",
       "controllerCount": "{{count}} controlador",
       "controllerCount_plural": "{{count}} controladores"
     },
@@ -97,7 +99,8 @@
       "uploadMiB": "Subida (MiB)",
       "counterSnapshot": "Contadores acumulados actuales; los reinicios varían",
       "download": "Recibido (descarga)",
-      "upload": "Enviado (subida)"
+      "upload": "Enviado (subida)",
+      "loadFailed": "No se pudieron cargar los datos de tráfico."
     },
     "networkHealth": {
       "notAvailable": "N/D",
@@ -113,6 +116,91 @@
     },
     "camera": {
       "unknown": "Desconocido"
+    },
+    "widgetCatalog": {
+      "traffic": {
+        "label": "Tráfico de red",
+        "description": "Subida y bajada totales en las últimas 24 h"
+      },
+      "alerts": {
+        "label": "Alertas activas",
+        "description": "Alertas abiertas de todas las reglas configuradas"
+      },
+      "device-status": {
+        "label": "Estado de dispositivos",
+        "description": "Dispositivos en línea, desconectados y con advertencia"
+      },
+      "site-health": {
+        "label": "Mapa de estado de sitios",
+        "description": "Dispositivos y accesibilidad por sitio"
+      },
+      "incidents": {
+        "label": "Resumen de incidentes",
+        "description": "Abiertos, en investigación y resueltos"
+      },
+      "network-health": {
+        "label": "Estado de la red",
+        "description": "Latencia, rendimiento, pérdida de paquetes y disponibilidad"
+      },
+      "top-cpu": {
+        "label": "Mayor uso de CPU",
+        "description": "Dispositivos con más uso de CPU ahora mismo"
+      },
+      "top-memory": {
+        "label": "Mayor uso de memoria",
+        "description": "Dispositivos con más presión de memoria"
+      },
+      "port-status": {
+        "label": "Estado de puertos",
+        "description": "Puertos activos, inactivos y con errores en toda la flota"
+      },
+      "security-posture": {
+        "label": "Postura de seguridad",
+        "description": "Inicios de sesión fallidos, IP bloqueadas, anomalías y eventos de seguridad"
+      },
+      "audit-activity": {
+        "label": "Actividad de auditoría",
+        "description": "Eventos de auditoría recientes agrupados por gravedad"
+      },
+      "wifi-bands": {
+        "label": "Bandas Wi-Fi",
+        "description": "Clientes en 2,4 / 5 / 6 GHz"
+      },
+      "top-ssids": {
+        "label": "SSID principales",
+        "description": "Redes inalámbricas con más clientes"
+      },
+      "manufacturer-mix": {
+        "label": "Fabricantes",
+        "description": "Dispositivos de la flota por fabricante"
+      },
+      "poe-budget": {
+        "label": "Presupuesto de PoE",
+        "description": "Potencia PoE total entregada por los switches"
+      },
+      "quick-actions": {
+        "label": "Acciones rápidas",
+        "description": "Accesos directos a descubrimiento, copias de seguridad y aprovisionamiento"
+      },
+      "camera-preview": {
+        "label": "Resumen de cámaras",
+        "description": "Miniaturas en vivo de las cámaras más recientes"
+      },
+      "activity": {
+        "label": "Actividad reciente",
+        "description": "Alertas y eventos destacados recientes"
+      },
+      "system-status": {
+        "label": "Estado del sistema",
+        "description": "Estado de los servicios del backend y uso de recursos"
+      }
+    },
+    "widgetCategories": {
+      "Overview": "Resumen",
+      "Performance": "Rendimiento",
+      "Security": "Seguridad",
+      "Network": "Red",
+      "System": "Sistema"
     }
   },
   "DashboardWidgetCard": {

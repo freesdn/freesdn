@@ -21,11 +21,23 @@ from app.services.adapter_unifi_common import (
     enforce_unifi_site_grant,
 )
 
+# (feature, operation) -> the adapter method the applier calls. The switch tab stages
+# every per-port write as an update.
+_APPLY: dict[tuple[str, str], str] = {
+    ("unifi.switch.update_port", "update"): "update_switch_port",
+    ("unifi.switch.set_poe", "update"): "set_port_poe_on_site",
+    ("unifi.switch.port_profile", "update"): "update_port_override",
+    ("unifi.switch.power_cycle", "update"): "power_cycle_port",
+}
+
 
 class GatewayUniFiSwitchService(GatewayUniFiServiceBase):
     """Live reads + staged per-port writes for UniFi switches."""
 
     FEATURE_PREFIX = "unifi.switch."
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def list_switches(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

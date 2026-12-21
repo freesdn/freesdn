@@ -36,6 +36,7 @@ from app.core.query import MAX_PAGE
 from app.core.security_utils import escape_like
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import Site
 from app.models.devices import (
@@ -1513,7 +1514,9 @@ async def _apply_port_state(
         )
     except HTTPException as exc:
         if exc.status_code == 502:
-            raise HTTPException(502, detail=f"{exc.detail} (staged change {change.id})") from exc
+            raise HTTPException(
+                502, detail=reply_text(f"{exc.detail} (staged change {change.id})")
+            ) from exc
         raise
     label = "Port" if kind == "enabled" else "PoE"
     return AdapterActionResponse(
@@ -1931,7 +1934,11 @@ async def bulk_vlan_port_assignment(
                     )
                 except Exception as e:
                     results.append(
-                        {"port": assignment.port_index, "success": False, "error": str(e)}
+                        {
+                            "port": assignment.port_index,
+                            "success": False,
+                            "error": reply_text(str(e)),
+                        }
                     )
     except Exception as e:
         logger.error("Bulk VLAN assignment error: %s", e, exc_info=True)
@@ -2306,6 +2313,8 @@ async def get_dhcp_snooping_config(
     try:
         async with adapter:
             data = await adapter.get_dhcp_snooping_config()
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("DHCP snooping config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -2356,6 +2365,8 @@ async def get_qos_config(
     try:
         async with adapter:
             data = await adapter.get_qos_config()
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("QoS config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -2616,6 +2627,8 @@ async def get_device_events(
     try:
         async with adapter:
             all_events = await adapter.get_events(limit=limit)
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Events fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -2644,6 +2657,8 @@ async def get_device_alerts(
     try:
         async with adapter:
             alerts = await adapter.get_alerts(limit=limit)
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Alerts fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -3415,7 +3430,9 @@ async def apply_cli_profile(
                         }
                     )
                 except Exception as e:
-                    results.append({"port": port_idx, "success": False, "error": str(e)})
+                    results.append(
+                        {"port": port_idx, "success": False, "error": reply_text(str(e))}
+                    )
     except Exception as e:
         logger.error("CLI profile apply error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")

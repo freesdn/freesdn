@@ -25,6 +25,9 @@ hostile / malformed controller response cannot blow the stack.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 # Master strip-list. Lower-cased; matched against the *normalised*
@@ -59,6 +62,7 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         # Cryptographic material — VPN / certificates / SSH.
         "private_key",
         "privkey",
+        "privatekey",  # pfREST's WireGuard tunnel field (it does not return it today)
         "priv_key",
         # NOTE: ``public_key`` is intentionally NOT redacted — the
         # whole point of a public key is that it's public, and the
@@ -94,6 +98,10 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "cipassword",  # Proxmox cloud-init password
         "args",  # Proxmox VM args (often contains creds)
         "hookscript",  # Proxmox hook script path (may leak intent)
+        # Proxmox remote migration: "apitoken=PVEAPIToken=user@realm!id=SECRET,host=..."
+        # carries the target cluster's API token, so the whole value is hidden (a
+        # staged migration's row kept it in clear and every read returned it).
+        "target_endpoint",
         # Hotspot / PPP / RADIUS / SNMP — RouterOS surfaces these as
         # plain top-level keys on read.
         "auth_user_pass",
@@ -102,6 +110,9 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "community",  # RouterOS /snmp/community 'name' field is
         # the actual community string — redact via this alias rather
         # than walking 'name' globally
+        "trap_community",  # RouterOS /snmp 'trap-community': the community the
+        # router's traps carry. The community list masked it and the SNMP
+        # settings read showed it in clear (lab, 2026-12-10).
         # SNMPv3 — RouterOS surfaces SNMPv3 user secrets in plaintext on
         # the /snmp/users row. The hyphen-to-underscore normalisation
         # collapses RouterOS' ``auth-password`` / ``encryption-password``
@@ -152,6 +163,13 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "x_ssh_password",
         "ssh_password",
         "x_vwirekey",
+        # IPsec session keys. OPNsense's ``GET /api/ipsec/sad/search`` (``setkey
+        # -D``) ships each installed ESP SA's encryption and authentication keys
+        # as hex words under ``m_enc`` / ``m_auth`` (lab OPNsense 26.7 with a live
+        # tunnel, 2026-12-05): with them, captured tunnel traffic can be read.
+        # Neither name says "key", so they need explicit entries.
+        "m_enc",
+        "m_auth",
         # OPNsense / pfSense WireGuard / IPsec inline fields that the
         # vendor API ships with the rule body.
         "wpa_psk",  # UniFi/OpenWrt wireless PSK alias
@@ -231,6 +249,9 @@ _SENSITIVE_SUFFIXES: tuple[str, ...] = (
     # holds no secret and is left alone (see redact_secrets).
     "password",
     "passwd",
+    # Omada 6.3 RADIUS profiles read their shared secrets back in clear as
+    # ``radiusPwd`` and ``accountingServerPwd`` (radius_pwd, accounting_server_pwd).
+    "pwd",
     "secret",
     # PIN codes: the FreePBX extension API's voicemail_pin was copied into the
     # staged-change payload and survived its redaction (26.11.3).
@@ -336,9 +357,142 @@ def redact_secrets(payload: Any, *, depth: int = 0) -> Any:
     return payload
 
 
+#: How deep :func:`mask_config` looks; anything nested deeper is hidden whole.
+CONFIG_MASK_DEPTH = 12
+
+
+def mask_config(value: Any, mask: str, *, depth: int = 0) -> Any:
+    """A stored configuration as a reader sees it.
+
+    Hidden whole, each replaced by ``mask``: the value of a key the central matcher
+    calls sensitive (an empty value, ``None`` and a boolean hide nothing and stay),
+    any text that may hold a credential (a URL login, a credential-named parameter:
+    ``app/core/url_secrets.py``) whatever its key, and any container nested deeper than
+    :data:`CONFIG_MASK_DEPTH`, which is not looked into. A walk that stopped at its
+    depth cap and returned the rest as it was showed what sat below it, and a reply
+    that read only top-level keys showed a nested one (security review 2026-12-12).
+    """
+    from app.core.url_secrets import may_hold_credential
+
+    if isinstance(value, str):
+        return mask if may_hold_credential(value, _key_is_sensitive) else value
+    if isinstance(value, (dict, list, tuple)) and depth > CONFIG_MASK_DEPTH:
+        return mask
+    if isinstance(value, dict):
+        return {
+            key: (
+                mask
+                if isinstance(key, str)
+                and _key_is_sensitive(key)
+                and item not in (None, "")
+                and not isinstance(item, bool)
+                else mask_config(item, mask, depth=depth + 1)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [mask_config(item, mask, depth=depth + 1) for item in value]
+    return value
+
+
 def redact_list(items: list[Any]) -> list[Any]:
     """Convenience wrapper for the common list-of-dicts response shape."""
     return [redact_secrets(item) for item in items]
 
 
-__all__ = ["redact_secrets", "redact_list"]
+def holds_redaction_mark(payload: Any, *, depth: int = 0) -> bool:
+    """Whether a body sends back the mask a read showed for a secret.
+
+    A client that reads a configuration (its secrets masked by
+    :func:`redact_secrets`) and writes it back would set each secret to ``"***"``.
+    """
+    if depth >= _MAX_DEPTH:
+        return False
+    if isinstance(payload, dict):
+        return any(
+            (isinstance(k, str) and _key_is_sensitive(k) and v == _REDACTED)
+            or holds_redaction_mark(v, depth=depth + 1)
+            for k, v in payload.items()
+        )
+    if isinstance(payload, (list, tuple)):
+        return any(holds_redaction_mark(item, depth=depth + 1) for item in payload)
+    return False
+
+
+__all__ = ["holds_redaction_mark", "redact_secrets", "redact_list"]
+
+
+#: What a masked value reads as.
+REDACTED_MARK = _REDACTED
+#: A secret shorter than this is not masked where it stands in a text: the whole text
+#: is (masking "ab" alone would take every other "ab" and still leave the text a clue).
+SHORT_SECRET = 8
+
+
+def secret_values(payload: Any, *, depth: int = 0) -> frozenset[str]:
+    """Every text ``payload`` holds under a secret's name (``_key_is_sensitive``), as
+    sent: what a device's answer or error may quote back. A secret's name redacts a
+    value where the name stands, never the same value quoted inside another text
+    (``{"message": "saved <key>"}``)."""
+    if depth > 32:
+        return frozenset()
+    found: set[str] = set()
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if isinstance(key, str) and isinstance(value, str) and _key_is_sensitive(key):
+                # A value masked already ("***", a ledger's copy) is no secret: as a
+                # short one it would take every text that says "***".
+                if value.strip().strip("*"):
+                    found.add(value.strip())
+            else:
+                found |= secret_values(value, depth=depth + 1)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            found |= secret_values(item, depth=depth + 1)
+    return frozenset(found)
+
+
+def without_values(value: Any, secrets: frozenset[str], *, depth: int = 0) -> Any:
+    """``value`` with every one of ``secrets`` masked in its texts: a text that holds a
+    short one (``SHORT_SECRET``) is masked whole, as is anything nested past the
+    bound."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        for secret in sorted(secrets, key=len, reverse=True):
+            if secret in value:
+                if len(secret) < SHORT_SECRET:
+                    return REDACTED_MARK
+                value = value.replace(secret, REDACTED_MARK)
+        return value
+    if depth > 32:
+        return REDACTED_MARK
+    if isinstance(value, dict):
+        return {key: without_values(item, secrets, depth=depth + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        return [without_values(item, secrets, depth=depth + 1) for item in value]
+    return value
+
+
+#: The secrets opened during the staged apply that runs now (``collecting_sent_secrets``).
+_OPENED: ContextVar[set[str] | None] = ContextVar("opened_secrets", default=None)
+
+
+def note_sent_secret(value: Any) -> None:
+    """A secret opened only to be sent (a private key stored sealed, decrypted for the
+    push): the change's stored copy holds it sealed, so the mask of the apply's answer
+    would not know it."""
+    opened = _OPENED.get()
+    if opened is not None and isinstance(value, str) and value.strip().strip("*"):
+        opened.add(value.strip())
+
+
+@contextmanager
+def collecting_sent_secrets() -> Iterator[set[str]]:
+    """The secrets ``note_sent_secret`` is told of while the block runs."""
+    opened: set[str] = set()
+    token = _OPENED.set(opened)
+    try:
+        yield opened
+    finally:
+        _OPENED.reset(token)

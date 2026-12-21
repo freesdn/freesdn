@@ -37,6 +37,8 @@ import { LucideIcon, MapPin, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { useSiteStore } from '@/stores/siteStore';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+
 
 interface PageHeaderAction {
   /** Label for the button */
@@ -107,6 +109,9 @@ export function PageHeader({
   const descriptionText = subtitle || description;
   const currentSite = useSiteStore((s) => s.getCurrentSite());
 
+  // Every page said "FreeSDN" in its tab, history and to a screen reader on navigation; the page title now leads.
+  useDocumentTitle(title);
+
   // Determine if we have complex actions (v1 style)
   const hasComplexActions = onRefresh || secondaryActions.length > 0 || primaryAction;
 
@@ -135,7 +140,9 @@ export function PageHeader({
 
   return (
     <div className={cn('flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4', className)}>
-      <div className="space-y-1 min-w-0">
+      {/* The title keeps at least 16rem and the action rows wrap instead: a PBX header with five actions squeezed
+          the title to "FreePBX…" and its breadcrumb to one word per line. */}
+      <div className="space-y-1 min-w-0 sm:flex-1 sm:min-w-64">
         {breadcrumbs && <div className="mb-2">{breadcrumbs}</div>}
         {currentSite && (
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -160,14 +167,14 @@ export function PageHeader({
           edge of the screen and clipped (gateway and device detail headers at
           390px). `[&>div]:flex-wrap` lets such a wrapper wrap too. */}
       {actions && !hasComplexActions && (
-        <div className="flex items-center gap-2 flex-wrap shrink-0 max-w-full sm:justify-end [&>div]:flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap shrink-0 sm:shrink max-w-full sm:justify-end [&>div]:flex-wrap">
           {actions}
         </div>
       )}
 
       {/* Complex actions (v1 style) */}
       {hasComplexActions && (
-        <div className="flex items-center gap-2 flex-wrap flex-shrink-0 max-w-full sm:justify-end [&>div]:flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap shrink-0 sm:shrink max-w-full sm:justify-end [&>div]:flex-wrap">
           {/* Refresh button · always leftmost */}
           {onRefresh && (
             <Button

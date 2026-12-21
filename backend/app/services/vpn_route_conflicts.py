@@ -33,6 +33,12 @@ class VPNRouteConflictService:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        # Which tunnel each source of the last ``_collect_sources`` describes, by
+        # position (None: not known). A site's VPN config that names a saved WireGuard
+        # connection's interface IS that connection, and its remote subnets cover the
+        # connection's allowed IPs: the report counted the tunnel against itself
+        # ("subset", a warning that never goes away; fsdn-lab 2026-12-10).
+        self._tunnel_keys: list[str | None] = []
 
     async def detect_conflicts(self, org_id: UUID) -> dict:
         """
@@ -48,7 +54,7 @@ class VPNRouteConflictService:
             }
         """
         sources = await self._collect_sources(org_id)
-        conflicts = self._find_conflicts(sources)
+        conflicts = self._find_conflicts(sources, self._tunnel_keys)
         return {
             "conflicts": conflicts,
             "total": len(conflicts),
@@ -82,9 +88,11 @@ class VPNRouteConflictService:
                org-scoped, matching the org-resource rule.
         """
         from app.core.site_access import site_ids_for_request
+        from app.services.vpn_integration import wireguard_interface_name
 
         granted_site_ids = site_ids_for_request()
         sources: list[tuple[str, str, str]] = []
+        self._tunnel_keys = keys = []
 
         # 1. VPN connections — allowed_ips JSONB
         try:
@@ -94,11 +102,17 @@ class VPNRouteConflictService:
                 )
             )
             for conn in result.scalars().all():
+                iface = (
+                    f"wireguard:{wireguard_interface_name(conn.id)}"
+                    if conn.vpn_type == "wireguard"
+                    else None
+                )
                 for cidr in conn.allowed_ips or []:
                     cidr_s = str(cidr).strip()
                     if cidr_s:
                         label = f"{conn.vpn_type}:{conn.name}"
                         sources.append((cidr_s, label, "connection"))
+                        keys.append(iface)
         except Exception:
             logger.exception(
                 "Failed to collect subnets from vpn_connections for org %s",
@@ -122,14 +136,22 @@ class VPNRouteConflictService:
             for cfg in result.scalars().all():
                 site_name = cfg.site.name if cfg.site else str(cfg.site_id)[:8]
                 label = f"site_config:{site_name}"
+                iface = (
+                    f"wireguard:{cfg.wireguard_interface}"
+                    if cfg.vpn_type == "wireguard" and cfg.wireguard_interface
+                    else None
+                )
                 for cidr in cfg.remote_subnets or []:
                     cidr_s = str(cidr).strip()
                     if cidr_s:
                         sources.append((cidr_s, label, "site_config"))
+                        keys.append(iface)
                 for cidr in cfg.local_subnets or []:
                     cidr_s = str(cidr).strip()
                     if cidr_s:
                         sources.append((cidr_s, label, "site_config"))
+                        # The site's own network is not the tunnel's far end.
+                        keys.append(None)
         except Exception:
             logger.exception(
                 "Failed to collect subnets from site_vpn_configs for org %s",
@@ -177,6 +199,7 @@ class VPNRouteConflictService:
                         cidr_s = str(cidr).strip()
                         if cidr_s:
                             sources.append((cidr_s, f"{tunnel_label}:{side_tag}", "tunnel"))
+                            keys.append(None)
         except Exception:
             logger.exception(
                 "Failed to collect subnets from site_to_site_tunnels for org %s",
@@ -192,24 +215,34 @@ class VPNRouteConflictService:
     @staticmethod
     def _find_conflicts(
         sources: list[tuple[str, str, str]],
+        tunnel_keys: list[str | None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Compare every unique pair of sources and classify overlaps.
+
+        ``tunnel_keys`` (by position) names the tunnel each source describes; two
+        records of one tunnel are not a conflict.
         """
+        keys = list(tunnel_keys or [])
+        keys += [None] * (len(sources) - len(keys))
         # Pre-parse networks, skip malformed CIDRs
-        parsed: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str, str]] = []
-        for cidr, label, stype in sources:
+        parsed: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str, str, Any]] = []
+        for (cidr, label, stype), key in zip(sources, keys, strict=False):
             try:
                 net = ipaddress.ip_network(cidr, strict=False)
-                parsed.append((net, label, stype))
+                parsed.append((net, label, stype, key))
             except ValueError:
                 logger.warning("Skipping invalid CIDR %r from %s", cidr, label)
 
         conflicts: list[dict[str, Any]] = []
 
-        for (net_a, label_a, type_a), (net_b, label_b, type_b) in combinations(parsed, 2):
+        for (net_a, label_a, type_a, key_a), (net_b, label_b, type_b, key_b) in combinations(
+            parsed, 2
+        ):
             # Skip comparison across different address families
             if net_a.version != net_b.version:
+                continue
+            if key_a is not None and key_a == key_b:
                 continue
 
             if not net_a.overlaps(net_b):

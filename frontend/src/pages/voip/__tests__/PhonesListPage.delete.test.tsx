@@ -80,7 +80,7 @@ describe('PhonesListPage delete', () => {
     await screen.findByText('Front desk');
     // Each checkbox names its phone; they all read "Select row" before.
     for (const name of ['Front desk', 'Warehouse']) await user.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
-    const bar = screen.getByText(/phones? selected/).closest('.fixed') as HTMLElement;
+    const bar = screen.getByText(/^\d+ selected$/).closest('.fixed') as HTMLElement;
     await user.click(within(bar).getByRole('button', { name: 'Delete' }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete phones' }));
     expect(await screen.findByText(`1 deleted, 1 not deleted: ${REFUSED}`)).toBeInTheDocument();

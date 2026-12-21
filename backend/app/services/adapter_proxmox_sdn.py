@@ -18,6 +18,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.proxmox.sdn import WRITE_BLOCKED
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter
@@ -58,7 +59,7 @@ class GatewayProxmoxSdnService(GatewayServiceBase):
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -72,7 +73,7 @@ class GatewayProxmoxSdnService(GatewayServiceBase):
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 

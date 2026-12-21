@@ -27,8 +27,9 @@ const enValue = (dotted: string): unknown =>
   dotted.split('.').reduce<unknown>((o, p) => (o as Record<string, unknown>)?.[p], EN_COMMON);
 
 describe('Sidebar · accessibility (source-level guards)', () => {
-  it('main navigation has aria-label "Main navigation"', () => {
-    expect(SIDEBAR_SOURCE).toContain('aria-label="Main navigation"');
+  it('main navigation has a localized aria-label (Main navigation)', () => {
+    expect(SIDEBAR_SOURCE).toContain("aria-label={t('Sidebar.navAriaLabel')}");
+    expect(enValue('Sidebar.navAriaLabel')).toBe('Main navigation');
   });
 
   it('search input has a localized aria-label (Search navigation)', () => {
@@ -46,6 +47,6 @@ describe('Sidebar · accessibility (source-level guards)', () => {
 
   it('badge settings dropdown trigger has a localized aria-label', () => {
     expect(SIDEBAR_SOURCE).toContain("aria-label={t('Sidebar.badge.settings')");
-    expect(enValue('Sidebar.badge.settings')).toBe('Badge Settings');
+    expect(enValue('Sidebar.badge.settings')).toBe('Badge settings');
   });
 });

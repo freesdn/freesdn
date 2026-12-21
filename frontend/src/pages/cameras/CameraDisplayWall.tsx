@@ -25,7 +25,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Maximize2,
@@ -63,7 +63,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { camerasApi } from '@/lib/api';
+import { clampPage } from '@/lib/paging';
 import { useSiteStore } from '@/stores/siteStore';
 import { WallCell } from '@/components/cameras/wall/WallCell';
 import { useSnapshotEngine } from '@/components/cameras/wall/useSnapshotEngine';
@@ -76,7 +76,14 @@ import type {
   CellReplay,
 } from '@/components/cameras/wall/types';
 import { LAYOUT_CELL_COUNT, LAYOUT_LABELS } from '@/components/cameras/wall/types';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { useIconButtonHints } from '@/hooks/useIconButtonHints';
+import { useTruncationHints } from '@/hooks/useTruncationHints';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { readAllCameras } from './readAllCameras';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -104,7 +111,10 @@ const TOOLBAR_HEIGHT = 48;
 
 export default function CameraDisplayWall() {
   const { t } = useTranslation('cameras');
-  const navigate = useNavigate();
+  useDocumentTitle(t('CamerasPage.actions.displayWall'));
+  // The wall renders outside the main layout, so it names its own icon buttons on hover.
+  useIconButtonHints();
+  useTruncationHints();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
@@ -140,7 +150,7 @@ export default function CameraDisplayWall() {
   const [showClock, setShowClock] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [toolbarVisible, setToolbarVisible] = useState(true);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useRememberedState<number>('page', 0);
   const [clockTime, setClockTime] = useState(() => new Date());
   const [focusedCameraId, setFocusedCameraId] = useState<string | null>(null);
 
@@ -148,7 +158,7 @@ export default function CameraDisplayWall() {
   const [highlightedCells] = useState<Record<number, CellHighlight>>({});
   const [replayState] = useState<Record<number, CellReplay>>({});
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLElement>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mouseActiveRef = useRef(false);
 
@@ -161,7 +171,7 @@ export default function CameraDisplayWall() {
       next.set('layout', l);
       return next;
     }, { replace: true });
-  }, [setSearchParams]);
+  }, [setSearchParams, setPage]);
 
   const setCameraIds = useCallback((ids: string[]) => {
     setCameraIdsState(ids);
@@ -176,13 +186,9 @@ export default function CameraDisplayWall() {
   const { data: camerasData, isLoading, isError } = useQuery({
     queryKey: ['cameras', 'display-wall', selectedSiteId],
     queryFn: async () => {
-      const { data } = await camerasApi.getAll({
-        site_id: selectedSiteId || undefined,
-        limit: 100,
-      });
-      return data;
+      return readAllCameras({ site_id: selectedSiteId || undefined });
     },
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
@@ -200,6 +206,11 @@ export default function CameraDisplayWall() {
   // ── Grid computation ──
   const cellCount = LAYOUT_CELL_COUNT[layout];
   const pageCount = Math.max(1, Math.ceil(cameraIds.length / cellCount));
+  // The page is remembered across visits, and removing cameras can shorten the wall: a page past the end showed
+  // an empty wall (and "4/2") while the cameras sat on the earlier pages.
+  useEffect(() => {
+    if (page !== clampPage(page, pageCount)) setPage(clampPage(page, pageCount));
+  }, [page, pageCount, setPage]);
   const compact = cellCount > COMPACT_THRESHOLD;
 
   const currentCameraIds = useMemo((): (string | null)[] => {
@@ -366,7 +377,7 @@ export default function CameraDisplayWall() {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [focusedCameraId, isFullscreen, page, pageCount, toggleFullscreen]);
+  }, [focusedCameraId, isFullscreen, page, pageCount, toggleFullscreen, setPage]);
 
   // ── Cell handlers ──
   const handleFocusCamera = useCallback((cameraId: string) => {
@@ -408,20 +419,25 @@ export default function CameraDisplayWall() {
   // ── Loading state ──
   if (isLoading) {
     return (
-      <div className="h-screen w-screen bg-black flex items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-white/30" />
-      </div>
+      // The landmark is there while loading too, and says what it is waiting for.
+      <main className="h-screen w-screen on-dark bg-black flex items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-white/30" aria-hidden="true" />
+        <span role="status" className="sr-only">{t('common:loading')}</span>
+      </main>
     );
   }
 
   // ── Render ──
   return (
     <TooltipProvider delayDuration={300}>
-      <div
+      {/* Kiosk page without MainLayout: it is its own main landmark, so screen readers can jump to it. */}
+      <main
         ref={containerRef}
-        className="h-screen w-screen bg-black text-white overflow-hidden select-none relative"
+        className="h-screen w-screen on-dark bg-black text-white overflow-hidden select-none relative"
         onMouseMove={toolbarVisible ? undefined : showToolbar}
       >
+        {/* The wall has no visible heading; screen readers still get the page's name. */}
+        <h1 className="sr-only">{t('CamerasPage.actions.displayWall')}</h1>
         {/* ── Auto-hiding Toolbar ── */}
         <div
           className={cn(
@@ -433,20 +449,20 @@ export default function CameraDisplayWall() {
           onMouseEnter={showToolbar}
           style={{ height: TOOLBAR_HEIGHT }}
         >
-          <div className="h-full bg-gradient-to-b from-black/90 via-black/70 to-transparent px-4 flex items-center gap-2">
+          <div className="h-full bg-gradient-to-b from-black/90 via-black/70 to-transparent px-2 sm:px-4 flex items-center gap-2 overflow-x-auto">
             {/* Back button */}
-            <Button
+            <Button asChild aria-label={t('common:back')}
               variant="ghost"
               size="icon"
               className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
-              onClick={() => navigate('/cameras/wall')}
-            >
+
+            ><Link to="/cameras/wall">
               <ArrowLeft className="h-4 w-4" />
-            </Button>
+            </Link></Button>
 
             {/* Layout selector */}
             <Select value={layout} onValueChange={(v) => setLayout(v as WallLayout)}>
-              <SelectTrigger className="w-[85px] h-8 text-xs bg-white/5 border-white/10 text-white">
+              <SelectTrigger aria-label={t('common:WallToolbar.layout')} className="w-[85px] h-8 shrink-0 text-xs bg-white/5 border-white/10 text-white">
                 <LayoutGrid className="h-3.5 w-3.5 mr-1.5" />
                 <SelectValue />
               </SelectTrigger>
@@ -466,41 +482,46 @@ export default function CameraDisplayWall() {
             <Button
               variant="ghost"
               size="sm"
-              className="h-8 text-xs text-white/60 hover:text-white hover:bg-white/10 gap-1"
+              className="h-8 shrink-0 text-xs text-white/60 hover:text-white hover:bg-white/10 gap-1"
               onClick={handleFillWall}
+              aria-label={t('CameraDisplayWall.toolbar.fill', { count: cellCount })}
             >
               <MonitorPlay className="h-3.5 w-3.5" />
-              {t('CameraDisplayWall.toolbar.fill', { count: cellCount })}
+              <span className="hidden sm:inline">{t('CameraDisplayWall.toolbar.fill', { count: cellCount })}</span>
             </Button>
 
             {/* Stream mode toggle */}
-            <div className="flex items-center rounded-md border border-white/10">
+            <div className="flex shrink-0 items-center rounded-md border border-white/10">
               <button
                 className={cn(
                   'px-2.5 py-1 text-xs flex items-center gap-1 rounded-l-md transition-colors',
-                  streamMode === 'snapshot' ? 'bg-white/20 text-white' : 'text-white/40 hover:text-white/70',
+                  streamMode === 'snapshot' ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white',
                 )}
                 onClick={() => setStreamMode('snapshot')}
+                aria-pressed={streamMode === 'snapshot'}
+                aria-label={t('CameraDisplayWall.toolbar.snapshots')}
               >
                 <ImageIcon className="h-3 w-3" />
-                {t('CameraDisplayWall.toolbar.snapshots')}
+                <span className="hidden sm:inline">{t('CameraDisplayWall.toolbar.snapshots')}</span>
               </button>
               <button
                 className={cn(
                   'px-2.5 py-1 text-xs flex items-center gap-1 rounded-r-md transition-colors',
-                  streamMode === 'live' ? 'bg-white/20 text-white' : 'text-white/40 hover:text-white/70',
+                  streamMode === 'live' ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white',
                 )}
                 onClick={() => setStreamMode('live')}
+                aria-pressed={streamMode === 'live'}
+                aria-label={t('CameraDisplayWall.toolbar.live')}
               >
                 <Video className="h-3 w-3" />
-                {t('CameraDisplayWall.toolbar.live')}
+                <span className="hidden sm:inline">{t('CameraDisplayWall.toolbar.live')}</span>
               </button>
             </div>
 
             {/* Page navigation */}
             {pageCount > 1 && (
               <div className="flex items-center gap-1">
-                <Button
+                <Button aria-label={t('common:DataTable.pagination.previousPage')} title={t('common:DataTable.pagination.previousPage')}
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-white/60 hover:text-white hover:bg-white/10"
@@ -509,10 +530,10 @@ export default function CameraDisplayWall() {
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </Button>
-                <span className="text-xs text-white/40 min-w-[40px] text-center">
+                <span className="text-xs text-white/60 min-w-[40px] text-center">
                   {page + 1}/{pageCount}
                 </span>
-                <Button
+                <Button aria-label={t('common:DataTable.pagination.nextPage')} title={t('common:DataTable.pagination.nextPage')}
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-white/60 hover:text-white hover:bg-white/10"
@@ -527,7 +548,7 @@ export default function CameraDisplayWall() {
             <div className="flex-1" />
 
             {/* Status */}
-            <Badge variant="secondary" className="text-[10px] bg-white/10 text-white/60 border-white/10 gap-1">
+            <Badge variant="secondary" className="hidden sm:inline-flex text-[10px] bg-white/10 text-white/60 border-white/10 gap-1">
               {t('CameraDisplayWall.status.summary', {
                 active: activeCellCount,
                 online: onlineCameras.length,
@@ -538,7 +559,7 @@ export default function CameraDisplayWall() {
             {/* Display options */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10">
+                <Button aria-label={t('common:displayOptions')} title={t('common:displayOptions')} variant="ghost" size="icon" className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10">
                   <Settings2 className="h-3.5 w-3.5" />
                 </Button>
               </DropdownMenuTrigger>
@@ -583,7 +604,7 @@ export default function CameraDisplayWall() {
 
             {/* Refresh (snapshot mode) */}
             {streamMode === 'snapshot' && (
-              <Button
+              <Button aria-label={t('common:refresh')} title={t('common:refresh')}
                 variant="ghost"
                 size="icon"
                 className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
@@ -594,7 +615,7 @@ export default function CameraDisplayWall() {
             )}
 
             {/* Fullscreen */}
-            <Button
+            <Button aria-label={isFullscreen ? t('common:exitFullscreen') : t('common:enterFullscreen')} aria-pressed={isFullscreen}
               variant="ghost"
               size="icon"
               className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
@@ -612,11 +633,11 @@ export default function CameraDisplayWall() {
         {showClock && (
           <div className="absolute top-2 right-3 z-40 pointer-events-none">
             <div className={cn(
-              'flex items-center gap-1.5 text-white/50 font-mono text-xs transition-opacity duration-300',
+              'flex items-center gap-1.5 text-white/60 font-mono text-xs transition-opacity duration-300',
               toolbarVisible ? 'opacity-0' : 'opacity-100',
             )}>
               <Clock className="h-3 w-3" />
-              {clockTime.toLocaleTimeString()}
+              {formatDateTime(clockTime, 'time')}
             </div>
           </div>
         )}
@@ -692,7 +713,7 @@ export default function CameraDisplayWall() {
           <div className="absolute inset-0 flex items-center justify-center z-30 pointer-events-none">
             <div className="text-center pointer-events-auto">
               <MonitorPlay className="h-12 w-12 text-white/15 mx-auto mb-3" />
-              <p className="text-white/30 text-sm mb-3">{t('CameraDisplayWall.empty.title')}</p>
+              <p className="text-white/70 text-sm mb-3">{t('CameraDisplayWall.empty.title')}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -705,7 +726,7 @@ export default function CameraDisplayWall() {
             </div>
           </div>
         )}
-      </div>
+      </main>
     </TooltipProvider>
   );
 }

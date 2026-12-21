@@ -98,7 +98,7 @@ class TestPublishLifecycle:
 
         published = []
         bus = MagicMock()
-        bus.publish = AsyncMock(side_effect=lambda ev: published.append(ev))
+        bus.publish = AsyncMock(side_effect=lambda ev, **_: published.append(ev))
         monkeypatch.setattr(mod, "get_event_bus", lambda: bus)
 
         org = uuid4()
@@ -121,7 +121,7 @@ class TestPublishLifecycle:
 
         published = []
         bus = MagicMock()
-        bus.publish = AsyncMock(side_effect=lambda ev: published.append(ev))
+        bus.publish = AsyncMock(side_effect=lambda ev, **_: published.append(ev))
         monkeypatch.setattr(mod, "get_event_bus", lambda: bus)
 
         await self._service()._publish_lifecycle(

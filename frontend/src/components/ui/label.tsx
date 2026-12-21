@@ -22,4 +22,12 @@ const Label = React.forwardRef<
 ));
 Label.displayName = LabelPrimitive.Root.displayName;
 
-export { Label };
+/**
+ * The red asterisk after a required field's label. Screen readers skip it: the field itself says `required`
+ * (`aria-required`), so it is announced once, as the field's state.
+ */
+function RequiredMark() {
+  return <span aria-hidden="true" className="ml-0.5 text-destructive">*</span>;
+}
+
+export { Label, RequiredMark };

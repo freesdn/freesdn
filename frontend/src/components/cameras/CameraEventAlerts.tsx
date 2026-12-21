@@ -9,12 +9,12 @@
  */
 
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { isValid } from 'date-fns';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { relativeTime } from '@/lib/relativeTime';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,7 +28,9 @@ import {
   CheckCheck,
   Eye,
   X,
+  Loader2,
 } from 'lucide-react';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -73,20 +75,6 @@ function eventLabel(t: TFunction, type: string): string {
   return type.replace(/([A-Z])/g, ' $1').trim();
 }
 
-function relativeTime(t: TFunction, iso: string): string {
-  const parsed = new Date(iso);
-  if (!iso || !isValid(parsed)) return '—';
-  const diff = Date.now() - parsed.getTime();
-  const secs = Math.floor(diff / 1000);
-  if (secs < 60) return t('CameraEventAlerts.time.justNow');
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return t('CameraEventAlerts.time.minutesAgo', { n: mins });
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return t('CameraEventAlerts.time.hoursAgo', { n: hrs });
-  const days = Math.floor(hrs / 24);
-  return t('CameraEventAlerts.time.daysAgo', { n: days });
-}
-
 // ---------------------------------------------------------------------------
 // EventBadge · shows unacknowledged count, for use in nav bar
 // ---------------------------------------------------------------------------
@@ -116,7 +104,7 @@ export function EventBadge({ onClick, className }: EventBadgeProps) {
       onClick={onClick}
       title={
         count > 0
-          ? t('CameraEventAlerts.badge.unacknowledgedTooltip', { n: count })
+          ? t('CameraEventAlerts.badge.unacknowledgedTooltip', { count })
           : t('CameraEventAlerts.badge.cameraEvents')
       }
       aria-label={
@@ -148,6 +136,8 @@ interface EventFeedPanelProps {
 }
 
 export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPanelProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
   const [showAcknowledged, setShowAcknowledged] = useState(false);
@@ -208,7 +198,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
                 onClick={() => bulkAckMutation.mutate(unackIds)}
                 disabled={bulkAckMutation.isPending}
               >
-                <CheckCheck className="h-3 w-3" />
+                {bulkAckMutation.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCheck className="h-3 w-3" />}
                 {t('CameraEventAlerts.feed.ackAll')}
               </Button>
             )}
@@ -261,7 +251,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
               className={cn(
                 'flex items-start gap-3 rounded-lg border px-3 py-2 text-sm transition-colors',
                 !event.is_acknowledged
-                  ? 'border-amber-500/30 bg-amber-50/50 dark:bg-amber-950/20'
+                  ? 'border-warning/30 bg-warning/5'
                   : 'border-transparent bg-muted/30',
               )}
             >
@@ -280,13 +270,13 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
               {/* Event details */}
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium truncate">{eventLabel(t, event.event_type)}</span>
+                  <span title={eventLabel(t, event.event_type)} className="font-medium truncate">{eventLabel(t, event.event_type)}</span>
                   <span className="text-xs text-muted-foreground flex-shrink-0">
-                    {relativeTime(t, event.timestamp)}
+                    {(relativeTime(event.timestamp) ?? '-')}
                   </span>
                 </div>
                 {event.description && (
-                  <p className="text-xs text-muted-foreground truncate mt-0.5">
+                  <p title={event.description} className="text-xs text-muted-foreground truncate mt-0.5">
                     {event.description}
                   </p>
                 )}
@@ -337,6 +327,8 @@ interface EventToastContainerProps {
 }
 
 export function EventToastContainer({ maxToasts = 5 }: EventToastContainerProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('common');
   const [toasts, setToasts] = useState<EventToast[]>([]);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -385,19 +377,19 @@ export function EventToastContainer({ maxToasts = 5 }: EventToastContainerProps)
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-background/95 backdrop-blur-sm p-3 shadow-lg animate-in slide-in-from-bottom-5 fade-in duration-300"
+          className="flex items-start gap-3 rounded-lg border border-warning/40 bg-background/95 backdrop-blur-sm p-3 shadow-lg animate-in slide-in-from-bottom-5 fade-in duration-300"
         >
-          <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+          <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
           <div className="flex-1 min-w-0">
             <p className="text-sm font-medium">{eventLabel(t, toast.eventType)}</p>
             {toast.cameraName && (
               <p className="text-xs text-muted-foreground">{toast.cameraName}</p>
             )}
             {toast.description && (
-              <p className="text-xs text-muted-foreground truncate">{toast.description}</p>
+              <p title={toast.description} className="text-xs text-muted-foreground truncate">{toast.description}</p>
             )}
             <p className="text-[10px] text-muted-foreground mt-0.5">
-              {relativeTime(t, toast.timestamp)}
+              {(relativeTime(toast.timestamp) ?? '-')}
             </p>
           </div>
           <Button
@@ -405,7 +397,7 @@ export function EventToastContainer({ maxToasts = 5 }: EventToastContainerProps)
             size="icon"
             className="h-5 w-5 flex-shrink-0"
             onClick={() => dismiss(toast.id)}
-            aria-label={t('CameraEventAlerts.toast.dismissAria')}
+            aria-label={t('CameraEventAlerts.toast.dismissAria')} title={t('CameraEventAlerts.toast.dismissAria')}
           >
             <X className="h-3 w-3" />
           </Button>

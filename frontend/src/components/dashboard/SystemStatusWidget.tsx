@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { formatPercent } from '@/lib/number';
 
 interface ServiceStatus {
   id: string;
@@ -99,7 +100,7 @@ export function SystemStatusWidget({
               : t('SystemStatusWidget.overall.needsAttention')}
           </p>
           <p className="text-xs text-muted-foreground">
-            {t('SystemStatusWidget.overall.servicesHealthy', {
+            {t('SystemStatusWidget.overall.servicesHealthy', { count: services.length,
               healthy: healthyCount,
               total: services.length,
             })}
@@ -200,7 +201,7 @@ function ResourceBar({
           <Icon className="h-3 w-3" />
           {label}
         </span>
-        <span className="font-medium">{value}%</span>
+        <span className="font-medium">{formatPercent(value)}</span>
       </div>
       <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
         <motion.div

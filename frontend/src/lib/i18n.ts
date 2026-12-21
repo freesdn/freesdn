@@ -4,6 +4,8 @@ import i18n from 'i18next';
 import HttpApi from 'i18next-http-backend';
 import LanguageDetector from 'i18next-browser-languagedetector';
 import { initReactI18next } from 'react-i18next';
+import { countFormatter } from './i18nCountFormatter';
+import { installZodMessages } from './zodMessages';
 
 // GA language scope: English + the two highest-reach additions (Spanish,
 // Chinese). de/fr/pt-BR/he were dropped, partial stubs that would show a
@@ -50,6 +52,7 @@ if (!i18n.isInitialized) {
     .use(HttpApi)
     .use(LanguageDetector)
     .use(initReactI18next)
+    .use(countFormatter)
     .init({
       fallbackLng: FALLBACK_LANGUAGE,
       supportedLngs: supportedLocaleCodes,
@@ -61,7 +64,8 @@ if (!i18n.isInitialized) {
       // app-level <Suspense> (main.tsx). Cuts startup from ~41 JSON fetches
       // to 2. Runtime-verified: pages render in en/es/zh via lazy ns load.
       ns: ['common', 'errors'],
-      interpolation: { escapeValue: false },
+      // alwaysFormat hands every value to countFormatter, which formats only `count` (i18nCountFormatter.ts).
+      interpolation: { escapeValue: false, alwaysFormat: true },
       detection: {
         order: ['localStorage', 'navigator', 'htmlTag'],
         caches: ['localStorage'],
@@ -78,6 +82,9 @@ if (!i18n.isInitialized) {
 
 const initialLanguage = normalizeLocale(i18n.resolvedLanguage || i18n.language);
 applyDocumentDirection(initialLanguage);
+
+// zod checks without a message of their own read from errors:zod in the current language.
+installZodMessages((key, options) => i18n.t(key, options));
 
 i18n.on('languageChanged', (language: string) => {
   applyDocumentDirection(normalizeLocale(language));

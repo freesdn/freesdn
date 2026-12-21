@@ -42,6 +42,7 @@ _MUTATORS: list[tuple[str, tuple, dict]] = [
     ("set_preset", ("", 1, "home"), {"channel": 1}),
     ("delete_preset", ("", 1), {"channel": 1}),
     ("set_image_settings", ({"brightness": 50},), {"channel": 1}),
+    ("set_motion_detection", ({"enabled": True, "sensitivity_level": 40},), {"channel": 1}),
     ("reboot_device", ("",), {}),
 ]
 
@@ -67,18 +68,15 @@ class TestReadOnlyGate:
 
     @pytest.mark.asyncio
     @patch("app.adapters.onvif.adapter._is_adapter_read_only", lambda: True)
-    async def test_force_true_opts_in(self) -> None:
-        """With ``force=True`` the gate is bypassed — proven by reaching the
-        next guard (the PTZ-capability check returns a NOT_SUPPORTED fail)
-        rather than the read-only refusal. ``_connected`` is pre-set so no
-        socket is opened."""
+    async def test_force_true_does_not_lift_read_only(self) -> None:
+        """A PTZ move used to pass the gate with ``force=True``; read-only mode
+        refuses live device actions too (owner, 2026-12-12). ``_connected`` is
+        pre-set so no socket is opened."""
         adapter = _make_adapter()
         adapter._connected = True
         adapter._onvif_caps.has_ptz = False
-        result = await adapter.ptz_control("", "left", speed=50, channel=1, force=True)
-        # Reached the capability guard → gate did NOT refuse.
-        assert result.success is False
-        assert result.error_code == "NOT_SUPPORTED"
+        with pytest.raises(AdapterReadOnlyError):
+            await adapter.ptz_control("", "left", speed=50, channel=1, force=True)
 
     @pytest.mark.asyncio
     @patch("app.adapters.onvif.adapter._is_adapter_read_only", lambda: False)
@@ -105,9 +103,10 @@ class TestEnforceHelper:
             _enforce_read_only(force=False, action="test")
 
     @patch("app.adapters.onvif.adapter._is_adapter_read_only", lambda: True)
-    def test_enforce_passes_with_force_for_live_controls(self) -> None:
-        # A PTZ move changes no stored camera config: allowed with force.
-        _enforce_read_only(force=True, action="PTZ control")
+    def test_enforce_refuses_live_controls_even_with_force(self) -> None:
+        # A PTZ move changes no stored camera config, and is still a device action.
+        with pytest.raises(AdapterReadOnlyError):
+            _enforce_read_only(force=True, action="PTZ control")
 
     @patch("app.adapters.onvif.adapter._is_adapter_read_only", lambda: True)
     def test_enforce_refuses_config_even_with_force(self) -> None:

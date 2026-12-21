@@ -30,7 +30,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 
 class ContributorEntry(BaseModel):
@@ -109,6 +115,23 @@ class BackupManifest(BaseModel):
             "the dependency-resolved order — see registry.topological)."
         ),
     )
+    omitted_contributors: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Contributors whose collection failed, so this archive has none of "
+            "their data. Written only when not empty, so a complete archive "
+            "keeps the shape older FreeSDN versions read."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _leave_out_an_empty_omission_list(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not data.get("omitted_contributors"):
+            data.pop("omitted_contributors", None)
+        return data
 
 
 class BackupArchive(BaseModel):

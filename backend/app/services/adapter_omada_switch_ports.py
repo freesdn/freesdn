@@ -31,9 +31,20 @@ class PortStatePayload(BaseModel):
     enabled: StrictBool
 
 
+# (feature, operation) -> the Omada client method the applier calls: a verified port
+# state, staged as an update by ``stage_state``.
+_APPLY: dict[tuple[str, str], str] = {
+    ("switch.port.enabled", "update"): "update_switch_port",
+    ("switch.port.poe", "update"): "update_switch_port",
+}
+
+
 class GatewaySwitchPortsService(GatewayServiceBase):
     SUPPORTED_CONTROLLER_TYPE = "omada"
-    FEATURES = {"switch.port.enabled", "switch.port.poe"}
+    FEATURES = {feature for feature, _ in _APPLY}
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def stage_state(
         self,
@@ -89,7 +100,7 @@ class GatewaySwitchPortsService(GatewayServiceBase):
         _change: Any,
     ) -> Callable[[AdapterPendingChange], Awaitable[dict[str, Any]]]:
         async def apply(c: AdapterPendingChange) -> dict[str, Any]:
-            if c.feature not in self.FEATURES or c.operation != "update":
+            if (c.feature, c.operation) not in _APPLY:
                 raise HTTPException(400, detail="Unsupported switch port state operation")
             if c.controller_id is None or c.site_id is None:
                 raise HTTPException(400, detail="A staged port requires a controller and site")

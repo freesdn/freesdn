@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
 from app.api.v1.deps import get_current_active_user
-from app.core.dependencies import is_unscoped_org_admin
+from app.core.dependencies import changes_nothing, is_unscoped_org_admin
 from app.core.private_files import open_private, unlink_private, write_private
 from app.core.site_access import assert_can_access_site
 from app.db import get_session
@@ -193,7 +193,12 @@ async def get_job_summary(
 # =============================================================================
 
 
-@router.post("/exports", response_model=ExportJobResponse, status_code=201)
+@router.post(
+    "/exports",
+    response_model=ExportJobResponse,
+    status_code=201,
+    dependencies=[Depends(changes_nothing)],
+)
 async def create_export(
     body: ExportRequest,
     session: AsyncSession = Depends(get_session),

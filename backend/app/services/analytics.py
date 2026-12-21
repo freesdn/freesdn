@@ -21,6 +21,7 @@ Ported from FreeSDN v1 with async/await improvements.
 """
 
 import asyncio
+import hashlib
 import logging
 import math
 import statistics
@@ -40,6 +41,30 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Series labels
+# =============================================================================
+
+
+def _label_part(text: object) -> str:
+    """A label key or value as the series form writes it: a backslash, comma or equals
+    sign in it is escaped, so the form reads back one way only."""
+    return str(text).replace("\\", "\\\\").replace(",", "\\,").replace("=", "\\=")
+
+
+def labels_text(labels: dict[str, str]) -> str:
+    """A label set as ``k=v,k=v`` (sorted by key), the form a series is named and hashed
+    by. Joined plainly, ``{"a": "1,b=2"}`` and ``{"a": "1", "b": "2"}`` were one series
+    (gate 07 follow-up 8); a set with none of those characters reads as before, so the
+    series already stored keep their hash."""
+    return ",".join(f"{_label_part(k)}={_label_part(v)}" for k, v in sorted(labels.items()))
+
+
+def labels_hash(labels: dict[str, str]) -> str:
+    """The stored series id of a label set (``MetricDataPoint.labels_hash``)."""
+    return hashlib.md5(labels_text(labels).encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 # =============================================================================
@@ -91,6 +116,12 @@ class MetricPoint:
     timestamp: datetime
     value: float
     labels: dict[str, str] = field(default_factory=dict)
+
+
+#: A device reading older than this is not shown or scored as current by the device
+#: health reply: two device sync cycles (``sync.sync_module_devices`` runs every 15
+#: minutes), so a sync that runs late does not blank a device's figures.
+DEVICE_READING_FRESH_FOR = timedelta(minutes=30)
 
 
 @dataclass
@@ -331,9 +362,7 @@ class MetricsCollector:
 
     def _series_key(self, name: str, labels: dict[str, str]) -> str:
         """Generate unique key for a time series."""
-        sorted_labels = sorted(labels.items())
-        label_str = ",".join(f"{k}={v}" for k, v in sorted_labels)
-        return f"{name}{{{label_str}}}"
+        return f"{name}{{{labels_text(labels)}}}"
 
     async def record(
         self,
@@ -937,6 +966,9 @@ class PersistentAnalyticsService:
             if value is not None:
                 setattr(record, key, value)
         await session.flush()
+        # The flush expires the onupdate updated_at; the endpoint builds its
+        # response after commit, where that lazy load answers 500 (lab, 2026-12-10).
+        await session.refresh(record)
         return record
 
     # ------- Metric Data Points -------
@@ -953,19 +985,15 @@ class PersistentAnalyticsService:
         device_id: "UUID | None" = None,
     ) -> None:
         """Insert a metric data point into the hypertable."""
-        import hashlib
-
         from app.models.analytics import MetricDataPoint
 
         labels = labels or {}
         now = timestamp or datetime.now(UTC)
-        labels_str = ",".join(f"{k}={v}" for k, v in sorted(labels.items()))
-        labels_hash = hashlib.md5(labels_str.encode(), usedforsecurity=False).hexdigest()[:16]
 
         point = MetricDataPoint(
             time=now,
             metric_name=metric_name,
-            labels_hash=labels_hash,
+            labels_hash=labels_hash(labels),
             value=value,
             labels=labels,
             organization_id=organization_id,
@@ -979,32 +1007,56 @@ class PersistentAnalyticsService:
     async def record_metrics_batch(
         session: "AsyncSession",
         points: list[dict[str, Any]],
+        *,
+        skip_recorded: bool = False,
     ) -> int:
-        """Bulk-insert metric data points."""
-        import hashlib
+        """Bulk-insert metric data points; returns how many were written.
 
+        ``skip_recorded``: a point whose series already holds a sample at its time is
+        that same reading, recorded once (the device collector's, G05-2); a value
+        changed since replaces it: a sync may write a device's readings after the time
+        it stamps them with. Counted as written then."""
         from app.models.analytics import MetricDataPoint
 
-        objs = []
+        rows: list[dict[str, Any]] = []
         for p in points:
             labels = p.get("labels") or {}
-            labels_str = ",".join(f"{k}={v}" for k, v in sorted(labels.items()))
-            labels_hash = hashlib.md5(labels_str.encode(), usedforsecurity=False).hexdigest()[:16]
-            objs.append(
-                MetricDataPoint(
-                    time=p.get("timestamp") or datetime.now(UTC),
-                    metric_name=p["metric_name"],
-                    labels_hash=labels_hash,
-                    value=p["value"],
-                    labels=labels,
-                    organization_id=p.get("organization_id"),
-                    site_id=p.get("site_id"),
-                    device_id=p.get("device_id"),
-                )
+            rows.append(
+                {
+                    "time": p.get("timestamp") or datetime.now(UTC),
+                    "metric_name": p["metric_name"],
+                    "labels_hash": labels_hash(labels),
+                    "value": p["value"],
+                    "labels": labels,
+                    "organization_id": p.get("organization_id"),
+                    "site_id": p.get("site_id"),
+                    "device_id": p.get("device_id"),
+                }
             )
-        session.add_all(objs)
-        await session.flush()
-        return len(objs)
+        if not skip_recorded:
+            session.add_all([MetricDataPoint(**row) for row in rows])
+            await session.flush()
+            return len(rows)
+        if not rows:
+            return 0
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        # The key is the series and its time: a conflict is the same reading, kept up to
+        # date with its value.
+        insert = pg_insert(MetricDataPoint)
+        written = await session.execute(
+            insert.on_conflict_do_update(
+                index_elements=[
+                    MetricDataPoint.time,
+                    MetricDataPoint.metric_name,
+                    MetricDataPoint.labels_hash,
+                ],
+                set_={"value": insert.excluded.value},
+                where=MetricDataPoint.value.is_distinct_from(insert.excluded.value),
+            ).returning(MetricDataPoint.time),
+            rows,
+        )
+        return len(written.all())
 
     @staticmethod
     async def query_metrics(
@@ -1195,6 +1247,76 @@ class PersistentAnalyticsService:
             "device_id": row.device_id,
         }
 
+    @staticmethod
+    async def latest_metric_per_series(
+        logdb: "AsyncSession",
+        metric_name: str,
+        since: datetime,
+        until: datetime,
+        *,
+        over: tuple[str, float] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The newest reading of each series of a metric (its organization, site,
+        device and labels) taken from ``since`` to ``until``: what a threshold is
+        checked against. Every series, unpaged: the window bounds the rows read. A
+        reading stamped after ``until`` is not one yet, and NaN and infinity are none
+        (PostgreSQL orders NaN above every number).
+
+        ``over`` (an operator of ``> < >= <=`` and a finite threshold) keeps only the
+        series whose newest reading breaches it, compared in the database, so a check
+        reads back the breaching series alone (gate 07 follow-up 7). Rows come in
+        organization, site, device and series order.
+
+        Release gate 07: the threshold check read the one newest reading of the metric
+        across the fleet, so a device over its threshold went unseen whenever another
+        device had reported after it."""
+        from sqlalchemy import text
+
+        operator, threshold = over if over is not None else (None, None)
+        if over is not None and operator not in (">", "<", ">=", "<="):
+            raise ValueError("unsupported threshold operator")
+        result = await logdb.execute(
+            text(
+                """
+                SELECT time, value, labels, labels_hash, organization_id, site_id, device_id
+                FROM (
+                    SELECT DISTINCT ON (organization_id, site_id, device_id, labels_hash)
+                           time, value, labels, labels_hash, organization_id, site_id,
+                           device_id
+                    FROM analytics.metric_data
+                    WHERE metric_name = :metric_name AND time >= :since AND time <= :until
+                      AND abs(value) < 'Infinity'::float8
+                    ORDER BY organization_id, site_id, device_id, labels_hash, time DESC
+                ) AS latest
+                WHERE CAST(:op AS text) IS NULL
+                   OR (CAST(:op AS text) = '>' AND value > CAST(:threshold AS float8))
+                   OR (CAST(:op AS text) = '<' AND value < CAST(:threshold AS float8))
+                   OR (CAST(:op AS text) = '>=' AND value >= CAST(:threshold AS float8))
+                   OR (CAST(:op AS text) = '<=' AND value <= CAST(:threshold AS float8))
+                ORDER BY organization_id, site_id, device_id, labels_hash
+                """
+            ),
+            {
+                "metric_name": metric_name,
+                "since": since,
+                "until": until,
+                "op": operator,
+                "threshold": threshold,
+            },
+        )
+        return [
+            {
+                "timestamp": row.time.isoformat(),
+                "value": row.value,
+                "labels": row.labels,
+                "series": row.labels_hash,
+                "organization_id": row.organization_id,
+                "site_id": row.site_id,
+                "device_id": row.device_id,
+            }
+            for row in result.fetchall()
+        ]
+
     # ------- Dashboard Summary -------
 
     @staticmethod
@@ -1211,7 +1333,7 @@ class PersistentAnalyticsService:
         is constrained to those sites so the org-wide summary never leaks
         sibling-site counts. ``None`` = unrestricted (super/org admin).
         """
-        from sqlalchemy import func, select, text
+        from sqlalchemy import func, select
         from sqlalchemy.exc import SQLAlchemyError
 
         from app.models.core import Site
@@ -1220,24 +1342,37 @@ class PersistentAnalyticsService:
         now = datetime.now(UTC)
         grant_ids = list(accessible_site_ids) if accessible_site_ids is not None else None
 
-        # Device counts — always scoped to organization
-        device_q = select(
-            func.count().label("total"),
-            func.count().filter(Device.status == DeviceStatus.ONLINE).label("online"),
-            func.count().filter(Device.status == DeviceStatus.OFFLINE).label("offline"),
-        ).select_from(Device)
-        if organization_id:
-            device_q = device_q.where(
-                Device.site_id.in_(select(Site.id).where(Site.organization_id == organization_id))
-            )
-        if grant_ids is not None:
-            device_q = device_q.where(Device.site_id.in_(grant_ids))
-        if site_id:
-            device_q = device_q.where(Device.site_id == site_id)
+        def _live_devices(q: Any) -> Any:
+            # Live devices on live sites of the caller's organization, grants and
+            # site. Deleted devices and sites were counted (lab, 2026-12-10: 14
+            # devices and 9 sites for an organization with 9 and 3).
+            q = q.where(Device.deleted_at.is_(None))
+            if organization_id:
+                q = q.where(
+                    Device.site_id.in_(
+                        select(Site.id).where(
+                            Site.organization_id == organization_id,
+                            Site.deleted_at.is_(None),
+                        )
+                    )
+                )
+            if grant_ids is not None:
+                q = q.where(Device.site_id.in_(grant_ids))
+            if site_id:
+                q = q.where(Device.site_id == site_id)
+            return q
+
+        device_q = _live_devices(
+            select(
+                func.count().label("total"),
+                func.count().filter(Device.status == DeviceStatus.ONLINE).label("online"),
+                func.count().filter(Device.status == DeviceStatus.OFFLINE).label("offline"),
+            ).select_from(Device)
+        )
         device_row = (await session.execute(device_q)).one()
 
         # Site count
-        site_q = select(func.count()).select_from(Site)
+        site_q = select(func.count()).select_from(Site).where(Site.deleted_at.is_(None))
         if organization_id:
             site_q = site_q.where(Site.organization_id == organization_id)
         if grant_ids is not None:
@@ -1273,23 +1408,11 @@ class PersistentAnalyticsService:
         # Device warning count (devices with status not ONLINE or OFFLINE, e.g. degraded/error)
         devices_warning = 0
         try:
-            warn_q = (
+            warn_q = _live_devices(
                 select(func.count())
                 .select_from(Device)
-                .where(
-                    Device.status.notin_([DeviceStatus.ONLINE, DeviceStatus.OFFLINE]),
-                )
+                .where(Device.status.notin_([DeviceStatus.ONLINE, DeviceStatus.OFFLINE]))
             )
-            if organization_id:
-                warn_q = warn_q.where(
-                    Device.site_id.in_(
-                        select(Site.id).where(Site.organization_id == organization_id)
-                    )
-                )
-            if grant_ids is not None:
-                warn_q = warn_q.where(Device.site_id.in_(grant_ids))
-            if site_id:
-                warn_q = warn_q.where(Device.site_id == site_id)
             devices_warning = (await session.execute(warn_q)).scalar() or 0
         except SQLAlchemyError:
             pass
@@ -1299,27 +1422,12 @@ class PersistentAnalyticsService:
         try:
             from app.models.devices import DeviceClient
 
-            client_q = (
+            client_q = _live_devices(
                 select(func.count())
                 .select_from(DeviceClient)
-                .where(
-                    DeviceClient.is_online.is_(True),
-                )
+                .join(Device, DeviceClient.device_id == Device.id)
+                .where(DeviceClient.is_online.is_(True))
             )
-            if organization_id:
-                client_q = client_q.join(Device, DeviceClient.device_id == Device.id).where(
-                    Device.site_id.in_(
-                        select(Site.id).where(Site.organization_id == organization_id)
-                    ),
-                )
-            if grant_ids is not None:
-                if not organization_id:
-                    client_q = client_q.join(Device, DeviceClient.device_id == Device.id)
-                client_q = client_q.where(Device.site_id.in_(grant_ids))
-            if site_id:
-                if not organization_id and grant_ids is None:
-                    client_q = client_q.join(Device, DeviceClient.device_id == Device.id)
-                client_q = client_q.where(Device.site_id == site_id)
             total_clients = (await session.execute(client_q)).scalar() or 0
         except (ImportError, SQLAlchemyError):
             pass
@@ -1331,59 +1439,34 @@ class PersistentAnalyticsService:
             from app.models.devices import DeviceClient
 
             cutoff = now - timedelta(hours=24)
-            traffic_q = (
+            traffic_q = _live_devices(
                 select(
                     func.coalesce(func.sum(DeviceClient.rx_bytes), 0).label("rx"),
                     func.coalesce(func.sum(DeviceClient.tx_bytes), 0).label("tx"),
                 )
                 .select_from(DeviceClient)
-                .where(
-                    DeviceClient.last_seen >= cutoff,
-                )
+                .join(Device, DeviceClient.device_id == Device.id)
+                .where(DeviceClient.last_seen >= cutoff)
             )
-            if organization_id:
-                traffic_q = traffic_q.join(Device, DeviceClient.device_id == Device.id).where(
-                    Device.site_id.in_(
-                        select(Site.id).where(Site.organization_id == organization_id)
-                    ),
-                )
-            if grant_ids is not None:
-                if not organization_id:
-                    traffic_q = traffic_q.join(Device, DeviceClient.device_id == Device.id)
-                traffic_q = traffic_q.where(Device.site_id.in_(grant_ids))
-            if site_id:
-                if not organization_id and grant_ids is None:
-                    traffic_q = traffic_q.join(Device, DeviceClient.device_id == Device.id)
-                traffic_q = traffic_q.where(Device.site_id == site_id)
             traffic_row = (await session.execute(traffic_q)).one()
             total_rx_bytes_24h = int(traffic_row.rx)
             total_tx_bytes_24h = int(traffic_row.tx)
         except (ImportError, SQLAlchemyError):
             pass
 
-        # Health score average from device metadata
+        # Health score average: the measured health of the live devices, as the
+        # Health page shows it. It read a device metadata key nothing writes, so the
+        # Dashboard always showed 0.0 (lab, 2026-12-10).
         health_score_avg = 0.0
         try:
-            health_q = (
-                select(
-                    func.avg(Device.device_metadata["health_score"].as_float()),
-                )
-                .select_from(Device)
-                .where(
-                    Device.status == DeviceStatus.ONLINE,
-                    Device.device_metadata["health_score"] != text("'null'"),
-                )
+            from app.models.enterprise import DeviceHealth
+
+            health_q = _live_devices(
+                select(func.avg(DeviceHealth.measured_score))
+                .select_from(DeviceHealth)
+                .join(Device, DeviceHealth.device_id == Device.id)
+                .where(DeviceHealth.measured_score.is_not(None))
             )
-            if organization_id:
-                health_q = health_q.where(
-                    Device.site_id.in_(
-                        select(Site.id).where(Site.organization_id == organization_id)
-                    )
-                )
-            if grant_ids is not None:
-                health_q = health_q.where(Device.site_id.in_(grant_ids))
-            if site_id:
-                health_q = health_q.where(Device.site_id == site_id)
             health_result = (await session.execute(health_q)).scalar()
             if health_result is not None:
                 health_score_avg = round(float(health_result), 1)
@@ -1487,47 +1570,93 @@ class PersistentAnalyticsService:
         session: "AsyncSession",
         logdb: "AsyncSession",
         device_id: "UUID",
+        *,
+        device: Any = None,
     ) -> dict[str, Any] | None:
         """Calculate device health score from recent metrics.
 
         ``session`` = main DB (Device row); ``logdb`` = LogDB (metric_data
         hypertable). Mixing them on one session 500'd "relation
-        analytics.metric_data does not exist".
+        analytics.metric_data does not exist". ``device``: its row, where the caller
+        has read it already, so it is not read twice (baseline review B38).
         """
         from sqlalchemy import select
 
         from app.models.devices import Device
 
-        result = await session.execute(
-            select(Device).where(Device.id == device_id, Device.deleted_at.is_(None))
+        if device is None:
+            result = await session.execute(
+                select(Device).where(Device.id == device_id, Device.deleted_at.is_(None))
+            )
+            device = result.scalar_one_or_none()
+            if not device:
+                return None
+        readings = await PersistentAnalyticsService._latest_device_health_readings(
+            logdb, [device.id]
         )
-        device = result.scalar_one_or_none()
-        if not device:
-            return None
+        return PersistentAnalyticsService._device_health_reply(device, readings)
 
+    @staticmethod
+    async def _latest_device_health_readings(
+        logdb: "AsyncSession",
+        device_ids: "list[UUID]",
+    ) -> dict[tuple[str, str], tuple[datetime, float]]:
+        """The newest CPU, memory and uptime reading of each of ``device_ids`` taken within
+        the freshness window, by (device id, metric name), in one statement on the LogDB.
+
+        A reading older than the window is no current figure: it was shown and scored as
+        one (baseline review B14), so the read stops at the window's start. A health list
+        read each device's three readings one query at a time, 600 statements for 200
+        devices (baseline review B38)."""
+        from sqlalchemy import select
+
+        from app.models.analytics import MetricDataPoint
+
+        if not device_ids:
+            return {}
+        fresh_after = datetime.now(UTC) - DEVICE_READING_FRESH_FOR
+        stmt = (
+            select(
+                MetricDataPoint.device_id,
+                MetricDataPoint.metric_name,
+                MetricDataPoint.time,
+                MetricDataPoint.value,
+            )
+            .where(
+                MetricDataPoint.device_id.in_(device_ids),
+                MetricDataPoint.metric_name.in_(
+                    ("device.cpu_usage", "device.memory_usage", "device.uptime")
+                ),
+                MetricDataPoint.time >= fresh_after,
+            )
+            .distinct(MetricDataPoint.device_id, MetricDataPoint.metric_name)
+            .order_by(
+                MetricDataPoint.device_id,
+                MetricDataPoint.metric_name,
+                MetricDataPoint.time.desc(),
+            )
+        )
+        rows = (await logdb.execute(stmt)).all()
+        return {(str(row.device_id), row.metric_name): (row.time, row.value) for row in rows}
+
+    @staticmethod
+    def _device_health_reply(
+        device: Any,
+        readings: dict[tuple[str, str], tuple[datetime, float]],
+    ) -> dict[str, Any]:
+        """The health reply of ``device`` from its current readings
+        (:meth:`_latest_device_health_readings`). last_updated is the newest reading's
+        time; none, None (baseline review B14)."""
         health_score = 100.0
         issues: list[str] = []
 
-        # Get latest CPU/memory from the LogDB hypertable (metric_data).
-        cpu_val = await PersistentAnalyticsService.get_latest_metric(
-            logdb,
-            "device.cpu_usage",
-            device_id=device_id,
-        )
-        mem_val = await PersistentAnalyticsService.get_latest_metric(
-            logdb,
-            "device.memory_usage",
-            device_id=device_id,
-        )
-        uptime_val = await PersistentAnalyticsService.get_latest_metric(
-            logdb,
-            "device.uptime",
-            device_id=device_id,
-        )
-
-        cpu_usage = cpu_val["value"]["value"] if cpu_val else None
-        mem_usage = mem_val["value"]["value"] if mem_val else None
-        uptime = uptime_val["value"]["value"] if uptime_val else None
+        cpu = readings.get((str(device.id), "device.cpu_usage"))
+        mem = readings.get((str(device.id), "device.memory_usage"))
+        up = readings.get((str(device.id), "device.uptime"))
+        cpu_usage = cpu[1] if cpu else None
+        mem_usage = mem[1] if mem else None
+        uptime = up[1] if up else None
+        last_updated = max((r[0] for r in (cpu, mem, up) if r), default=None)
 
         if cpu_usage is not None:
             if cpu_usage > 90:
@@ -1559,7 +1688,7 @@ class PersistentAnalyticsService:
             "cpu_usage": cpu_usage,
             "memory_usage": mem_usage,
             "uptime_seconds": uptime,
-            "last_updated": datetime.now(UTC).isoformat(),
+            "last_updated": last_updated.isoformat() if last_updated else None,
         }
 
     @staticmethod
@@ -1601,13 +1730,12 @@ class PersistentAnalyticsService:
         result = await session.execute(stmt)
         devices = result.scalars().all()
 
-        health_list = []
-        for dev in devices:
-            h = await PersistentAnalyticsService.get_device_health(session, logdb, dev.id)
-            if h:
-                health_list.append(h)
-
-        return health_list
+        # The rows just read, and every device's readings in one query: each device was
+        # read again and its readings asked one at a time (baseline review B38).
+        readings = await PersistentAnalyticsService._latest_device_health_readings(
+            logdb, [dev.id for dev in devices]
+        )
+        return [PersistentAnalyticsService._device_health_reply(dev, readings) for dev in devices]
 
     # ------- Alerts -------
 
@@ -1698,6 +1826,9 @@ class PersistentAnalyticsService:
         if updated_by:
             alert.updated_by = updated_by
         await session.flush()
+        # The flush expires the onupdate updated_at; the endpoint builds its
+        # response after commit, where that lazy load answers 500 (lab, 2026-12-10).
+        await session.refresh(alert)
         return alert
 
     # ------- Dashboard Widgets -------
@@ -1759,6 +1890,9 @@ class PersistentAnalyticsService:
             if value is not None:
                 setattr(widget, key, value)
         await session.flush()
+        # The flush expires the onupdate updated_at; the endpoint builds its
+        # response after commit, where that lazy load answers 500 (lab, 2026-12-10).
+        await session.refresh(widget)
         return widget
 
     @staticmethod
@@ -1781,16 +1915,45 @@ class PersistentAnalyticsService:
     async def purge_old_metrics(
         session: "AsyncSession",
         retention_hours: int = 168,
+        kept_for: dict[str, int] | None = None,
     ) -> int:
-        """Delete metric data points older than retention period."""
+        """Delete metric data points past their retention.
+
+        A metric in ``kept_for`` (name to hours, from its definition) keeps its own
+        retention, at most :data:`METRIC_RETENTION_MAX_HOURS`; every other metric
+        ``retention_hours``. One 7-day cutoff applied to every metric: a definition's
+        30 days lost everything before day eight, and a shorter one was never applied
+        (baseline review B30)."""
         from sqlalchemy import text
 
-        cutoff = datetime.now(UTC) - timedelta(hours=retention_hours)
+        from app.schemas.analytics import METRIC_RETENTION_MAX_HOURS
+
+        now = datetime.now(UTC)
+        own = {
+            name: max(1, min(int(hours), METRIC_RETENTION_MAX_HOURS))
+            for name, hours in (kept_for or {}).items()
+        }
         result = await session.execute(
-            text("DELETE FROM analytics.metric_data WHERE time < :cutoff"),
-            {"cutoff": cutoff},
+            text(
+                "DELETE FROM analytics.metric_data "
+                "WHERE time < :cutoff AND metric_name <> ALL(:named)"
+            ),
+            {"cutoff": now - timedelta(hours=retention_hours), "named": sorted(own)},
         )
-        return int(result.rowcount or 0)
+        deleted = int(result.rowcount or 0)
+        by_hours: dict[int, list[str]] = {}
+        for name, hours in own.items():
+            by_hours.setdefault(hours, []).append(name)
+        for hours, names in sorted(by_hours.items()):
+            result = await session.execute(
+                text(
+                    "DELETE FROM analytics.metric_data "
+                    "WHERE time < :cutoff AND metric_name = ANY(:names)"
+                ),
+                {"cutoff": now - timedelta(hours=hours), "names": sorted(names)},
+            )
+            deleted += int(result.rowcount or 0)
+        return deleted
 
     @staticmethod
     async def resolve_stale_alerts(

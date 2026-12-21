@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import type { components } from './generated/openapi';
+
+/**
+ * POST /voip/fleet/bulk/reboot and /provision. A reboot's `succeeded` counts reboots queued for the worker, not
+ * phones that came back; a provision's counts configurations generated.
+ */
+export type BulkPhoneResult = components['schemas']['PhoneBulkOperationResponse'];
 
 export const voipApi = {
   // Phones
@@ -223,8 +230,9 @@ export const voipApi = {
   // Push the bound FreePBX extension's SIP credentials down to the
   // phone via the Grandstream adapter set_config path. Use dry_run=true
   // for a preview without writing to the device.
+  // Leave sip_password out to push FreePBX's own secret for the bound extension (read for that push only; 3ca79bad8).
   pushSipConfigToPhone: (phoneId: string, body: {
-    sip_password: string;
+    sip_password?: string;
     account_index?: number;
     dry_run?: boolean;
   }) => api.post(`/voip/phones/${phoneId}/push-sip-config`, body),
@@ -270,9 +278,9 @@ export const voipApi = {
   // calling -- it did not before, and the backend's rejection was the only thing
   // stopping a one-click fleet-wide reboot.
   bulkReboot: (phoneIds: string[]) =>
-    api.post('/voip/fleet/bulk/reboot?confirm=true', { phone_ids: phoneIds }),
+    api.post<BulkPhoneResult>('/voip/fleet/bulk/reboot?confirm=true', { phone_ids: phoneIds }),
   bulkProvision: (phoneIds: string[]) =>
-    api.post('/voip/fleet/bulk/provision', { phone_ids: phoneIds }),
+    api.post<BulkPhoneResult>('/voip/fleet/bulk/provision', { phone_ids: phoneIds }),
   bulkFirmware: (phoneIds: string[], targetVersion: string, scheduleAt?: string) =>
     api.post('/voip/fleet/bulk/firmware', {
       phone_ids: phoneIds,

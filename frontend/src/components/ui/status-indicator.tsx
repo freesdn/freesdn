@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
+import { useTranslation } from 'react-i18next';
 import { cn } from '../../lib/utils';
 
 // ─────────────────────────────────────────────────────────────────────
@@ -108,6 +109,14 @@ const variantLabel: Record<StatusVariant, string> = {
   severity_info: 'Info',
 };
 
+/** The default label in the reader's language (common:statusValues); the English map above is the fallback. */
+function useVariantLabel(): (v: StatusVariant | StatusType) => string {
+  const { t } = useTranslation('common');
+  return (v) => t(`statusValues.${String(v).replace(/^severity_/, '')}`, {
+    defaultValue: variantLabel[v as StatusVariant] ?? String(v),
+  });
+}
+
 export function StatusIndicator({
   status,
   size = 'md',
@@ -115,6 +124,7 @@ export function StatusIndicator({
   showLabel = false,
   className,
 }: StatusIndicatorProps) {
+  const variantText = useVariantLabel();
   const tone = variantToTone[status as StatusVariant] ?? 'muted';
   const dot = toneDot[tone];
   return (
@@ -133,8 +143,8 @@ export function StatusIndicator({
         )}
       </span>
       {showLabel && (
-        <span className="text-xs font-medium capitalize">
-          {variantLabel[status as StatusVariant] ?? String(status)}
+        <span className="text-xs font-medium">
+          {variantText(status)}
         </span>
       )}
     </span>
@@ -176,7 +186,8 @@ export function StatusBadge({
 }: StatusBadgeProps) {
   const v: StatusVariant = (variant ?? status ?? 'neutral') as StatusVariant;
   const tone = variantToTone[v] ?? 'muted';
-  const labelText = children ?? label ?? variantLabel[v] ?? String(v);
+  const variantText = useVariantLabel();
+  const labelText = children ?? label ?? variantText(v);
 
   const sizeClasses =
     size === 'sm'

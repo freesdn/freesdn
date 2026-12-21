@@ -164,9 +164,11 @@ async def list_pending_changes(
     changes = await staging.list_pending(
         organization_id=user.organization_id,
         controller_id=controller_id,
+        # The site in the query, before the limit: filtered after it, another site's
+        # newer changes filled the limit and this site's read as none.
+        site_id=site_id,
         feature_prefix="firmware.",
         status_filter=status_filter,
         limit=limit,
     )
-    changes = [c for c in changes if c.site_id == site_id]
     return [PendingChangeResponse.from_model(c) for c in changes]

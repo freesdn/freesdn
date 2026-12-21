@@ -57,9 +57,7 @@ def _patch_registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         counters["created"].append((adapter_id, a))
         return a
 
-    monkeypatch.setattr(
-        "app.adapters.pool.adapter_registry.create_adapter", _create
-    )
+    monkeypatch.setattr("app.adapters.pool.adapter_registry.create_adapter", _create)
     return counters
 
 
@@ -100,12 +98,8 @@ async def test_adapter_pool_distinct_controllers_get_distinct_adapters(
     _patch_registry(monkeypatch)
     pool = AdapterConnectionPool()
 
-    a = await pool.get_or_create_shared(
-        "mikrotik", "ctrl-a", "10.0.0.1", "u", "p"
-    )
-    b = await pool.get_or_create_shared(
-        "mikrotik", "ctrl-b", "10.0.0.2", "u", "p"
-    )
+    a = await pool.get_or_create_shared("mikrotik", "ctrl-a", "10.0.0.1", "u", "p")
+    b = await pool.get_or_create_shared("mikrotik", "ctrl-b", "10.0.0.2", "u", "p")
     assert a is not b
 
 
@@ -133,9 +127,7 @@ async def test_adapter_pool_concurrent_requests_share_clients(
 
     results = await asyncio.gather(*[grab() for _ in range(100)])
     distinct = {id(r) for r in results}
-    assert len(distinct) == 1, (
-        f"100 concurrent grabs should share one adapter, got {len(distinct)}"
-    )
+    assert len(distinct) == 1, f"100 concurrent grabs should share one adapter, got {len(distinct)}"
     assert len(counters["created"]) <= 2, (
         f"≤2 underlying clients expected; got {len(counters['created'])}"
     )
@@ -157,17 +149,13 @@ async def test_adapter_pool_evicts_on_credential_change(
         cleanup_interval_seconds=60,
     )
 
-    first = await pool.get_or_create_shared(
-        "mikrotik", "ctrl-a", "10.0.0.1", "u", "p"
-    )
+    first = await pool.get_or_create_shared("mikrotik", "ctrl-a", "10.0.0.1", "u", "p")
     # Simulate credential rotation: invalidate, then force a cleanup
     # so the marked-unhealthy connection is reaped.
     pool.invalidate_controller("ctrl-a")
     await pool._cleanup_connections()
 
-    second = await pool.get_or_create_shared(
-        "mikrotik", "ctrl-a", "10.0.0.1", "u", "p2"
-    )
+    second = await pool.get_or_create_shared("mikrotik", "ctrl-a", "10.0.0.1", "u", "p2")
     assert first is not second, "post-eviction, a fresh adapter must be issued"
     assert len(counters["created"]) == 2
 
@@ -179,12 +167,8 @@ async def test_adapter_pool_closes_clients_on_shutdown(
     _patch_registry(monkeypatch)
     pool = AdapterConnectionPool()
 
-    a = await pool.get_or_create_shared(
-        "mikrotik", "ctrl-a", "10.0.0.1", "u", "p"
-    )
-    b = await pool.get_or_create_shared(
-        "mikrotik", "ctrl-b", "10.0.0.2", "u", "p"
-    )
+    a = await pool.get_or_create_shared("mikrotik", "ctrl-a", "10.0.0.1", "u", "p")
+    b = await pool.get_or_create_shared("mikrotik", "ctrl-b", "10.0.0.2", "u", "p")
     await pool.stop()
 
     # Each pooled adapter received exactly one disconnect call.
@@ -200,3 +184,124 @@ async def test_adapter_pool_stop_is_safe_when_never_started() -> None:
     pool = AdapterConnectionPool()
     # No connections, no background task — stop() should still complete.
     await pool.stop()
+
+
+# ─── piece US rounds 1 and 2: a session is handed out only for its settings ─────────
+
+
+async def _shared(pool: AdapterConnectionPool, key: str | None) -> Any:
+    return await pool.get_or_create_shared(
+        adapter_id="unifi",
+        controller_id="ctrl-a",
+        host="10.0.0.1",
+        username="admin",
+        password="x",
+        settings_key=key,
+    )
+
+
+async def test_a_shared_session_is_handed_out_only_for_the_settings_it_logged_in_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The logic review, piece US (High 1), and both reviewers' High: a session is
+    reused only for the settings it logged in with; other settings retire it; a caller
+    that names no settings never gets a bound session. Whether a request's settings
+    are the saved ones is asked of the database (``unifi_deps``; piece US)."""
+    counters = _patch_registry(monkeypatch)
+    pool = AdapterConnectionPool()
+
+    old = await _shared(pool, "before")
+    new = await _shared(pool, "after")
+    assert new is not old
+    assert await _shared(pool, "after") is new
+
+    unbound = await _shared(pool, None)
+    assert unbound is not new and unbound is not old
+    assert len(counters["created"]) == 3
+    healthy = [c.adapter for c in pool._connections["ctrl-a"] if c.is_healthy]  # noqa: SLF001
+    assert healthy == [new, unbound]
+
+
+async def test_retired_sessions_do_not_count_against_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counters = _patch_registry(monkeypatch)
+    pool = AdapterConnectionPool(max_connections_per_controller=1)
+    for key in ("one", "two", "three"):
+        await _shared(pool, key)
+    assert len(pool._connections["ctrl-a"]) == 3  # noqa: SLF001 — all pooled, two retired
+    assert len(counters["created"]) == 3
+
+
+async def test_a_retired_session_is_closed_soon_after_its_last_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """a retired session stayed
+    open with the console to the idle limit."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.adapters.pool import _RETIRED_GRACE_SECONDS
+
+    _patch_registry(monkeypatch)
+    pool = AdapterConnectionPool()
+    old = await _shared(pool, "before")
+    new = await _shared(pool, "after")
+    retired = next(c for c in pool._connections["ctrl-a"] if c.adapter is old)  # noqa: SLF001
+
+    await pool._cleanup_connections()  # noqa: SLF001 — just retired: kept for its request
+    assert old.disconnect_calls == 0
+    retired.last_used_at = datetime.now(UTC) - timedelta(seconds=_RETIRED_GRACE_SECONDS + 1)
+    await pool._cleanup_connections()  # noqa: SLF001
+
+    assert old.disconnect_calls == 1
+    assert [c.adapter for c in pool._connections["ctrl-a"]] == [new]  # noqa: SLF001
+
+
+async def test_a_login_that_did_not_take_is_not_pooled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """a connect that answered False was pooled as
+    healthy, and the next caller logged in on it again."""
+    from app.adapters.exceptions import AdapterConnectionError
+
+    counters = _patch_registry(monkeypatch)
+
+    async def _refused(self: _FakeAdapter, **kwargs: Any) -> bool:
+        self.connect_calls += 1
+        return False
+
+    monkeypatch.setattr(_FakeAdapter, "connect", _refused)
+    pool = AdapterConnectionPool()
+
+    with pytest.raises(AdapterConnectionError):
+        await _shared(pool, "k")
+
+    (_, adapter) = counters["created"][0]
+    assert adapter.connect_calls == 1 and adapter.disconnect_calls == 1
+    assert pool._connections.get("ctrl-a", []) == []  # noqa: SLF001
+
+
+async def test_retire_takes_only_the_one_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_registry(monkeypatch)
+    pool = AdapterConnectionPool()
+    bound = await _shared(pool, "k")
+    unbound = await _shared(pool, None)
+
+    assert pool.retire("ctrl-a", bound) is True
+    healthy = [c.adapter for c in pool._connections["ctrl-a"] if c.is_healthy]  # noqa: SLF001
+    assert healthy == [unbound]
+
+
+async def test_an_adopted_connection_is_handed_out_for_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """a fallback adapter adopted into the pool
+    carried no settings key, so the next keyed lookup logged in again beside it."""
+    counters = _patch_registry(monkeypatch)
+    pool = AdapterConnectionPool()
+    adopted = _FakeAdapter("10.0.0.1", "admin", "x")
+    adopted._connected = True
+
+    await pool.adopt(adopted, "unifi", "ctrl-a", "10.0.0.1", settings_key="saved")  # type: ignore[arg-type]
+
+    assert await _shared(pool, "saved") is adopted
+    assert counters["created"] == []
+    assert await _shared(pool, "other") is not adopted  # other settings retire it

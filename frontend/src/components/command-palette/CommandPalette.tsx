@@ -46,6 +46,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useModuleStore } from '@/stores/moduleStore';
 import { useSiteStore } from '@/stores/siteStore';
 import { buildSections, flattenItems, type NavItem } from '@/lib/nav-data';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface PaletteCommand {
   id: string;
@@ -147,7 +148,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         toast({
           title: t('CommandPalette.sync.partial.title'),
           description: t('CommandPalette.sync.partial.description', {
-            succeeded,
+            count: succeeded,
             failed,
           }),
           variant: 'destructive',
@@ -159,7 +160,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       toast({
         title: t('CommandPalette.sync.failed.title'),
         description:
-          error instanceof Error ? error.message : t('CommandPalette.sync.error'),
+          getApiErrorMessage(error, t('CommandPalette.sync.error')),
         variant: 'destructive',
       });
     }

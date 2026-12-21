@@ -236,6 +236,7 @@ export function PluginSettingsForm({
                         type={
                           secret ? 'password' : spec.type === 'integer' || spec.type === 'number' ? 'number' : 'text'
                         }
+                        autoComplete="new-password"
                         min={spec.minimum}
                         max={spec.maximum}
                         // A configured secret shows an empty box with a

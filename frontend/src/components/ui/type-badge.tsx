@@ -17,6 +17,7 @@
  */
 
 import { Server, type LucideIcon } from 'lucide-react';
+import i18next from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../../lib/utils';
 
@@ -50,6 +51,13 @@ type TypeKey =
   | 'freepbx'
   | 'grandstream'
   | 'asterisk'
+  | '3cx'
+  | 'freeswitch'
+  // IP phones
+  | 'yealink'
+  | 'polycom'
+  | 'fanvil'
+  | 'snom'
   // Generic
   | 'openwrt'
   | 'generic_snmp'
@@ -97,13 +105,86 @@ const TYPE_REGISTRY: Record<TypeKey, TypeMeta> = {
   freepbx:       { label: 'FreePBX', tone: 'bg-green-500/10 text-green-600 dark:text-green-400' },
   grandstream:   { label: 'Grandstream', tone: 'bg-blue-500/10 text-blue-600 dark:text-blue-400' },
   asterisk:      { label: 'Asterisk', tone: 'bg-red-500/10 text-red-600 dark:text-red-400' },
+  '3cx':         { label: '3CX', tone: 'bg-sky-500/10 text-sky-600 dark:text-sky-400' },
+  freeswitch:    { label: 'FreeSWITCH', tone: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400' },
+
+  // IP phones
+  yealink:       { label: 'Yealink', tone: 'bg-green-500/10 text-green-600 dark:text-green-400' },
+  polycom:       { label: 'Polycom', tone: 'bg-orange-500/10 text-orange-600 dark:text-orange-400' },
+  fanvil:        { label: 'Fanvil', tone: 'bg-purple-500/10 text-purple-600 dark:text-purple-400' },
+  snom:          { label: 'Snom', tone: 'bg-red-500/10 text-red-600 dark:text-red-400' },
 
   // Generic
   openwrt:       { label: 'OpenWrt', tone: 'bg-blue-500/10 text-blue-600 dark:text-blue-400' },
-  generic_snmp:  { label: 'SNMP', tone: 'bg-slate-500/10 text-slate-600 dark:text-slate-400' },
-  generic_ssh:   { label: 'SSH', tone: 'bg-slate-500/10 text-slate-600 dark:text-slate-400' },
+  generic_snmp:  { label: 'SNMP', tone: 'bg-muted text-muted-foreground' },
+  generic_ssh:   { label: 'SSH', tone: 'bg-muted text-muted-foreground' },
   unknown:       { label: 'Unknown', tone: 'bg-muted text-muted-foreground' },
 };
+
+/**
+ * The brand colour as a text colour, for a dot or an icon beside a vendor's name (the vendor picker, Add gateway).
+ * The same colour as the badge; pages kept their own copies, which disagreed (pfSense blue on one, red on another).
+ */
+const TYPE_ACCENT: Partial<Record<TypeKey, string>> = {
+  omada: 'text-blue-500',
+  unifi: 'text-sky-500',
+  meraki: 'text-emerald-500',
+  aruba: 'text-orange-500',
+  mist: 'text-teal-500',
+  opnsense: 'text-orange-500',
+  pfsense: 'text-red-500',
+  mikrotik: 'text-blue-500',
+  fortinet: 'text-red-500',
+  sophos: 'text-indigo-500',
+  hikvision: 'text-red-500',
+  axis: 'text-yellow-500',
+  dahua: 'text-amber-500',
+  generic_onvif: 'text-purple-500',
+  proxmox: 'text-orange-500',
+  vmware: 'text-blue-500',
+  xcpng: 'text-purple-500',
+  truenas: 'text-red-500',
+  synology: 'text-cyan-500',
+  qnap: 'text-violet-500',
+  freepbx: 'text-green-500',
+  grandstream: 'text-blue-500',
+  asterisk: 'text-red-500',
+  '3cx': 'text-sky-500',
+  freeswitch: 'text-indigo-500',
+  yealink: 'text-green-500',
+  polycom: 'text-orange-500',
+  fanvil: 'text-purple-500',
+  snom: 'text-red-500',
+  openwrt: 'text-blue-500',
+};
+
+/** Company names some reads use for a product in the registry (discovery drivers report the maker). */
+const TONE_ALIASES: Record<string, TypeKey> = {
+  'tp-link': 'omada',
+  tplink: 'omada',
+  ubiquiti: 'unifi',
+  netgate: 'pfsense',
+  deciso: 'opnsense',
+  poly: 'polycom',
+};
+
+function registryKey(type: string): TypeKey | undefined {
+  const key = type.toLowerCase();
+  if (key in TYPE_REGISTRY) return key as TypeKey;
+  return TONE_ALIASES[key];
+}
+
+/** The vendor's accent colour (`text-*`); muted for a type with no brand colour. */
+export function typeAccent(type: string): string {
+  const key = registryKey(type);
+  return (key && TYPE_ACCENT[key]) ?? 'text-muted-foreground';
+}
+
+/** The vendor's badge tint (a tinted background with the brand text colour), for a box or chip that is not a TypeBadge; muted when unknown. */
+export function typeTone(type: string): string {
+  const key = registryKey(type);
+  return key ? TYPE_REGISTRY[key].tone : 'bg-muted text-muted-foreground';
+}
 
 interface TypeBadgeProps {
   /** Type key · looks up label + tone from the registry */
@@ -121,10 +202,57 @@ interface TypeBadgeProps {
   className?: string;
 }
 
+/** Words whose usual spelling is not plain title case (`voip_phone` -> `VoIP Phone`). */
+const WORD_CASE: Record<string, string> = {
+  ap: 'AP', api: 'API', dhcp: 'DHCP', dns: 'DNS', dvr: 'DVR', iot: 'IoT', lan: 'LAN', nas: 'NAS', nvr: 'NVR', pbx: 'PBX',
+  poe: 'PoE', ssid: 'SSID', ups: 'UPS', vlan: 'VLAN', voip: 'VoIP', vpn: 'VPN', wan: 'WAN',
+};
+
 function titlecase(s: string): string {
   return s
     .replace(/[_-]/g, ' ')
-    .replace(/\b\w/g, (m) => m.toUpperCase());
+    .replace(/\b\w+/g, (w) => WORD_CASE[w.toLowerCase()] ?? w.charAt(0).toUpperCase() + w.slice(1));
+}
+
+/** Vendor ids reported by devices that are not adapter keys. */
+const LABEL_ALIASES: Record<string, string> = {
+  'tp-link': 'TP-Link',
+  tplink: 'TP-Link',
+  ubiquiti: 'Ubiquiti',
+  // Overlay VPN providers (VPN discovery reports them by id).
+  netbird: 'NetBird',
+  tailscale: 'Tailscale',
+  wireguard: 'WireGuard',
+  zerotier: 'ZeroTier',
+};
+
+/**
+ * A generic device type in the reader's language (`camera` -> "Cámara"), from `common:DeviceTypeIcon.types`;
+ * product and vendor names are not translated. Title case for a type without a translation.
+ */
+function genericTypeLabel(type: string): string {
+  return i18next.t(`common:DeviceTypeIcon.types.${type.toLowerCase()}`, { defaultValue: titlecase(type) });
+}
+
+/** Display name for a vendor, adapter or device type id (`opnsense` -> `OPNsense`, `voip_phone` -> "VoIP Phone"). */
+export function typeLabel(type: string): string {
+  const key = type.toLowerCase();
+  return (TYPE_REGISTRY as Record<string, TypeMeta>)[key]?.label ?? LABEL_ALIASES[key] ?? genericTypeLabel(type);
+}
+
+/**
+ * A device's vendor as people write it: a known id is its name (`tp-link` -> `TP-Link`, `hikvision` ->
+ * `Hikvision`), another lower-case id is title-cased (`yealink` -> `Yealink`), and free text that already has
+ * capitals (an OUI owner such as "Ubiquiti Inc.") is left as it is. Pages printed the raw id ("tp-link TL-SG3428XMP").
+ */
+export function vendorLabel(vendor: string): string;
+export function vendorLabel(vendor: string | null | undefined): string | undefined;
+export function vendorLabel(vendor: string | null | undefined): string | undefined {
+  if (!vendor) return vendor ?? undefined;
+  const key = vendor.toLowerCase();
+  const known = (TYPE_REGISTRY as Record<string, TypeMeta>)[key]?.label ?? LABEL_ALIASES[key];
+  if (known) return known;
+  return /^[a-z0-9_-]+$/.test(vendor) ? titlecase(vendor) : vendor;
 }
 
 export function TypeBadge({
@@ -138,7 +266,7 @@ export function TypeBadge({
 }: TypeBadgeProps) {
   const { t } = useTranslation('common');
   const meta = TYPE_REGISTRY[type as TypeKey] ?? {
-    label: titlecase(type),
+    label: genericTypeLabel(type),
     tone: 'bg-muted text-muted-foreground',
   };
   const registryLabel =

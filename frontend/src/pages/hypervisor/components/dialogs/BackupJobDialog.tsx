@@ -5,11 +5,15 @@ import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { hypervisorApi, type HypervisorBackupJob, type HypervisorNode } from '@/lib/api';
 import { newHypervisorRequestId, type BackupJobReviewIntent, type BackupJobSettings } from '@/lib/api/hypervisor';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { useUIStore } from '@/stores';
+import { isRefusedReceipt, RefusedReceipt } from '../RefusedReceipt';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NativeSelect } from '@/components/ui/native-select';
+import { Checkbox } from '@/components/ui/checkbox';
 
 interface Props {
   open: boolean; onClose: () => void; onTracked: () => void; controllerId: string;
@@ -64,7 +68,7 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
       if (target.action === 'update') return hypervisorApi.updateBackupJob(target.controllerId, target.job_id, body);
       return hypervisorApi.deleteBackupJob(target.controllerId, target.job_id, body);
     },
-    onSuccess: onTracked,
+    onSuccess: (response) => { if (!isRefusedReceipt(response.data)) onTracked(); },
   });
   const pending = review.isPending || mutation.isPending;
   const startReview = () => {
@@ -85,14 +89,14 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
           <Input id={`backup-${key}`} value={settings[key]} onChange={(e) => setSettings({ ...settings, [key]: e.target.value })} />
         </div>)}
         <div><Label htmlFor="backup-mode">{t('BackupJobDialog.fields.mode.label')}</Label>
-          <select id="backup-mode" className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={settings.mode} onChange={(e) => setSettings({ ...settings, mode: e.target.value as BackupJobSettings['mode'] })}>
+          <NativeSelect id="backup-mode" className="w-full" value={settings.mode} onChange={(e) => setSettings({ ...settings, mode: e.target.value as BackupJobSettings['mode'] })}>
             {(['snapshot', 'suspend', 'stop'] as const).map((v) => <option key={v} value={v}>{t(`BackupJobDialog.fields.mode.${v}`)}</option>)}
-          </select></div>
+          </NativeSelect></div>
         <div><Label htmlFor="backup-compress">{t('BackupJobDialog.fields.compress.label')}</Label>
-          <select id="backup-compress" className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={settings.compress} onChange={(e) => setSettings({ ...settings, compress: e.target.value as BackupJobSettings['compress'] })}>
+          <NativeSelect id="backup-compress" className="w-full" value={settings.compress} onChange={(e) => setSettings({ ...settings, compress: e.target.value as BackupJobSettings['compress'] })}>
             {['zstd', 'lzo', 'gzip', '0'].map((v) => <option key={v} value={v}>{v === '0' ? t('BackupJobDialog.fields.compress.none') : v}</option>)}
-          </select></div>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={settings.enabled} onChange={(e) => setSettings({ ...settings, enabled: e.target.checked })} />{t('BackupJobDialog.fields.enabled.label')}</label>
+          </NativeSelect></div>
+        <label className="flex items-center gap-2"><Checkbox checked={settings.enabled} onCheckedChange={(v) => setSettings({ ...settings, enabled: v === true })} />{t('BackupJobDialog.fields.enabled.label')}</label>
       </fieldset>}
       {reviewed && valid && <>
         <Label>{t('ReviewedBackupJob.snapshot')}</Label>
@@ -100,11 +104,14 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
         <Label htmlFor="backup-confirmation">{t('ReviewedBackupJob.confirm', { id: target.job_id })}</Label>
         <Input id="backup-confirmation" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending} autoComplete="off" />
       </>}
+      {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {(review.isError || mutation.isError || changed || (reviewed && !valid)) && <p role="alert" className="text-sm text-destructive">{t('ReviewedBackupJob.error')}</p>}
+      {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
+      {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={target.controllerId} receipt={mutation.data.data} />}
       <DialogFooter>
-        <Button variant="outline" disabled={pending} onClick={onClose}>{t('common:actions.cancel')}</Button>
+        <Button variant="outline" disabled={pending} onClick={onClose}>{t('common:cancel')}</Button>
         <Button variant="outline" disabled={pending || changed || !!reviewed} onClick={startReview}>{t('ReviewedBackupJob.review')}</Button>
-        <Button disabled={!valid || pending || changed || readOnly || confirmation !== target.job_id} onClick={() => mutation.mutate()}>{t('ReviewedBackupJob.submit')}</Button>
+        <Button disabled={!valid || pending || changed || readOnly || confirmation !== target.job_id || !!mutation.data} onClick={() => mutation.mutate()}>{t('ReviewedBackupJob.submit')}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

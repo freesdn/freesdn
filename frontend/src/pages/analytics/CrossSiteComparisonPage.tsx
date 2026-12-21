@@ -14,7 +14,7 @@
  * endpoint, total query cost is constant regardless of site count).
  */
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle, MapPin, Activity, Phone, Server, Wifi, Camera,
@@ -26,6 +26,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatPercent } from '@/lib/number';
 
 type SiteRow = NonNullable<Awaited<ReturnType<typeof analyticsApi.getSitesComparison>>['data']>['sites'][number];
 
@@ -63,7 +65,6 @@ function StatCell({
 }
 
 export function CrossSiteComparisonPage() {
-  const navigate = useNavigate();
   const { t } = useTranslation('analytics');
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['analytics-sites-comparison'],
@@ -160,7 +161,7 @@ export function CrossSiteComparisonPage() {
               <div>
                 <div className="text-2xl font-semibold tabular-nums">{summary.total_alerts_open}</div>
                 <div className="text-xs text-muted-foreground">
-                  {t('CrossSiteComparisonPage.summary.openAlerts', { count: summary.total_critical_open })}
+                  {t('CrossSiteComparisonPage.summary.openAlerts', { critical: summary.total_critical_open })}
                 </div>
               </div>
             </CardContent>
@@ -171,10 +172,10 @@ export function CrossSiteComparisonPage() {
       {/* Outlier callouts, one row per metric where one site is
           materially worse than the others. */}
       {(worstAlerts || (worstOnlinePct && (worstOnlinePct.devices.online_pct ?? 100) < 95) || worstFwCompliance) && (
-        <Card className="border-amber-500/40 bg-amber-50/30 dark:bg-amber-950/10">
+        <Card className="border-warning/40">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm flex items-center gap-2">
-              <TrendingDown className="h-4 w-4 text-amber-600" /> {t('CrossSiteComparisonPage.outliers.title')}
+              <TrendingDown className="h-4 w-4 text-warning" /> {t('CrossSiteComparisonPage.outliers.title')}
             </CardTitle>
           </CardHeader>
           <CardContent noOffset className="pt-0 pb-3 px-4 space-y-1 text-sm">
@@ -182,27 +183,25 @@ export function CrossSiteComparisonPage() {
               <div className="flex items-center gap-2">
                 <span className="text-muted-foreground">{t('CrossSiteComparisonPage.outliers.mostOpenAlerts')}</span>
                 <Badge variant="destructive" className="font-mono">{worstAlerts.alerts.open}</Badge>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/sites/${worstAlerts.site_id}`)}
+                <Link to={`/sites/${worstAlerts.site_id}`}
+
                   className="font-medium hover:underline">
                   {worstAlerts.name}
-                </button>
+                </Link>
                 <span className="text-xs text-muted-foreground">
-                  {t('CrossSiteComparisonPage.outliers.criticalCount', { count: worstAlerts.alerts.critical_open })}
+                  {t('CrossSiteComparisonPage.outliers.criticalCount', { critical: worstAlerts.alerts.critical_open })}
                 </span>
               </div>
             )}
             {worstOnlinePct && (worstOnlinePct.devices.online_pct ?? 100) < 95 && (
               <div className="flex items-center gap-2">
                 <span className="text-muted-foreground">{t('CrossSiteComparisonPage.outliers.lowestOnlinePct')}</span>
-                <Badge variant="warning" className="font-mono">{worstOnlinePct.devices.online_pct}%</Badge>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/sites/${worstOnlinePct.site_id}`)}
+                <Badge variant="warning" className="font-mono">{formatPercent(worstOnlinePct.devices.online_pct)}</Badge>
+                <Link to={`/sites/${worstOnlinePct.site_id}`}
+
                   className="font-medium hover:underline">
                   {worstOnlinePct.name}
-                </button>
+                </Link>
                 <span className="text-xs text-muted-foreground">
                   {t('CrossSiteComparisonPage.outliers.reachable', { online: worstOnlinePct.devices.online, total: worstOnlinePct.devices.total })}
                 </span>
@@ -211,13 +210,12 @@ export function CrossSiteComparisonPage() {
             {worstFwCompliance && (worstFwCompliance.firmware.compliance_pct ?? 100) < 80 && (
               <div className="flex items-center gap-2">
                 <span className="text-muted-foreground">{t('CrossSiteComparisonPage.outliers.firmwareCompliance')}</span>
-                <Badge variant="warning" className="font-mono">{worstFwCompliance.firmware.compliance_pct}%</Badge>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/sites/${worstFwCompliance.site_id}`)}
+                <Badge variant="warning" className="font-mono">{formatPercent(worstFwCompliance.firmware.compliance_pct)}</Badge>
+                <Link to={`/sites/${worstFwCompliance.site_id}`}
+
                   className="font-medium hover:underline">
                   {worstFwCompliance.name}
-                </button>
+                </Link>
               </div>
             )}
           </CardContent>
@@ -237,7 +235,7 @@ export function CrossSiteComparisonPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/30">
-                  <th className="text-left px-4 py-2 text-xs font-medium text-muted-foreground sticky left-0 bg-muted/30">
+                  <th className="text-left px-4 py-2 text-xs font-medium text-muted-foreground sticky left-0 bg-[color-mix(in_oklab,var(--color-muted)_30%,var(--surface,hsl(var(--background))))]">
                     {t('CrossSiteComparisonPage.table.metric')}
                   </th>
                   {sites.map((s) => (
@@ -245,14 +243,13 @@ export function CrossSiteComparisonPage() {
                       key={s.site_id}
                       className="text-left px-3 py-2 text-xs font-medium"
                       style={{ minWidth: '180px' }}>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/sites/${s.site_id}`)}
+                      <Link to={`/sites/${s.site_id}`}
+
                         className="flex items-center gap-1 hover:underline">
                         <MapPin className="h-3.5 w-3.5 text-primary" />
                         {s.name}
                         <ArrowRight className="h-3 w-3 text-muted-foreground" />
-                      </button>
+                      </Link>
                     </th>
                   ))}
                 </tr>
@@ -265,7 +262,7 @@ export function CrossSiteComparisonPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Server className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.total')}
                   </td>
                   {sites.map((s) => (
@@ -273,19 +270,19 @@ export function CrossSiteComparisonPage() {
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Activity className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.onlinePct')}
                   </td>
                   {sites.map((s) => (
                     <StatCell
                       key={s.site_id}
-                      value={s.devices.online_pct != null ? `${s.devices.online_pct}%` : null}
+                      value={s.devices.online_pct != null ? `${formatPercent(s.devices.online_pct)}` : null}
                       worstHere={s.site_id === worstOnlinePct?.site_id && (s.devices.online_pct ?? 100) < 95}
                     />
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Server className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.switches')}
                   </td>
                   {sites.map((s) => (
@@ -293,7 +290,7 @@ export function CrossSiteComparisonPage() {
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Wifi className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.accessPoints')}
                   </td>
                   {sites.map((s) => (
@@ -301,7 +298,7 @@ export function CrossSiteComparisonPage() {
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Camera className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.cameras')}
                   </td>
                   {sites.map((s) => (
@@ -316,7 +313,7 @@ export function CrossSiteComparisonPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Phone className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.totalPhones')}
                   </td>
                   {sites.map((s) => (
@@ -328,7 +325,7 @@ export function CrossSiteComparisonPage() {
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Phone className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.managed')}
                   </td>
                   {sites.map((s) => (
@@ -343,7 +340,7 @@ export function CrossSiteComparisonPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <AlertTriangle className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.open')}
                   </td>
                   {sites.map((s) => (
@@ -357,7 +354,7 @@ export function CrossSiteComparisonPage() {
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <AlertTriangle className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.last24h')}
                   </td>
                   {sites.map((s) => (
@@ -365,7 +362,7 @@ export function CrossSiteComparisonPage() {
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <AlertTriangle className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.last7d')}
                   </td>
                   {sites.map((s) => (
@@ -380,7 +377,7 @@ export function CrossSiteComparisonPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Server className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.total')}
                   </td>
                   {sites.map((s) => (
@@ -399,13 +396,13 @@ export function CrossSiteComparisonPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-2 text-sm sticky left-0 bg-background flex items-center gap-2">
+                  <td className="px-4 py-2 text-sm sticky left-0 bg-surface flex items-center gap-2">
                     <Shield className="h-3.5 w-3.5 text-muted-foreground" /> {t('CrossSiteComparisonPage.rows.compliant')}
                   </td>
                   {sites.map((s) => (
                     <StatCell
                       key={s.site_id}
-                      value={s.firmware.compliance_pct != null ? `${s.firmware.compliance_pct}%` : null}
+                      value={s.firmware.compliance_pct != null ? `${formatPercent(s.firmware.compliance_pct)}` : null}
                       subtext={`${s.firmware.compliant}/${s.firmware.tracked}`}
                       worstHere={s.site_id === worstFwCompliance?.site_id && (s.firmware.compliance_pct ?? 100) < 80}
                     />
@@ -419,14 +416,14 @@ export function CrossSiteComparisonPage() {
 
       {summary?.generated_at && (
         <div className="text-xs text-muted-foreground text-right">
-          {t('CrossSiteComparisonPage.footer.generated', { timestamp: new Date(summary.generated_at).toLocaleString() })}
+          {t('CrossSiteComparisonPage.footer.generated', { timestamp: formatDateTime(new Date(summary.generated_at)) })}
         </div>
       )}
 
       {!isLoading && sites.length === 0 && (
         <Card>
           <CardContent noOffset className="p-8 text-center text-sm text-muted-foreground">
-            {t('CrossSiteComparisonPage.empty.before')} <Button variant="link" onClick={() => navigate('/sites')}>{t('CrossSiteComparisonPage.empty.createOne')}</Button> {t('CrossSiteComparisonPage.empty.after')}
+            {t('CrossSiteComparisonPage.empty.before')} <Button asChild variant="link"><Link to="/sites">{t('CrossSiteComparisonPage.empty.createOne')}</Link></Button> {t('CrossSiteComparisonPage.empty.after')}
           </CardContent>
         </Card>
       )}

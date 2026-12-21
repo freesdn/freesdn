@@ -35,6 +35,7 @@ import {
   type PlatformInstallInfo,
 } from '@/lib/api';
 import { safeExternalUrl } from '@/lib/utils';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
 
 // Detect user OS
 function detectOS(): string {
@@ -47,10 +48,7 @@ function detectOS(): string {
 
 // Format file size
 function formatSize(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${sizes[i]}`;
+  return formatByteSize(bytes, { fixed: true });
 }
 
 // Platform icon mapping
@@ -72,14 +70,14 @@ function InstallInstructions({ commands }: { commands: string[] }) {
   const { t } = useTranslation('agents');
   return (
     <div className="relative group">
-      <pre className="bg-zinc-950 text-zinc-300 rounded-lg p-4 text-sm overflow-x-auto font-mono leading-relaxed">
+      <pre className="on-dark bg-zinc-950 text-zinc-300 rounded-lg p-4 text-sm overflow-x-auto font-mono leading-relaxed">
         {commands.map((cmd, i) => (
-          <div key={i} className={cmd.startsWith('#') ? 'text-zinc-500' : ''}>
+          <div key={i} className={cmd.startsWith('#') ? 'text-zinc-400' : ''}>
             {cmd.startsWith('#') ? cmd : <><span className="text-green-400">$</span> {cmd}</>}
           </div>
         ))}
       </pre>
-      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
         {/* The block is always dark, so the icon colours are fixed light tones. */}
         <CopyButton
           value={commands.filter(c => !c.startsWith('#')).join('\n')}
@@ -95,9 +93,12 @@ function InstallInstructions({ commands }: { commands: string[] }) {
 function PlatformCard({
   info,
   isDetected,
+  releasesUnknown = false,
 }: {
   info: PlatformInstallInfo;
   isDetected: boolean;
+  /** The release list could not be read: the card cannot say no release exists. */
+  releasesUnknown?: boolean;
 }) {
   const { t } = useTranslation('agents');
   const [expanded, setExpanded] = useState(isDetected);
@@ -135,6 +136,8 @@ function PlatformCard({
                     ? t('DownloadsPage.availability.daemon')
                     : hasDesktop
                     ? t('DownloadsPage.availability.desktop')
+                    : releasesUnknown
+                    ? t('common:StatsGrid.unavailable')
                     : t('DownloadsPage.availability.none')}
                 </CardDescription>
               </div>
@@ -146,26 +149,22 @@ function PlatformCard({
           {/* Download buttons */}
           <div className="flex flex-wrap gap-3">
             {hasDaemon && info.daemon && safeExternalUrl(info.daemon.download_url) && (
-              <a href={safeExternalUrl(info.daemon.download_url)!} download>
-                <Button size="lg" className="gap-2">
+              <Button asChild size="lg" className="gap-2"><a href={safeExternalUrl(info.daemon.download_url)!} download>
                   <Download className="w-4 h-4" />
                   {t('DownloadsPage.buttons.daemonAgent')}
                   <Badge variant="secondary" className="ml-1 text-xs">
                     v{info.daemon.version}
                   </Badge>
-                </Button>
-              </a>
+                </a></Button>
             )}
             {hasDesktop && info.desktop && safeExternalUrl(info.desktop.download_url) && (
-              <a href={safeExternalUrl(info.desktop.download_url)!} download>
-                <Button variant="outline" size="lg" className="gap-2">
+              <Button asChild variant="outline" size="lg" className="gap-2"><a href={safeExternalUrl(info.desktop.download_url)!} download>
                   <Download className="w-4 h-4" />
                   {t('DownloadsPage.buttons.desktopApp')}
                   <Badge variant="secondary" className="ml-1 text-xs">
                     v{info.desktop.version}
                   </Badge>
-                </Button>
-              </a>
+                </a></Button>
             )}
             {!hasAny && (
               <Button variant="outline" size="lg" disabled className="gap-2">
@@ -177,10 +176,14 @@ function PlatformCard({
 
           {/* File info */}
           {hasDaemon && info.daemon && (
-            <div className="flex items-center gap-4 text-xs text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-4 text-xs text-muted-foreground">
               <span>{formatSize(info.daemon.file_size)}</span>
-              <span className="font-mono truncate max-w-[200px]" title={info.daemon.checksum_sha256}>
-                SHA-256: {info.daemon.checksum_sha256.slice(0, 16)}...
+              {/* The whole checksum is copyable: checking a download needs all 64 characters, not the first 16. */}
+              <span className="flex min-w-0 items-center gap-1">
+                <span className="font-mono truncate max-w-[200px]" title={info.daemon.checksum_sha256}>
+                  SHA-256: {info.daemon.checksum_sha256}
+                </span>
+                <CopyButton value={info.daemon.checksum_sha256} className="h-6 w-6 shrink-0" aria-label={t('DownloadsPage.copyChecksum')} />
               </span>
             </div>
           )}
@@ -189,6 +192,7 @@ function PlatformCard({
           {info.install_commands.length > 0 && (
             <div>
               <button
+                aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)}
                 className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
               >
@@ -228,6 +232,9 @@ export function DownloadsPage() {
     return 0;
   });
 
+  // The address this browser reached FreeSDN on: the agent registers against the same server.
+  const serverUrl = window.location.origin;
+
   // If no releases exist yet, show all platforms with empty state
   const allPlatforms: PlatformInstallInfo[] = sortedPlatforms.length > 0
     ? sortedPlatforms
@@ -240,7 +247,7 @@ export function DownloadsPage() {
           desktop: null,
           install_commands: [
             '# Download and run the MSI installer, then:',
-            'freesdn-agent register --server https://your-freesdn.com --name "Office Agent"',
+            `freesdn-agent register --server ${serverUrl} --name "Office Agent"`,
             '# Approve the agent in FreeSDN UI \u2192 Agents',
             'freesdn-agent daemon',
           ],
@@ -253,7 +260,7 @@ export function DownloadsPage() {
           desktop: null,
           install_commands: [
             'sudo dpkg -i freesdn-agent_*.deb',
-            'sudo freesdn-agent register --server https://your-freesdn.com --name "DC Agent"',
+            `sudo freesdn-agent register --server ${serverUrl} --name "DC Agent"`,
             '# Approve in FreeSDN UI \u2192 Agents',
             'sudo systemctl enable --now freesdn-agent',
           ],
@@ -266,7 +273,7 @@ export function DownloadsPage() {
           desktop: null,
           install_commands: [
             'sudo installer -pkg freesdn-agent-*.pkg -target /',
-            'sudo freesdn-agent register --server https://your-freesdn.com --name "Mac Agent"',
+            `sudo freesdn-agent register --server ${serverUrl} --name "Mac Agent"`,
             '# Approve in FreeSDN UI \u2192 Agents',
             'sudo launchctl load -w /Library/LaunchDaemons/com.freesdn.agent.plist',
           ],
@@ -328,7 +335,7 @@ export function DownloadsPage() {
                 <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${iconClass}`}>
                   <Icon className="w-4 h-4" />
                 </div>
-                <h3 className="font-semibold">{title}</h3>
+                <h2 className="font-semibold">{title}</h2>
               </div>
               <p className="text-sm text-muted-foreground">{desc}</p>
             </CardContent>
@@ -350,6 +357,7 @@ export function DownloadsPage() {
               key={info.platform}
               info={info}
               isDetected={info.platform === detectedOS}
+              releasesUnknown={isError && !data}
             />
           ))}
         </div>
@@ -390,7 +398,7 @@ export function DownloadsPage() {
                   {step}
                 </div>
                 <div>
-                  <h4 className="font-semibold text-sm">{title}</h4>
+                  <h3 className="font-semibold text-sm">{title}</h3>
                   <p className="text-xs text-muted-foreground mt-0.5">{desc}</p>
                 </div>
               </div>

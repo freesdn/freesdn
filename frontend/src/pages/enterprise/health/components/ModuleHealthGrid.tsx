@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 import { enterpriseApi } from '@/lib/api';
 import { HealthGauge } from './HealthGauge';
+import { humanizeValue } from '@/lib/statusText';
 
 interface ModuleHealthGridProps {
   siteId?: string;
@@ -47,16 +48,16 @@ function DistributionBar({
   return (
     <div className="flex h-2 rounded-full overflow-hidden bg-muted">
       {healthy > 0 && (
-        <div className="bg-green-500" style={{ width: pct(healthy) }} />
+        <div className="bg-success" style={{ width: pct(healthy) }} />
       )}
       {warning > 0 && (
-        <div className="bg-amber-500" style={{ width: pct(warning) }} />
+        <div className="bg-warning" style={{ width: pct(warning) }} />
       )}
       {degraded > 0 && (
-        <div className="bg-orange-500" style={{ width: pct(degraded) }} />
+        <div className="bg-degraded" style={{ width: pct(degraded) }} />
       )}
       {critical > 0 && (
-        <div className="bg-red-500" style={{ width: pct(critical) }} />
+        <div className="bg-destructive" style={{ width: pct(critical) }} />
       )}
     </div>
   );
@@ -100,7 +101,7 @@ export function ModuleHealthGrid({ siteId }: ModuleHealthGridProps) {
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
                       <Icon className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm font-medium capitalize">{mod.module}</span>
+                      <span className="text-sm font-medium">{humanizeValue(mod.module)}</span>
                     </div>
                     <HealthGauge score={mod.avg_health_score} size="sm" />
                   </div>
@@ -117,10 +118,10 @@ export function ModuleHealthGrid({ siteId }: ModuleHealthGridProps) {
                     total={total}
                   />
                   <div className="flex justify-between mt-1 text-[10px] text-muted-foreground">
-                    <span className="text-green-500">{t('ModuleHealthGrid.counts.healthy', { count: mod.healthy })}</span>
-                    <span className="text-amber-500">{t('ModuleHealthGrid.counts.warning', { count: mod.warning })}</span>
-                    <span className="text-orange-500">{t('ModuleHealthGrid.counts.degraded', { count: mod.degraded })}</span>
-                    <span className="text-red-500">{t('ModuleHealthGrid.counts.critical', { count: mod.critical })}</span>
+                    <span className="text-success">{t('ModuleHealthGrid.counts.healthy', { count: mod.healthy })}</span>
+                    <span className="text-warning">{t('ModuleHealthGrid.counts.warning', { count: mod.warning })}</span>
+                    <span className="text-degraded">{t('ModuleHealthGrid.counts.degraded', { count: mod.degraded })}</span>
+                    <span className="text-destructive">{t('ModuleHealthGrid.counts.critical', { count: mod.critical })}</span>
                   </div>
                 </div>
               );

@@ -8,7 +8,7 @@
 
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
-import { formatDistanceToNow, isValid } from 'date-fns';
+import { isValid } from 'date-fns';
 import {
   AlertTriangle,
   AlertCircle,
@@ -21,6 +21,8 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
+import { relativeTime } from '@/lib/relativeTime';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 export interface Alert {
   id: string;
@@ -38,6 +40,8 @@ interface AlertsWidgetProps {
   onAcknowledge?: (alertId: string) => void;
   onViewAll?: () => void;
   className?: string;
+  /** A source of alerts could not be read: an empty list is then not "all clear". */
+  unreadable?: boolean;
 }
 
 const severityConfig = {
@@ -77,11 +81,24 @@ export function AlertsWidget({
   onAcknowledge,
   onViewAll,
   className,
+  unreadable = false,
 }: AlertsWidgetProps) {
   const { t } = useTranslation('common');
   const unacknowledged = alerts.filter(a => !a.acknowledged);
   const criticalCount = unacknowledged.filter(a => a.severity === 'critical').length;
   const displayAlerts = alerts.slice(0, maxDisplay);
+
+  if (alerts.length === 0 && unreadable) {
+    return (
+      <div role="status" className={cn('flex flex-col items-center justify-center py-12', className)}>
+        <div className="rounded-full bg-warning/10 p-4">
+          <AlertCircle className="h-8 w-8 text-warning" />
+        </div>
+        <p className="mt-4 text-sm font-medium">{t('AlertsWidget.unreadable.title')}</p>
+        <p className="text-xs text-muted-foreground">{t('AlertsWidget.unreadable.description')}</p>
+      </div>
+    );
+  }
 
   if (alerts.length === 0) {
     return (
@@ -97,6 +114,7 @@ export function AlertsWidget({
 
   return (
     <div className={cn('space-y-3', className)}>
+      {unreadable && <p className="text-xs text-warning">{t('AlertsWidget.partlyUnreadable')}</p>}
       {/* Summary */}
       {criticalCount > 0 && (
         <motion.div
@@ -151,6 +169,8 @@ function AlertItem({
   index: number;
   onAcknowledge?: (id: string) => void;
 }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('common');
   const config = severityConfig[alert.severity] ?? severityConfig.info;
   const Icon = config.icon;
@@ -167,7 +187,7 @@ function AlertItem({
       className={cn(
         'group flex gap-3 rounded-lg border p-3 mb-2 transition-colors',
         config.border,
-        alert.acknowledged && 'opacity-50'
+        alert.acknowledged && 'text-muted-foreground'
       )}
     >
       <div className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', config.bg)}>
@@ -178,7 +198,7 @@ function AlertItem({
         <div className="flex items-start justify-between gap-2">
           <p className="text-sm font-medium leading-tight">{alert.title}</p>
           <time className="shrink-0 text-[10px] text-muted-foreground">
-            {isValid(timestamp) ? formatDistanceToNow(timestamp, { addSuffix: true }) : '—'}
+            {isValid(timestamp) ? relativeTime(timestamp, { style: 'long' }) : '-'}
           </time>
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
@@ -195,7 +215,7 @@ function AlertItem({
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100"
+          className="h-8 w-8 shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100"
           onClick={() => onAcknowledge(alert.id)}
           aria-label={t('AlertsWidget.acknowledgeAlert', { title: alert.title })}
           title={t('AlertsWidget.acknowledge')}

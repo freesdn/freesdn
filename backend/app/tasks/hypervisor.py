@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -113,9 +114,12 @@ def _transitions(
         )
 
     # Per-node up/down: offline fires on transition (and first-seen-offline);
-    # online fires only on recovery.
+    # online fires only on recovery. A node the cluster no longer lists (removed from
+    # it) is offline too (R6): only nodes it listed as offline fired, so an automation
+    # on node.offline never heard of it. It stays offline in the snapshot for a day
+    # (``_snapshot``), so it fires once, and back in the cluster it fires online.
     prev_nodes = prev.get("nodes") or {}
-    now_nodes = status.get("nodes") or {}
+    now_nodes, _missed = _nodes_now(prev, status)
     for name in sorted(now_nodes):
         st = now_nodes[name]
         was = prev_nodes.get(name)
@@ -134,8 +138,45 @@ def _transitions(
     return events
 
 
+#: How long a node its cluster stopped listing stays in the snapshot, offline: back
+#: within it, it fires online. It stayed for ever (12-19 review).
+UNLISTED_KEEP = timedelta(days=1)
+
+
+def _nodes_now(
+    prev: dict[str, Any], status: dict[str, Any], now: datetime | None = None
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The nodes as read now, with each node of the previous reading the cluster no
+    longer lists as offline (R6), and when each was first missed. One missed for
+    :data:`UNLISTED_KEEP` is dropped. A reading that shares no node with the nodes
+    listed before is another cluster (the controller was pointed elsewhere): its old
+    nodes go without an event, where each fired node.offline and stayed."""
+    now = now or datetime.now(UTC)
+    prev_nodes = prev.get("nodes") or {}
+    prev_missed = prev.get("unlisted") or {}
+    read = status.get("nodes") or {}
+    listed_before = set(prev_nodes) - set(prev_missed)
+    if listed_before and read and not listed_before & set(read):
+        return dict(read), {}
+    missed: dict[str, str] = {}
+    for name in prev_nodes:
+        if name in read:
+            continue
+        since = prev_missed.get(name)
+        try:
+            first = datetime.fromisoformat(since) if since else now
+        except (TypeError, ValueError):
+            first = now
+        if now - first < UNLISTED_KEEP:
+            missed[name] = first.isoformat()
+    return {**dict.fromkeys(missed, "offline"), **read}, missed
+
+
 def _snapshot(
-    reachable: bool, status: dict[str, Any] | None, prev: dict[str, Any] | None = None
+    reachable: bool,
+    status: dict[str, Any] | None,
+    prev: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     snap: dict[str, Any] = {"reachable": reachable}
     if reachable and status:
@@ -145,7 +186,10 @@ def _snapshot(
             quorate = bool((prev or {}).get("quorate", True))
         else:
             quorate = bool(status.get("quorate", True))
-        snap.update({"quorate": quorate, "nodes": status.get("nodes") or {}})
+        nodes, missed = _nodes_now(prev or {}, status, now)
+        snap.update({"quorate": quorate, "nodes": nodes})
+        if missed:
+            snap["unlisted"] = missed
     return snap
 
 

@@ -21,7 +21,8 @@
     },
     "actions": {
       "syncNow": "立即同步",
-      "testConnection": "测试连接"
+      "testConnection": "测试连接",
+      "openWebUi": "打开控制器的网页界面"
     },
     "test": {
       "successful": "连接成功",

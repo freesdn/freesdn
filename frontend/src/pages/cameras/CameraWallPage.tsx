@@ -11,11 +11,10 @@
  */
 
 import { useMemo, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, LayoutGrid, AlertCircle, Monitor } from 'lucide-react';
-import { camerasApi } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { CameraWall } from '@/components/cameras/wall/CameraWall';
 import type { WallLayout } from '@/components/cameras/wall/types';
@@ -23,7 +22,9 @@ import { mapToWallCameras } from '@/components/cameras/wall/mapToWallCamera';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { readAllCameras } from './readAllCameras';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const VALID_LAYOUTS = new Set(['1x1', '1+5', '2x2', '3x3', '4x4', '5x5', '6x6', '8x8']);
 
 export default function CameraWallPage() {
@@ -69,13 +70,9 @@ export default function CameraWallPage() {
   const { data: camerasData, isLoading, isError } = useQuery({
     queryKey: ['cameras', 'wall-page', selectedSiteId],
     queryFn: async () => {
-      const { data } = await camerasApi.getAll({
-        site_id: selectedSiteId || undefined,
-        limit: 100,
-      });
-      return data;
+      return readAllCameras({ site_id: selectedSiteId || undefined });
     },
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
@@ -85,17 +82,17 @@ export default function CameraWallPage() {
       <PageHeader
         icon={LayoutGrid}
         title={t('CameraWallPage.title')}
-        description={t('CameraWallPage.description', { count: cameras.length })}
+        description={t('CameraWallPage.description', { count: isLoading ? ('-' as unknown as number) : cameras.length })}
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => navigate('/cameras/display?fill=true&mode=live')}>
+            <Button asChild variant="outline" size="sm"><Link to="/cameras/display?fill=true&mode=live">
               <Monitor className="h-4 w-4 mr-1.5" />
               {t('CameraWallPage.actions.displayMode')}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => navigate('/cameras')}>
+            </Link></Button>
+            <Button asChild variant="outline" size="sm"><Link to="/cameras">
               <ArrowLeft className="h-4 w-4 mr-1.5" />
               {t('CameraWallPage.actions.backToCameras')}
-            </Button>
+            </Link></Button>
           </div>
         }
       />

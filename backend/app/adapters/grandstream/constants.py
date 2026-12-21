@@ -146,9 +146,12 @@ PHONE_API_PHONEBOOK = PHONE_API_PHONEBOOK_DOWNLOAD
 
 P_ACCOUNT_ACTIVE = "P271"  # 0=No, 1=Yes
 P_ACCOUNT_NAME = "P270"  # Account Name (display label)
-P_SIP_SERVER = "P47"  # SIP Server / Proxy
-P_SIP_SERVER_PORT = "P48"  # SIP Server Port (default 5060)
-P_OUTBOUND_PROXY = "P2327"  # Outbound Proxy (Account 1)
+P_SIP_SERVER = "P47"  # SIP Server: host, or host:port when the port is not 5060
+# The account's outbound proxy (account.1.sip.outboundProxy.1.address on the GXP2170,
+# firmware 1.0.11.106). It was taken for the SIP server port, and P2327 for the proxy
+# (P2327 has no alias on that firmware): a push wrote 5060 here and the phone never
+# registered (lab, 2026-12-09).
+P_OUTBOUND_PROXY = "P48"
 P_SIP_USER_ID = "P35"  # SIP User ID (extension number)
 P_AUTH_ID = "P36"  # Authenticate ID
 P_AUTH_PASSWORD = "P34"  # Authenticate Password
@@ -166,22 +169,25 @@ P_PREFERRED_CODEC_5 = "P61"
 
 # Codec values: 0=PCMU, 2=G726-32, 4=G723, 8=PCMA, 9=G722, 18=G729, 98=iLBC
 
-P_DTMF_MODE = "P73"  # 0=In-audio, 1=RFC2833, 2=SIP INFO
-P_JITTER_BUFFER_TYPE = "P380"  # 0=Fixed, 1=Adaptive
-P_JITTER_BUFFER_MAX = "P381"  # Max jitter buffer (ms)
 
 # ── Network ──────────────────────────────────────────────────────────
 
-P_IP_MODE = "P8"  # 0=DHCP, 1=Static, 2=PPPoE
-P_STATIC_IP = "P9"  # Static IP
-P_SUBNET_MASK = "P10"  # Subnet Mask
-P_DEFAULT_GATEWAY = "P11"  # Default Gateway
-P_DNS_1 = "P12"  # Primary DNS
-P_DNS_2 = "P13"  # Secondary DNS
-P_VLAN_TAG = "P51"  # PC VLAN Tag (data VLAN)
-P_VLAN_PRIORITY = "P87"  # VLAN Priority
-P_LAN_VLAN_TAG = "P22"  # LAN/Phone VLAN Tag (voice VLAN)
-P_LAN_VLAN_PRIORITY = "P23"  # LAN VLAN Priority
+# Checked against the lab GXP2170's own names (firmware 1.0.11.106, 2026-12-09). The
+# phone keeps each IPv4 address as four octets, one P-value each: the address P9-P12
+# (network.port.eth.1.address.1-4), the mask P13-P16, the gateway P17-P20, DNS 1
+# P21-P24 and DNS 2 P25-P28. FreeSDN wrote each whole address into one octet (the mask
+# into the address's second, DNS 2 into the mask's first), and the voice VLAN into DNS
+# octets (P22, P23).
+P_IP_MODE = "P8"  # network.port.eth.1.type: 0=DHCP, 1=Static, 2=PPPoE
+P_STATIC_IP_OCTET_1 = 9
+P_SUBNET_MASK_OCTET_1 = 13
+P_DEFAULT_GATEWAY_OCTET_1 = 17
+P_DNS_1_OCTET_1 = 21
+P_DNS_2_OCTET_1 = 25
+P_VLAN_TAG = "P51"  # network.port.eth.1.vlan.tag: the phone's own (voice) VLAN
+P_VLAN_PRIORITY = "P87"  # network.port.eth.1.vlan.priority
+P_PC_VLAN_TAG = "P229"  # network.port.pc.vlan.tag: the PC port (data VLAN)
+P_PC_VLAN_PRIORITY = "P230"  # network.port.pc.vlan.priority
 
 # ── Provisioning ─────────────────────────────────────────────────────
 
@@ -189,11 +195,12 @@ P_CONFIG_SERVER_PATH = "P237"  # Config Server Path (TFTP/HTTP/HTTPS)
 P_FIRMWARE_SERVER_PATH = "P192"  # Firmware Server Path
 P_PROVISION_PROTOCOL = "P212"  # 0=TFTP, 1=HTTP, 2=HTTPS, 4=FTP
 P_PROVISION_SERVER = "P237"  # Provisioning Server Address
-P_CONFIG_FILE_PREFIX = "P7019"  # Config file prefix (default: cfg)
-P_XML_CONFIG_PASSWORD = "P1359"  # XML Config File Download Password
-P_AUTO_PROVISION = "P8465"  # Auto Provision: 0=No, 1=Yes
-P_PROVISION_INTERVAL = "P193"  # Auto Provision Interval (minutes, 0=disabled)
-P_RANDOMIZED_PROVISION = "P8458"  # Randomized Auto Provisioning: 0=No, 1=Yes
+P_CONFIG_FILE_PREFIX = "P234"  # provisioning.config.filePrefix
+P_XML_CONFIG_PASSWORD = "P1359"  # provisioning.config.filePassword
+# provisioning.auto.mode: No, every P193 minutes, hour of day, day of week (0-3). P8465,
+# used before, is a BroadSoft setting on the lab phone.
+P_AUTO_PROVISION = "P194"
+P_PROVISION_INTERVAL = "P193"  # provisioning.auto.minute: 60-86400
 
 # ── Phone behavior ──────────────────────────────────────────────────
 
@@ -202,26 +209,27 @@ P_USER_PASSWORD = "P196"  # User Password
 P_PHONE_LANGUAGE = "P1362"  # Language (0=English, etc.)
 P_TIME_ZONE = "P64"  # Time Zone (e.g., "GMT-5")
 P_NTP_SERVER = "P30"  # NTP Server
-P_SCREEN_SAVER_TIMEOUT = "P2916"  # Screensaver timeout (seconds)
-P_LCD_BRIGHTNESS = "P726"  # LCD Brightness (0-100)
-P_RING_VOLUME = "P145"  # Ring volume (0-7)
-P_SPEAKER_VOLUME = "P154"  # Speaker volume (0-7)
-P_CALL_LOG_ENABLE = "P1592"  # Enable call log: 0=No, 1=Yes
+# By the lab phone's own names. Before: the ring volume went to P145 (whether DHCP may
+# replace the provisioning server), the brightness to P726 (account 5's voicemail
+# number), the screensaver to P2916 (the wallpaper source); the phone has no speaker
+# volume or call log switch to write.
+P_SCREEN_SAVER_TIMEOUT = "P2919"  # lcd.screensaver.timeout
+P_LCD_BRIGHTNESS = "P334"  # lcd.backlight.brightness.active: 10-100
+P_RING_VOLUME = "P8352"  # audio.volume.ring: 0-7
 
 # ── BLF / Line Keys ─────────────────────────────────────────────────
 
-# BLF keys start at different P-values per model.
-# GRP2601:   P323 (mode), P301 (ext), P302 (name) for key1
-# GRP2615:   P323 (mode), P301 (ext), P302 (name) for key1
-# Mode: 0=None, 1=SpeedDial, 2=BLF, 3=Presence, 10=SpeedDial+BLF, 16=DialDTMF
-P_LINE_KEY_1_MODE = "P323"
-P_LINE_KEY_1_VALUE = "P301"
-P_LINE_KEY_1_NAME = "P302"
-P_LINE_KEY_1_ACCOUNT = "P305"
-
-# Additional keys offset by model-specific increments
-# Key N: P323+(N-1)*stride, P301+(N-1)*stride, etc.
-LINE_KEY_STRIDE = 6  # Stride between consecutive MPK settings
+# The phone's own key settings, its "virtual multi-purpose keys" (pks.vpk.N.keyMode,
+# .account, .description and .value), read from the lab GXP2170 (firmware 1.0.11.106,
+# 2026-12-09) by their alias names. Keys 1-6 sit in two pairs of rows with a stride of 2
+# (mode P1363, account P1364; description P1465, value P1466); keys 7-48 in one block of
+# four from P23800. There is no key 49. FreeSDN used P323 / P301 / P302 / P305 with a
+# stride of 6 before: on this phone P301-P305 are not settings at all, and P323 is the
+# mode of a multi-purpose key the GXP2170 does not have.
+LINE_KEY_FIRST_PAIRED = (1363, 1465)  # keys 1-6: (mode, description); +1 = account, value
+LINE_KEY_PAIRED_COUNT = 6
+LINE_KEY_BLOCK_BASE = 23800  # key 7: mode; +1 account, +2 description, +3 value
+LINE_KEY_MAX = 48
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -358,3 +366,54 @@ CODEC_MAP = {
     "ilbc": 98,
     "opus": 123,
 }
+
+
+def sip_server_value(host: str, port: int | None) -> str:
+    """P47's value: the host, with ``:port`` when the port is not SIP's 5060 (P47 holds
+    the port; P48 is the outbound proxy)."""
+    from app.core.url_host import url_host
+
+    if not port or int(port) == 5060:
+        return host
+    return f"{url_host(host)}:{int(port)}"
+
+
+# A SIP account's own P-values. Account 1 is the old scattered block (P271, P47, ...);
+# account N from 2 is the block at 100 * N + 200 (account 2: P401 enable, P402 server,
+# ..., P425 auto-answer). Read from the aliases of a GXP2170, firmware 1.0.11.106
+# (2026-12-09): account.2.enable is P401, account.3.enable P501, account.4.enable P601,
+# account.N.sip.subscriber.password the block's +6. The provisioner used to write nothing
+# for any account but the first, and the push refused it.
+MAX_SIP_ACCOUNT = 6
+_ACCOUNT_1_KEYS = {
+    "enable": P_ACCOUNT_ACTIVE,
+    "server": P_SIP_SERVER,
+    "outbound_proxy": P_OUTBOUND_PROXY,
+    "user_id": P_SIP_USER_ID,
+    "auth_id": P_AUTH_ID,
+    "password": P_AUTH_PASSWORD,
+    "display_name": P_DISPLAY_NAME,
+    "account_name": P_ACCOUNT_NAME,
+    "auto_answer": "P90",
+}
+_ACCOUNT_N_OFFSETS = {
+    "enable": 1,
+    "server": 2,
+    "outbound_proxy": 3,
+    "user_id": 4,
+    "auth_id": 5,
+    "password": 6,
+    "display_name": 7,
+    "account_name": 17,
+    "auto_answer": 25,
+}
+
+
+def sip_account_p_values(account: int) -> dict[str, str]:
+    """Each setting's P-value for SIP account ``account`` (1-based, 1 to MAX_SIP_ACCOUNT)."""
+    if account == 1:
+        return dict(_ACCOUNT_1_KEYS)
+    if not 2 <= account <= MAX_SIP_ACCOUNT:
+        raise ValueError(f"SIP account {account} is not mapped (1 to {MAX_SIP_ACCOUNT})")
+    base = 100 * account + 200
+    return {key: f"P{base + offset}" for key, offset in _ACCOUNT_N_OFFSETS.items()}

@@ -27,6 +27,8 @@ _SYSTEM_FIELDS = {
     "created_by",
     "updated_by",
     "deleted_at",
+    # Counted by the controller's own saves (US-2): an import never sets it.
+    "reach_revision",
 }
 _USER_PROFILE_FIELDS = {"full_name", "language", "preferences"}
 _USER_CREATE_FIELDS = _USER_PROFILE_FIELDS | {"email", "username"}

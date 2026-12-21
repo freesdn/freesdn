@@ -146,7 +146,7 @@ class NetworkModule(BaseModule):
         """Return the module manifest."""
         return ModuleManifest(
             id="network",
-            name="Network Management",
+            name="Network management",
             version="1.0.0",
             description="Core networking functionality including VLANs, WiFi, PoE, and switch management",
             author="FreeSDN Team",

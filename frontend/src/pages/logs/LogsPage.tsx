@@ -13,11 +13,11 @@
  *   /incidents  - Incident lifecycle, correlation rules
  *   /alerts     - Alert triage & acknowledge
  */
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
 import { PageHeader } from '@/components/layout';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -37,8 +37,16 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { useToast } from '@/hooks/use-toast';
 import { CopyButton } from '@/components/ui/copy-button';
 import { api } from '@/lib/api';
-import { format, formatDistanceToNow, parseISO, isValid } from 'date-fns';
+import { parseISO, isValid } from 'date-fns';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { relativeTime } from '@/lib/relativeTime';
+import { statusText } from '@/lib/statusText';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { pressable, PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { formatElapsedMs } from '@/lib/duration';
 
 // ----------------------------------------------------------------
 // Constants & Types
@@ -47,10 +55,10 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 const LOG_LEVELS = {
   debug:    { labelKey: 'levels.debug',    color: 'bg-muted-foreground', textColor: 'text-muted-foreground', icon: Bug,          bgLight: 'bg-muted' },
   info:     { labelKey: 'levels.info',     color: 'bg-primary',          textColor: 'text-primary',          icon: Info,         bgLight: 'bg-primary/10' },
-  warning:  { labelKey: 'levels.warning',  color: 'bg-amber-500',        textColor: 'text-amber-500',        icon: AlertTriangle, bgLight: 'bg-amber-500/10' },
+  warning:  { labelKey: 'levels.warning',  color: 'bg-warning',        textColor: 'text-warning',        icon: AlertTriangle, bgLight: 'bg-warning/10' },
   error:    { labelKey: 'levels.error',    color: 'bg-destructive',      textColor: 'text-destructive',      icon: AlertCircle,  bgLight: 'bg-destructive/10' },
-  critical: { labelKey: 'levels.critical', color: 'bg-red-700',          textColor: 'text-red-700',          icon: Skull,        bgLight: 'bg-red-700/10' },
-  success:  { labelKey: 'levels.success',  color: 'bg-green-500',        textColor: 'text-green-500',        icon: CheckCircle,  bgLight: 'bg-green-500/10' },
+  critical: { labelKey: 'levels.critical', color: 'bg-destructive',      textColor: 'text-destructive',      icon: Skull,        bgLight: 'bg-destructive/10' },
+  success:  { labelKey: 'levels.success',  color: 'bg-success',        textColor: 'text-success',        icon: CheckCircle,  bgLight: 'bg-success/10' },
 } as const;
 
 const LOG_SOURCES = {
@@ -73,11 +81,11 @@ const TIME_RANGES = [
 ];
 
 const SEVERITY_COLORS: Record<string, string> = {
-  critical: 'text-red-500 bg-red-500/10 border-red-500/30',
-  high:     'text-orange-500 bg-orange-500/10 border-orange-500/30',
-  medium:   'text-amber-500 bg-amber-500/10 border-amber-500/30',
-  low:      'text-blue-500 bg-blue-500/10 border-blue-500/30',
-  error:    'text-red-500 bg-red-500/10 border-red-500/30',
+  critical: 'text-destructive-foreground bg-destructive border-destructive',
+  high:     'text-destructive bg-destructive/10 border-destructive/30',
+  medium:   'text-warning bg-warning/10 border-warning/30',
+  low:      'text-info bg-info/10 border-info/30',
+  error:    'text-destructive bg-destructive/10 border-destructive/30',
   info:     'text-muted-foreground bg-muted border-border',
 };
 
@@ -187,22 +195,22 @@ function MetricCard({
   const { t } = useTranslation('logs');
   const palette: Record<string, string> = {
     primary: 'bg-primary/10 text-primary',
-    success: 'bg-green-500/10 text-green-500',
-    warning: 'bg-amber-500/10 text-amber-500',
-    error:   'bg-red-500/10 text-red-500',
+    success: 'bg-success/10 text-success',
+    warning: 'bg-warning/10 text-warning',
+    error:   'bg-destructive/10 text-destructive',
     muted:   'bg-muted text-muted-foreground',
   };
   return (
-    <Card className={cn('border-border/50', onClick && 'cursor-pointer hover:border-primary/40 transition-colors', className)} onClick={onClick}>
+    <Card className={cn('border-border/50', onClick && cn('cursor-pointer hover:border-primary/40 transition-colors', PRESSABLE_FOCUS), className)} onClick={onClick} {...pressable(onClick)}>
       <CardContent noOffset className="p-4">
         <div className="flex items-center justify-between">
           <div className="min-w-0">
-            <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider truncate">{title}</p>
-            <p className="text-2xl font-bold mt-0.5">{typeof value === 'number' ? value.toLocaleString() : value}</p>
+            <p title={title} className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider truncate">{title}</p>
+            <p className="text-2xl font-bold mt-0.5">{typeof value === 'number' ? value.toLocaleString(formatLocale()) : value}</p>
             {subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}
             {trend !== undefined && trend !== 0 && (
               <div className={cn('flex items-center gap-1 text-xs mt-0.5',
-                trend > 0 ? 'text-red-500' : 'text-green-500'
+                trend > 0 ? 'text-destructive' : 'text-success'
               )}>
                 {trend > 0 ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
                 {t('LogsPage.metric.trendVsPrior', { pct: Math.abs(trend) })}
@@ -250,10 +258,11 @@ function SourceBadge({ source }: { source: string }) {
 }
 
 function SeverityBadge({ severity }: { severity: string }) {
+  const { t } = useTranslation('common');
   const cls = SEVERITY_COLORS[severity] || SEVERITY_COLORS.info;
   return (
     <Badge variant="outline" className={cn('text-[10px] font-semibold uppercase', cls)}>
-      {severity}
+      {statusText(t, severity)}
     </Badge>
   );
 }
@@ -272,19 +281,25 @@ function DailyChart({ data, height = 100 }: { data: { date: string; total: numbe
         const dayLabel = (item.date ?? '').slice(5);
         return (
           <div key={i} className="flex-1 flex flex-col items-center group relative">
-            <div className="absolute -top-7 left-1/2 -translate-x-1/2 bg-popover border border-border rounded px-2 py-0.5 text-xs font-mono opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10">
-              {t('LogsPage.charts.eventsErrors', { events: item.total, errors: item.errors })}
+            {/* Centred over the first or last bars the label ran off a phone's screen: those anchor to the inner edge. */}
+            <div
+              className={cn(
+                'absolute -top-7 bg-popover border border-border rounded px-2 py-0.5 text-xs font-mono opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10',
+                i < data.length / 3 ? 'left-0' : i >= (data.length * 2) / 3 ? 'right-0' : 'left-1/2 -translate-x-1/2',
+              )}
+            >
+              {t('LogsPage.charts.eventsErrors', { events: t('common:Counted.events', { count: item.total }), errors: t('common:Counted.errors', { count: item.errors }) })}
             </div>
             <div className="w-full flex flex-col-reverse relative" style={{ height }}>
               <div className="w-full bg-primary/20 rounded-t transition-all group-hover:bg-primary/40" style={{ height: barH }} />
               {errH > 0 && (
-                <div className="w-full bg-red-500/50 absolute bottom-0 rounded-t" style={{ height: errH }} />
+                <div className="w-full bg-destructive/50 absolute bottom-0 rounded-t" style={{ height: errH }} />
               )}
               {warnH > 0 && (
-                <div className="w-full bg-amber-500/30 absolute rounded-t" style={{ height: warnH, bottom: errH }} />
+                <div className="w-full bg-warning/30 absolute rounded-t" style={{ height: warnH, bottom: errH }} />
               )}
             </div>
-            <span className="text-[9px] text-muted-foreground mt-1 opacity-60 group-hover:opacity-100">{dayLabel}</span>
+            <span className="text-[9px] text-muted-foreground mt-1">{dayLabel}</span>
           </div>
         );
       })}
@@ -309,7 +324,7 @@ function HourlyChart({ data, height = 60 }: { data: HourlyCount[]; height?: numb
             </div>
             <div className="w-full flex flex-col-reverse" style={{ height }}>
               <div className="w-full bg-primary/30 rounded-t transition-all group-hover:bg-primary/50" style={{ height: barH }} />
-              {errH > 0 && <div className="w-full bg-red-500/50 absolute bottom-0 rounded-t" style={{ height: errH }} />}
+              {errH > 0 && <div className="w-full bg-destructive/50 absolute bottom-0 rounded-t" style={{ height: errH }} />}
             </div>
           </div>
         );
@@ -350,6 +365,8 @@ function LevelDistribution({ data }: { data: Record<string, number> }) {
 // ================================================================
 
 function OverviewTab() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('logs');
   const navigate = useNavigate();
   // Overview is intrinsically org-scoped: several metrics (FailedLoginRecord,
@@ -396,13 +413,13 @@ function OverviewTab() {
       {/* System Pulse · top KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <MetricCard title={t('LogsPage.overview.kpi.events24h')} value={health.total_events_24h} icon={Activity}
-          trend={health.event_trend} subtitle={t('LogsPage.overview.kpi.inSevenDays', { count: (health.total_events_7d ?? 0).toLocaleString() })} />
+          trend={health.event_trend} subtitle={t('LogsPage.overview.kpi.inSevenDays', { count: health.total_events_7d ?? 0 })} />
         <MetricCard title={t('LogsPage.overview.kpi.errors')} value={health.error_count_24h} icon={AlertCircle}
           color="error" trend={health.error_trend} />
         <MetricCard title={t('LogsPage.overview.kpi.warnings')} value={health.warning_count_24h} icon={AlertTriangle} color="warning" />
         <MetricCard title={t('LogsPage.overview.kpi.critical')} value={health.critical_count_24h} icon={Skull}
           color={health.critical_count_24h > 0 ? 'error' : 'muted'} />
-        <MetricCard title={t('LogsPage.overview.kpi.successRate')} value={health.success_rate+'%'} icon={Gauge}
+        <MetricCard title={t('LogsPage.overview.kpi.successRate')} value={`${formatDecimal(health.success_rate, 1)}%`} icon={Gauge}
           color={health.success_rate >= 99 ? 'success' : health.success_rate >= 95 ? 'warning' : 'error'} />
       </div>
 
@@ -417,8 +434,8 @@ function OverviewTab() {
         <MetricCard title={t('LogsPage.overview.kpi.ipBlocksActive')} value={health.active_ip_blocks} icon={Ban}
           color={health.active_ip_blocks > 0 ? 'warning' : 'muted'}
           onClick={() => navigate('/security')} />
-        <MetricCard title={t('LogsPage.overview.kpi.avgResponse')} value={health.avg_response_ms ? Math.round(health.avg_response_ms)+'ms' : t('LogsPage.common.na')} icon={Zap}
-          color="primary" subtitle={health.p95_response_ms ? t('LogsPage.overview.kpi.p95Subtitle', { ms: Math.round(health.p95_response_ms) }) : undefined} />
+        <MetricCard title={t('LogsPage.overview.kpi.avgResponse')} value={health.avg_response_ms != null ? formatElapsedMs(health.avg_response_ms) : t('LogsPage.common.na')} icon={Zap}
+          color="primary" subtitle={health.p95_response_ms ? t('LogsPage.overview.kpi.p95Subtitle', { ms: formatElapsedMs(health.p95_response_ms) }) : undefined} />
       </div>
 
       {/* 7-Day Trend + Needs Attention */}
@@ -432,8 +449,8 @@ function OverviewTab() {
               </div>
               <div className="flex flex-wrap items-center gap-3 text-xs">
                 <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-primary/30" /> {t('LogsPage.overview.activity.legendTotal')}</span>
-                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-red-500/50" /> {t('LogsPage.overview.activity.legendErrors')}</span>
-                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-amber-500/30" /> {t('LogsPage.overview.activity.legendWarnings')}</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-destructive/50" /> {t('LogsPage.overview.activity.legendErrors')}</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-warning/30" /> {t('LogsPage.overview.activity.legendWarnings')}</span>
               </div>
             </div>
           </CardHeader>
@@ -445,10 +462,10 @@ function OverviewTab() {
         <Card className="min-w-0 border-border/50 lg:col-span-2">
           <CardHeader className="pb-2">
             <CardTitle className="text-base flex items-center gap-2">
-              <Eye className="h-4 w-4 text-amber-500" />
+              <Eye className="h-4 w-4 text-warning" />
               {t('LogsPage.overview.attention.title')}
               {attentionItems.length > 0 && (
-                <Badge className="bg-red-500/10 text-red-500 border-red-500/30 ml-auto" variant="outline">{attentionItems.length}</Badge>
+                <Badge className="bg-destructive/10 text-destructive border-destructive/30 ml-auto" variant="outline">{attentionItems.length}</Badge>
               )}
             </CardTitle>
             <CardDescription>{t('LogsPage.overview.attention.description')}</CardDescription>
@@ -456,7 +473,7 @@ function OverviewTab() {
           <CardContent className="p-0">
             {attentionItems.length === 0 ? (
               <div className="p-6 text-center text-muted-foreground text-sm">
-                <CheckCircle2 className="h-8 w-8 mx-auto mb-2 text-green-500 opacity-50" />
+                <CheckCircle2 className="h-8 w-8 mx-auto mb-2 text-success opacity-50" />
                 {t('LogsPage.overview.attention.allClear')}
               </div>
             ) : (
@@ -470,16 +487,16 @@ function OverviewTab() {
                   const dest = navForType(item.type);
                   return (
                     <div key={i}
-                      className={cn('flex items-start gap-3 px-4 py-2.5 hover:bg-muted/30 transition-colors', dest && 'cursor-pointer')}
-                      onClick={dest ? () => navigate(dest) : undefined}
+                      className={cn(PRESSABLE_FOCUS, 'flex items-start gap-3 px-4 py-2.5 hover:bg-muted/30 transition-colors', dest && 'cursor-pointer')}
+                      {...(dest ? opensPage(dest, navigate) : {})}
                     >
                       <div className={cn('p-1.5 rounded-lg mt-0.5', sevColor)}>
                         <TIcon className="h-3.5 w-3.5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium truncate">{item.title}</p>
+                        <p title={item.title} className="text-sm font-medium truncate">{item.title}</p>
                         <p className="text-[11px] text-muted-foreground mt-0.5">
-                          {t(`LogsPage.attentionTypes.${item.type}`, { defaultValue: item.type })} {item.timestamp && isValid(parseISO(item.timestamp)) ? formatDistanceToNow(parseISO(item.timestamp), { addSuffix: true }) : ''}
+                          {t(`LogsPage.attentionTypes.${item.type}`, { defaultValue: item.type })} {item.timestamp && isValid(parseISO(item.timestamp)) ? relativeTime(parseISO(item.timestamp), { style: 'long' }) : ''}
                         </p>
                       </div>
                       <SeverityBadge severity={item.severity} />
@@ -503,26 +520,26 @@ function OverviewTab() {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.performance.avgResponse')}</span>
-                <span className={cn('text-sm font-medium font-mono', health.avg_response_ms && health.avg_response_ms > 500 ? 'text-amber-500' : 'text-green-500')}>
-                  {health.avg_response_ms ? Math.round(health.avg_response_ms)+'ms' : t('LogsPage.common.na')}
+                <span className={cn('text-sm font-medium font-mono', health.avg_response_ms && health.avg_response_ms > 500 ? 'text-warning' : 'text-success')}>
+                  {health.avg_response_ms != null ? formatElapsedMs(health.avg_response_ms) : t('LogsPage.common.na')}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.performance.p95Response')}</span>
-                <span className={cn('text-sm font-medium font-mono', health.p95_response_ms && health.p95_response_ms > 1000 ? 'text-red-500' : 'text-green-500')}>
-                  {health.p95_response_ms ? Math.round(health.p95_response_ms)+'ms' : t('LogsPage.common.na')}
+                <span className={cn('text-sm font-medium font-mono', health.p95_response_ms && health.p95_response_ms > 1000 ? 'text-destructive' : 'text-success')}>
+                  {health.p95_response_ms != null ? formatElapsedMs(health.p95_response_ms) : t('LogsPage.common.na')}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.performance.successRate')}</span>
-                <span className={cn('text-sm font-medium', health.success_rate >= 99 ? 'text-green-500' : health.success_rate >= 95 ? 'text-amber-500' : 'text-red-500')}>
-                  {health.success_rate}%
+                <span className={cn('text-sm font-medium', health.success_rate >= 99 ? 'text-success' : health.success_rate >= 95 ? 'text-warning' : 'text-destructive')}>
+                  {formatPercent(health.success_rate, 1)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.performance.errorRate')}</span>
                 <span className="text-sm font-medium text-muted-foreground">
-                  {health.total_events_24h > 0 ? ((health.error_count_24h / health.total_events_24h) * 100).toFixed(1) : '0.0'}%
+                  {formatPercent(health.total_events_24h > 0 ? (health.error_count_24h / health.total_events_24h) * 100 : 0, 1)}
                 </span>
               </div>
             </div>
@@ -537,15 +554,15 @@ function OverviewTab() {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.pulse.events24h')}</span>
-                <span className="text-sm font-medium">{(health.total_events_24h ?? 0).toLocaleString()}</span>
+                <span className="text-sm font-medium">{(health.total_events_24h ?? 0).toLocaleString(formatLocale())}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.pulse.events7d')}</span>
-                <span className="text-sm font-medium">{(health.total_events_7d ?? 0).toLocaleString()}</span>
+                <span className="text-sm font-medium">{(health.total_events_7d ?? 0).toLocaleString(formatLocale())}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.pulse.unresolvedAnomalies')}</span>
-                <span className={cn('text-sm font-medium', health.unresolved_anomalies > 0 ? 'text-amber-500' : 'text-green-500')}>{health.unresolved_anomalies}</span>
+                <span className={cn('text-sm font-medium', health.unresolved_anomalies > 0 ? 'text-warning' : 'text-success')}>{health.unresolved_anomalies}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.pulse.activeIpBlocks')}</span>
@@ -568,17 +585,17 @@ function OverviewTab() {
                 { label: t('LogsPage.overview.quickLinks.alertTriage'), icon: AlertTriangle, path: '/alerts' },
                 { label: t('LogsPage.overview.quickLinks.analyticsDashboard'), icon: Activity, path: '/analytics' },
               ].map(link => (
-                <button key={link.path}
-                  onClick={() => navigate(link.path)}
+                <Link to={link.path} key={link.path}
+
                   className="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-muted/50 transition-colors text-left group"
                 >
                   <link.icon className="h-4 w-4 text-muted-foreground group-hover:text-primary transition-colors" />
                   <span className="text-sm flex-1">{link.label}</span>
                   {link.count !== undefined && link.count > 0 && (
-                    <Badge variant="outline" className="text-[10px] bg-red-500/10 text-red-500 border-red-500/30">{link.count}</Badge>
+                    <Badge variant="outline" className="text-[10px] bg-destructive/10 text-destructive border-destructive/30">{link.count}</Badge>
                   )}
                   <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/40 group-hover:text-muted-foreground transition-colors" />
-                </button>
+                </Link>
               ))}
             </div>
           </CardContent>
@@ -599,18 +616,21 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
   return (
     <div className={cn('border-b border-border/30 transition-colors', expanded ? 'bg-muted/20' : 'hover:bg-muted/10')}>
       <button
-        className="w-full flex items-center gap-3 px-4 py-2 text-left"
+        aria-expanded={expanded}
+        // On a phone the message takes its own line under the time, level, source and duration: the row ran up to
+        // 33 px past a 390 px screen.
+        className="w-full flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-left sm:flex-nowrap"
         onClick={() => setExpanded(!expanded)}
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />}
         <span className="text-[11px] text-muted-foreground font-mono w-[140px] flex-shrink-0">
-          {entry.timestamp && isValid(parseISO(entry.timestamp)) ? format(parseISO(entry.timestamp), 'MMM dd HH:mm:ss') : ''}
+          {entry.timestamp && isValid(parseISO(entry.timestamp)) ? formatDateTime(parseISO(entry.timestamp), 'logStamp') : ''}
         </span>
         <LevelBadge level={entry.level} />
         <SourceBadge source={entry.source} />
-        <span className="text-sm truncate flex-1 min-w-0">{entry.message}</span>
-        {entry.duration_ms && (
-          <span className="text-[10px] text-muted-foreground font-mono flex-shrink-0">{Math.round(entry.duration_ms)}ms</span>
+        <span title={entry.message} className="order-last basis-full pl-6 text-sm truncate min-w-0 sm:order-none sm:basis-0 sm:flex-1 sm:pl-0">{entry.message}</span>
+        {entry.duration_ms != null && (
+          <span className="text-[10px] text-muted-foreground font-mono flex-shrink-0">{formatElapsedMs(entry.duration_ms)}</span>
         )}
       </button>
       {expanded && (
@@ -625,7 +645,7 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
             {entry.request_id && (
               <div className="flex items-center gap-1">
                 <span className="text-muted-foreground">{t('LogsPage.entry.request')}</span>
-                <span className="font-mono text-[10px] truncate max-w-[120px]">{entry.request_id}</span>
+                <span title={entry.request_id} className="font-mono text-[10px] truncate max-w-[120px]">{entry.request_id}</span>
                 <CopyButton
                   value={entry.request_id}
                   className="h-5 w-5 text-muted-foreground hover:text-foreground data-[copy-state=copied]:text-success data-[copy-state=failed]:text-destructive"
@@ -646,7 +666,7 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
             </div>
           )}
           {entry.stack_trace && (
-            <div className="bg-red-500/5 border border-red-500/20 rounded-lg p-3 font-mono text-[11px] text-red-500 max-h-[150px] overflow-auto">
+            <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 font-mono text-[11px] text-destructive max-h-[150px] overflow-auto">
               <pre className="whitespace-pre-wrap">{entry.stack_trace}</pre>
             </div>
           )}
@@ -671,8 +691,8 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
   const [search, setSearch] = useState(initialSearch || '');
   const [levelFilter, setLevelFilter] = useState<string | null>(initialLevel || null);
   const [sourceFilter, setSourceFilter] = useState<string | null>(initialSource || null);
-  const [timeRange, setTimeRange] = useState('24h');
-  const [page, setPage] = useState(1);
+  const [timeRange, setTimeRange] = useRememberedState<string>('timeRange', '24h');
+  const [page, setPage] = useRememberedState<number>('page', 1);
   const [liveMode, setLiveMode] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
 
@@ -702,10 +722,16 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     refetchInterval: liveMode ? 10000 : false,
   });
 
-  // Reset to page 1 whenever the level filter or search query changes.
+  // Reset to page 1 whenever the level filter or search query changes (not on mount: a page remembered for Back
+  // or reload must hold).
+  const firstFilterRun = useRef(true);
   useEffect(() => {
+    if (firstFilterRun.current) {
+      firstFilterRun.current = false;
+      return;
+    }
     setPage(1);
-  }, [levelFilter, search]);
+  }, [levelFilter, search, setPage]);
 
   const handleExport = useCallback(async (fmt: string) => {
     // Mirror the same filter shape the log list sends, so the export
@@ -755,9 +781,9 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
             icon={AlertCircle} color="error" />
           <MetricCard title={t('LogsPage.allLogs.stats.warnings')} value={stats.by_level?.warning || 0}
             icon={AlertTriangle} color="warning" />
-          <MetricCard title={t('LogsPage.allLogs.stats.errorRate')} value={stats.error_rate+'%'}
+          <MetricCard title={t('LogsPage.allLogs.stats.errorRate')} value={`${formatDecimal(stats.error_rate, 1)}%`}
             icon={TrendingUp} color={stats.error_rate > 5 ? 'error' : stats.error_rate > 1 ? 'warning' : 'success'} />
-          <MetricCard title={t('LogsPage.allLogs.stats.avgResponse')} value={stats.avg_duration_ms ? Math.round(stats.avg_duration_ms)+'ms' : t('LogsPage.common.na')}
+          <MetricCard title={t('LogsPage.allLogs.stats.avgResponse')} value={stats.avg_duration_ms != null ? formatElapsedMs(stats.avg_duration_ms) : t('LogsPage.common.na')}
             icon={Zap} color="primary" />
         </div>
       )}
@@ -787,11 +813,11 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex-1 min-w-[200px] max-w-sm">
-          <SearchBar value={search} onChange={setSearch} placeholder={t('LogsPage.allLogs.searchPlaceholder')} />
+          <SearchBar value={search} onChange={setSearch} placeholder={t('LogsPage.allLogs.searchPlaceholder')} resultCount={logs?.total ?? 0} resultsPending={logsLoading} />
         </div>
 
-        {/* Level filter */}
-        <div className="flex gap-1">
+        {/* Level filter (wraps: the six Spanish names ran past a phone screen) */}
+        <div className="flex flex-wrap gap-1">
           {Object.entries(LOG_LEVELS).map(([key, cfg]) => (
             <button key={key}
               onClick={() => setLevelFilter(levelFilter === key ? null : key)}
@@ -809,6 +835,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
 
         {/* Source filter */}
         <select
+          aria-label={t('common:filterLabels.source')}
           value={sourceFilter || ''}
           onChange={(e) => { setSourceFilter(e.target.value || null); setPage(1); }}
           className="h-8 px-2 rounded border border-border bg-background text-xs"
@@ -821,6 +848,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
 
         {/* Time range */}
         <select
+          aria-label={t('common:filterLabels.timeRange')}
           value={timeRange}
           onChange={(e) => { setTimeRange(e.target.value); setPage(1); }}
           className="h-8 px-2 rounded border border-border bg-background text-xs"
@@ -831,7 +859,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
         </select>
 
         {/* Live mode */}
-        <Button variant={liveMode ? 'default' : 'outline'} size="sm" className="h-8 gap-1 text-xs"
+        <Button aria-pressed={liveMode} variant={liveMode ? 'default' : 'outline'} size="sm" className="h-8 gap-1 text-xs"
           onClick={() => setLiveMode(!liveMode)}
         >
           {liveMode ? <><Pause className="h-3 w-3" /> {t('LogsPage.allLogs.live')}</> : <><Play className="h-3 w-3" /> {t('LogsPage.allLogs.live')}</>}
@@ -882,6 +910,9 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
           <div className="flex items-center justify-center py-12 text-muted-foreground">
             <RefreshCw className="h-5 w-5 animate-spin mr-2" /> {t('LogsPage.allLogs.loading')}
           </div>
+        ) : !logs?.items?.length && logsError ? (
+          // The error above says the read failed; "No log entries found" would say the log is empty.
+          null
         ) : !logs?.items?.length ? (
           <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
             <ScrollText className="h-10 w-10 mb-3 opacity-30" />
@@ -899,7 +930,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
             {logs.pages > 1 && (
               <div className="flex items-center justify-between px-4 py-3 border-t border-border/50 bg-muted/20">
                 <span className="text-xs text-muted-foreground">
-                  {t('LogsPage.allLogs.pagination.showing', { from: ((page-1)*50)+1, to: Math.min(page*50, logs.total), total: logs.total.toLocaleString() })}
+                  {t('LogsPage.allLogs.pagination.showing', { count: logs.total, from: ((page-1)*50)+1, to: Math.min(page*50, logs.total), total: logs.total.toLocaleString(formatLocale()) })}
                 </span>
                 <div className="flex items-center gap-1">
                   <Button variant="outline" size="sm" className="h-7 text-xs" disabled={page <= 1}

@@ -47,6 +47,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
@@ -162,6 +163,10 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox LXC containers."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     # ── Adapter resolution ───────────────────────────────────────────
     # Same canonical pattern as ``adapter_proxmox_vm.py`` — the Proxmox
@@ -186,7 +191,7 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,
@@ -205,7 +210,7 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,
@@ -225,7 +230,7 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,
@@ -245,7 +250,7 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,
@@ -271,7 +276,7 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,
@@ -371,19 +376,26 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
                 if f == "proxmox.container.remote_migrate":
                     target_endpoint = payload.get("target_endpoint", "")
                     target_storage = payload.get("target_storage", "")
-                    if not target_endpoint or not target_storage:
+                    target_bridge = payload.get("target_bridge")
+                    if not target_endpoint or not target_storage or not target_bridge:
                         raise HTTPException(
                             400,
-                            detail=("remote_migrate requires target_endpoint and target_storage"),
+                            detail=(
+                                "remote_migrate requires target_endpoint, target_storage and "
+                                "target_bridge (1 maps each bridge to the one of the "
+                                "same name)"
+                            ),
                         )
                     return await method(
                         node,
                         vmid,
                         target_endpoint,
                         target_storage,
-                        target_bridge=payload.get("target_bridge"),
+                        target_bridge=target_bridge,
                         online=bool(payload.get("online", True)),
-                        delete_source=bool(payload.get("delete_source", True)),
+                        # Keep the source unless asked: the direct route's default and
+                        # Proxmox's own (2026-12-10; this defaulted to deleting it).
+                        delete_source=bool(payload.get("delete_source", False)),
                         restart=bool(payload.get("restart", False)),
                         force=True,
                     )

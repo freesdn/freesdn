@@ -26,6 +26,7 @@ from typing import Any
 import aiohttp
 
 from app.core.http_client import build_aiohttp_session, checked_connector
+from app.core.url_host import url_host
 
 from .constants import (
     ARI_DEFAULT_PORT,
@@ -88,7 +89,7 @@ class ARIClient:
 
         self._scheme = "https" if use_ssl else "http"
         self._ws_scheme = "wss" if use_ssl else "ws"
-        self._base_url = f"{self._scheme}://{self.host}:{self.port}"
+        self._base_url = f"{self._scheme}://{url_host(self.host)}:{self.port}"
 
         self._session: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -195,7 +196,7 @@ class ARIClient:
             raise ARIConnectionError("Must connect() before connect_websocket()")
 
         ws_url = (
-            f"{self._ws_scheme}://{self.host}:{self.port}"
+            f"{self._ws_scheme}://{url_host(self.host)}:{self.port}"
             f"{ARI_ENDPOINTS['events']}"
             f"?app={self.app_name}"
         )

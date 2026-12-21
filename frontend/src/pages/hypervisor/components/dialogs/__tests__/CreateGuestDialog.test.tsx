@@ -18,7 +18,7 @@ async function setup(kind: 'vm' | 'ct' = 'vm') {
   const rendered = renderWithProviders(<CreateGuestDialog controllerId="controller" kind={kind} nodes={['pve1']} onClose={vi.fn()} />, { queryClient });
   await user.type(screen.getByLabelText('VMID'), '101');
   await user.type(screen.getByLabelText('Name'), 'reviewed-guest');
-  if (kind === 'ct') await user.type(screen.getByLabelText('OS Template'), 'local:vztmpl/debian.tar.zst');
+  if (kind === 'ct') await user.type(screen.getByLabelText('OS template'), 'local:vztmpl/debian.tar.zst');
   return { user, ...rendered };
 }
 describe('reviewed guest creation', () => {

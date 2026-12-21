@@ -1,0 +1,142 @@
+{
+  "FabricPage": {
+    "header": {
+      "title": "Fabric",
+      "description": "Conecta cualquier aplicación con cualquier otra: un evento en un módulo dispara una acción en otro, como configuración, sin código.",
+      "create": "Crear conexión"
+    },
+    "errors": {
+      "loadFailed": "No se pudieron cargar las conexiones de Fabric."
+    },
+    "tabs": {
+      "connections": "Conexiones",
+      "catalog": "Catálogo",
+      "catalogCounts": "{{sources}} · {{ops}}"
+    },
+    "columns": {
+      "connection": "Conexión",
+      "wire": "Cableado",
+      "status": "Estado",
+      "runs": "Ejecuciones"
+    },
+    "status": {
+      "enabled": "Activada",
+      "disabled": "Desactivada"
+    },
+    "runCount_one": "{{n}} ejecución",
+    "runCount_other": "{{n}} ejecuciones",
+    "itemNamePlural": "conexiones",
+    "actions": {
+      "test": "Probar",
+      "runs": "Ejecuciones",
+      "edit": "Editar",
+      "enable": "Activar",
+      "disable": "Desactivar",
+      "delete": "Eliminar {{name}}"
+    },
+    "empty": {
+      "title": "Aún no hay conexiones",
+      "description": "Conecta un evento de origen con una cadena de pasos, por ejemplo un evento de movimiento de una cámara con una captura guardada en TrueNAS."
+    },
+    "catalog": {
+      "search": "Buscar orígenes y operaciones…",
+      "eventsTitle": "Orígenes de eventos",
+      "eventsSubtitle": "Cosas que ocurren; úsalas como disparador de una conexión.",
+      "opsTitle": "Operaciones",
+      "opsSubtitle": "Cosas que puedes hacer; úsalas como pasos de una conexión.",
+      "writesStaged": "escribe (en espera)",
+      "loading": "Cargando…"
+    },
+    "toast": {
+      "created": "Conexión creada",
+      "createdDescription": "Ya está activa en el bus de eventos.",
+      "createFailed": "No se pudo crear la conexión",
+      "updated": "Conexión actualizada",
+      "updatedDescription": "El cableado activo se actualizó.",
+      "updateFailed": "No se pudo actualizar la conexión",
+      "toggleFailed": "Error al actualizar",
+      "deleted": "Conexión eliminada",
+      "deleteFailed": "Error al eliminar",
+      "testSucceeded": "La prueba se completó correctamente",
+      "testWithErrors": "La prueba terminó con errores",
+      "testSteps_one": "Se ejecutó {{count}} paso. Las escrituras quedan en espera de aprobación; no se aplican automáticamente.",
+      "testSteps_other": "Se ejecutaron {{count}} pasos. Las escrituras quedan en espera de aprobación; no se aplican automáticamente.",
+      "testFailed": "La prueba falló",
+      "nameRequired": "El nombre es obligatorio",
+      "pickSource": "Elige un evento de origen",
+      "stepPickOperation": "Paso {{n}}: elige una operación",
+      "stepParamsJson": "Paso {{n}}: los parámetros deben ser un objeto JSON válido",
+      "conditionsJson": "Las condiciones deben ser un objeto JSON válido"
+    },
+    "dialog": {
+      "createTitle": "Crear conexión",
+      "editTitle": "Editar conexión",
+      "description": "Cuando se dispara el evento de origen, los pasos se ejecutan en orden. Los pasos que escriben en dispositivos dejan un cambio en espera de aprobación del operador; nunca se aplican automáticamente.",
+      "name": "Nombre",
+      "namePlaceholder": "Movimiento → captura → TrueNAS",
+      "descriptionLabel": "Descripción (opcional)",
+      "sourceEvent": "Evento de origen",
+      "sourcePlaceholder": "Elige un origen de eventos…",
+      "compatible_one": "{{count}} operación compatible, {{allowed}} que puedes configurar.",
+      "compatible_other": "{{count}} operaciones compatibles, {{allowed}} que puedes configurar.",
+      "produces": "Produce <code>{{media}}</code>.",
+      "flow": "Flujo",
+      "flowHelp": "Haz clic en un nodo para editar ese paso; el nodo discontinuo <strong>Añadir paso</strong> amplía la cadena. Un enlace azul <clip/> indica que el artefacto anterior se entrega a la siguiente operación.",
+      "steps": "Pasos",
+      "addStep": "Añadir paso",
+      "stepNumber": "Paso {{n}}",
+      "removeStep": "Quitar el paso {{n}}",
+      "pickOperation": "Elige una operación…",
+      "writes": "escribe",
+      "needsPermission": "requiere {{permission}}",
+      "notWirable": "no conectable",
+      "browseCompatible": "Ver operaciones compatibles",
+      "stepParams": "Parámetros del paso {{n}} (JSON)",
+      "continueOnError": "Continuar la cadena aunque este paso falle",
+      "paramsHelp": "<clip/> = el artefacto del origen se puede entregar a esta operación. Los parámetros admiten plantillas: <code>{{trigger}}</code> y <code>{{steps}}</code>.",
+      "conditions": "Condiciones (opcional)",
+      "conditionsHelp": "Un grupo de condiciones JSON evaluado sobre los datos del disparador. Déjalo vacío para disparar con cada evento coincidente.",
+      "cooldown": "Enfriamiento (segundos)",
+      "cooldownHelp": "Segundos mínimos entre disparos; protege contra avalanchas y bucles que se amplifican solos. 0 significa sin enfriamiento.",
+      "enabled": "Activada",
+      "enableNow": "Activar de inmediato",
+      "cancel": "Cancelar",
+      "save": "Guardar cambios",
+      "create": "Crear"
+    },
+    "deleteDialog": {
+      "title": "¿Eliminar la conexión?",
+      "description": "\"{{name}}\" dejará de dispararse y se eliminará su historial de ejecuciones. Esta acción no se puede deshacer.",
+      "cancel": "Cancelar",
+      "confirm": "Eliminar"
+    },
+    "runsDialog": {
+      "title": "Historial de ejecuciones: {{name}}",
+      "description": "Disparos más recientes de esta conexión.",
+      "loading": "Cargando…",
+      "empty": "Aún no hay ejecuciones.",
+      "success": "Correcta",
+      "failed": "Fallida",
+      "trigger": "Disparador",
+      "step": "Paso {{n}}",
+      "staged": "En espera: {{id}}"
+    },
+    "flow": {
+      "trigger": "Disparador",
+      "pickEvent": "elige un evento…",
+      "pickOperation": "elige una operación…",
+      "staged": "en espera",
+      "needs": "requiere <code>{{permission}}</code>",
+      "addStep": "Añadir paso",
+      "data": "datos",
+      "searchCompatible": "Buscar operaciones compatibles…",
+      "noMatch": "Ninguna operación compatible coincide.",
+      "needsPermission": "Requiere {{permission}}",
+      "notWirable": "No conectable",
+      "needsPlain": "requiere {{permission}}",
+      "requires": "Esta conexión requiere",
+      "writesStage": "las escrituras en dispositivos esperan aprobación",
+      "blocked": "Algunos pasos requieren un permiso que no tienes. No puedes guardar esta conexión hasta que se reemplacen o se te conceda acceso."
+    }
+  }
+}

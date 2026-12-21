@@ -13,26 +13,27 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Calendar, Save, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { RECORDING_KIND_STYLE, recordingKind, recordingKindStyle } from "./recordingTypeColours";
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { isNotSupportedError } from '@/lib/api/liveRead';
+import { CameraNotOffered } from './CameraNotOffered';
+import { formatLocale } from '@/lib/formatLocale';
 
 interface RecordingSchedulePanelProps {
   cameraId: string;
 }
 
 const DAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const DAY_ABBR: Record<string, string> = {
-  Monday: "Mon",
-  Tuesday: "Tue",
-  Wednesday: "Wed",
-  Thursday: "Thu",
-  Friday: "Fri",
-  Saturday: "Sat",
-  Sunday: "Sun",
-};
+/** Day `idx` of the week (0 = Monday) as the reader's short weekday name ("Mon", "lun", "周一"). */
+function weekdayShort(idx: number): string {
+  // 2024-01-01 was a Monday.
+  return new Intl.DateTimeFormat(formatLocale(), { weekday: 'short', timeZone: 'UTC' }).format(Date.UTC(2024, 0, 1 + idx));
+}
 
 const ACTION_COLORS: Record<string, { bg: string; border: string; labelKey: string }> = {
-  continuous: { bg: "bg-blue-500/70", border: "border-blue-600", labelKey: "continuous" },
-  motion: { bg: "bg-amber-500/70", border: "border-amber-600", labelKey: "motion" },
-  alarm: { bg: "bg-red-500/70", border: "border-red-600", labelKey: "alarm" },
+  continuous: { bg: RECORDING_KIND_STYLE.continuous.bar, border: RECORDING_KIND_STYLE.continuous.border, labelKey: "continuous" },
+  motion: { bg: RECORDING_KIND_STYLE.motion.bar, border: RECORDING_KIND_STYLE.motion.border, labelKey: "motion" },
+  alarm: { bg: RECORDING_KIND_STYLE.alarm.bar, border: RECORDING_KIND_STYLE.alarm.border, labelKey: "alarm" },
 };
 
 const HOUR_LABELS = Array.from({ length: 25 }, (_, i) => i);
@@ -43,21 +44,24 @@ function parseTimeToFraction(time: string): number {
 }
 
 function TimeBlock({ block }: { block: RecordingTimeBlock }) {
+  const { t } = useTranslation("common");
   const left = parseTimeToFraction(block.begin_time) * 100;
   const right = parseTimeToFraction(block.end_time) * 100;
   const width = Math.max(0, right - left);
   if (width <= 0) return null; // Skip invalid/overnight blocks
-  const colors = ACTION_COLORS[block.record_type] ?? ACTION_COLORS.continuous;
+  const style = recordingKindStyle(block.record_type);
+  const kind = recordingKind(block.record_type);
+  const label = kind && kind in ACTION_COLORS ? t(`RecordingSchedulePanel.recordTypes.${kind}`) : block.record_type;
 
   return (
     <div
       className={cn(
         "absolute top-0.5 bottom-0.5 rounded-sm border",
-        colors.bg,
-        colors.border
+        style.bar,
+        style.border
       )}
       style={{ left: `${left}%`, width: `${width}%` }}
-      title={`${block.record_type}: ${block.begin_time} - ${block.end_time}`}
+      title={`${label}: ${block.begin_time} - ${block.end_time}`}
     />
   );
 }
@@ -96,11 +100,12 @@ function ScheduleGrid({ days }: { days: RecordingScheduleDay[] }) {
           return (
             <div key={day.id ?? idx} className="flex items-center gap-3">
               <span className="w-10 shrink-0 text-xs font-medium text-muted-foreground">
-                {dayName ? DAY_ABBR[dayName] : `D${idx + 1}`}
+                {dayName ? weekdayShort(dayIdx) : `D${idx + 1}`}
               </span>
               <div className="relative h-6 flex-1 rounded bg-muted/40 border border-border/40">
-                {(day.time_blocks ?? []).map((block) => (
-                  <TimeBlock key={block.id} block={block} />
+                {(day.time_blocks ?? []).map((block, bi) => (
+                  // A block has no id in the reply (ScheduleTimeBlock): its times and place are its key.
+                  <TimeBlock key={`${block.begin_time}-${block.end_time}-${bi}`} block={block} />
                 ))}
               </div>
             </div>
@@ -202,11 +207,14 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
           </div>
         )}
 
+        {/* A schedule the camera does not offer (501, since ffef2d6a2): its answer, not a failure */}
+        {isError && isNotSupportedError(error) && <CameraNotOffered error={error} />}
+
         {/* Error state */}
-        {isError && (
+        {isError && !isNotSupportedError(error) && (
           <div className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
             {t("RecordingSchedulePanel.errors.loadFailed")}
-            {error instanceof Error ? `: ${error.message}` : "."}
+            {`: ${getApiErrorMessage(error)}`}
           </div>
         )}
 
@@ -263,12 +271,12 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
 
             {/* Mutation feedback */}
             {mutation.isSuccess && (
-              <p className="text-xs text-green-600">{t("RecordingSchedulePanel.feedback.saveSuccess")}</p>
+              <p className="text-xs text-success">{t("RecordingSchedulePanel.feedback.saveSuccess")}</p>
             )}
             {mutation.isError && (
               <p className="text-xs text-destructive">
                 {t("RecordingSchedulePanel.errors.saveFailed")}
-                {mutation.error instanceof Error ? `: ${mutation.error.message}` : "."}
+                {`: ${getApiErrorMessage(mutation.error)}`}
               </p>
             )}
           </>

@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_password_hash
 from app.db.session import create_test_engine
 from app.models.core import Organization, User
-from app.models.security_audit import AuditLogRecord
 from app.modules.backup.models import Backup, BackupStatus, StorageLocation
 from app.services.backup import BackupEncryption, BackupService, LocalStorageBackend
 from app.services.backup_contributors import (
@@ -105,7 +104,6 @@ async def test_vault_preserves_destination_deactivation(monkeypatch, tmp_path, r
             # this control establishes only the archived active-state policy.
     finally:
         async with AsyncSession(engine) as cleanup:
-            await cleanup.execute(delete(AuditLogRecord).where(AuditLogRecord.organization_id == org_id))
             await cleanup.execute(delete(Backup).where(Backup.organization_id == org_id))
             await cleanup.execute(delete(StorageLocation).where(StorageLocation.organization_id == org_id))
             await cleanup.execute(delete(User).where(User.id.in_([user_id, survivor_id])))

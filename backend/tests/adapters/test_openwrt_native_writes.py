@@ -13,6 +13,7 @@ Addresses are documentation ranges.
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -24,6 +25,8 @@ from app.adapters.openwrt.adapter import OpenWRTAdapter
 def _adapter() -> tuple[OpenWRTAdapter, AsyncMock]:
     adapter = OpenWRTAdapter(host="192.0.2.1", username="k", password="s")
     api = AsyncMock()
+    # fw4 loads every change: its table gets a new handle on each restart.
+    api.get_fw4_table_handle = AsyncMock(side_effect=itertools.count(1))
     adapter._api = api  # type: ignore[assignment]
     return adapter, api
 
@@ -196,3 +199,91 @@ async def test_the_reader_reads_false_as_disabled() -> None:
     }
     row = (await adapter.get_port_forwards()).data["port_forwards"][0]
     assert row["enabled"] is False
+
+
+# ─── 26.11 port names; source NAT names that disagree (2026-12-10) ──────────
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # a 26.11 script: outside 8080 (its source_port) to inside 80
+        {"source_port": "8080", "destination_port": "80", "target_ip": "192.168.1.50"},
+        # an edit that meant "the inside port is now 8080"
+        {"destination_port": "8080"},
+        {"source_port": "8080"},
+    ],
+)
+@pytest.mark.parametrize("method", ["create_port_forward", "update_port_forward"])
+async def test_the_26_11_port_names_without_target_port_are_refused(
+    monkeypatch, method: str, body: dict[str, Any]
+) -> None:
+    adapter, api = _adapter()
+    sent = _capture_update(monkeypatch, adapter)
+    if method == "create_port_forward":
+        result = await adapter.create_port_forward(body)
+    else:
+        result = await adapter.update_port_forward("u-1", body)
+    assert not result.success and result.error_code == "INVALID_CONFIG"
+    assert "without target_port" in (result.error or "")
+    api.uci_add.assert_not_awaited()
+    assert sent == {}
+
+
+async def test_the_gateway_shape_and_fw4_names_still_write(monkeypatch) -> None:
+    adapter, api = _adapter()
+    gateway = {
+        "interface": "wan",
+        "protocol": "tcp",
+        "source_net": None,
+        "source_port": None,
+        "destination_port": "8443",
+        "target_ip": "192.168.1.50",
+        "target_port": "443",
+    }
+    assert (await adapter.create_port_forward(gateway)).success
+    values = api.uci_add.await_args.kwargs["values"]
+    assert (values["src_dport"], values["dest_port"]) == ("8443", "443")
+    sent = _capture_update(monkeypatch, adapter)
+    # the OpenWrt tab's edit, and an empty API name, are not 26.11 bodies
+    edit = {"src_dport": "9443", "dest_port": "443", "source_port": ""}
+    await adapter.update_port_forward("u-1", edit)
+    assert sent == {"src_dport": "9443", "dest_port": "443"}
+
+
+async def test_a_source_nat_rename_with_the_old_description_is_refused(monkeypatch) -> None:
+    adapter, _api = _adapter()
+    sent = _capture_update(monkeypatch, adapter)
+    # the reader's row, renamed through ``name``, old ``description`` sent back
+    row = {"name": "new name", "description": "old name", "src_dip": "198.51.100.1"}
+    result = await adapter.update_source_nat_rule("u-1", row)
+    assert not result.success and result.error_code == "INVALID_CONFIG"
+    assert "description and name" in (result.error or "")
+    assert sent == {}
+
+
+async def test_a_source_nat_row_read_back_whole_still_writes(monkeypatch) -> None:
+    adapter, api = _adapter()
+    api.uci_get_all.return_value = {
+        "values": {
+            "out": {
+                ".type": "redirect",
+                "target": "SNAT",
+                "name": "out",
+                "src": "lan",
+                "dest": "wan",
+                "src_ip": "192.168.1.0/24",
+                "src_dip": "198.51.100.1",
+                "proto": "all",
+            }
+        }
+    }
+    row = (await adapter.get_source_nat_rules()).data["rules"][0]
+    assert (row["target"], row["name"], row["description"]) == ("SNAT", "out", "out")
+    sent = _capture_update(monkeypatch, adapter)
+    body = {k: v for k, v in row.items() if k not in ("id", "uci_name")}
+    result = await adapter.update_source_nat_rule("u-1", {**body, "destination_net": "any"})
+    assert result is None, result  # the stub's answer: the write was reached
+    assert sent["src_dip"] == "198.51.100.1" and sent["name"] == "out"
+    assert sent["dest_ip"] == ""  # "any" is no match, as the empty dest_ip
+    assert "uci_options" in body and "uci_options" not in sent  # read only, never written

@@ -25,18 +25,20 @@ import { hypervisorApi } from '@/lib/api';
 import type { HypervisorTabProps } from './types';
 import type { HypervisorVM } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDecimal } from '@/lib/number';
+import { guestIdOk, guestNameOk } from './helpers';
 
 export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTabProps) {
   const { t } = useTranslation('hypervisor');
   const { toast } = useToast();
 
   // Fetch all VMs + CTs to find templates
-  const { data: allVmsResp, isLoading: vmsLoading, isError: vmsError } = useQuery({
+  const { data: allVmsResp, isLoading: vmsLoading, isError: vmsError, error: vmsFailure, refetch: refetchVms } = useQuery({
     queryKey: ['hypervisor', 'templates', controllerId, 'qemu'],
     queryFn: () => hypervisorApi.getAllVMs(controllerId, 'qemu'),
     enabled: !!controllerId,
   });
-  const { data: allCtsResp, isLoading: ctsLoading, isError: ctsError } = useQuery({
+  const { data: allCtsResp, isLoading: ctsLoading, isError: ctsError, error: ctsFailure, refetch: refetchCts } = useQuery({
     queryKey: ['hypervisor', 'templates', controllerId, 'lxc'],
     queryFn: () => hypervisorApi.getAllVMs(controllerId, 'lxc'),
     enabled: !!controllerId,
@@ -62,12 +64,18 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
     enabled: !!deployFrom,
   });
 
+  // The ID to deploy as: what was typed, else Proxmox's next free ID. Until 2026-12-08 an ID below 100 was sent as
+  // typed and an empty field before the next ID arrived sent 0; Deploy now waits for a valid guest ID, as Clone does.
+  const deployId = deployNewId.trim() || String(nextIdResp?.data?.vmid ?? '');
+  const deployIdOk = guestIdOk(deployId);
+  const deployNameOk = !deployName.trim() || guestNameOk(deployName.trim());
+
   const cloneMutation = useMutation({
     mutationFn: () => {
       if (!deployFrom) throw new Error('No template selected');
       return hypervisorApi.cloneVM(controllerId, deployFrom.node, deployFrom.vm_type, deployFrom.vmid, {
-        newid: parseInt(deployNewId) || (nextIdResp?.data?.vmid ?? 0),
-        name: deployName || undefined,
+        newid: Number(deployId),
+        name: deployName.trim() || undefined,
         target: deployNode || undefined,
         full: deployFull,
       });
@@ -87,7 +95,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
   const isError = vmsError || ctsError;
 
   if (isError) {
-    return <ErrorState message={t('TemplatesTab.error.fetch')} />;
+    return <ErrorState message={getApiErrorMessage(vmsFailure ?? ctsFailure, t('TemplatesTab.error.fetch'))} onRetry={() => { if (vmsError) void refetchVms(); if (ctsError) void refetchCts(); }} />;
   }
 
   if (isLoading) {
@@ -138,7 +146,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
               </div>
               {tpl.disk_gb > 0 && (
                 <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <HardDrive className="h-3 w-3" /> {t('TemplatesTab.card.diskGb', { value: tpl.disk_gb.toFixed(1) })}
+                  <HardDrive className="h-3 w-3" /> {t('TemplatesTab.card.diskGb', { value: formatDecimal(tpl.disk_gb, 1) })}
                 </div>
               )}
               {tpl.tags.length > 0 && (
@@ -182,25 +190,30 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
               })}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (deployIdOk && deployNameOk) cloneMutation.mutate(); }}>
           <div className="space-y-4">
             <div>
               <Label>{t('TemplatesTab.dialog.newVmid')}</Label>
-              <Input
+              <Input aria-label={t('TemplatesTab.dialog.newVmid')}
                 type="number"
-                value={deployNewId || (nextIdResp?.data?.vmid ?? '')}
+                // Empty means Proxmox's next free ID (the placeholder); showing that ID as the value made the field
+                // impossible to clear, so typing after a clear appended to it.
+                value={deployNewId}
                 onChange={(e) => setDeployNewId(e.target.value)}
                 placeholder={t('TemplatesTab.dialog.nextPlaceholder', { vmid: nextIdResp?.data?.vmid ?? '...' })}
                 min={100}
+                aria-invalid={!deployIdOk}
               />
             </div>
             <div>
               <Label>{t('TemplatesTab.dialog.name')}</Label>
-              <Input value={deployName} onChange={(e) => setDeployName(e.target.value)} />
+              <Input aria-label={t('TemplatesTab.dialog.name')} value={deployName} onChange={(e) => setDeployName(e.target.value)} aria-invalid={!deployNameOk} />
+              {!deployNameOk && <p className="text-xs text-destructive mt-1">{t('GuestName.invalid')}</p>}
             </div>
             <div>
               <Label>{t('TemplatesTab.dialog.targetNode')}</Label>
               <Select value={deployNode} onValueChange={setDeployNode}>
-                <SelectTrigger><SelectValue placeholder={t('TemplatesTab.dialog.sameNode')} /></SelectTrigger>
+                <SelectTrigger aria-label={t('TemplatesTab.dialog.targetNode')}><SelectValue placeholder={t('TemplatesTab.dialog.sameNode')} /></SelectTrigger>
                 <SelectContent>
                   {nodes.filter((n) => n.status === 'online').map((n) => (
                     <SelectItem key={n.node} value={n.node}>{n.node}</SelectItem>
@@ -214,12 +227,13 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeployFrom(null)}>{t('TemplatesTab.actions.cancel')}</Button>
-            <Button onClick={() => cloneMutation.mutate()} disabled={cloneMutation.isPending}>
+            <Button type="button" variant="outline" onClick={() => setDeployFrom(null)}>{t('TemplatesTab.actions.cancel')}</Button>
+            <Button type="submit" disabled={!deployIdOk || !deployNameOk || cloneMutation.isPending}>
               {cloneMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {cloneMutation.isPending ? t('TemplatesTab.actions.deploying') : t('TemplatesTab.actions.deploy')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

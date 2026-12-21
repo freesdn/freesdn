@@ -13,7 +13,9 @@ const ScrollArea = React.forwardRef<
     className={cn('relative overflow-hidden', className)}
     {...props}
   >
-    <ScrollAreaPrimitive.Viewport className="h-full w-full rounded-[inherit]">
+    {/* max-h-[inherit]: a root sized only by max-h (e.g. max-h-[280px]) left the h-full viewport as tall as its
+        content, so the root clipped the overflow and nothing scrolled. The viewport now takes the same cap. */}
+    <ScrollAreaPrimitive.Viewport className="h-full max-h-[inherit] w-full rounded-[inherit]">
       {children}
     </ScrollAreaPrimitive.Viewport>
     <ScrollBar />

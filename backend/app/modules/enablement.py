@@ -70,6 +70,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 __all__ = [
     "MODULE_OWNED_ROUTER_PREFIXES",
     "ModuleDisabledError",
+    "ModulePreviewError",
     "is_module_explicitly_disabled",
     "module_enabled_dependency",
     "module_owner_for_router_prefix",
@@ -88,9 +89,14 @@ MODULE_DISABLED_ERROR_TYPE = "module_disabled"
 #: the module gate covered only ``/api/v1/{module_id}/...``, so disabling the
 #: hypervisor module left every Proxmox stage and read route callable.
 #:
-#: Deliberately NOT listed: Omada, UniFi, MikroTik and OpenWrt. Each of those
-#: is a switch, access point and router at once and serves the network module
-#: as much as the firewall module, so there is no single owner to enforce.
+#: Deliberately NOT listed as whole vendors: Omada, UniFi, MikroTik and OpenWrt.
+#: Each of those is a switch, access point and router at once and serves the
+#: network module as much as the firewall module, so there is no single owner to
+#: enforce. Their FIREWALL routers serve the firewall module alone and are listed
+#: (security review 2026-12-12: they stayed open with the module off): Omada's
+#: ``/gateway-firewall``, MikroTik's and OpenWrt's below. UniFi's firewall router
+#: shares the ``/unifi`` prefix with the rest of UniFi, so it carries the gate on
+#: its own router (``app/api/v1/endpoints/unifi_firewall.py``).
 #: Matching is on a router's prefix, exactly or followed by ``-``.
 MODULE_OWNED_ROUTER_PREFIXES: dict[str, str] = {
     "/gateway-proxmox": "hypervisor",
@@ -98,6 +104,9 @@ MODULE_OWNED_ROUTER_PREFIXES: dict[str, str] = {
     "/gateway-storage": "storage",
     "/gateway-opnsense": "firewall",
     "/gateway-pfsense": "firewall",
+    "/gateway-firewall": "firewall",
+    "/gateway-mikrotik-firewall": "firewall",
+    "/gateway-openwrt-firewall": "firewall",
 }
 
 
@@ -132,6 +141,26 @@ class ModuleDisabledError(HTTPException):
         )
 
 
+class ModulePreviewError(ModuleDisabledError):
+    """A request reached a route of a preview ("coming soon") module.
+
+    ``ModuleService.enable_module`` refuses to turn a preview module on, so no
+    organization ever has it enabled and none of its routes may answer. Without
+    this the gate let them through (no organization holds an explicit "off" row
+    for a module it could never switch on): Access Control's routes wrote rows
+    and then answered 500, because most of them return database objects FastAPI
+    cannot serialize. Same 403 envelope and ``type`` as a disabled module, which
+    the UI already reads; only the sentence differs.
+    """
+
+    def __init__(self, module_id: str) -> None:
+        super().__init__(module_id)
+        self.detail = (
+            f"The '{module_id}' module is a preview (coming soon) and cannot be "
+            "enabled yet, so its endpoints are closed."
+        )
+
+
 async def is_module_explicitly_disabled(
     session: AsyncSession,
     organization_id: UUID,
@@ -157,7 +186,9 @@ async def is_module_explicitly_disabled(
     return enabled is False
 
 
-def module_enabled_dependency(module_id: str) -> Callable[..., Awaitable[None]]:
+def module_enabled_dependency(
+    module_id: str, *, preview: bool = False
+) -> Callable[..., Awaitable[None]]:
     """Build the router-level dependency that enforces ``module_id``.
 
     Applied by :meth:`ModuleLoader.register_routes` to every module router, and
@@ -169,7 +200,19 @@ def module_enabled_dependency(module_id: str) -> Callable[..., Awaitable[None]]:
     ``/api/v1/modules/`` (the list, states, per-module health and the enable and
     disable calls), which the UI needs to show a module as disabled and to turn
     it back on. That router is not a module router and is never gated.
+
+    ``preview`` (the manifest's ``coming_soon``): the module can never be
+    enabled, so every call is refused, signed in or not, before a session is
+    opened or a caller resolved. Nothing of a preview module is public.
     """
+
+    if preview:
+
+        async def _refuse() -> None:
+            raise ModulePreviewError(module_id)
+
+        _refuse.__name__ = f"require_{module_id}_enabled"
+        return _refuse
 
     from app.core.dependencies import CurrentUser, get_current_user_optional
     from app.db.session import get_session

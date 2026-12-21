@@ -12,16 +12,19 @@ helper filters per-agent so each connection only receives schedules
 that target it (or are site-wide).
 """
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.channel_secrets import channels_for_storage, stored_channels_held
 from app.core.dependencies import CurrentUser, is_unscoped_superuser, require_permissions
 from app.core.site_access import assert_can_access_site
 from app.core.tenancy import tenant_filter
@@ -32,6 +35,11 @@ from app.schemas.discovery import (
     MAX_SCAN_HOSTS_TOTAL,
     _estimate_target_hosts,
     _validate_scan_target,
+)
+from app.services.agent_schedule_contract import (
+    MAX_SCHEDULE_ENTRIES,
+    cron_problem,
+    worst_agent_load,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,11 +77,11 @@ class AgentScheduleIn(BaseModel):
     @field_validator("cron")
     @classmethod
     def _validate_cron_shape(cls, v: str) -> str:
-        parts = v.strip().split()
-        if len(parts) != 5:
-            raise ValueError(
-                f"cron must have 5 fields (minute hour day month weekday), got {len(parts)}"
-            )
+        # The agent's own rules (B33): a cron it cannot parse, one firing more often
+        # than every five minutes, or one naming no real date was saved and never ran.
+        problem = cron_problem(v)
+        if problem is not None:
+            raise ValueError(problem)
         return v.strip()
 
     @field_validator("targets")
@@ -117,6 +125,23 @@ class AgentScheduleResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    @field_validator("notification_channels", mode="after")
+    @classmethod
+    def _channel_secrets_hidden(
+        cls, v: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        # Webhook URLs, secrets and headers are shown as a mask an edit sends back to
+        # keep them (S9b, as alert rules: app/core/channel_secrets.py). Stored sealed
+        # (R22): masked as written, so a mask keeps meaning the same value.
+        from app.core.channel_secrets import mask_channels, open_channels
+
+        if v is None:
+            return None
+        masked: dict[str, Any] = mask_channels(
+            open_channels(v), context=str(info.data.get("id", ""))
+        )
+        return masked
+
 
 # ---------------------------------------------------------------------------
 # WS push helper
@@ -147,6 +172,9 @@ async def push_schedules_to_agents(
 
     all_schedules = [
         {
+            # The schedule's stable id: a run reports it, so a rename or a reused name
+            # cannot move the run to another schedule (B34).
+            "id": str(r.id),
             "name": r.name,
             "scan_type": r.scan_type,
             "cron": r.cron,
@@ -163,38 +191,96 @@ async def push_schedules_to_agents(
     except Exception:
         return
 
-    # use the thread-safe accessor instead of
-    # reaching into the private _connections dict.
+    # The agents' sockets may live in other API processes (pro and max run
+    # several), so the push goes to every enabled agent of the site that its row
+    # says is online, by relay where needed (lab, 2026-12-10: 12 of 12 pushes went
+    # nowhere). find_connection refuses a socket whose site differs (H2).
+    agent_q = select(RemoteAgent.id, RemoteAgent.status).where(
+        RemoteAgent.site_id == site_id,
+        RemoteAgent.deleted_at.is_(None),
+        RemoteAgent.is_enabled.is_(True),
+    )
     if agent_id:
-        target_pairs: list[tuple[str, Any]] = []
-        c = registry.get_connection(str(agent_id))
-        # H2 (defense-in-depth): get_connection is a process-wide
-        # lookup with no site filtering. Even though callers now validate
-        # agent_id against the site, refuse to deliver to a connection whose
-        # reported site_id doesn't match — so a stored mismatched pair can
-        # never push a command onto an out-of-site agent.
-        if c and getattr(getattr(c, "info", None), "site_id", None) == site_id:
-            target_pairs.append((str(agent_id), c))
-    else:
-        target_pairs = list(registry.connections_for_site(site_id))
+        agent_q = agent_q.where(RemoteAgent.id == agent_id)
+    target_pairs: list[tuple[str, Any]] = []
+    for row_id, row_status in (await session.execute(agent_q)).all():
+        c = registry.find_connection(str(row_id), site_id, db_status=row_status)
+        if c is not None:
+            target_pairs.append((str(row_id), c))
 
     for aid, connection in target_pairs:
         if not connection:
             continue
         scoped = [s for s in all_schedules if s["agent_id"] is None or s["agent_id"] == aid]
+        # Not awaited by the request: the agent's answer (what it loaded, what it
+        # skipped and why) is read in the background and a skipped schedule is logged.
+        # Sent without waiting, the answer went unread, and a schedule the agent skipped
+        # looked saved and running (B33).
+        command = AgentCommand(
+            type=AgentCommandType.UPDATE_SCHEDULE,
+            payload={"schedules": scoped},
+        )
+        _NEWEST_PUSH[aid] = command
+        task = asyncio.create_task(_push_and_read_answer(aid, connection, command, len(scoped)))
+        _ANSWER_READS.add(task)
+        task.add_done_callback(_ANSWER_READS.discard)
+
+
+#: Pushes whose answer is still being read (held so they are not collected).
+_ANSWER_READS: set[asyncio.Task[None]] = set()
+#: Per agent: one push at a time, and the newest set queued for it. Sent from the
+#: background, two quick edits could otherwise reach the agent in the wrong order and
+#: leave it running the older set.
+_PUSH_TURNS: dict[str, asyncio.Lock] = {}
+_NEWEST_PUSH: dict[str, Any] = {}
+
+
+async def _push_and_read_answer(aid: str, connection: Any, command: Any, sent: int) -> None:
+    """Send an agent its schedules and log what it did not load."""
+    async with _PUSH_TURNS.setdefault(aid, asyncio.Lock()):
+        if _NEWEST_PUSH.get(aid) is not command:
+            return  # a newer set for this agent is queued behind this one
         try:
-            # Fire and forget — the agent will process and ack via the
-            # standard action_result channel. Waiting here would add
-            # network RTT to every CRUD call for no real benefit.
-            await connection.send_command(
-                AgentCommand(
-                    type=AgentCommandType.UPDATE_SCHEDULE,
-                    payload={"schedules": scoped},
-                ),
-                wait_result=False,
-            )
+            result = await connection.send_command(command, wait_result=True)
         except Exception:
             logger.exception("Failed to push schedules to agent %s", aid)
+            return
+        finally:
+            if _NEWEST_PUSH.get(aid) is command:
+                del _NEWEST_PUSH[aid]
+    # The agent answers {"status": ..., "result": <its handler's answer>}.
+    answer = getattr(result, "result", None)
+    if isinstance(answer, dict) and isinstance(answer.get("result"), dict):
+        answer = answer["result"]
+    if (
+        result is None
+        or not getattr(result, "success", False)
+        or not isinstance(answer, dict)
+        or answer.get("error")
+    ):
+        logger.warning(
+            "Agent %s did not confirm its %d schedule(s): %s",
+            aid,
+            sent,
+            getattr(result, "error", None)
+            or (answer.get("error") if isinstance(answer, dict) else None)
+            or "no answer",
+        )
+        return
+    skipped = answer.get("skipped")
+    if isinstance(skipped, list) and skipped:
+        named = [
+            f"{str(entry.get('name'))[:128]!r}: {str(entry.get('reason'))[:200]!r}"
+            for entry in skipped[:10]
+            if isinstance(entry, dict)
+        ]
+        logger.warning(
+            "Agent %s skipped %d of %d schedule(s): %s",
+            aid,
+            len(skipped),
+            sent,
+            "; ".join(named),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +359,40 @@ async def _validate_schedule_agent(
         )
 
 
+_NAME_IN_USE = "Schedule name already in use for this site"
+
+
+async def _check_agent_capacity(
+    session: AsyncSession, site_id: UUID, agent_id: UUID | None, exclude_id: UUID | None
+) -> None:
+    """Refuse an enabled schedule that would give an agent of the site more schedules
+    than an agent loads: it skipped every one past the 50th, and the skipped schedule
+    looked saved and running (B33)."""
+    q = select(AgentSchedule.agent_id).where(
+        AgentSchedule.site_id == site_id,
+        AgentSchedule.deleted_at.is_(None),
+        AgentSchedule.enabled.is_(True),
+    )
+    if exclude_id is not None:
+        q = q.where(AgentSchedule.id != exclude_id)
+    site_wide = 0
+    per_agent: dict[object, int] = {}
+    for (owner,) in (await session.execute(q)).all():
+        if owner is None:
+            site_wide += 1
+        else:
+            per_agent[owner] = per_agent.get(owner, 0) + 1
+    load = worst_agent_load(site_wide, per_agent, agent_id)
+    if load > MAX_SCHEDULE_ENTRIES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"An agent runs at most {MAX_SCHEDULE_ENTRIES} schedules; with this one an "
+                f"agent of this site would get {load}. Turn another off first."
+            ),
+        )
+
+
 @router.post(
     "/schedules",
     response_model=AgentScheduleResponse,
@@ -298,6 +418,8 @@ async def create_schedule(
     assert_can_access_site(current_user, site_id, detail="Site not found")
 
     await _validate_schedule_agent(session, payload.agent_id, site_id, payload.scan_type)
+    if payload.enabled:
+        await _check_agent_capacity(session, site_id, payload.agent_id, None)
 
     row = AgentSchedule(
         organization_id=site.organization_id,
@@ -309,7 +431,7 @@ async def create_schedule(
         targets=payload.targets,
         interface=payload.interface,
         enabled=payload.enabled,
-        notification_channels=payload.notification_channels or {},
+        notification_channels=channels_for_storage(payload.notification_channels or {}, None),
         notify_on_failure=payload.notify_on_failure,
         notify_on_new_devices=payload.notify_on_new_devices,
         created_by=current_user.id,
@@ -317,12 +439,11 @@ async def create_schedule(
     session.add(row)
     try:
         await session.commit()
-    except Exception as exc:
+    except IntegrityError:
+        # Never the database's own text: it carried the SQL statement to the
+        # caller.
         await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=f"Schedule name already in use for this site: {exc}",
-        )
+        raise HTTPException(status_code=409, detail=_NAME_IN_USE) from None
     await session.refresh(row)
 
     try:
@@ -367,28 +488,52 @@ async def update_schedule_endpoint(
     # PATCH path previously did not, letting a caller repoint agent_id at
     # another tenant's online agent (cross-tenant scan-command injection on the
     # subsequent push). Validate against the schedule's own (org-owned) site.
-    await _validate_schedule_agent(session, payload.agent_id, row.site_id, payload.scan_type)
+    # Only what the caller sent changes. Every field was overwritten, and the
+    # page's enable/disable toggle sends the schedule without its notification
+    # settings, so switching a schedule off and on cleared its notification
+    # channels and thresholds (agent walk on the lab, 2026-12-10).
+    sent = payload.model_fields_set
+    agent_id = payload.agent_id if "agent_id" in sent else row.agent_id
+    scan_type = payload.scan_type if "scan_type" in sent else row.scan_type
+    await _validate_schedule_agent(session, agent_id, row.site_id, scan_type)
+    if (payload.enabled if "enabled" in sent else row.enabled) and (
+        not row.enabled or agent_id != row.agent_id
+    ):
+        await _check_agent_capacity(session, row.site_id, agent_id, row.id)
 
-    row.name = payload.name
-    row.scan_type = payload.scan_type
-    row.cron = payload.cron
-    row.targets = payload.targets
-    row.interface = payload.interface
-    row.enabled = payload.enabled
-    row.agent_id = payload.agent_id
-    row.notification_channels = payload.notification_channels or {}
-    row.notify_on_failure = payload.notify_on_failure
-    row.notify_on_new_devices = payload.notify_on_new_devices
+    for name in (
+        "name",
+        "scan_type",
+        "cron",
+        "targets",
+        "interface",
+        "enabled",
+        "agent_id",
+        "notify_on_failure",
+        "notify_on_new_devices",
+    ):
+        if name in sent:
+            setattr(row, name, getattr(payload, name))
+    if "notification_channels" in sent:
+        # A setting the reply hid comes back as its mask: the stored value is kept.
+        row.notification_channels = channels_for_storage(
+            payload.notification_channels or {},
+            await stored_channels_held(session, AgentSchedule, row.id) or {},
+            context=str(row.id),
+        )
     row.updated_at = datetime.now(UTC)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # A rename onto another schedule's name answered 500.
+        await session.rollback()
+        raise HTTPException(status_code=409, detail=_NAME_IN_USE) from None
     await session.refresh(row)
 
     try:
-        await push_schedules_to_agents(
-            session,
-            site_id=row.site_id,
-            agent_id=payload.agent_id,
-        )
+        # The whole site: a schedule moved from one agent to another must leave
+        # the first one too.
+        await push_schedules_to_agents(session, site_id=row.site_id)
     except Exception:
         logger.exception("Schedule push failed (schedule still updated)")
 

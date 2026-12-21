@@ -210,7 +210,7 @@ class TestApplyChangeDualGate:
         with pytest.raises(HTTPException) as exc:
             await svc.apply_change(uuid4(), force=False, applier=AsyncMock())
         assert exc.value.status_code == 403
-        assert "ADAPTER_READ_ONLY" in exc.value.detail
+        assert exc.value.detail.startswith("Read-only mode is on: device writes are refused.")
 
     @pytest.mark.asyncio
     async def test_refuses_force_only_when_read_only_engaged(self, monkeypatch) -> None:
@@ -231,7 +231,7 @@ class TestApplyChangeDualGate:
         with pytest.raises(HTTPException) as exc:
             await svc.apply_change(uuid4(), force=True, applier=AsyncMock())
         assert exc.value.status_code == 403
-        assert "ADAPTER_READ_ONLY" in exc.value.detail
+        assert exc.value.detail.startswith("Read-only mode is on: device writes are refused.")
 
     @pytest.mark.asyncio
     async def test_passes_dual_gate_when_env_open_and_force_true(self, monkeypatch) -> None:

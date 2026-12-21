@@ -41,7 +41,7 @@ async function openRestore() {
   render(<QueryClientProvider client={client}><MemoryRouter><BackupsPage /></MemoryRouter></QueryClientProvider>);
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Select ' + backup.name }));
   fireEvent.click(screen.getByRole('button', { name: /^Restore$/ }));
-  const dialog = await screen.findByRole('dialog', { name: 'Restore from Backup' });
+  const dialog = await screen.findByRole('dialog', { name: 'Restore from backup' });
   await within(dialog).findByRole('checkbox', { name: 'Restore core module' });
   return dialog;
 }
@@ -77,18 +77,18 @@ describe('restore outcomes in the actual backups page', () => {
       network.post.mockResolvedValue(response(dryRun, mode));
       const dialog = await openRestore();
       if (!dryRun) fireEvent.change(within(dialog).getByPlaceholderText('Type to confirm destructive restore'), { target: { value: 'RESTORE' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: dryRun ? 'Preview Changes' : 'Restore Now' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: dryRun ? 'Preview changes' : 'Restore now' }));
       await waitFor(() => expect(network.post).toHaveBeenCalledOnce());
       expect(network.post).toHaveBeenCalledWith('/backups/restore', expect.objectContaining({ backup_id: backup.id, dry_run: dryRun }));
       const failed = mode === 'failed' || mode === 'legacy-errors';
       const title = failed ? dryRun ? 'Dry run found errors' : 'Restore finished with errors' : dryRun ? 'Dry run complete' : 'Restore completed';
       await waitFor(() => expect(network.toast).toHaveBeenCalledWith(expect.objectContaining({ title, ...(failed ? { variant: 'destructive' } : {}) })));
-      expect(screen.getByRole('dialog', { name: 'Restore from Backup' })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Restore from backup' })).toBeInTheDocument();
       expect(within(dialog).getByText(dryRun ? 'Dry run preview · nothing applied yet' : 'Restore result · review applied and failed sections')).toBeInTheDocument();
       if (failed) expect(within(dialog).getByText('Owned recovery section refused')).toBeInTheDocument();
       if (mode === 'skipped') expect(within(dialog).getByText('Owned section intentionally skipped')).toBeInTheDocument();
       if (!dryRun) expect(within(dialog).getByPlaceholderText('Type to confirm destructive restore')).toHaveValue('');
-      expect(network.toast.mock.calls.some(([notice]) => notice.title === 'Restore Started')).toBe(false);
+      expect(network.toast.mock.calls.some(([notice]) => notice.title === 'Restore started')).toBe(false);
       if (!failed) expect(network.toast.mock.calls.some(([notice]) => notice.variant === 'destructive')).toBe(false);
     },
   );
@@ -97,9 +97,9 @@ describe('restore outcomes in the actual backups page', () => {
     network.post.mockRejectedValue(new Error('Owned request failure'));
     const dialog = await openRestore();
     fireEvent.change(within(dialog).getByPlaceholderText('Type to confirm destructive restore'), { target: { value: 'RESTORE' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Restore Now' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restore now' }));
     await waitFor(() => expect(network.toast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' })));
-    expect(screen.getByRole('dialog', { name: 'Restore from Backup' })).toBeInTheDocument();
-    expect(network.toast.mock.calls.some(([notice]) => notice.title === 'Restore Started' || notice.title === 'Restore completed')).toBe(false);
+    expect(screen.getByRole('dialog', { name: 'Restore from backup' })).toBeInTheDocument();
+    expect(network.toast.mock.calls.some(([notice]) => notice.title === 'Restore started' || notice.title === 'Restore completed')).toBe(false);
   });
 });

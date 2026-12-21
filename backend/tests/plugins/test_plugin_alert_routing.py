@@ -229,7 +229,13 @@ class _DedupSession:
     async def execute(self, _stmt):
         from unittest.mock import MagicMock
 
+        from sqlalchemy.sql.dml import Update
+
         res = MagicMock()
+        if isinstance(_stmt, Update):
+            # A repeat is counted by the database (R1): the UPDATE adds one to the row.
+            self.added[0].occurrence_count = (self.added[0].occurrence_count or 1) + 1
+            return res
         # The dedup lookup is the only query create() issues once the rule
         # lookup is stubbed out. Answer it from the rows already added.
         res.scalar_one_or_none.return_value = self.added[0] if self.added else None
@@ -333,3 +339,12 @@ async def test_a_repeat_does_not_re_notify(dedup_sdk, monkeypatch) -> None:
     await sdk.create(title="same", message="m", severity="warning")
 
     assert calls["n"] == 1, f"a deduplicated alert must not re-notify; notified {calls['n']}x"
+
+
+async def test_a_plugin_alert_names_its_plugin_as_source(dedup_sdk) -> None:
+    """Lab, 2026-12-10: hello-world raised an alert whose source was empty."""
+    sdk, db = dedup_sdk
+
+    await sdk.create(title="Device offline: fw", message="m", severity="warning")
+
+    assert db.added[0].source == "plugin:acme"

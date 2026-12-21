@@ -136,3 +136,9 @@ class ConnectionRateLimiter:
             return False
         self.timestamps.append(now)
         return True
+
+    def retry_after(self) -> float:
+        """Seconds until check() admits a message again (0 when it would now)."""
+        if len(self.timestamps) < self.max:
+            return 0.0
+        return max(0.0, self.window - (time.monotonic() - self.timestamps[0]))

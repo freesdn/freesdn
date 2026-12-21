@@ -10,6 +10,7 @@
 import { useEffect, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { modulesApi } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { useModuleStore, type ModuleManifest, type ModuleState, type OrgModule } from '@/stores/moduleStore';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -170,12 +171,8 @@ export function useModulesInit() {
 
   // ─── Error state ──────────────────────────────────────────
   useEffect(() => {
-    const err =
-      modulesQuery.error?.message ||
-      statesQuery.error?.message ||
-      orgModulesQuery.error?.message ||
-      null;
-    setError(err ? String(err) : null);
+    const err = modulesQuery.error || statesQuery.error || orgModulesQuery.error;
+    setError(err ? getApiErrorMessage(err) : null);
   }, [modulesQuery.error, statesQuery.error, orgModulesQuery.error, setError]);
 
   return {
@@ -216,9 +213,8 @@ export function useModuleToggle() {
       return res.data;
     },
     onSuccess: () => invalidateAll(),
-    onError: (error) => {
-      console.error('Failed to enable module:', error);
-    },
+    // The pages show the failure inline (toggleError), so the global error toast is skipped.
+    onError: () => undefined,
   });
 
   const disableMutation = useMutation({
@@ -228,9 +224,8 @@ export function useModuleToggle() {
       return res.data;
     },
     onSuccess: () => invalidateAll(),
-    onError: (error) => {
-      console.error('Failed to disable module:', error);
-    },
+    // The pages show the failure inline (toggleError), so the global error toast is skipped.
+    onError: () => undefined,
   });
 
   const toggleModule = useCallback(

@@ -34,6 +34,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
@@ -43,6 +44,7 @@ from packaging.utils import canonicalize_name
 from app import __version__ as CORE_VERSION
 from app.core.config import settings
 from app.core.middleware import invalidate_route_cache
+from app.core.url_secrets import reply_text
 from app.plugins.schema import PluginManifest
 from app.plugins.sdk import (
     FreeSDNPlugin,
@@ -59,6 +61,56 @@ if TYPE_CHECKING:
     from app.models.plugins import InstalledPlugin
 
 logger = logging.getLogger(__name__)
+
+#: Shown instead of an install address that may still hold a credential.
+INSTALL_SOURCE_HIDDEN = "(hidden: the address held a credential)"
+
+#: What a worker records of a plugin's code once the plugin was uninstalled: whatever
+#: is installed next is loaded again there (SORT F8).
+_FORGOTTEN: tuple[str, tuple[int, int] | None] = ("", None)
+
+
+def install_identity(plugin_dir: Path) -> tuple[int, int] | None:
+    """Which install of a plugin is on disk: each install puts a new directory in place,
+    made while the one before is still there, so its device and inode numbers tell
+    them apart. None when it cannot be read."""
+    try:
+        found = os.stat(plugin_dir)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def shown_install_source(source: str | None) -> str | None:
+    """Where a plugin was installed from, as stored and as shown to administrators.
+
+    A download address can carry a login or a signed query (``?token=``, a cloud
+    storage signature) that no administrator should read back, and none of it is
+    needed to say where the plugin came from (security review 2026-12-12: it was
+    stored and returned as given). A web address keeps its scheme, host, port and
+    path; any other source (``marketplace:<slug>``) is kept as it is. Whatever may
+    still hold a credential is hidden whole (``app/core/url_secrets.py``).
+    """
+    from app.core.redaction import _key_is_sensitive
+    from app.core.url_secrets import may_hold_credential
+
+    if not source:
+        return None
+    text = source
+    try:
+        parts = urlsplit(source)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return INSTALL_SOURCE_HIDDEN
+    if parts.scheme.lower() in ("http", "https") and host:
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None:
+            netloc = f"{netloc}:{port}"
+        text = urlunsplit((parts.scheme.lower(), netloc, parts.path, "", ""))
+    if may_hold_credential(text, _key_is_sensitive):
+        return INSTALL_SOURCE_HIDDEN
+    return text
+
 
 PLUGIN_DIR = Path(os.getenv("PLUGIN_DIR", "/data/plugins"))
 MAX_ZIP_SIZE = 50 * 1024 * 1024
@@ -174,13 +226,84 @@ async def _read_plugin_source(source: Any) -> bytes:
     return b"".join(chunks)
 
 
+class _UpgradeHookSession:
+    """The upgrade's session as ``on_upgrade`` gets it, inside the hook's savepoint.
+
+    Its ``commit`` only flushes: what the hook wrote is committed with the upgrade. A
+    hook that committed the session itself and then raised kept what it wrote, though
+    the warning said it was rolled back (SORT F7). Its ``rollback`` ends the
+    hook with an error, so the savepoint takes back what the hook wrote: the session's
+    own rollback took back the whole upgrade transaction. ``close`` does nothing (the
+    session is the upgrade's). Everything else is the session's."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def commit(self) -> None:
+        await self._session.flush()
+
+    async def rollback(self) -> None:
+        raise RuntimeError(
+            "on_upgrade cannot roll back the upgrade's transaction; raise instead, and "
+            "what the hook wrote is rolled back"
+        )
+
+    async def close(self) -> None:
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
+
+
+async def run_upgrade_hook(
+    plugin_id: str, plugin_instance: Any, from_version: str, db: AsyncSession
+) -> None:
+    """Run ``on_upgrade`` in a savepoint: a hook that raised has what it wrote rolled
+    back, and the upgrade goes on. The route commits the session before the plugin
+    starts (an unsigned install's audit row), so a raised hook's partial writes were
+    kept, even when the start then failed (12-18 recheck, Medium). The hook gets the
+    session through :class:`_UpgradeHookSession`: its own commit or rollback reached
+    past the savepoint."""
+    try:
+        async with db.begin_nested():
+            async with supervisor.guard(plugin_id, "lifecycle", record_only=True):
+                await plugin_instance.on_upgrade(from_version, _UpgradeHookSession(db))
+    except Exception as exc:
+        logger.warning("Plugin %s on_upgrade raised: %s", plugin_id, exc)
+
+
+class PluginStartSuperseded(PluginLoadError):
+    """A stop came while the plugin's on_start ran (a disable, an upgrade, an
+    uninstall): the start was undone and nothing was published. The stop wins."""
+
+
+class _Undone(Exception):
+    """A start that failed or was overtaken, unbound and left for its on_stop."""
+
+    def __init__(self, runtime: FreeSDNPlugin, error: BaseException) -> None:
+        super().__init__(str(error))
+        self.runtime = runtime
+        self.error = error
+
+
 class PluginLoader:
     """Manages the lifecycle of third-party FreeSDN plugins."""
 
     def __init__(self) -> None:
         self._loaded: dict[str, FreeSDNPlugin] = {}
         self._plugin_classes: dict[str, type[FreeSDNPlugin]] = {}
+        #: plugin_id -> the version (as the database said) and the directory
+        #: (:func:`install_identity`) of the code loaded here: a pass of
+        #: app.plugins.reconcile compares them with what is installed now and loads the
+        #: plugin again where another worker installed a new version (SORT F8).
+        self._loaded_from: dict[str, tuple[str, tuple[int, int] | None]] = {}
         self._active: dict[tuple[str, UUID], FreeSDNPlugin] = {}
+        #: One start per plugin and organization at a time (start_for_org).
+        self._start_guards: dict[tuple[str, UUID], asyncio.Lock] = {}
+        #: How many stops each plugin and organization, and each plugin everywhere,
+        #: has seen: a start that a stop overtook is not published.
+        self._stop_marks: dict[tuple[str, UUID], int] = {}
+        self._plugin_stop_marks: dict[str, int] = {}
         # Track sys.path entries added per plugin for cleanup
         self._plugin_paths: dict[str, list[str]] = {}
         self._registered_routes: set[str] = set()
@@ -425,6 +548,10 @@ class PluginLoader:
                     # Save to DB
                     # Register in memory (must happen before any return)
                     self._loaded[manifest.id] = plugin_instance
+                    self._loaded_from[manifest.id] = (
+                        manifest.version,
+                        install_identity(plugin_dest),
+                    )
 
                     if existing_db:
                         existing_db.version = manifest.version
@@ -443,7 +570,7 @@ class PluginLoader:
                             license=manifest.license,
                             homepage=manifest.homepage,
                             installed_by=installed_by_id,
-                            installed_from=source_url,
+                            installed_from=shown_install_source(source_url),
                             plugin_dir=str(plugin_dest),
                             is_active=True,
                             status="installed",
@@ -476,6 +603,7 @@ class PluginLoader:
         previous = rollback_root / "previous"
         maps = (
             "_loaded",
+            "_loaded_from",
             "_plugin_classes",
             "_plugin_paths",
             "_orphaned_template",
@@ -625,6 +753,7 @@ class PluginLoader:
                     # object, so a later reinstall has to be able to update it.
                     self._orphaned_template[plugin_id] = plugin_instance
                 del self._loaded[plugin_id]
+                self._loaded_from.pop(plugin_id, None)
                 self._plugin_classes.pop(plugin_id, None)
                 # A reinstall deserves a clean slate: carrying a quarantine
                 # across an uninstall would keep punishing the replacement for
@@ -728,11 +857,7 @@ class PluginLoader:
         # Call upgrade hook
         plugin_instance = self._loaded.get(plugin_id)
         if plugin_instance:
-            try:
-                async with supervisor.guard(plugin_id, "lifecycle", record_only=True):
-                    await plugin_instance.on_upgrade(from_version, db)
-            except Exception as exc:
-                logger.warning("Plugin %s on_upgrade raised: %s", plugin_id, exc)
+            await run_upgrade_hook(plugin_id, plugin_instance, from_version, db)
 
         return record
 
@@ -775,12 +900,14 @@ class PluginLoader:
                 manifest = PluginManifest.from_yaml(str(plugin_dir / "plugin.yaml"))
                 lifecycle_lock = await self._lock_for(manifest.id)
                 async with lifecycle_lock:
+                    identity = install_identity(plugin_dir)
                     plugin_instance, plugin_cls, added_paths = _load_plugin_class(
                         plugin_dir, manifest
                     )
                     self._loaded[manifest.id] = plugin_instance
                     self._plugin_classes[manifest.id] = plugin_cls
                     self._plugin_paths[manifest.id] = added_paths
+                    self._loaded_from[manifest.id] = (record.version, identity)
                 loaded.append(plugin_instance)
                 logger.info("Loaded plugin %s@%s", manifest.id, manifest.version)
             except Exception as exc:
@@ -961,6 +1088,70 @@ class PluginLoader:
         """
         logger.debug("Plugin route unregistration requested for %s (restart required)", plugin_id)
 
+    def code_changed(self, plugin_id: str, version: str, plugin_dir: str | Path) -> bool:
+        """Is the code loaded here for ``plugin_id`` not what is installed now: another
+        version in the database, another install on disk (:func:`install_identity`), or
+        the plugin was uninstalled since (:meth:`forget_code`)? False when nothing is
+        loaded here, or it was loaded without either recorded."""
+        loaded_from = self._loaded_from.get(plugin_id)
+        if loaded_from is None or plugin_id not in self._loaded:
+            return False
+        return loaded_from != (version, install_identity(Path(plugin_dir)))
+
+    def loaded_code(self) -> dict[str, tuple[str, tuple[int, int] | None]]:
+        """What :meth:`code_changed` compares, for each plugin loaded here."""
+        return dict(self._loaded_from)
+
+    def forget_code(self, plugin_id: str) -> None:
+        """The plugin was uninstalled on another worker: what is installed next is loaded
+        again here, the same version in a directory that took the old one's numbers
+        too."""
+        if plugin_id in self._loaded:
+            self._loaded_from[plugin_id] = _FORGOTTEN
+
+    def reload_code(
+        self, plugin_id: str, version: str, plugin_dir: str | Path
+    ) -> list[tuple[UUID, FreeSDNPlugin]]:
+        """Load the code another worker installed for ``plugin_id`` in place of the code
+        loaded here, as an install does on its own worker (mounted routes adopt it), and
+        take out the runtimes that run the old code (:meth:`detach_everywhere`; a start
+        under way is undone). Returns them for :meth:`finish_stop`, which the caller runs
+        after releasing the plugin's lifecycle lock, held for this call.
+
+        Neither on_install nor on_upgrade runs: they ran where it was installed. Raises,
+        changing nothing here, when the new code cannot be loaded."""
+        directory = Path(plugin_dir)
+        identity = install_identity(directory)
+        manifest = PluginManifest.from_yaml(str(directory / "plugin.yaml"))
+        if manifest.id != plugin_id:
+            raise PluginLoadError(f"The files installed for '{plugin_id}' are another plugin's")
+        plugin_instance, plugin_cls, added_paths = _load_plugin_class(directory, manifest)
+        detached = self.detach_everywhere(plugin_id)
+        kept = self._plugin_paths.get(plugin_id, [])
+        self._plugin_paths[plugin_id] = kept + [path for path in added_paths if path not in kept]
+        self._plugin_classes[plugin_id] = plugin_cls
+        self._restart_required.discard(plugin_id)
+        if plugin_id in self._registered_routes:
+            bound = self.mounted_template(plugin_id)
+            if bound is None:
+                self._restart_required.add(plugin_id)
+            else:
+                self._loaded[plugin_id] = bound
+                if not self.adopt_new_code(plugin_id, plugin_instance):
+                    self._restart_required.add(plugin_id)
+                plugin_instance = self._loaded[plugin_id]
+            self._orphaned_template.pop(plugin_id, None)
+        self._loaded[plugin_id] = plugin_instance
+        self._loaded_from[plugin_id] = (version, identity)
+        if manifest.version != version:
+            logger.warning(
+                "Plugin %s: the database says version %s, its files here are %s",
+                plugin_id,
+                version,
+                manifest.version,
+            )
+        return detached
+
     async def load_plugin(self, plugin_id: str, db: AsyncSession) -> FreeSDNPlugin:
         """Load a single installed plugin into memory."""
         record = await _get_installed_plugin(db, plugin_id)
@@ -982,10 +1173,12 @@ class PluginLoader:
         # interleave and corrupt the _loaded/_plugin_classes/_plugin_paths maps.
         lifecycle_lock = await self._lock_for(plugin_id)
         async with lifecycle_lock:
+            identity = install_identity(plugin_dir)
             plugin_instance, plugin_cls, added_paths = _load_plugin_class(plugin_dir, manifest)
             self._loaded[plugin_id] = plugin_instance
             self._plugin_classes[plugin_id] = plugin_cls
             self._plugin_paths[plugin_id] = added_paths
+            self._loaded_from[plugin_id] = (record.version, identity)
         logger.info("Loaded plugin %s@%s", manifest.id, manifest.version)
         return plugin_instance
 
@@ -994,13 +1187,61 @@ class PluginLoader:
         plugin_id: str,
         organization_id: UUID,
         db: AsyncSession,
+        *,
+        marks: tuple[int, int] | None = None,
+        created: list[tuple[UUID, FreeSDNPlugin]] | None = None,
     ) -> FreeSDNPlugin:
-        """Start a loaded plugin for a specific organization."""
+        """Start a loaded plugin for a specific organization. ``created`` gets the
+        organization and the runtime when this call made it (not one already running).
+
+        One start per plugin and organization at a time: a route's start and the
+        reconciler's (app.plugins.reconcile) could both find it not running and both
+        run its on_start, leaving a second runtime subscribed to its events.
+
+        A stop counted after ``marks`` (:meth:`stop_marks` as the caller read them when
+        it decided to start) undoes this start. Without them they are read here, before
+        this start waits behind another of the same plugin and organization: read after
+        that wait, they missed a disable made while the other one ran, and this start
+        then published a runtime for the disabled organization."""
         key = (plugin_id, organization_id)
+        if marks is None:
+            marks = self.stop_marks(plugin_id, organization_id)
         existing = self._active.get(key)
         if existing is not None:
             return existing
+        guard = self._start_guards.setdefault(key, asyncio.Lock())
+        async with guard:
+            existing = self._active.get(key)
+            if existing is not None:
+                return existing
+            if self.stop_marks(plugin_id, organization_id) != marks:
+                raise PluginStartSuperseded(f"Plugin '{plugin_id}' was stopped before it started")
+            try:
+                runtime = await self._start_for_org(plugin_id, organization_id, db, marks)
+            except _Undone as caught:
+                undone = caught
+            else:
+                if created is not None:
+                    created.append((organization_id, runtime))
+                return runtime
+        # Its on_stop runs with this start's lock released: one that never returned
+        # held every later start of the plugin for the organization, an enable's too
+        # Its bridge registrations were taken back before it, its own only.
+        with contextlib.suppress(Exception):
+            await undone.runtime.on_stop(organization_id, db)
+        # A stop that found this start under way left the plugin-wide cleanup to it
+        # with no runtime of the plugin left, it runs now.
+        self._clean_bridges_if_unused(plugin_id)
+        raise undone.error
 
+    async def _start_for_org(
+        self,
+        plugin_id: str,
+        organization_id: UUID,
+        db: AsyncSession,
+        marks: tuple[int, int],
+    ) -> FreeSDNPlugin:
+        key = (plugin_id, organization_id)
         template = self._loaded.get(plugin_id)
         plugin_cls = self._plugin_classes.get(plugin_id)
         if template is None or plugin_cls is None:
@@ -1016,18 +1257,119 @@ class PluginLoader:
         try:
             await runtime_instance.on_start(organization_id, db)
             runtime_instance.bind_event_subscriptions()
-        except Exception:
+            # A stop that came while on_start ran found nothing published to stop:
+            # published now, this runtime ran on for an organization that turned the
+            # plugin off, or beside the version an upgrade started.
+            if self.stop_marks(plugin_id, organization_id) != marks:
+                raise PluginStartSuperseded(f"Plugin '{plugin_id}' was stopped while it started")
+        except Exception as error:
+            # Unbound at once, before its on_stop (run by start_for_org): an on_stop
+            # that never returned left the undone runtime subscribed, claiming events
+            # ahead of the runtime that replaced it.
             with contextlib.suppress(Exception):
-                await runtime_instance.on_stop(organization_id, db)
+                runtime_instance.unbind_event_subscriptions()
+            # And its bridge registrations taken back now, its own only: after its
+            # on_stop, a tool it registered stayed callable while on_stop hung, and the
+            # cleanup removed another start's tools registered meanwhile; plugin-wide
+            # and before it, another organization's (rounds 7 and 8).
+            self._release_bridges(plugin_id, runtime_instance)
+            raise _Undone(runtime_instance, error) from error
+        except BaseException:
+            # Cancelled (the request that started it went away): its registrations
+            # stayed behind, never shown and never taken back.
             with contextlib.suppress(Exception):
-                from app.plugins.bridges import ai_bridge, automation_bridge
-
-                automation_bridge.unregister_plugin(plugin_id)
-                ai_bridge.unregister_plugin_tools(plugin_id)
+                runtime_instance.unbind_event_subscriptions()
+            self._release_bridges(plugin_id, runtime_instance)
             raise
         self._active[key] = runtime_instance
+        # Its triggers, actions and AI tools are shown now, not as on_start registered
+        # them: a start that hung or was undone replaced a working runtime's tool, and
+        # a disable of it left that tool callable.
+        self._publish_bridges(plugin_id, runtime_instance)
         logger.info("Started plugin %s for org %s", plugin_id, organization_id)
         return runtime_instance
+
+    def detach_for_org(self, plugin_id: str, organization_id: UUID) -> FreeSDNPlugin | None:
+        """The half of a stop that awaits nothing: the stop is counted (a start under way
+        is undone), the runtime leaves the active map, its event subscriptions are
+        unbound and, with no other runtime of the plugin left, so are its bridges.
+        Returns the runtime for :meth:`finish_stop`, or None when none was running.
+
+        The subscriptions are unbound here, not left to on_stop: an on_stop that raised,
+        never returned or did not call the SDK's on_stop left them bound, with no runtime
+        left in the map for a later stop to find."""
+        key = (plugin_id, organization_id)
+        # Counted even with nothing running: a start under way is undone.
+        self._stop_marks[key] = self._stop_marks.get(key, 0) + 1
+        runtime_instance = self._active.pop(key, None)
+        if runtime_instance is None:
+            return None
+        unbind = getattr(runtime_instance, "unbind_event_subscriptions", None)
+        if unbind is not None:
+            try:
+                unbind()
+            except Exception:
+                logger.warning(
+                    "Plugin %s: its event subscriptions could not be unbound",
+                    plugin_id,
+                    exc_info=True,
+                )
+        self._release_bridges(plugin_id, runtime_instance)
+        self._clean_bridges_if_unused(plugin_id)
+        return runtime_instance
+
+    def _clean_bridges_if_unused(self, plugin_id: str) -> None:
+        """Whatever else the plugin registered (not by a runtime) goes with its last
+        runtime, unless a start of it is under way: that start's own registrations
+        would go with it; that start checks again when it ends."""
+        starting = any(
+            guard.locked()
+            for (guarded_plugin_id, _), guard in self._start_guards.items()
+            if guarded_plugin_id == plugin_id
+        )
+        if starting or any(active_plugin_id == plugin_id for active_plugin_id, _ in self._active):
+            return
+        try:
+            from app.plugins.bridges import ai_bridge, automation_bridge
+
+            automation_bridge.unregister_plugin(plugin_id)
+            ai_bridge.unregister_plugin_tools(plugin_id)
+        except Exception as exc:
+            logger.debug("Bridge cleanup for %s: %s", plugin_id, exc)
+
+    @staticmethod
+    def _publish_bridges(plugin_id: str, runtime: object) -> None:
+        """Show the bridge registrations ``runtime`` made: its start succeeded."""
+        try:
+            from app.plugins.bridges import ai_bridge, automation_bridge
+
+            automation_bridge.publish_owner(plugin_id, runtime)
+            ai_bridge.publish_owner(plugin_id, runtime)
+        except Exception as exc:  # noqa: BLE001 - a start never fails on its bridges
+            logger.warning("Bridge publication for %s: %s", plugin_id, exc)
+
+    @staticmethod
+    def _release_bridges(plugin_id: str, runtime: object) -> None:
+        """Take back the bridge registrations ``runtime`` made (its triggers, actions
+        and AI tools); an entry another runtime registered too stays, as that one's."""
+        try:
+            from app.plugins.bridges import ai_bridge, automation_bridge
+
+            automation_bridge.unregister_owner(plugin_id, runtime)
+            ai_bridge.unregister_owner(plugin_id, runtime)
+        except Exception as exc:  # noqa: BLE001 - a stop never fails on its bridges
+            logger.debug("Bridge cleanup for %s: %s", plugin_id, exc)
+
+    async def finish_stop(
+        self,
+        plugin_id: str,
+        organization_id: UUID,
+        runtime_instance: FreeSDNPlugin,
+        db: AsyncSession | None = None,
+    ) -> None:
+        """The other half of a stop: the plugin's own on_stop."""
+        await runtime_instance.on_stop(organization_id, db)
+        logger.info("Stopped plugin %s for org %s", plugin_id, organization_id)
 
     async def stop_for_org(
         self,
@@ -1036,24 +1378,26 @@ class PluginLoader:
         db: AsyncSession | None = None,
     ) -> bool:
         """Stop a running plugin instance for a specific organization."""
-        key = (plugin_id, organization_id)
-        runtime_instance = self._active.pop(key, None)
+        runtime_instance = self.detach_for_org(plugin_id, organization_id)
         if runtime_instance is None:
             return False
-
-        await runtime_instance.on_stop(organization_id, db)
-
-        if not any(active_plugin_id == plugin_id for active_plugin_id, _ in self._active):
-            try:
-                from app.plugins.bridges import ai_bridge, automation_bridge
-
-                automation_bridge.unregister_plugin(plugin_id)
-                ai_bridge.unregister_plugin_tools(plugin_id)
-            except Exception as exc:
-                logger.debug("Bridge cleanup for %s: %s", plugin_id, exc)
-
-        logger.info("Stopped plugin %s for org %s", plugin_id, organization_id)
+        await self.finish_stop(plugin_id, organization_id, runtime_instance, db)
         return True
+
+    def detach_everywhere(self, plugin_id: str) -> list[tuple[UUID, FreeSDNPlugin]]:
+        """The half of a stop everywhere that awaits nothing (:meth:`detach_for_org` for
+        each organization it runs for, the plugin-wide stop counted too): a caller holding
+        the plugin's lifecycle lock takes the runtimes out under it and runs their
+        :meth:`finish_stop` after releasing it. Returns what was running."""
+        self._plugin_stop_marks[plugin_id] = self._plugin_stop_marks.get(plugin_id, 0) + 1
+        detached: list[tuple[UUID, FreeSDNPlugin]] = []
+        for active_plugin_id, org_id in list(self._active):
+            if active_plugin_id != plugin_id:
+                continue
+            runtime_instance = self.detach_for_org(plugin_id, org_id)
+            if runtime_instance is not None:
+                detached.append((org_id, runtime_instance))
+        return detached
 
     async def stop_plugin_everywhere(
         self,
@@ -1061,11 +1405,56 @@ class PluginLoader:
         db: AsyncSession | None = None,
     ) -> None:
         """Stop a plugin for every org it is currently active in."""
+        # Counted for the starts under way too: they are undone.
+        self._plugin_stop_marks[plugin_id] = self._plugin_stop_marks.get(plugin_id, 0) + 1
         active_org_ids = [
             org_id for active_plugin_id, org_id in self._active if active_plugin_id == plugin_id
         ]
         for org_id in active_org_ids:
             await self.stop_for_org(plugin_id, org_id, db)
+
+    def stop_marks(self, plugin_id: str, organization_id: UUID) -> tuple[int, int]:
+        """How many stops were counted for this plugin and organization, and for the
+        plugin everywhere: a start compares them before it publishes its runtime."""
+        return (
+            self._stop_marks.get((plugin_id, organization_id), 0),
+            self._plugin_stop_marks.get(plugin_id, 0),
+        )
+
+    def stop_marks_of(self, plugin_id: str) -> Callable[[UUID], tuple[int, int]]:
+        """The stop counts of ``plugin_id`` as they stand now, for any organization: a
+        start decided now compares an organization's later counts with these. An enable
+        reads them under the plugin's lifecycle lock, before it lists the organizations:
+        read by each start after the lock was released, they already counted a disable
+        committed meanwhile, and the start ran the disabled plugin."""
+        counted = {
+            organization_id: count
+            for (counted_plugin, organization_id), count in self._stop_marks.items()
+            if counted_plugin == plugin_id
+        }
+        everywhere = self._plugin_stop_marks.get(plugin_id, 0)
+
+        def marks(organization_id: UUID) -> tuple[int, int]:
+            return (counted.get(organization_id, 0), everywhere)
+
+        return marks
+
+    def detach_if_current(self, plugin_id: str, organization_id: UUID, runtime: object) -> bool:
+        """Take ``runtime`` out if it is still the organization's running one: unbound
+        and its bridges taken back, as a stop's. Counts no stop, so a start under way
+        (a newer enable's) goes on. Its on_stop is the caller's
+        (:meth:`finish_stop`)."""
+        key = (plugin_id, organization_id)
+        if self._active.get(key) is not runtime:
+            return False
+        del self._active[key]
+        unbind = getattr(runtime, "unbind_event_subscriptions", None)
+        if unbind is not None:
+            with contextlib.suppress(Exception):
+                unbind()
+        self._release_bridges(plugin_id, runtime)
+        self._clean_bridges_if_unused(plugin_id)
+        return True
 
     def is_active_for_org(self, plugin_id: str, organization_id: UUID) -> bool:
         """Return whether the plugin is running for the given organization."""
@@ -1237,9 +1626,14 @@ class PluginLoader:
             # here so those primitives enforce the per-user site grant; reset in
             # finally. Public/HMAC/automation routes have no current_user → the
             # contextvar stays unbound (plugin acts with its own authority).
-            from app.core.site_access import current_user_var
+            from app.core.dependencies import request_need
+            from app.core.site_access import current_user_var, request_need_var
 
             site_token = current_user_var.set(current_user) if current_user else None
+            # The level its grant must allow, as the core's auth dependency records it:
+            # a plugin route checked every site at the default, a read, so a read grant
+            # changed what it could see (S3).
+            need_token = request_need_var.set(request_need(request)) if current_user else None
             try:
                 # Its own session for the duration of the request. Every SDK
                 # object used to share the one captured at on_start, so two
@@ -1258,6 +1652,8 @@ class PluginLoader:
                     reset_request_caller(caller_token)
                 if site_token is not None:
                     current_user_var.reset(site_token)
+                if need_token is not None:
+                    request_need_var.reset(need_token)
 
         return plugin_route_guard
 
@@ -1361,7 +1757,9 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
                 headers = {"Retry-After": str(int(retry))} if retry else None
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Plugin '{plugin_id}' is waiting on a dependency: {exc.reason}",
+                    detail=reply_text(
+                        f"Plugin '{plugin_id}' is waiting on a dependency: {exc.reason}"
+                    ),
                     headers=headers,
                 ) from exc
 

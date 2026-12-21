@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.db.session import get_logdb_celery_factory
 from app.tasks.base import FreeSDNTask
@@ -40,6 +41,40 @@ def _get_logdb():
 
 #: A ping that was not sent because another poller had the target's turn.
 _SKIPPED = object()
+
+#: Why a pushed tunnel is in error once a write of a side may have reached a gateway
+#: since its last push (VPNOrchestrationService.provisioned).
+CHANGED_SINCE_PUSHED = (
+    "A side of this tunnel may have been removed or replaced on its gateway since it "
+    "was pushed: enable it to push both sides again, or tear it down"
+)
+
+
+def _health_target(conn: Any) -> tuple[str, str] | None:
+    """How and where a connection's health check pings: ("tailscale" | "icmp", host).
+
+        It pinged every connection's endpoint with ``tailscale ping``, which answers only
+        for tailnet nodes: with Tailscale not running, or for any WireGuard, OpenVPN or
+        IPsec far side, every check failed, and for IPsec (whose ping decides its status)
+        a working tunnel went down with an alert each cycle (fsdn-lab, 2026-12-10). A
+        tunnel's far side is pinged at its tunnel address (``remote_ip``) when known: a
+        public endpoint often drops pings and says nothing about the tunnel.
+
+        An address no far side has (loopback, link-local and cloud metadata, multicast,
+        reserved, unspecified: ``is_ssrf_blocked_ip``) is not pinged: a saved address is
+        the caller's, and its answer made the check a probe of the server's own network.
+    A private one is a tunnel's far side."""
+    from app.core.security_utils import is_ssrf_blocked_ip
+
+    if conn.vpn_type == "tailscale":
+        host = conn.endpoint or conn.remote_ip
+        kind = "tailscale"
+    else:
+        host = conn.remote_ip or conn.endpoint
+        kind = "icmp"
+    if not host or is_ssrf_blocked_ip(str(host)):
+        return None
+    return (kind, host)
 
 
 async def _ping_targets(targets: list[str], ping: Any, holder: str) -> dict[str, Any]:
@@ -81,8 +116,8 @@ async def _ping_targets(targets: list[str], ping: Any, holder: str) -> dict[str,
 )
 def sync_vpn_connections(self) -> dict[str, Any]:
     """
-    Sync live VPN connections (Tailscale / WireGuard) into the database.
-    Runs periodically to keep connection state up-to-date.
+    Copy each saved OpenVPN / WireGuard / Tailscale / NetBird connection's state,
+    as its tunnel daemon reports it, onto its record (every two minutes).
     """
 
     async def _run() -> dict[str, Any]:
@@ -140,12 +175,14 @@ def check_vpn_health(self) -> dict[str, Any]:
         pass
 
     async def _run() -> dict[str, Any]:
+        from app.services import vpn_integration
         from app.services.vpn_alerts import VPNAlertService
         from app.services.vpn_integration import (
-            PersistentVPNService as svc,
+            DAEMON_STATUS_VPN_TYPES,
+            TailscaleService,
         )
         from app.services.vpn_integration import (
-            TailscaleService,
+            PersistentVPNService as svc,
         )
 
         checked = 0
@@ -167,11 +204,12 @@ def check_vpn_health(self) -> dict[str, Any]:
                 now = datetime.now(UTC)
 
                 # Filter to connections that are due for a health check
-                eligible: list[tuple[Any, str]] = []  # (conn, target)
+                eligible: list[tuple[Any, str]] = []  # (conn, "how:host")
                 for conn in connections:
-                    target = conn.endpoint or conn.remote_ip
-                    if not target:
+                    how_where = _health_target(conn)
+                    if how_where is None:
                         continue
+                    target = f"{how_where[0]}:{how_where[1]}"
                     # Respect per-connection health_check_interval
                     if conn.extra_data and conn.extra_data.get("last_health_check_at"):
                         try:
@@ -188,22 +226,39 @@ def check_vpn_health(self) -> dict[str, Any]:
                 # Phase 1: Parallel pings (bounded concurrency)
                 sem = asyncio.Semaphore(20)
 
-                async def _ping(target: str) -> float | None:
-                    async with sem:
-                        return await ts.ping(target)
+                # Each host is pinged once, in its turn (the slot key is the host),
+                # the way its connection needs (a Tailscale node by tailscale ping).
+                how_of: dict[str, str] = {}
+                for _, how_target in eligible:
+                    how, host = how_target.split(":", 1)
+                    how_of.setdefault(host, how)
 
-                by_target = await _ping_targets([t for _, t in eligible], _ping, "VPN health ping")
-                ping_results = [by_target[t] for _, t in eligible]
+                async def _ping(host: str) -> float | None:
+                    async with sem:
+                        if how_of[host] == "tailscale":
+                            return await ts.ping(host)
+                        return await vpn_integration.icmp_ping(host)
+
+                by_host = await _ping_targets(list(how_of), _ping, "VPN health ping")
+                ping_results = [by_host[t.split(":", 1)[1]] for _, t in eligible]
 
                 # Phase 2: Sequential DB updates (shared session)
                 # Write health check records to LogDB (time-series)
                 async with _get_logdb()() as logdb:
-                    for (conn, target), ping_result in zip(eligible, ping_results, strict=False):
+                    for (conn, how_target), ping_result in zip(
+                        eligible, ping_results, strict=False
+                    ):
                         if ping_result is _SKIPPED:
                             continue  # not checked this cycle; due again next run
+                        target = how_target.split(":", 1)[1]
                         try:
                             latency = None if isinstance(ping_result, Exception) else ping_result
-                            is_healthy = latency is not None
+                            ping_decides = conn.vpn_type not in DAEMON_STATUS_VPN_TYPES
+                            # A tunnel its daemon reports up is healthy even when its far
+                            # side drops pings; the record said "error" every cycle.
+                            is_healthy = latency is not None or (
+                                not ping_decides and conn.status == "connected"
+                            )
 
                             was_healthy = conn.status == "connected"
                             latency_threshold = float(
@@ -230,32 +285,25 @@ def check_vpn_health(self) -> dict[str, Any]:
                             extra["last_health_check_at"] = now.isoformat()
                             conn.extra_data = extra
 
-                            # Detect state transitions and fire alerts (primary DB)
-                            if was_healthy and not is_healthy:
+                            # Detect state transitions and fire alerts (primary DB).
+                            # Reaching the endpoint is NOT the tunnel being up for
+                            # OpenVPN, WireGuard, NetBird and Tailscale: the endpoint
+                            # answers (or, behind a firewall that drops pings,
+                            # doesn't) whatever the tunnel does. Their status and
+                            # their down/restored alerts come from the tunnel daemon
+                            # (PersistentVPNService.sync_live_connections). Letting
+                            # this ping decide flipped a working tunnel to "error"
+                            # every cycle, and the sync flipped it back.
+                            if ping_decides and was_healthy and not is_healthy:
                                 conn.status = "error"
                                 await alert_svc.on_connection_down(
                                     conn,
                                     f"Health check failed: ping to {target} timed out",
                                 )
                                 alerts_fired += 1
-                            elif not was_healthy and is_healthy:
-                                # Reaching the endpoint/remote-IP is NOT proof a
-                                # tunnel-based VPN is actually up — the public
-                                # endpoint is reachable over the internet whether
-                                # or not the tunnel is established. Auto-promoting
-                                # those types to 'connected' here would silently
-                                # undo the honest connect-time status, so only fire
-                                # the restored alert and leave status to the connect
-                                # action / tunnel status. Promote only types whose
-                                # reachability == liveness.
-                                if conn.vpn_type not in (
-                                    "openvpn",
-                                    "wireguard",
-                                    "netbird",
-                                    "tailscale",
-                                ):
-                                    conn.status = "connected"
-                                    conn.connected_at = datetime.now(UTC)
+                            elif ping_decides and not was_healthy and is_healthy:
+                                conn.status = "connected"
+                                conn.connected_at = datetime.now(UTC)
                                 await alert_svc.on_connection_restored(conn, latency_ms=latency)
                                 alerts_fired += 1
                             elif (
@@ -266,6 +314,8 @@ def check_vpn_health(self) -> dict[str, Any]:
                             ):
                                 await alert_svc.on_health_degraded(conn, latency)
                                 alerts_fired += 1
+                            # The latest round trip, for the dashboard (it was never set).
+                            conn.latency_ms = latency
 
                         except Exception as e:
                             logger.warning(
@@ -348,7 +398,7 @@ def auto_reconnect(self) -> dict[str, Any]:
                 except Exception as e:
                     logger.error("VPN auto-reconnect task failed: %s", e)
                     await session.rollback()
-                    return {"error": str(e), "timestamp": datetime.now(UTC).isoformat()}
+                    return {"error": reply_text(str(e)), "timestamp": datetime.now(UTC).isoformat()}
         finally:
             # Release lock and close Redis client
             if _lock_redis:
@@ -361,6 +411,24 @@ def auto_reconnect(self) -> dict[str, Any]:
     return asyncio.run(_run())
 
 
+async def _held_as_observed(session: Any, tunnel_id: Any, observed: Any) -> bool:
+    """The tunnel read again and held until ``session`` ends. False when a request
+    holds it (its push, enable or teardown is running) or it changed since the health
+    check observed it (``observed``: its status and push time then): a verdict on an
+    earlier state is not written over a later one."""
+    from sqlalchemy import select
+
+    from app.models.vpn import SiteToSiteTunnel
+
+    current = await session.scalar(
+        select(SiteToSiteTunnel)
+        .where(SiteToSiteTunnel.id == tunnel_id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+    return current is not None and (current.status, current.provisioned_at) == observed
+
+
 @celery_app.task(
     bind=True, base=FreeSDNTask, name="vpn.check_tunnel_health", soft_time_limit=120, time_limit=180
 )
@@ -371,8 +439,6 @@ def check_tunnel_health(self) -> dict[str, Any]:
     """
 
     async def _run() -> dict[str, Any]:
-        import ipaddress as _ipaddress
-
         from sqlalchemy import select
 
         # Skip-if-running guard (same pattern as check_vpn_health)
@@ -395,13 +461,17 @@ def check_tunnel_health(self) -> dict[str, Any]:
         errors = 0
         status_changes = 0
 
-        def _is_valid_ip(addr: str) -> bool:
-            """Reject hostnames — only allow valid IPv4/IPv6 addresses."""
-            try:
-                _ipaddress.ip_address(addr.strip())
-                return True
-            except (ValueError, AttributeError):
-                return False
+        # A keyed WireGuard tunnel is judged by its gateways' handshake reads, taken
+        # before the session below opens (app/services/vpn_tunnel_handshakes.py).
+        from app.services.vpn_tunnel_handshakes import tunnel_handshake_verdicts
+
+        try:
+            handshake_verdicts = await tunnel_handshake_verdicts(AsyncSessionLocal)
+        except Exception as e:
+            logger.warning("Tunnel handshake reads failed: %s", type(e).__name__)
+            handshake_verdicts = {}
+
+        from app.services.vpn_tunnel_handshakes import tunnel_ping_target
 
         async with AsyncSessionLocal() as session:
             try:
@@ -413,21 +483,62 @@ def check_tunnel_health(self) -> dict[str, Any]:
                     )
                 )
                 tunnels = list(result.scalars().all())
+                # Each tunnel as this check observed it: a verdict is written only on a
+                # tunnel still in that state. A push, an enable or a teardown that
+                # committed meanwhile made the observation stale.
+                observed = {t.id: (t.status, t.provisioned_at) for t in tunnels}
                 alert_svc = VPNAlertService(session)
+                from app.services.vpn_orchestration import VPNOrchestrationService
+
+                orchestration = VPNOrchestrationService(session)
 
                 # Collect eligible tunnels and their health check IPs
                 eligible_tunnels: list[tuple[Any, str]] = []
+                # (tunnel, healthy, why not, rx bytes, tx bytes)
+                outcomes: list[tuple[Any, bool, str | None, int, int]] = []
                 for tunnel in tunnels:
-                    config_a = tunnel.config_a or {}
-                    config_b = tunnel.config_b or {}
-                    health_ip = (
-                        config_a.get("health_check_ip")
-                        or config_b.get("health_check_ip")
-                        or config_a.get("endpoint")
-                        or config_b.get("endpoint")
-                    )
-                    if health_ip and _is_valid_ip(str(health_ip)):
-                        eligible_tunnels.append((tunnel, str(health_ip)))
+                    if (
+                        tunnel.status == "active"
+                        and tunnel.provisioned_at is not None
+                        and not await orchestration.provisioned(tunnel)
+                    ):
+                        # A write of a side since the last push (a teardown or a push
+                        # that stopped partway): one side may be gone, whatever a
+                        # ping or a handshake read says, and with both gone there
+                        # may be no health result at all.
+                        outcomes.append((tunnel, False, CHANGED_SINCE_PUSHED, 0, 0))
+                        continue
+                    verdict = handshake_verdicts.get(tunnel.id)
+                    if (
+                        verdict is not None
+                        and verdict.observed is not None
+                        and verdict.observed != observed[tunnel.id]
+                    ):
+                        # Read for an earlier state: a push, an enable or a teardown
+                        # committed between the gateway reads and this check. Its
+                        # verdict is not written over the later state (a failed
+                        # handshake marked a tunnel just pushed again as error);
+                        # the next check reads it again.
+                        continue
+                    if verdict is not None:
+                        outcomes.append(
+                            (
+                                tunnel,
+                                verdict.healthy,
+                                verdict.message,
+                                verdict.rx_bytes,
+                                verdict.tx_bytes,
+                            )
+                        )
+                        continue
+                    # The one rule the reply says it by (``tunnel_health_check``):
+                    # a tunnel with no address to ping is shown not checked, with why
+                    # (SORT row 102).
+                    health_ip, not_pinged = tunnel_ping_target(tunnel)
+                    if health_ip is None:
+                        logger.info("S2S tunnel %s: not pinged: %s", tunnel.id, not_pinged)
+                        continue
+                    eligible_tunnels.append((tunnel, health_ip))
 
                 # Phase 1: Parallel pings (bounded concurrency)
                 sem = asyncio.Semaphore(10)
@@ -458,48 +569,90 @@ def check_tunnel_health(self) -> dict[str, Any]:
                 # Phase 2: Sequential DB updates
                 from app.models.vpn import VPNHealthCheck
 
+                for (tunnel, health_ip), ping_result in zip(
+                    eligible_tunnels, ping_results, strict=False
+                ):
+                    if ping_result is _SKIPPED:
+                        continue  # its status stands until the next cycle
+                    pinged = ping_result is True
+                    outcomes.append(
+                        (tunnel, pinged, None if pinged else f"Ping to {health_ip} failed", 0, 0)
+                    )
+
                 async with _get_logdb()() as logdb:
-                    for (tunnel, health_ip), ping_result in zip(
-                        eligible_tunnels, ping_results, strict=False
-                    ):
-                        if ping_result is _SKIPPED:
-                            continue  # its status stands until the next cycle
+                    for tunnel, is_healthy, why_not, rx_bytes, tx_bytes in outcomes:
                         try:
-                            is_healthy = ping_result is True
+                            if not await _held_as_observed(
+                                session, tunnel.id, observed.get(tunnel.id)
+                            ):
+                                continue
+                            if not is_healthy and tunnel.provisioned_at is not None:
+                                # Whether a side was written since its push, read again
+                                # under the tunnel's hold:
+                                # a one-side key push records the side, not the
+                                # push time, so a failure read before it is of the
+                                # earlier state; and a side write seen at the first look
+                                # that the gateway then refused left the tunnel as
+                                # pushed, so "changed" no longer holds and the next
+                                # check reads it again.
+                                written = not await orchestration.provisioned(tunnel)
+                                if why_not == CHANGED_SINCE_PUSHED and not written:
+                                    continue
+                                if written:
+                                    why_not, rx_bytes, tx_bytes = CHANGED_SINCE_PUSHED, 0, 0
                             checked += 1
-
-                            # Record tunnel health check to LogDB (time-series)
-                            health_record = VPNHealthCheck(
-                                time=datetime.now(UTC),
-                                connection_id=None,
-                                tunnel_id=tunnel.id,
-                                site_id=tunnel.site_a_id,
-                                is_healthy=is_healthy,
-                                latency_ms=None,
-                                status="active" if is_healthy else "error",
-                                error_message=None if is_healthy else f"Ping to {health_ip} failed",
-                                rx_bytes=0,
-                                tx_bytes=0,
-                                peer_count=0,
-                            )
-                            logdb.add(health_record)
-
                             old_status = tunnel.status
                             new_status = "active" if is_healthy else "error"
                             # The ping target falls back to the far gateway's
                             # public endpoint, so a reply proves the gateway is
                             # up, not that a tunnel exists. One whose push failed
                             # (provisioned_at unset) used to turn active here.
-                            if new_status == "active" and tunnel.provisioned_at is None:
-                                new_status = old_status
+                            # A handshake proves more, but FreeSDN's "active"
+                            # still means FreeSDN pushed it.
+                            if new_status == "active" and not await orchestration.provisioned(
+                                tunnel
+                            ):
+                                if tunnel.provisioned_at is None or old_status != "active":
+                                    new_status = old_status
+                                    if old_status != "active":
+                                        # Recorded as what it stays: a reply does not
+                                        # make it active.
+                                        is_healthy = False
+                                        why_not = (
+                                            why_not or tunnel.error_message or CHANGED_SINCE_PUSHED
+                                        )
+                                        if tunnel.provisioned_at is not None:
+                                            # Written since the read: its counters are
+                                            # the earlier state's.
+                                            rx_bytes, tx_bytes = 0, 0
+                                else:
+                                    # Written since the check above began: one side may
+                                    # be gone, whatever answers the ping. Its counters are
+                                    # the earlier state's.
+                                    new_status, is_healthy = "error", False
+                                    why_not, rx_bytes, tx_bytes = CHANGED_SINCE_PUSHED, 0, 0
+
+                            # Recorded in LogDB (time-series) as the check concluded.
+                            logdb.add(
+                                VPNHealthCheck(
+                                    time=datetime.now(UTC),
+                                    connection_id=None,
+                                    tunnel_id=tunnel.id,
+                                    site_id=tunnel.site_a_id,
+                                    is_healthy=is_healthy,
+                                    latency_ms=None,
+                                    status="active" if is_healthy else "error",
+                                    error_message=None if is_healthy else why_not,
+                                    rx_bytes=rx_bytes,
+                                    tx_bytes=tx_bytes,
+                                    peer_count=0,
+                                )
+                            )
 
                             if old_status != new_status:
                                 tunnel.status = new_status
                                 tunnel.last_health_check = datetime.now(UTC)
-                                if not is_healthy:
-                                    tunnel.error_message = f"Health check to {health_ip} failed"
-                                else:
-                                    tunnel.error_message = None
+                                tunnel.error_message = None if is_healthy else why_not
 
                                 await alert_svc.on_tunnel_status_change(
                                     tunnel_id=tunnel.id,
@@ -580,7 +733,7 @@ def purge_old_vpn_health_checks(self, retention_days: int = 30) -> dict[str, Any
             except Exception as e:
                 logger.error("VPN health check purge failed: %s", e)
                 await logdb.rollback()
-                return {"error": str(e)}
+                return {"error": reply_text(str(e))}
 
     return asyncio.run(_run())
 
@@ -641,7 +794,7 @@ def scan_vpn_certificates(self) -> dict[str, Any]:
             except Exception as e:
                 logger.error("VPN cert scan task failed: %s", e)
                 await session.rollback()
-                return {"error": str(e)}
+                return {"error": reply_text(str(e))}
 
     return asyncio.run(_run())
 
@@ -680,6 +833,6 @@ def purge_old_vpn_events(self, retention_days: int = 90) -> dict[str, Any]:
             except Exception as e:
                 logger.error("VPN event purge failed: %s", e)
                 await session.rollback()
-                return {"error": str(e)}
+                return {"error": reply_text(str(e))}
 
     return asyncio.run(_run())

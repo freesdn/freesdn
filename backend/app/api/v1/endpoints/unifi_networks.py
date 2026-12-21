@@ -54,8 +54,6 @@ async def list_networks(
 ) -> UniFiNetworksResponse:
     try:
         networks = await adapter.list_networks(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiNetworksResponse(
@@ -82,8 +80,6 @@ async def get_network(
 ) -> UniFiNetworkResponse:
     try:
         network = await adapter.get_network(site, network_id)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     # surface a clean 404 rather than 200 + ``network: null``.

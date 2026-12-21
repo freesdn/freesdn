@@ -276,6 +276,16 @@ async def test_a_paused_gateway_is_never_contacted(fleet):
     await f.db.refresh(target)
     assert target.last_status == "paused" and target.lease_until is None
     assert target.next_due_at > datetime.now(UTC) + timedelta(hours=23)
+    # "Capture now" says so up front instead of answering "queued" and stopping at
+    # "paused" (seen on the lab install, 2026-12-07); resumed, it is accepted.
+    with pytest.raises(backup_module.CaptureRefused) as paused:
+        await service.claim_manual(target)
+    assert paused.value.status_code == 409 and "paused" in paused.value.detail
+    assert f.calls == []
+    f.gws.opnsense.sync_enabled = True
+    await f.db.flush()
+    manual = await service.claim_manual(target)
+    assert manual.target_id == target.id
 
 
 @pytest.mark.parametrize(

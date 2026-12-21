@@ -9,10 +9,14 @@
 import { useTranslation } from 'react-i18next';
 import { Users, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import type { RingGroup } from '../types';
 
 export interface PBXRingGroupsTabProps {
+  /** The read's error: shown with a retry in place of the empty state, so a failed read never reads as "none". */
+  loadError?: unknown;
+  onRetryLoad?: () => void;
   ringGroups: RingGroup[];
   rgColumns: DataTableColumn<RingGroup>[];
   rgLoading: boolean;
@@ -21,6 +25,8 @@ export interface PBXRingGroupsTabProps {
 }
 
 export function PBXRingGroupsTab({
+  loadError,
+  onRetryLoad,
   ringGroups,
   rgColumns,
   rgLoading,
@@ -32,9 +38,9 @@ export function PBXRingGroupsTab({
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-semibold">{t('PBXRingGroupsTab.heading')}</h3>
+          <h2 className="text-lg font-semibold">{t('PBXRingGroupsTab.heading')}</h2>
           <p className="text-sm text-muted-foreground">
-            {t('PBXRingGroupsTab.configuredCount', { n: ringGroups.length })}
+            {t('PBXRingGroupsTab.configuredCount', { count: ringGroups.length, n: ringGroups.length })}
           </p>
         </div>
         {onCreate && (
@@ -51,6 +57,9 @@ export function PBXRingGroupsTab({
         itemName={t('PBXRingGroupsTab.itemName')}
         onRowClick={(row) => onSelectRingGroup(row)}
         emptyState={
+          loadError ? (
+            <ErrorState error={loadError} onRetry={onRetryLoad} />
+          ) :
           <div className="flex flex-col items-center gap-3 py-12">
             <Users className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('PBXRingGroupsTab.empty')}</p>

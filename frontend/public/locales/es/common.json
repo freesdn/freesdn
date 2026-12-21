@@ -3,8 +3,8 @@
   "welcomeUser": "Bienvenido, {{name}}!",
   "appName": "FreeSDN",
   "appDescription": "Plataforma Unificada de Gestión de Redes",
-  "loading": "Cargando...",
-  "saving": "Guardando...",
+  "loading": "Cargando…",
+  "saving": "Guardando…",
   "success": "Éxito",
   "error": "Error",
   "warning": "Advertencia",
@@ -17,7 +17,7 @@
   "create": "Crear",
   "update": "Actualizar",
   "search": "Buscar",
-  "searchPlaceholder": "Buscar...",
+  "searchPlaceholder": "Buscar…",
   "filter": "Filtrar",
   "reset": "Restablecer",
   "apply": "Aplicar",
@@ -29,6 +29,170 @@
   "no": "No",
   "ok": "OK",
   "actions": "Acciones",
+  "moreActions": "Más acciones",
+  "showSecret": "Mostrar secreto",
+  "hideSecret": "Ocultar secreto",
+  "showPassword": "Mostrar contraseña",
+  "hidePassword": "Ocultar contraseña",
+  "opensInNewTab": "(se abre en una pestaña nueva)",
+  "view": "Ver",
+  "viewNamed": "Ver {{name}}",
+  "editNamed": "Editar {{name}}",
+  "deleteNamed": "Eliminar {{name}}",
+  "enableNamed": "Activar {{name}}",
+  "disableNamed": "Desactivar {{name}}",
+  "openNamed": "Abrir {{name}}",
+  "acknowledge": "Reconocer",
+  "resolve": "Resolver",
+  "restore": "Restaurar",
+  "stop": "Detener",
+  "viewLog": "Ver registro",
+  "filterLabels": {
+    "status": "Estado",
+    "type": "Tipo",
+    "source": "Origen",
+    "timeRange": "Intervalo de tiempo",
+    "action": "Acción",
+    "band": "Banda",
+    "camera": "Cámara",
+    "channel": "Canal",
+    "connection": "Conexión",
+    "controller": "Controlador",
+    "device": "Dispositivo",
+    "deviceType": "Tipo de dispositivo",
+    "dhcp": "DHCP",
+    "direction": "Dirección",
+    "nvr": "NVR",
+    "pbx": "PBX",
+    "platform": "Plataforma",
+    "role": "Rol",
+    "scope": "Ámbito",
+    "severity": "Gravedad",
+    "site": "Sitio",
+    "state": "Estado",
+    "vendor": "Fabricante",
+    "organization": "Organización",
+    "category": "Categoría",
+    "sort": "Ordenar por",
+    "eventType": "Tipo de evento",
+    "layout": "Diseño"
+  },
+  "rateStars_one": "Valorar con {{count}} estrella",
+  "rateStars_other": "Valorar con {{count}} estrellas",
+  "remove": "Quitar",
+  "examplePlaceholders": {
+    "firstName": "Ana",
+    "lastName": "García",
+    "username": "agarcia",
+    "fullName": "Ana García"
+  },
+  "statusValues": {
+    "online": "En línea",
+    "offline": "Sin conexión",
+    "unknown": "Desconocido",
+    "ok": "OK",
+    "healthy": "Correcto",
+    "degraded": "Degradado",
+    "unhealthy": "Con problemas",
+    "down": "Caído",
+    "up": "Activo",
+    "error": "Error",
+    "warning": "Advertencia",
+    "warnings": "Advertencias",
+    "info": "Información",
+    "debug": "Depuración",
+    "notice": "Aviso",
+    "critical": "Crítico",
+    "high": "Alta",
+    "medium": "Media",
+    "low": "Baja",
+    "normal": "Normal",
+    "pending": "Pendiente",
+    "queued": "En cola",
+    "scheduled": "Programado",
+    "running": "En ejecución",
+    "applying": "Aplicando",
+    "applied": "Aplicado",
+    "completed": "Completado",
+    "success": "Correcto",
+    "succeeded": "Correcto",
+    "partial": "Parcial",
+    "partially_failed": "Fallo parcial",
+    "failed": "Fallido",
+    "failing": "Fallando",
+    "cancelled": "Cancelado",
+    "skipped": "Omitido",
+    "timeout": "Tiempo agotado",
+    "discarded": "Descartado",
+    "denied": "Denegado",
+    "rejected": "Rechazado",
+    "approved": "Aprobado",
+    "active": "Activo",
+    "inactive": "Inactivo",
+    "enabled": "Habilitado",
+    "disabled": "Deshabilitado",
+    "started": "Iniciado",
+    "stopped": "Detenido",
+    "paused": "En pausa",
+    "connected": "Conectado",
+    "disconnected": "Desconectado",
+    "connecting": "Conectando",
+    "provisioning": "Aprovisionando",
+    "recording": "Grabando",
+    "open": "Abierto",
+    "acknowledged": "Reconocido",
+    "investigating": "En investigación",
+    "mitigated": "Mitigado",
+    "resolved": "Resuelto",
+    "closed": "Cerrado",
+    "firing": "Activa",
+    "delivered": "Entregado",
+    "retrying": "Reintentando",
+    "expired": "Caducado",
+    "stale": "Obsoleto",
+    "available": "Disponible",
+    "unavailable": "No disponible",
+    "maintenance": "Mantenimiento",
+    "unreachable": "Inaccesible",
+    "current": "Actual",
+    "missing": "Ausente",
+    "invalid": "No válido",
+    "failure": "Fallo",
+    "blocked": "Bloqueado",
+    "updating": "Actualizando",
+    "neutral": "Neutro",
+    "syncing": "Sincronizando",
+    "on": "Encendido",
+    "off": "Apagado",
+    "lease_lost": "Interrumpida (concesión perdida)"
+  },
+  "cronExpression": "Expresión cron",
+  "accessLevel": "Nivel de acceso",
+  "nameLabel": "Nombre",
+  "txPower": "Potencia de transmisión",
+  "decision": "Decisión",
+  "clearSelection": "Borrar selección",
+  "previousMonth": "Mes anterior",
+  "nextMonth": "Mes siguiente",
+  "dismiss": "Descartar",
+  "refresh": "Actualizar",
+  "download": "Descargar",
+  "exportPng": "Exportar como PNG",
+  "moveUp": "Subir",
+  "moveDown": "Bajar",
+  "play": "Reproducir",
+  "pause": "Pausar",
+  "enterFullscreen": "Pantalla completa",
+  "exitFullscreen": "Salir de pantalla completa",
+  "toggleSidebar": "Mostrar u ocultar el panel lateral",
+  "gridView": "Vista de cuadrícula",
+  "listView": "Vista de lista",
+  "expandRow": "Expandir fila",
+  "collapseRow": "Contraer fila",
+  "displayOptions": "Opciones de visualización",
+  "muteAlertSound": "Silenciar el sonido de alerta",
+  "unmuteAlertSound": "Activar el sonido de alerta",
+  "hangUp": "Colgar",
   "details": "Detalles",
   "settings": "Configuración",
   "help": "Ayuda",
@@ -97,7 +261,7 @@
       "namePlaceholder": "Nombre del sitio (p. ej. Oficina principal)",
       "create": "Crear",
       "createError": "No se pudo crear el sitio",
-      "loading": "Cargando...",
+      "loading": "Cargando…",
       "noSitesCreate": "Sin sitios · crea uno →",
       "selectPlaceholder": "Seleccionar sitio",
       "noSitesYet": "Aún no hay sitios",
@@ -129,7 +293,12 @@
       },
       "vendors": {
         "other": "Otro"
-      }
+      },
+      "rtspPort": "Puerto RTSP",
+      "rtspPortHint": "Donde la cámara transmite el vídeo, normalmente 554.",
+      "webPort": "Puerto web",
+      "webPortPlaceholder": "Sin definir",
+      "webPortHint": "Donde FreeSDN accede a la API web de la cámara (Hikvision ISAPI, ONVIF), a menudo 80. Vacío: 80 para Hikvision; si no, el puerto RTSP."
     },
     "discover": {
       "scan": {
@@ -162,17 +331,20 @@
           "firmware": "Firmware",
           "serial": "Número de serie"
         },
-        "invalidHost": "Introduzca una dirección IP o nombre de host válido"
+        "invalidHost": "Introduzca una dirección IP o nombre de host válido",
+        "webPort": "Puerto web",
+        "webPortHint": "El puerto de la página web del dispositivo, normalmente 80."
       },
       "channels": {
         "channelCount": "{{count}} canales",
+        "channelCount_one": "{{count}} canal",
         "nvrName": "Nombre del NVR",
         "nvrNamePlaceholder": "NVR de oficina",
         "cameraChannels": "Canales de cámara",
         "selectedCount": "{{selected}} / {{total}} seleccionados",
         "onlineCount": "{{count}} en línea",
         "offlineCount": "{{count}} sin conexión",
-        "searchPlaceholder": "Buscar cámaras...",
+        "searchPlaceholder": "Buscar cámaras…",
         "selectAll": "Seleccionar todo",
         "deselectAll": "Deseleccionar todo",
         "onlineOnly": "Solo en línea",
@@ -229,6 +401,7 @@
     "loading": "Cargando…",
     "loadingCapabilities": "Cargando funciones inteligentes…",
     "sensitivity": "Sensibilidad",
+    "sensitivityOf": "Sensibilidad de {{name}}",
     "low": "Baja",
     "high": "Alta",
     "notSupported": "No compatible",
@@ -246,7 +419,7 @@
       "face": "Detección de rostros"
     },
     "motion": {
-      "gridHint": "Haz clic o arrastra las celdas para activar las regiones de detección de movimiento",
+      "gridHint": "Haz clic o arrastra las celdas para activar las regiones de detección de movimiento, o enfoca la cuadrícula y usa las flechas y Espacio",
       "enableLabel": "Activar detección de movimiento",
       "enableDescription": "Genera eventos cuando se detecta movimiento en el campo de visión."
     },
@@ -273,6 +446,7 @@
       "noRegions": "No hay regiones de máscara de privacidad configuradas.",
       "region": "Región {{id}}",
       "points": "{{count}} ptos",
+      "points_one": "{{count}} pto",
       "addRegion": "Añadir máscara",
       "editTitle": "Dibujar máscara de privacidad"
     },
@@ -283,7 +457,8 @@
       "generationSpeed": "Velocidad de generación",
       "generationSpeedHint": "1 = menos capturas, 5 = más"
     },
-    "editArea": "Editar área ({{count}} pts)"
+    "editArea": "Editar área ({{count}} pts)",
+    "editArea_one": "Editar área ({{count}} pt)"
   },
   "RunScanDialog": {
     "trigger": {
@@ -329,6 +504,10 @@
       "currentScanner": "Escáner actual",
       "started": "Iniciado",
       "completed": "Completado"
+    },
+    "scanTypes": {
+      "quick": "Rápido",
+      "full": "Completo"
     }
   },
   "DeviceDetailsDialog": {
@@ -366,6 +545,27 @@
       "noDriverMatch": "No se encontró coincidencia de controlador"
     },
     "copyValue": "Copiar {{label}}"
+  },
+  "CameraClockCard": {
+    "title": "Reloj",
+    "mode": "Modo de hora",
+    "timeZone": "Zona horaria",
+    "deviceTime": "Reloj de la cámara",
+    "server": "Servidor NTP",
+    "port": "Puerto",
+    "interval": "Sincronizar cada (minutos)",
+    "help": "Al guardar, la cámara pasa a NTP y se sincroniza con este servidor. Es una escritura preparada, así que el modo de solo lectura la bloquea.",
+    "save": "Usar este servidor NTP",
+    "saving": "Guardando…",
+    "saved": "La cámara ya usa este servidor.",
+    "saveFailed": "La cámara no aceptó el servidor NTP.",
+    "readFailed": "No se pudo leer el reloj de la cámara.",
+    "serverInvalid": "Introduce una dirección IP o un nombre de host, sin espacios.",
+    "numbersInvalid": "El puerto va de 1 a 65535; el intervalo, de 1 a 10080 minutos.",
+    "needsManage": "Requiere permiso para gestionar cámaras"
+  },
+  "CameraNotOffered": {
+    "text": "Esta cámara no ofrece esta función."
   },
   "CameraHealthPanel": {
     "chart": {
@@ -446,7 +646,7 @@
     }
   },
   "DataTable": {
-    "searchPlaceholder": "Buscar...",
+    "searchPlaceholder": "Buscar…",
     "selectAllRows": "Seleccionar todas las filas",
     "selectRow": "Seleccionar fila",
     "selectRowNamed": "Seleccionar {{name}}",
@@ -458,7 +658,8 @@
       "searchDescription": "Ningún resultado de {{itemName}} coincide con \"{{searchQuery}}\". Intenta ajustar tu búsqueda."
     },
     "pagination": {
-      "showing": "Mostrando {{startItem}} a {{endItem}} de {{totalItems}} {{itemName}}",
+      "showing": "Mostrando {{startItem}} a {{endItem}} de {{count}} {{itemName}}",
+      "showing_one": "Mostrando {{startItem}} de {{count}}",
       "rowsPerPage": "Filas por página",
       "pageOf": "Página {{current}} de {{total}}",
       "firstPage": "Primera página",
@@ -470,7 +671,8 @@
       "button": "Elegir columnas",
       "title": "Columnas",
       "reset": "Restablecer valores predeterminados"
-    }
+    },
+    "items": "elementos"
   },
   "ModuleGuard": {
     "title": "Módulo no habilitado",
@@ -485,7 +687,7 @@
     "helpText": "Contacta a tu administrador si crees que este módulo debería estar habilitado."
   },
   "ProtectedRoute": {
-    "loading": "Cargando...",
+    "loading": "Cargando…",
     "unauthorized": {
       "title": "Acceso denegado",
       "description": "No tienes permiso para acceder a esta página. Comunícate con tu administrador si crees que se trata de un error.",
@@ -494,10 +696,11 @@
     }
   },
   "BulkActionsBar": {
-    "selectedCount": "{{count}} {{item}} seleccionados",
-    "selectAll": "Seleccionar los {{count}} {{item}}",
+    "selectAll": "Seleccionar los {{count}}",
     "all": "(todos)",
-    "clearSelection": "Borrar selección"
+    "clearSelection": "Borrar selección",
+    "selectedCount_one": "{{count}} seleccionado",
+    "selectedCount_other": "{{count}} seleccionados"
   },
   "Dialog": {
     "close": {
@@ -506,7 +709,7 @@
     }
   },
   "ContextActionsMenu": {
-    "loading": "Cargando..."
+    "loading": "Cargando…"
   },
   "AddControllerModal": {
     "title": {
@@ -557,11 +760,11 @@
         "placeholder": "Selecciona la región en la nube"
       },
       "clientId": {
-        "label": "Client ID *",
+        "label": "ID de cliente *",
         "placeholder": "Desde Omada → Configuración → Integración de plataforma → OpenAPI"
       },
       "clientSecret": {
-        "label": "Client Secret *"
+        "label": "Secreto de cliente *"
       },
       "omadaId": {
         "label": "ID del controlador Omada (omadacId) *",
@@ -592,7 +795,7 @@
       "title": "Prueba de conexión",
       "helper": "Verifica la conectividad antes de agregar",
       "button": "Probar conexión",
-      "testing": "Probando...",
+      "testing": "Probando…",
       "successTitle": "Conexión exitosa",
       "failedTitle": "Conexión fallida",
       "details": {
@@ -637,9 +840,9 @@
       "statusAria": "Estado de conexión: {{status}}",
       "connected": "Conectado",
       "disconnected": "Desconectado",
-      "connectingLabel": "Conectando...",
+      "connectingLabel": "Conectando…",
       "tooltipOnline": "Actualizaciones en tiempo real activas",
-      "tooltipConnecting": "Estableciendo conexión...",
+      "tooltipConnecting": "Estableciendo conexión…",
       "tooltipOffline": "Haz clic para reconectar"
     },
     "notifications": {
@@ -833,7 +1036,9 @@
     "legend": {
       "continuous": "Continua",
       "motion": "Movimiento",
-      "alarm": "Alarma"
+      "alarm": "Alarma",
+      "manual": "Manual",
+      "other": "Otro"
     },
     "errors": {
       "loadFailed": "Error al cargar las grabaciones"
@@ -841,7 +1046,8 @@
     "empty": {
       "noRecordings": "No hay grabaciones en este intervalo de tiempo",
       "notSupported": "Línea de tiempo no disponible para este modelo de cámara"
-    }
+    },
+    "playbackPosition": "Posición de reproducción"
   },
   "vendorSupport": {
     "tiers": {
@@ -860,7 +1066,7 @@
       "title": "Cámaras"
     },
     "search": {
-      "placeholder": "Buscar cámaras..."
+      "placeholder": "Buscar cámaras…"
     },
     "status": {
       "placeholder": "Estado",
@@ -910,8 +1116,15 @@
       "criticalMany": "{{count}} alertas críticas requieren atención"
     },
     "viewAll": "Ver todas las {{count}} alertas",
+    "viewAll_one": "Ver {{count}} alerta",
     "acknowledge": "Confirmar",
-    "acknowledgeAlert": "Confirmar alerta: {{title}}"
+    "acknowledgeAlert": "Confirmar alerta: {{title}}",
+    "unreadable": {
+      "title": "No se pudieron leer las alertas",
+      "description": "Abre Alertas para ver qué está activo."
+    },
+    "partlyUnreadable": "No se pudieron leer algunas alertas; esta lista puede estar incompleta.",
+    "ruleSource": "Regla de alerta"
   },
   "DeviceStatusWidget": {
     "status": {
@@ -921,7 +1134,8 @@
       "unknown": "Desconocido"
     },
     "tooltip": {
-      "devices": "{{n}} dispositivos"
+      "devices": "{{n}} dispositivos",
+      "devices_one": "{{n}} dispositivo"
     }
   },
   "DestructiveConfirmDialog": {
@@ -934,6 +1148,12 @@
       "message": "El modo de solo lectura está activado: este cambio será rechazado.",
       "link": "Desactívelo en Ajustes"
     }
+  },
+  "UnsavedEdits": {
+    "title": "¿Salir de esta página?",
+    "body": "Lo que escribió aquí no se ha guardado y se perderá.",
+    "leave": "Salir de la página",
+    "stay": "Quedarse"
   },
   "ConfirmDialog": {
     "confirm": "Confirmar",
@@ -1030,7 +1250,8 @@
     "operations": {
       "create": "crear",
       "update": "actualizar",
-      "delete": "eliminar"
+      "delete": "eliminar",
+      "run": "ejecutar"
     },
     "change": {
       "targetLabel": "Destino:",
@@ -1038,7 +1259,8 @@
       "applyAria": "Aplicar {{feature}}",
       "discardAria": "Descartar {{feature}}",
       "payload": "Carga útil",
-      "applyResponse": "Respuesta de la aplicación"
+      "applyResponse": "Respuesta de la aplicación",
+      "heldBy": "Un cambio anterior al mismo objeto, hecho {{when}}, va primero: aplícalo o descártalo y luego este."
     },
     "readOnly": {
       "title": "Aplicación rechazada: la API es de solo lectura",
@@ -1093,7 +1315,8 @@
     },
     "bulkApply": {
       "title": "¿Aplicar todos los cambios pendientes?",
-      "bodyBefore": "{{count}} cambio(s) se enviarán a",
+      "bodyBefore_one": "{{count}} cambio se enviará a",
+      "bodyBefore_other": "{{count}} cambios se enviarán a",
       "bodyAfter": " de forma secuencial. La aplicación en bloque SE DETIENE en el primer error.",
       "summaryAria": "Resumen de cambios pendientes",
       "stopped": "Detenido en {{current}} / {{total}}: {{error}}",
@@ -1118,7 +1341,8 @@
       },
       "allApplied": {
         "title": "Todos los cambios aplicados",
-        "description": "{{count}} cambio(s) enviados a {{gatewayName}}."
+        "description_one": "{{count}} cambio enviado a {{gatewayName}}.",
+        "description_other": "{{count}} cambios enviados a {{gatewayName}}."
       }
     },
     "confirmResolve": {
@@ -1144,17 +1368,36 @@
       "pendingRestart": "La configuración está guardada, pero los ajustes actuales aún difieren. Programe un reinicio; FreeSDN volverá a comprobar sin repetir la escritura.",
       "stateVerified": "El estado solicitado se verificó leyendo la configuración del proveedor.",
       "deletionVerified": "La tarea de eliminación terminó y se verificó que el ID está libre. Esto no certifica el borrado del almacenamiento.",
-      "nodePowerManual": "Verifique el apagado o reinicio del host por una vía de gestión independiente antes de resolver el recibo. Perder la conexión no demuestra la finalización.",
+      "nodePowerManual": "Verifique el apagado o reinicio del host por una vía de gestión independiente antes de resolver el recibo. Perder la conexión no demuestra la finalización. Hasta que se resuelva, FreeSDN rechaza las siguientes escrituras en este controlador Proxmox.",
       "haVerified": "Se verificó la configuración de HA solicitada. No se verificaron la salud de las cargas ni la conmutación por error.",
       "certificateVerified": "Se verificaron el certificado guardado y el punto TLS configurado; no todos los nodos, la confianza completa ni el borrado de claves.",
-      "certificateVerify": "La activación no está verificada por completo. Compruebe el punto de conexión y la consola antes de resolver. No repita la escritura a ciegas."
+      "certificateVerify": "La activación no está verificada por completo. Compruebe el punto de conexión y la consola antes de resolver. No repita la escritura a ciegas.",
+      "creationVerified": "La configuración del nuevo invitado se leyó de Proxmox y coincide con la solicitud. No se verifica si el invitado arranca o es accesible.",
+      "backupJobVerified": "La configuración del trabajo de copia de seguridad se leyó de Proxmox y coincide con la solicitud. No se verifican las copias que haga el trabajo.",
+      "firewallVerified": "La configuración del firewall se leyó de Proxmox y coincide con la solicitud. No se verifica si el tráfico se filtra como se pretende.",
+      "uploadVerified": "El archivo subido está en el inventario del almacenamiento con el tamaño revisado. Su contenido no se vuelve a comprobar después de la subida.",
+      "volumeAbsenceVerified": "El volumen ya no está en el inventario del almacenamiento. Esto no certifica que los datos se hayan borrado.",
+      "taskStopped": "La tarea ya no se está ejecutando. No se verifica lo que hizo antes de detenerse, y detenerla no deshizo nada.",
+      "awaitingReadback": "Esperando leer el resultado de Proxmox. FreeSDN vuelve a comprobarlo sin repetir la escritura.",
+      "taskStillRunning": "Se solicitó la detención, pero la tarea sigue ejecutándose. FreeSDN vuelve a comprobarlo sin repetir la solicitud.",
+      "migrationRunning": "La migración sigue en curso. FreeSDN vuelve a comprobarlo sin repetir la solicitud.",
+      "verifiedWithWarnings": "El cambio se verificó, pero Proxmox informó advertencias. Lea el registro de la tarea en Proxmox antes de continuar.",
+      "certificateManual": "Este nodo no es al que se conecta FreeSDN, así que FreeSDN no pudo comprobar el cambio de certificado. Compruebe el nodo y su acceso de recuperación por consola y luego márquelo como resuelto. No repita la escritura a ciegas. Hasta que se resuelva, FreeSDN rechaza las siguientes escrituras en este controlador Proxmox.",
+      "nodePowerAwaiting": "Proxmox aceptó la solicitud. FreeSDN espera a ver que ocurra y lo comprueba cada 30 segundos durante un máximo de 15 minutos, sin repetirla. Hasta entonces este cambio no se puede descartar y las demás escrituras en este clúster esperan.",
+      "nodeRebootNotYet": "El nodo sigue respondiendo con el arranque que tenía antes de la solicitud: el reinicio aún no se ha producido. FreeSDN lo comprueba cada 30 segundos durante un máximo de 15 minutos. Hasta entonces este cambio no se puede descartar y las demás escrituras en este clúster esperan.",
+      "nodeRebootAwaitingReturn": "El nodo no responde: está apagado o volviendo. FreeSDN lo comprueba cada 30 segundos durante un máximo de 15 minutos. Hasta entonces este cambio no se puede descartar y las demás escrituras en este clúster esperan.",
+      "nodeShutdownAwaitingReport": "El clúster aún indica que el nodo está en línea, o no se le pudo consultar. FreeSDN lo comprueba cada 30 segundos durante un máximo de 15 minutos. Hasta entonces este cambio no se puede descartar y las demás escrituras en este clúster esperan.",
+      "nodeRebootVerified": "El nodo respondió con una hora de arranque posterior a la solicitud, así que se reinició. Sus invitados no se comprobaron.",
+      "nodeShutdownVerified": "El clúster con el que habla FreeSDN indica que el nodo está fuera de línea. Es la vista del clúster; no demuestra que la alimentación esté apagada.",
+      "nodeShutdownSingleManual": "Ningún otro nodo puede informar del apagado de un nodo único. Verifíquelo por una vía de gestión independiente antes de resolver este recibo. Hasta que se resuelva, FreeSDN rechaza las siguientes escrituras en este controlador Proxmox.",
+      "nodeShutdownConnectedManual": "Este es el nodo con el que habla FreeSDN, así que no queda ningún nodo que informe de su apagado. Verifíquelo por una vía de gestión independiente antes de resolver este recibo. Hasta que se resuelva, FreeSDN rechaza las siguientes escrituras en este controlador Proxmox."
     }
   },
   "CameraAccessPanel": {
     "title": "Control de acceso a la cámara",
     "description": "Gestiona quién puede acceder a {{camera}} y qué puede hacer.",
     "thisCamera": "esta cámara",
-    "loading": "Cargando concesiones de acceso...",
+    "loading": "Cargando concesiones de acceso…",
     "loadError": "No se pudieron cargar las concesiones de acceso.",
     "unknownUser": "Usuario desconocido",
     "expired": "Caducado",
@@ -1202,7 +1445,7 @@
     },
     "form": {
       "userLabel": "Usuario",
-      "userPlaceholder": "Seleccionar usuario...",
+      "userPlaceholder": "Seleccionar usuario…",
       "accessLevelLabel": "Nivel de acceso",
       "expiresLabel": "Caduca en (días)",
       "expiresPlaceholder": "Nunca",
@@ -1270,7 +1513,7 @@
   },
   "Sidebar": {
     "search": {
-      "placeholder": "Buscar...",
+      "placeholder": "Buscar…",
       "ariaLabel": "Buscar en la navegación"
     },
     "dashboard": "Panel",
@@ -1293,7 +1536,8 @@
       "info": "Información y superior",
       "warning": "Advertencia y superior",
       "critical": "Solo críticos"
-    }
+    },
+    "navAriaLabel": "Navegación principal"
   },
   "DeviceTypeIcon": {
     "types": {
@@ -1332,7 +1576,7 @@
       "label": "Reproducción"
     },
     "status": {
-      "reconnecting": "Reconectando...",
+      "reconnecting": "Reconectando…",
       "retry": "REINTENTAR",
       "err": "ERROR",
       "live": "EN VIVO",
@@ -1364,7 +1608,8 @@
     },
     "warning": {
       "label": "Advertencia:",
-      "message": "Este controlador tiene {{count}} dispositivo(s) asociado(s). Al eliminar el controlador también se eliminarán todos los registros de dispositivos."
+      "message_one": "Este controlador tiene {{count}} dispositivo asociado. Al eliminar el controlador también se eliminarán todos los registros de dispositivos.",
+      "message_other": "Este controlador tiene {{count}} dispositivos asociados. Al eliminar el controlador también se eliminarán todos los registros de dispositivos."
     },
     "confirmLabel": {
       "before": "Escribe ",
@@ -1389,6 +1634,7 @@
       "pending": "Pendiente"
     },
     "devicesCount": "{{count}} dispositivos",
+    "devicesCount_one": "{{count}} dispositivo",
     "time": {
       "justNow": "Justo ahora",
       "minutesAgo": "hace {{count}} min",
@@ -1411,7 +1657,8 @@
       "title": "No se encontraron resultados",
       "descriptionWithQuery": "No hay resultados para \"{{query}}\". Intenta ajustar tu búsqueda o filtros.",
       "description": "Intenta ajustar tu búsqueda o filtros.",
-      "clear": "Limpiar búsqueda"
+      "clear": "Limpiar búsqueda",
+      "clearFilters": "Borrar filtros"
     },
     "noData": {
       "title": "Aún no hay {{type}}",
@@ -1425,7 +1672,8 @@
     },
     "inlineError": {
       "retry": "Reintentar"
-    }
+    },
+    "staleRead": "No se pudo actualizar. Esto es lo que se leyó {{when}}."
   },
   "WizardDialog": {
     "actions": {
@@ -1568,7 +1816,7 @@
       "presetName": "Preajuste {{id}}"
     },
     "stream": {
-      "connecting": "Conectando al flujo...",
+      "connecting": "Conectando al flujo…",
       "unavailable": "Flujo no disponible",
       "retry": "Reintentar",
       "label": "Flujo",
@@ -1615,7 +1863,7 @@
       "heading": "Verifica tu identidad",
       "instructions": "Ingresa el código de 6 dígitos de tu aplicación de autenticación",
       "codeLabel": "Código de autenticación",
-      "verifying": "Verificando...",
+      "verifying": "Verificando…",
       "verifyButton": "Verificar código",
       "backToLogin": "Volver al inicio de sesión"
     },
@@ -1629,7 +1877,7 @@
       "rememberMe": "Recordarme durante 30 días",
       "hidePassword": "Ocultar contraseña",
       "showPassword": "Mostrar contraseña",
-      "signingIn": "Iniciando sesión...",
+      "signingIn": "Iniciando sesión…",
       "signIn": "Iniciar sesión",
       "noAccount": "No tienes una cuenta?",
       "requestAccess": "Solicitar acceso"
@@ -1638,7 +1886,7 @@
       "agreePrefix": "Al iniciar sesión, aceptas nuestros",
       "termsOfService": "Terminos del servicio",
       "and": "y",
-      "privacyPolicy": "Politica de privacidad"
+      "privacyPolicy": "Política de privacidad"
     }
   },
   "AgentSettingsPanel": {
@@ -1684,7 +1932,7 @@
     "subtitle": "Ingrese su correo electrónico y le enviaremos un enlace para restablecerla",
     "emailLabel": "Correo electrónico",
     "actions": {
-      "sending": "Enviando...",
+      "sending": "Enviando…",
       "sendResetLink": "Enviar enlace de restablecimiento",
       "backToLogin": "Volver al inicio de sesión"
     },
@@ -1695,6 +1943,7 @@
     }
   },
   "NetworkHealthWidget": {
+    "notMeasured": "La latencia, la pérdida de paquetes, el rendimiento y la disponibilidad requieren mediciones activas, y aún no se recopilan para esta vista. FreeSDN no muestra nada en lugar de una estimación.",
     "metrics": {
       "latency": "Latencia",
       "packetLoss": "Pérdida de paquetes"
@@ -1744,15 +1993,10 @@
       "illegalAccess": "Acceso no autorizado",
       "alarmInput": "Entrada de alarma"
     },
-    "time": {
-      "justNow": "ahora mismo",
-      "minutesAgo": "hace {{n}} min",
-      "hoursAgo": "hace {{n}} h",
-      "daysAgo": "hace {{n}} d"
-    },
     "badge": {
       "cameraEvents": "Eventos de cámara",
-      "unacknowledgedTooltip": "{{n}} evento(s) sin confirmar",
+      "unacknowledgedTooltip_one": "{{count}} evento sin confirmar",
+      "unacknowledgedTooltip_other": "{{count}} eventos sin confirmar",
       "unacknowledgedAria": "Eventos de cámara ({{n}} sin confirmar)"
     },
     "feed": {
@@ -1778,9 +2022,8 @@
       "search": "Buscar sitios"
     },
     "allSites": "Todos los sitios",
-    "searchPlaceholder": "Buscar sitios...",
-    "allSitesSummary": "{{count}} sitios · {{devices}} dispositivos",
-    "allSitesSummary_one": "{{count}} sitio · {{devices}} dispositivos",
+    "searchPlaceholder": "Buscar sitios…",
+    "allSitesSummary": "{{sites}} · {{devices}}",
     "empty": {
       "noMatch": "Ningún sitio coincide con tu búsqueda",
       "none": "Aún no se ha creado ningún sitio"
@@ -1806,9 +2049,11 @@
     "actions": {
       "addCamera": "Agregar cámara",
       "viewAll": "Ver todas las cámaras",
-      "viewAllCount": "Ver las {{count}} cámaras"
+      "viewAllCount": "Ver las {{count}} cámaras",
+      "viewAllCount_one": "Ver {{count}} cámara"
     },
-    "recording": "REC"
+    "recording": "REC",
+    "loadFailed": "No se pudieron cargar las cámaras."
   },
   "Toast": {
     "dismiss": "Descartar notificación",
@@ -1822,7 +2067,8 @@
     "itemCount": {
       "ariaLabel": "Cantidad de elementos",
       "ofMax": "{{n}} de {{max}}",
-      "items": "{{n}} elementos"
+      "items": "{{count}} elementos",
+      "items_one": "{{count}} elemento"
     }
   },
   "ScanWizard": {
@@ -1864,11 +2110,11 @@
     },
     "fields": {
       "site": "Sitio",
-      "sitePlaceholder": "Seleccione un sitio...",
+      "sitePlaceholder": "Seleccione un sitio…",
       "subnet": "Subred / Rango de IP",
       "subnetHelper": "Ingrese CIDR, rangos de IP o IP individuales (una por línea)",
       "controller": "Controlador",
-      "controllerPlaceholder": "Seleccione un controlador...",
+      "controllerPlaceholder": "Seleccione un controlador…",
       "controllerSelectSiteFirst": "Seleccione un sitio para listar sus controladores.",
       "controllerNone": "No hay controladores registrados para este sitio. Agregue uno en Controladores primero."
     },
@@ -1892,10 +2138,12 @@
       "scanType": "Tipo de escaneo",
       "site": "Sitio",
       "targets": "Destinos",
-      "targetCount": "{{count}} destino(s)",
+      "targetCount_one": "{{count}} destino",
+      "targetCount_other": "{{count}} destinos",
       "controller": "Controlador",
       "timeoutBadge": "{{seconds}} s de espera",
       "threadsBadge": "{{count}} subprocesos",
+      "threadsBadge_one": "{{count}} subproceso",
       "info": "El escaneo sondeará los destinos especificados e identificará los dispositivos en su red. Esto puede tardar varios minutos según el rango de destino."
     },
     "actions": {
@@ -1938,7 +2186,7 @@
     "credentials": {
       "useExisting": "Usar existente",
       "createNew": "Crear nueva",
-      "selectPlaceholder": "Seleccione una credencial...",
+      "selectPlaceholder": "Seleccione una credencial…",
       "noneFound": "No se encontraron credenciales. Cree una nueva."
     },
     "review": {
@@ -1985,7 +2233,8 @@
       "enabled": "Activado",
       "disabled": "Desactivado",
       "interval": "Intervalo",
-      "seconds": "{{count}} segundos"
+      "seconds": "{{count}} segundos",
+      "seconds_one": "{{count}} segundo"
     },
     "display": {
       "button": "Visualización",
@@ -2011,6 +2260,12 @@
       "title": "Pantalla completa",
       "exit": "Salir de pantalla completa",
       "enter": "Activar pantalla completa"
+    },
+    "layout": "Diseño",
+    "bandwidth": {
+      "moderate": "Uso de ancho de banda moderado",
+      "high": "Ancho de banda alto · se recomienda calidad secundaria",
+      "very-high": "Ancho de banda muy alto · se recomiendan instantáneas para un mejor rendimiento"
     }
   },
   "HolidaySchedulePanel": {
@@ -2052,7 +2307,11 @@
       "namePlaceholder": "Nombre del día festivo",
       "saved": "Guardado",
       "failed": "Error",
-      "saveHolidays": "Guardar días festivos"
+      "saveHolidays": "Guardar días festivos",
+      "startMonth": "Mes de inicio",
+      "startDay": "Día de inicio",
+      "endMonth": "Mes de fin",
+      "endDay": "Día de fin"
     },
     "schedule": {
       "title": "Programación de grabación en días festivos",
@@ -2099,7 +2358,11 @@
       "edit": "Editar recorrido",
       "delete": "Eliminar recorrido"
     },
-    "confirmDeleteDescription": "\"{{name}}\" se elimina de la cámara, para todas las personas que la usan."
+    "confirmDeleteDescription": "\"{{name}}\" se elimina de la cámara, para todas las personas que la usan.",
+    "refused": "La cámara respondió, pero no aceptó la solicitud.",
+    "refusedCode": "La cámara respondió, pero no aceptó la solicitud (HTTP {{code}}).",
+    "startAccepted": "La cámara aceptó el inicio. No informa si el recorrido está en marcha.",
+    "stopAccepted": "La cámara aceptó la detención."
   },
   "ErrorBoundary": {
     "root": {
@@ -2122,7 +2385,7 @@
   },
   "ScanProgress": {
     "title": "Escaneo de descubrimiento",
-    "scanning": "Escaneando...",
+    "scanning": "Escaneando…",
     "status": {
       "running": "En curso",
       "completed": "Completado",
@@ -2139,7 +2402,6 @@
       "scannedOf": "de {{total}} escaneados",
       "scanned": "Escaneados",
       "found": "Encontrados",
-      "identified": "Identificados",
       "elapsed": "Transcurrido"
     },
     "errors": {
@@ -2148,7 +2410,8 @@
     },
     "actions": {
       "cancelScan": "Cancelar escaneo",
-      "viewResults": "Ver resultados ({{count}} dispositivos)"
+      "viewResults": "Ver resultados ({{count}} dispositivos)",
+      "viewResults_one": "Ver resultados ({{count}} dispositivo)"
     }
   },
   "SystemStatusWidget": {
@@ -2160,7 +2423,8 @@
     "overall": {
       "allOperational": "Todos los sistemas operativos",
       "needsAttention": "Algunos servicios requieren atención",
-      "servicesHealthy": "{{healthy}}/{{total}} servicios correctos"
+      "servicesHealthy": "{{healthy}}/{{total}} servicios correctos",
+      "servicesHealthy_one": "{{healthy}}/{{total}} servicio correcto"
     },
     "resources": {
       "heading": "Recursos",
@@ -2197,13 +2461,20 @@
     "label": "Pendientes",
     "ariaLabel": {
       "open": "Abrir panel de cambios pendientes",
-      "openStaged": "Abrir panel de cambios pendientes, {{count}} preparados"
+      "openStaged": "Abrir panel de cambios pendientes, {{count}} preparados",
+      "openReview": "Abrir el panel de cambios pendientes, {{count}} preparados, {{review}} por revisar",
+      "openUnavailable": "Abrir el panel de cambios pendientes, no se pudo cargar la lista"
     },
     "title": {
       "none": "Sin cambios pendientes",
       "one": "{{count}} cambio pendiente para esta puerta de enlace",
-      "many": "{{count}} cambios pendientes para esta puerta de enlace"
-    }
+      "many": "{{count}} cambios pendientes para esta puerta de enlace",
+      "needsReview_one": "{{count}} cambio tiene un resultado que FreeSDN no pudo verificar. Compruebe el dispositivo y márquelo como resuelto.",
+      "needsReview_other": "{{count}} cambios tienen un resultado que FreeSDN no pudo verificar. Compruebe el dispositivo y márquelos como resueltos.",
+      "unavailable": "FreeSDN no pudo cargar los cambios pendientes de este gateway. Abra el panel para ver el motivo."
+    },
+    "needsReview_one": "{{count}} por revisar",
+    "needsReview_other": "{{count}} por revisar"
   },
   "PageHeader": {
     "actions": {
@@ -2212,15 +2483,42 @@
   },
   "CameraCanvasOverlay": {
     "snapshotAlt": "Vista de la cámara",
+    "snapshotFailed": "No se pudo cargar la instantánea de la cámara.",
     "label": {
       "region": "R{{id}}",
       "line": "L{{id}}",
       "zone": "Z{{id}}"
+    },
+    "grid": {
+      "label": "Área de movimiento, 22 por 18 celdas. Fila {{row}}, columna {{col}}: {{state}}. Las flechas mueven, Espacio cambia la celda.",
+      "on": "activada",
+      "off": "desactivada"
     }
   },
+  "auditActions": {
+    "create": "Crear",
+    "update": "Actualizar",
+    "delete": "Eliminar",
+    "login": "Inicio de sesión",
+    "logout": "Cierre de sesión",
+    "acknowledge": "Reconocer",
+    "reboot": "Reiniciar",
+    "apply": "Aplicar",
+    "approve": "Aprobar",
+    "reject": "Rechazar",
+    "restore": "Restaurar",
+    "export": "Exportar",
+    "import": "Importar",
+    "test": "Probar"
+  },
   "SearchBar": {
-    "placeholder": "Buscar...",
-    "clear": "Borrar búsqueda"
+    "placeholder": "Buscar…",
+    "clear": "Borrar búsqueda",
+    "results_one": "{{count}} resultado",
+    "results_other": "{{count}} resultados",
+    "noResults": "Sin resultados",
+    "noMatchTitle": "Sin coincidencias",
+    "noMatchDescription": "Nada coincide con \"{{query}}\". Prueba otra búsqueda."
   },
   "ControllerDetailsSheet": {
     "status": {
@@ -2262,15 +2560,20 @@
       "online": "En línea",
       "offline": "Sin conexión",
       "switchesCount": "{{count}} switches",
+      "switchesCount_one": "{{count}} switch",
       "apsCount": "{{count}} APs",
+      "apsCount_one": "{{count}} AP",
       "gatewaysCount": "{{count}} gateways",
+      "gatewaysCount_one": "{{count}} gateway",
       "clientsCount": "{{count}} clientes",
+      "clientsCount_one": "{{count}} cliente",
       "managedDevices": "Dispositivos gestionados ({{count}})"
     },
     "poe": {
       "title": "Presupuesto de energía PoE",
       "consumedBudget": "Consumido / Presupuesto",
-      "remaining": "{{watts}} restantes en {{count}} switches PoE"
+      "remaining": "{{watts}} restantes en {{count}} switches PoE",
+      "remaining_one": "{{watts}} restantes en {{count}} switch PoE"
     },
     "firmware": {
       "title": "Firmware",
@@ -2306,7 +2609,7 @@
     "heading": "Crear cuenta",
     "subheading": "Ingresa tus datos para comenzar",
     "submit": "Crear cuenta",
-    "submitting": "Creando cuenta...",
+    "submitting": "Creando cuenta…",
     "passwordMismatch": "Las contraseñas no coinciden",
     "haveAccount": "Ya tienes una cuenta?",
     "signIn": "Iniciar sesión",
@@ -2319,7 +2622,7 @@
       "firstName": "Nombre",
       "lastName": "Apellido",
       "email": "Correo electrónico",
-      "organizationName": "Nombre de la organizacion",
+      "organizationName": "Nombre de la organización",
       "optional": "(opcional)",
       "password": "Contraseña",
       "confirmPassword": "Confirmar contraseña"
@@ -2340,7 +2643,7 @@
       "prefix": "Al crear una cuenta, aceptas nuestros",
       "terms": "Terminos del servicio",
       "and": "y",
-      "privacy": "Politica de privacidad"
+      "privacy": "Política de privacidad"
     }
   },
   "CommandPalette": {
@@ -2359,7 +2662,8 @@
       },
       "started": {
         "title": "Sincronización de controladores iniciada",
-        "description": "Sincronización iniciada para {{count}} controlador(es)."
+        "description_one": "Sincronización iniciada para {{count}} controlador.",
+        "description_other": "Sincronización iniciada para {{count}} controladores."
       },
       "failed": {
         "title": "Error en la sincronización de controladores",
@@ -2367,7 +2671,8 @@
       },
       "partial": {
         "title": "Sincronización parcial iniciada",
-        "description": "Se iniciaron {{succeeded}} controlador(es); {{failed}} fallaron."
+        "description_one": "Se iniciaron {{count}} controlador; {{failed}} fallaron.",
+        "description_other": "Se iniciaron {{count}} controladores; {{failed}} fallaron."
       },
       "error": "No se pudo iniciar la sincronización de controladores."
     },
@@ -2406,7 +2711,7 @@
       "isActive": "Controlador activo"
     },
     "placeholders": {
-      "description": "Descripción opcional..."
+      "description": "Descripción opcional…"
     },
     "descriptions": {
       "siteImmutable": "El sitio no se puede cambiar después de la creación",
@@ -2420,6 +2725,15 @@
       "hostRequired": "La dirección del host es obligatoria",
       "portRange": "El puerto debe estar entre 1 y 65535",
       "minSeconds": "Mínimo 60 segundos"
+    },
+    "secret": {
+      "label": {
+        "password": "Contraseña",
+        "client_secret": "Secreto de cliente",
+        "token_secret": "Secreto del token de API"
+      },
+      "description": "Una dirección nueva necesita el secreto otra vez: el guardado nunca se envía a una dirección nueva.",
+      "required": "Introduzca el secreto para guardar la nueva dirección"
     }
   },
   "AdHocScansPanel": {
@@ -2477,7 +2791,7 @@
   "TopologyDiscoveryTab": {
     "title": "Topología del agente",
     "selectSitePrompt": "Seleccione un sitio para ver su topología.",
-    "countBadge": "{{hosts}} hosts / {{subnets}} subredes",
+    "countBadge": "{{hosts}} / {{subnets}}",
     "error": "No se pudo cargar la topología.",
     "loading": "Cargando…",
     "empty": "Aún no hay descubrimientos. Ejecute un escaneo desde un agente; los hosts y los grupos de subredes aparecerán aquí.",
@@ -2486,6 +2800,7 @@
     },
     "subnet": {
       "hostCount": "{{count}} hosts",
+      "hostCount_one": "{{count}} host",
       "vlanBadge": "VLAN {{id}}"
     },
     "legend": {
@@ -2520,10 +2835,34 @@
       "before": "Consejo: Para los atajos con prefijo",
       "middle": ", pulsa",
       "after": "y luego la segunda tecla en 1.5 segundos."
+    },
+    "groups": {
+      "General": "General",
+      "Navigation": "Navegación"
+    },
+    "actions": {
+      "commandPalette": "Abrir la paleta de comandos",
+      "showShortcuts": "Mostrar los atajos de teclado",
+      "sidebarSearch": "Buscar en la barra lateral",
+      "goToDashboard": "Ir a Panel",
+      "goToDevices": "Ir a Dispositivos",
+      "goToNetwork": "Ir a Red",
+      "goToCameras": "Ir a Cámaras",
+      "goToVoIP": "Ir a VoIP",
+      "goToFirewall": "Ir a Firewall",
+      "goToAlerts": "Ir a Alertas",
+      "goToIncidents": "Ir a Incidentes",
+      "goToLogs": "Ir a Registros",
+      "goToTopology": "Ir a Topología",
+      "goToBackups": "Ir a Copias de seguridad",
+      "goToSites": "Ir a Sitios",
+      "goToUsers": "Ir a Usuarios",
+      "goToPlugins": "Ir a Complementos",
+      "goToReconciliation": "Ir a Reconciliación"
     }
   },
   "DriverSelector": {
-    "searchPlaceholder": "Buscar controladores...",
+    "searchPlaceholder": "Buscar controladores…",
     "empty": "No se encontraron controladores",
     "recommended": "Recomendado"
   },
@@ -2609,7 +2948,7 @@
       "Gateway Firewall": "Firewall de gateway",
       "Gateway Hotspot": "Hotspot de gateway",
       "Gateway Profiles": "Perfiles de gateway",
-      "Gateway Switch Advanced": "Switch avanzado de gateway",
+      "Gateway Switch Advanced": "Conmutación avanzada de gateway",
       "Gateway Diagnostics": "Diagnósticos de gateway",
       "Gateway Insights": "Información de gateway",
       "Pending Changes": "Cambios pendientes",
@@ -2639,14 +2978,9 @@
     "title": "Organizaciones",
     "subtitle": "Administra organizaciones multiinquilino y sus recursos.",
     "allOrganizations": "Todas las organizaciones",
-    "searchPlaceholder": "Buscar organizaciones...",
+    "searchPlaceholder": "Buscar organizaciones…",
     "loading": "Cargando organizaciones…",
     "owner": "Propietario",
-    "plans": {
-      "free": "Gratis",
-      "pro": "Pro",
-      "enterprise": "Enterprise"
-    },
     "statuses": {
       "active": "Activa",
       "suspended": "Suspendida",
@@ -2655,11 +2989,10 @@
     "metrics": {
       "users": "Usuarios",
       "sites": "Sitios",
-      "deviceLimit": "Límite de dispositivos",
       "totalOrganizations": "Total de organizaciones",
       "active": "Activas",
       "totalUsers": "Total de usuarios",
-      "enterprise": "Enterprise"
+      "totalSites": "Total de sitios"
     },
     "actions": {
       "addOrganization": "Agregar organización",
@@ -2676,19 +3009,13 @@
       "name": "Nombre de la organización",
       "slug": "Slug de URL",
       "ownerEmail": "Correo del propietario",
-      "plan": "Plan",
       "description": "Descripción"
-    },
-    "planOptions": {
-      "free": "Gratis: 10 dispositivos",
-      "pro": "Pro: 100 dispositivos",
-      "enterprise": "Enterprise: ilimitado"
     },
     "placeholders": {
       "name": "Acme Corporation",
       "slug": "acme-corp",
-      "ownerEmail": "admin@acme.com",
-      "description": "Descripción breve...",
+      "ownerEmail": "admin@example.com",
+      "description": "Descripción breve…",
       "yourOrg": "tu-organizacion"
     },
     "hints": {
@@ -2725,7 +3052,9 @@
   "CameraPermissions": {
     "needsPtz": "Mover esta cámara e ir a un preajuste requieren el permiso cameras.ptz, que tienen los operadores y los roles superiores.",
     "needsPtzTour": "Iniciar y detener recorridos de patrulla requiere el permiso cameras.ptz, que tienen los operadores y los roles superiores.",
-    "needsManagePtzTour": "Editar y eliminar recorridos de patrulla requiere el permiso cameras.manage_ptz, que tienen los administradores de sitio y los roles superiores."
+    "needsManagePtzTour": "Editar y eliminar recorridos de patrulla requiere el permiso cameras.manage_ptz, que tienen los administradores de sitio y los roles superiores.",
+    "readOnlyLive": "El modo de solo lectura está activado: se rechazan mover la cámara, ir a una posición predefinida e iniciar una patrulla. Detener sigue funcionando.",
+    "readOnlyTour": "El modo de solo lectura está activado: se rechaza iniciar una patrulla. Detener sigue funcionando."
   },
   "LiveRead": {
     "asOf": "Datos de las {{time}}",
@@ -2742,5 +3071,222 @@
     "noneDeleted_one": "No se eliminó nada: {{reason}}",
     "noneDeleted_other": "No se eliminó nada ({{count}} fallaron): {{reason}}",
     "someFailed": "{{deleted}} eliminados, {{failed}} sin eliminar: {{reason}}"
+  },
+  "ReadOnlyBadge": {
+    "label": "Solo lectura",
+    "aria": "Modo de solo lectura: las escrituras en dispositivos están desactivadas",
+    "tooltip": "Solo lectura: escrituras en dispositivos desactivadas",
+    "title": "Modo de solo lectura: las escrituras en dispositivos están desactivadas. Haz clic para cambiarlo."
+  },
+  "Counted": {
+    "sites_one": "{{count}} sitio",
+    "sites_other": "{{count}} sitios",
+    "devices_one": "{{count}} dispositivo",
+    "devices_other": "{{count}} dispositivos",
+    "hosts_one": "{{count}} host",
+    "hosts_other": "{{count}} hosts",
+    "subnets_one": "{{count}} subred",
+    "subnets_other": "{{count}} subredes",
+    "sources_one": "{{count}} origen",
+    "sources_other": "{{count}} orígenes",
+    "operations_one": "{{count}} operación",
+    "operations_other": "{{count}} operaciones",
+    "addedLines_one": "{{count}} línea añadida",
+    "addedLines_other": "{{count}} líneas añadidas",
+    "removedLines_one": "{{count}} línea eliminada",
+    "removedLines_other": "{{count}} líneas eliminadas",
+    "events_one": "{{count}} evento",
+    "events_other": "{{count}} eventos",
+    "errors_one": "{{count}} error",
+    "errors_other": "{{count}} errores",
+    "vlans_one": "{{count}} VLAN",
+    "vlans_other": "{{count}} VLAN",
+    "controllers_one": "{{count}} controlador",
+    "controllers_other": "{{count}} controladores",
+    "clients_one": "{{count}} cliente",
+    "clients_other": "{{count}} clientes",
+    "macEntries_one": "{{count}} entrada MAC",
+    "macEntries_other": "{{count}} entradas MAC",
+    "extensions_one": "{{count}} extensión",
+    "extensions_other": "{{count}} extensiones",
+    "ringGroups_one": "{{count}} grupo de timbre",
+    "ringGroups_other": "{{count}} grupos de timbre"
+  },
+  "RelativeTime": {
+    "justNow": "hace un momento",
+    "never": "Nunca",
+    "unknown": "Desconocido"
+  },
+  "Value": {
+    "notAvailable": "N/D"
+  },
+  "FlowLabels": {
+    "overlayOffline": "{{provider}} (sin conexión)",
+    "nodeDescription": "Pulse Intro o Espacio para seleccionar un nodo. Pulse Supr para quitarlo y Esc para cancelar.",
+    "nodeDescriptionKeyboard": "Pulse Intro o Espacio para seleccionar un nodo. Después puede moverlo con las flechas. Pulse Supr para quitarlo y Esc para cancelar.",
+    "nodeMoved": "Nodo seleccionado movido. Nueva posición, x: {{x}}, y: {{y}}",
+    "edgeDescription": "Pulse Intro o Espacio para seleccionar un enlace. Después puede pulsar Supr para quitarlo o Esc para cancelar.",
+    "controls": "Controles del mapa",
+    "zoomIn": "Acercar",
+    "zoomOut": "Alejar",
+    "fitView": "Ajustar a la vista",
+    "interactive": "Activar o desactivar la interacción",
+    "minimap": "Minimapa",
+    "handle": "Punto de conexión",
+    "edgeLabel": "Enlace de {{from}} a {{to}}"
+  },
+  "DemoBanner": {
+    "text": "Demo: solo lectura, datos de ejemplo.",
+    "docs": "Documentación",
+    "getFreeSDN": "Obtener FreeSDN",
+    "blockedTitle": "Demo de solo lectura",
+    "blockedMessage": "Modo demo: los cambios están desactivados"
+  },
+  "securityEventTypes": {
+    "login_success": "Inicio de sesión correcto",
+    "login_failed": "Inicio de sesión fallido",
+    "logout": "Cierre de sesión",
+    "password_change": "Cambio de contraseña",
+    "password_reset": "Restablecimiento de contraseña",
+    "password_reset_request": "Solicitud de restablecimiento de contraseña",
+    "mfa_enabled": "MFA activada",
+    "mfa_disabled": "MFA desactivada",
+    "mfa_failed": "MFA fallida",
+    "api_key_created": "Clave de API creada",
+    "api_key_revoked": "Clave de API revocada",
+    "api_key_used": "Clave de API usada",
+    "api_access": "Acceso a la API",
+    "api_abuse": "Abuso de la API detectado",
+    "account_locked": "Cuenta bloqueada",
+    "account_unlocked": "Cuenta desbloqueada",
+    "suspicious_activity": "Actividad sospechosa",
+    "permission_escalation": "Escalada de permisos",
+    "permission_denied": "Permiso denegado",
+    "permission_change": "Cambio de permisos",
+    "unauthorized_access": "Acceso no autorizado",
+    "session_created": "Sesión creada",
+    "session_revoked": "Sesión revocada",
+    "session_hijack": "Secuestro de sesión",
+    "brute_force": "Intento de fuerza bruta",
+    "brute_force_attempt": "Intento de fuerza bruta",
+    "user_created": "Usuario creado",
+    "data_export": "Exportación de datos",
+    "vpn_disconnect": "Desconexión de VPN"
+  },
+  "resourceTypes": {
+    "device": "Dispositivo",
+    "user": "Usuario",
+    "site": "Sitio",
+    "organization": "Organización",
+    "role": "Rol",
+    "vlan": "VLAN",
+    "wifi": "Wi-Fi",
+    "credential": "Credencial",
+    "backup": "Copia de seguridad",
+    "firmware": "Firmware",
+    "agent": "Agente",
+    "controller": "Controlador",
+    "vm": "VM",
+    "settings": "Configuración",
+    "dhcp": "DHCP",
+    "dhcp_scope": "Ámbito DHCP",
+    "dns_record": "Registro DNS",
+    "auth_session": "Sesión",
+    "setup_wizard": "Asistente de configuración",
+    "auth": "Autenticación",
+    "config": "Configuración",
+    "automation": "Automatización",
+    "api": "API",
+    "system": "Sistema",
+    "alert": "Alerta",
+    "network": "Red",
+    "firewall": "Firewall",
+    "camera": "Cámara"
+  },
+  "netInput": {
+    "address": "No es una dirección IP o red válida.",
+    "port": "Use un puerto del 1 al 65535 o un rango como 8000-8080.",
+    "mac": "Use una dirección MAC como 02:00:00:aa:bb:cc.",
+    "singlePort": "Use un puerto del 1 al 65535.",
+    "deviceHost": "Introduzca solo un nombre de host o una dirección IP, sin https:// ni puerto.",
+    "dialNumber": "Use solo dígitos, hasta 20.",
+    "callerIdNumber": "Use dígitos, *, # o +, hasta 20.",
+    "pin": "Use de 4 a 10 dígitos.",
+    "callFrom": "Use letras, dígitos, * o #, hasta 20.",
+    "callTo": "Use dígitos, letras, *, # o +, hasta 40, sin espacios ni guiones."
+  },
+  "diagnosticResult": {
+    "failed": "El dispositivo no pudo ejecutarlo: {{error}}",
+    "ms": "{{value}} ms",
+    "sent": "Enviados",
+    "received": "Recibidos",
+    "loss": "Pérdida",
+    "min": "Más rápido",
+    "avg": "Promedio",
+    "max": "Más lento",
+    "stddev": "Dispersión (desv. est.)",
+    "noOutput": "El dispositivo no devolvió ninguna salida.",
+    "errors": "Errores",
+    "hops": {
+      "hop": "Salto",
+      "address": "Dirección",
+      "host": "Nombre de host",
+      "as": "AS",
+      "probes": "Respuestas"
+    },
+    "dns": {
+      "server": "Servidor",
+      "queryTime": "Tiempo de consulta",
+      "noRecords": "No hay registros para {{hostname}}.",
+      "type": "Tipo",
+      "name": "Nombre",
+      "ttl": "TTL",
+      "value": "Valor"
+    }
+  },
+  "objectView": {
+    "empty": "No se devolvió nada.",
+    "emptyList": "Ninguno",
+    "raw": "Mostrar la respuesta original",
+    "moreRows": "Se muestran los primeros {{shown}} de {{count}}."
+  },
+  "RecorderClock": {
+    "seconds": "{{s}} s",
+    "minutes": "{{m}} min",
+    "minutesSeconds": "{{m}} min {{s}} s",
+    "behind": "El reloj del grabador va {{amount}} por detrás del de FreeSDN; la reproducción lo compensa, así que las horas mostradas son las de FreeSDN.",
+    "ahead": "El reloj del grabador va {{amount}} por delante del de FreeSDN; la reproducción lo compensa, así que las horas mostradas son las de FreeSDN.",
+    "measured": "Medido el {{when}}.",
+    "notMeasured": "El reloj del grabador no se ha medido; las horas mostradas son las del propio grabador.",
+    "holdWindow": "Según el reloj del grabador: {{window}} (desplazado {{amount}})"
+  },
+  "IntegerInput": {
+    "range": "Use un número entero de {{min}} a {{max}}.",
+    "min": "Use un número entero de {{min}} o más.",
+    "max": "Use un número entero de hasta {{max}}.",
+    "whole": "Use un número entero.",
+    "decimalRange": "Use un número de {{min}} a {{max}}.",
+    "decimalMin": "Use un número de {{min}} o más.",
+    "decimalMax": "Use un número de hasta {{max}}.",
+    "decimal": "Use un número."
+  },
+  "ListCapNote": {
+    "partial": "Se muestran {{shown}} de {{total}}. La búsqueda y los recuentos de aquí solo abarcan las filas mostradas."
+  },
+  "moduleNames": {
+    "access_control": "Control de acceso",
+    "ai": "Asistente de IA",
+    "backup": "Copia de seguridad de la configuración",
+    "cameras": "Videovigilancia",
+    "collector": "Observabilidad",
+    "firewall": "Firewall",
+    "gateway": "Orquestación de gateways",
+    "hypervisor": "Hipervisor",
+    "network": "Gestión de red",
+    "storage": "Almacenamiento",
+    "voip": "VoIP y telefonía"
+  },
+  "StatsGrid": {
+    "unavailable": "No se pudo leer"
   }
 }

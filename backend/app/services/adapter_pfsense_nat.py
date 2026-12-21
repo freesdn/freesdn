@@ -18,7 +18,16 @@ write methods — the rest of the wiring is identical to OPNsense / Omada.
 
 Supported features::
 
-    pfsense.nat.port_forward     create | delete    (target_id = rule_id)
+    pfsense.nat.port_forward     create | delete    (delete: payload = the
+                                                     forward's identifying
+                                                     fields, v2 names)
+
+A port forward has no stable id in REST API v2 (ids are list positions that
+shift), so a delete names it by its fields: ``interface`` plus at least one
+more, e.g. ``{"interface": "wan", "protocol": "tcp", "destination_port":
+"443"}``. A number is refused: see ``adapter_pfsense_keys``. The key is
+checked when the delete is staged and again when it is applied; a key that
+matches several forwards deletes nothing.
 
 The applier passes ``force=True`` to the pfSense client so the write
 actually reaches the firewall — every write outside the applier is
@@ -34,6 +43,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_pfsense_keys import port_forward_key
 from app.services.adapter_redaction import redact_secrets
 
 # (feature, operation) → bound client method name. The applier
@@ -52,6 +62,9 @@ class GatewayPfsenseNatService(GatewayServiceBase):
     """Live reads + staged writes for pfSense NAT config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -88,6 +101,28 @@ class GatewayPfsenseNatService(GatewayServiceBase):
             "items": rules,
             "fetched_at": datetime.now(UTC),
         }
+
+    # ── Stage path ───────────────────────────────────────────────────
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """A port-forward delete is stored as its field match.
+
+        A delete without identifying fields (or with a numeric ``target_id``)
+        is refused when it is staged, not when it is applied.
+        """
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if feature == "pfsense.nat.port_forward" and operation == "delete":
+            return port_forward_key(target_id, payload), target_id
+        return payload, target_id
 
     # ── Apply path ───────────────────────────────────────────────────
 
@@ -127,24 +162,10 @@ class GatewayPfsenseNatService(GatewayServiceBase):
                 if c.operation == "create":
                     return await method(payload, force=True)
                 if c.operation == "delete":
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                "delete on pfsense.nat.port_forward requires target_id (rule id)"
-                            ),
-                        )
-                    # pfSense uses int rule IDs; the staging layer
-                    # carries it as a string. The client's path-safety
-                    # regex would reject a non-numeric value.
-                    try:
-                        rule_id = int(target_id)
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(
-                            400,
-                            detail=("pfsense.nat.port_forward target_id must be a numeric rule id"),
-                        ) from exc
-                    return await method(rule_id, force=True)
+                    # Re-validated from the stored row. The client re-reads
+                    # the forwards and deletes the one these fields match
+                    # (none or several: nothing is deleted), then applies.
+                    return await method(port_forward_key(target_id, payload), force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
         return _apply

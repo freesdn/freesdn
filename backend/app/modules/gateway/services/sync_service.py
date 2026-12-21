@@ -56,6 +56,22 @@ _SECTIONS: tuple[tuple[str, str], ...] = (
 _SECTION_DEADLINE = 90.0
 
 
+def _apply_identity(gw: Any, found: Any) -> None:
+    """Store what the box says it is; an unknown value never replaces a known one."""
+    if found is None:
+        return
+    for attr, value, limit in (
+        ("detected_hostname", getattr(found, "name", None), 255),
+        ("detected_model", getattr(found, "model", None), 255),
+        ("detected_version", getattr(found, "firmware_version", None), 100),
+    ):
+        text = str(value or "").strip()
+        # OPNsense says "unknown" (and "OPNsense unknown") when it cannot tell.
+        if not text or text.lower() == "unknown" or text.lower().endswith(" unknown"):
+            continue
+        setattr(gw, attr, text[:limit])
+
+
 def _is_device_failure_text(error: str) -> bool:
     return io_policy.is_device_failure_text(error)
 
@@ -112,6 +128,8 @@ class _DeviceReads:
     connected: bool = False
     data: dict[str, Any] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
+    #: What the box says it is (``discover_devices``' first entry), or None.
+    identity: Any = None
     #: Why the sync stopped early because the device itself was in trouble.
     device_failure: str | None = None
     #: Safe-to-publish form of the same: an exception class name, or
@@ -257,6 +275,119 @@ def _rows(data: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
+def _as_side(value: Any) -> dict[str, Any]:
+    """A rule side or NAT target as the dict the imported tables and replies hold.
+
+    Vendors give a dict, a plain value (``"any"``, a CIDR, an alias, OPNsense's
+    ``"wanip"``) or nothing; a plain value is kept as the side's address.
+    """
+    if isinstance(value, dict):
+        return value
+    if value in (None, ""):
+        return {}
+    return {"address": value}
+
+
+def _kept(fields: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in fields.items() if value not in (None, "", False)}
+
+
+#: A rule side's flat spellings: OPNsense 26 (``source_net``, ``destination_port``),
+#: RouterOS (``src-address``, ``dst-port``), OpenWrt (``src_ip``, ``dest_port``).
+_FLAT_SIDE = {"source": ("source", "src"), "destination": ("destination", "dst", "dest")}
+_FLAT_FIELD = (("net", "address"), ("address", "address"), ("ip", "address"), ("port", "port"))
+
+
+def _rule_side(row: dict[str, Any], side: str) -> dict[str, Any]:
+    """One side of a rule: the vendor's ``source`` / ``destination`` value as a dict,
+    or the side read from its flat keys (stored as ``{}`` before)."""
+    if row.get(side) not in (None, ""):
+        return _as_side(row[side])
+    found: dict[str, Any] = {}
+    for prefix in _FLAT_SIDE[side]:
+        for key, name in _FLAT_FIELD:
+            for sep in ("_", "-"):
+                value = row.get(f"{prefix}{sep}{key}")
+                if value not in (None, "") and name not in found:
+                    found[name] = value
+    return found
+
+
+def _nat_fields(
+    vendor: str, row: dict[str, Any]
+) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """(nat_type, source, destination, translation) of one vendor NAT row.
+
+    Each brain's ``get_nat_rules`` answers in its own shape, and the sync stored
+    ``source``, ``destination`` and ``target`` as given, as destination NAT.
+    OPNsense's and pfSense's lists are outbound (source) NAT with a plain-text
+    target (OPNsense 26.7: ``"wanip"``), so the imported NAT list answered 500 for
+    the whole organization (fsdn-lab, 2026-12-19) and outbound rules were labelled
+    destination NAT; OpenWrt's ``target`` is the rule's kind (``"DNAT"``).
+    """
+    vendor = (vendor or "").lower()
+    source = _rule_side(row, "source")
+    destination = _rule_side(row, "destination")
+    if vendor == "opnsense":
+        return (
+            "snat",
+            source,
+            destination,
+            _kept(
+                {
+                    "address": row.get("target"),
+                    "port": row.get("target_port"),
+                    "no_nat": _as_bool(row.get("nonat"), False),
+                }
+            ),
+        )
+    if vendor == "pfsense":
+        return (
+            "snat",
+            _kept({**source, "port": source.get("port") or row.get("sourceport")}),
+            _kept({**destination, "port": destination.get("port") or row.get("dstport")}),
+            _kept(
+                {
+                    "address": row.get("target"),
+                    "port": row.get("natport"),
+                    "no_nat": _as_bool(row.get("nonat"), False),
+                }
+            ),
+        )
+    if vendor == "mikrotik":
+        return (
+            "dnat" if str(row.get("chain", "")).lower() == "dstnat" else "snat",
+            source,
+            destination,
+            _kept(
+                {
+                    "address": row.get("to-addresses"),
+                    "port": row.get("to-ports"),
+                    "action": row.get("action"),
+                }
+            ),
+        )
+    if vendor == "openwrt":
+        # fw4: a DNAT rule matches src_dip/src_dport and rewrites to dest_ip/dest_port;
+        # an SNAT rule matches dest_ip/dest_port and rewrites to src_dip/src_dport.
+        inside = _kept(
+            {"zone": row.get("src"), "address": row.get("src_ip"), "port": row.get("src_port")}
+        )
+        matched = _kept({"address": row.get("src_dip"), "port": row.get("src_dport")})
+        rewritten = _kept(
+            {"zone": row.get("dest"), "address": row.get("dest_ip"), "port": row.get("dest_port")}
+        )
+        if str(row.get("target", "")).upper() == "SNAT":
+            return "snat", inside, rewritten, matched
+        return "dnat", inside, matched, rewritten
+    return (
+        str(row.get("type") or "dnat"),
+        source,
+        destination,
+        _as_side(row.get("target")),
+    )
+
+
 class SyncService:
     """Refreshes imported-cache tables from brain devices."""
 
@@ -359,6 +490,7 @@ class SyncService:
                     except Exception as exc:
                         reads.errors[name] = type(exc).__name__
                         logger.warning("Failed to store %s for %s: %s", name, gateway_id, exc)
+            _apply_identity(gw, reads.identity)
             tunnels = _normalize_vpn_tunnels(reads.data.get("vpn_tunnels"))
             if tunnels:
                 try:
@@ -503,6 +635,8 @@ class SyncService:
                             reads.device_failure = f"{name}: {error[:200]}"
                             reads.failure_kind = "DeviceError"
                             break
+                if reads.device_failure is None:
+                    await self._read_identity(adapter, reads)
         except Exception as exc:
             if reads.connected:
                 # Raised while disconnecting: the reads are already in hand.
@@ -513,6 +647,29 @@ class SyncService:
                 reads.failure_kind = type(exc).__name__
                 logger.warning("Gateway sync could not reach the device: %s", exc)
         return reads
+
+    async def _read_identity(self, adapter: Any, reads: _DeviceReads) -> None:
+        """The box's name, model and version, as the Sync button reads them.
+
+        Only the Test and Sync buttons stored them, so a gateway added by API
+        showed "-" as its version on the gateway page and no firmware in
+        Devices until someone pressed one (three of the four lab gateways,
+        fsdn-lab 2026-12-10), and an upgraded box kept its old version.
+        """
+        discover = getattr(adapter, "discover_devices", None)
+        if discover is None:
+            return
+        try:
+            found = await asyncio.wait_for(discover(), timeout=_SECTION_DEADLINE)
+        except Exception as exc:
+            if _is_device_failure_exc(exc):
+                reads.device_failure = f"identity: {type(exc).__name__}"
+                reads.failure_kind = type(exc).__name__
+            else:
+                reads.errors["identity"] = type(exc).__name__
+            return
+        if isinstance(found, list) and found:
+            reads.identity = found[0]
 
     # ── Upsert Helpers ───────────────────────────────────────────────────
 
@@ -538,8 +695,8 @@ class SyncService:
                 direction=r.get("direction", "in"),
                 action=r.get("action", "pass"),
                 protocol=r.get("protocol", "any"),
-                source=r.get("source", {}),
-                destination=r.get("destination", {}),
+                source=_rule_side(r, "source"),
+                destination=_rule_side(r, "destination"),
                 is_enabled=_enabled(r),
                 hit_count=_as_int(_first(r, "evaluations", "packets")) or 0,
                 last_synced_at=now,
@@ -553,16 +710,17 @@ class SyncService:
         now = datetime.now(UTC)
         await self.db.execute(delete(ImportedNATRule).where(ImportedNATRule.device_id == gw.id))
         for r in rules:
+            nat_type, source, destination, translation = _nat_fields(gw.vendor, r)
             row = ImportedNATRule(
                 organization_id=gw.org_id,
                 site_id=gw.site_id,
                 device_id=gw.id,
                 external_id=r.get("uuid", r.get("id", "")),
                 name=r.get("description", ""),
-                nat_type=r.get("type", "dnat"),
-                source=r.get("source", {}),
-                destination=r.get("destination", {}),
-                translation=r.get("target", {}),
+                nat_type=nat_type,
+                source=source,
+                destination=destination,
+                translation=translation,
                 is_enabled=_enabled(r),
                 last_synced_at=now,
                 raw_data=r,
@@ -668,15 +826,20 @@ class SyncService:
         now = datetime.now(UTC)
         await self.db.execute(delete(ImportedDHCPLease).where(ImportedDHCPLease.device_id == gw.id))
         for l in leases:
+            # The adapters' lease rows (OPNsense and pfSense: ip_address,
+            # mac_address, interface, status) first, then OPNsense's raw ISC names
+            # (address, mac, if, state): only the raw names were read, so leases
+            # were stored without an address.
+            status = l.get("status") or l.get("state") or l.get("binding_state")
             row = ImportedDHCPLease(
                 organization_id=gw.org_id,
                 site_id=gw.site_id,
                 device_id=gw.id,
-                ip_address=l.get("address", ""),
-                mac_address=l.get("mac", ""),
+                ip_address=l.get("ip_address") or l.get("address") or "",
+                mac_address=l.get("mac_address") or l.get("mac") or "",
                 hostname=l.get("hostname"),
-                interface=l.get("if"),
-                status=l.get("state", l.get("binding_state")),
+                interface=l.get("interface") or l.get("if"),
+                status=None if status is None else str(status),
                 starts=self._lease_time(l.get("starts")),
                 ends=self._lease_time(l.get("ends")),
                 last_synced_at=now,

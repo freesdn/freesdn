@@ -37,6 +37,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.staged_secrets import SealedSecretsJSONB
 from app.db.base import AuditMixin, Base, SoftDeleteMixin, UUIDMixin
 
 if TYPE_CHECKING:
@@ -307,7 +308,7 @@ class DeviceGroupMembership(Base):
     added_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
 
 
@@ -349,20 +350,23 @@ class DeviceConfig(Base, UUIDMixin, AuditMixin):
 
     # ── The Three States ──
 
+    # The configurations hold RADIUS secrets, pre-shared keys and SNMP communities:
+    # every value under a secret-named key is sealed at rest (security review
+    # 2026-12-12; ``app/core/staged_secrets.py``), opened on load.
     desired_config: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         default=dict,
         nullable=False,
         comment="Source of truth — resolved from template hierarchy + overrides",
     )
     pushed_config: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         default=dict,
         nullable=False,
         comment="Last config pushed to device via adapter",
     )
     running_config: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         default=dict,
         nullable=False,
         comment="Config read back from device (actual running state)",
@@ -401,7 +405,7 @@ class DeviceConfig(Base, UUIDMixin, AuditMixin):
         comment="True when desired_config != running_config",
     )
     drift_details: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         nullable=True,
         comment="JSON diff of desired vs running for quick inspection",
     )
@@ -435,7 +439,7 @@ class DeviceConfig(Base, UUIDMixin, AuditMixin):
     # ── Device-level config overrides ──
     # These are merged LAST during template resolution (most specific)
     device_overrides: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         default=dict,
         nullable=False,
         comment="Per-device overrides applied on top of template hierarchy",
@@ -495,7 +499,7 @@ class ConfigTemplate(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
 
     # Template content — partial config merged during resolution
     config: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         default=dict,
         nullable=False,
         comment="Partial config fragment merged during template resolution",
@@ -562,7 +566,7 @@ class DeviceLifecycleLog(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
 
 
@@ -667,12 +671,12 @@ class DeviceHealth(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
 
     # Relationships
@@ -760,7 +764,7 @@ class BulkOperation(Base, UUIDMixin, AuditMixin):
     # Target specification as JSON
     target: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     # Optional config payload
-    config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    config: Mapped[dict[str, Any] | None] = mapped_column(SealedSecretsJSONB, nullable=True)
     # Rollout strategy
     rollout_strategy: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
@@ -898,7 +902,7 @@ class ConfigVersion(Base, UUIDMixin):
         nullable=False,
     )
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        SealedSecretsJSONB,
         default=dict,
         nullable=False,
     )
@@ -922,7 +926,7 @@ class ConfigVersion(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default="now()",
+        server_default=func.now(),
     )
 
     # Relationships

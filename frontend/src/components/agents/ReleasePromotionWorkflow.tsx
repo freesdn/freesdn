@@ -3,6 +3,7 @@
 /** Private one-attempt UI. A response is an observation, not lasting latest state. */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { releaseButtonClassName, releaseCheckLabelClassName, releaseCheckboxClassName, releaseControlClassName, releaseLabelClassName } from './releaseFormClasses';
 import { useAuthStore } from '@/stores/authStore';
 import { captureReleasePromotion } from '@/lib/api/releasePromotionClient';
 import { ReleaseTransportError } from '@/lib/api/releaseOperationTransport';
@@ -76,22 +77,22 @@ export function ReleasePromotionWorkflow() {
     <p>{t('ReleasePromotionWorkflow.scope')}</p>
     <form onSubmit={event => { event.preventDefault(); prepare(); }}>
       <fieldset disabled={!!prepared || busy} className="space-y-2">
-        <label htmlFor={`${id}-release`}>{t('ReleasePromotionWorkflow.releaseId')}</label>
-        <input id={`${id}-release`} value={input} maxLength={36} autoComplete="off" spellCheck={false} required
+        <label className={releaseLabelClassName} htmlFor={`${id}-release`}>{t('ReleasePromotionWorkflow.releaseId')}</label>
+        <input className={releaseControlClassName} id={`${id}-release`} value={input} maxLength={36} autoComplete="off" spellCheck={false} required
           onChange={event => setInput(event.currentTarget.value)} />
-        <button type="submit">{t('ReleasePromotionWorkflow.prepare')}</button>
+        <button className={releaseButtonClassName} type="submit">{t('ReleasePromotionWorkflow.prepare')}</button>
       </fieldset>
     </form>
     {prepared && <div className="space-y-2">
       <p>{t('ReleasePromotionWorkflow.selected')} <code>{prepared}</code></p>
-      <label htmlFor={`${id}-confirmation`}>{t('ReleasePromotionWorkflow.confirmation')}</label>
-      <input id={`${id}-confirmation`} value={confirmation} disabled={attempted || busy} maxLength={36}
+      <label className={releaseLabelClassName} htmlFor={`${id}-confirmation`}>{t('ReleasePromotionWorkflow.confirmation')}</label>
+      <input className={releaseControlClassName} id={`${id}-confirmation`} value={confirmation} disabled={attempted || busy} maxLength={36}
         autoComplete="off" spellCheck={false} onChange={event => setConfirmation(event.currentTarget.value)} />
-      <button type="button" disabled={attempted || busy || confirmation !== prepared} onClick={() => { void execute(); }}>
+      <button className={releaseButtonClassName} type="button" disabled={attempted || busy || confirmation !== prepared} onClick={() => { void execute(); }}>
         {t('ReleasePromotionWorkflow.promote')}
       </button>
     </div>}
-    {busy && <button type="button" onClick={() => {
+    {busy && <button className={releaseButtonClassName} type="button" onClick={() => {
       generation.current += 1; pending.current?.abort(); pending.current = undefined; action.current?.dispose();
       setBusy(false); setObservation(undefined); setNotice('cancelled');
     }}>{t('ReleasePromotionWorkflow.stopWaiting')}</button>}
@@ -104,9 +105,9 @@ export function ReleasePromotionWorkflow() {
       <dt>SHA-256</dt><dd><code>{observation.checksum_sha256}</code></dd>
     </dl>}
     {prepared && <div className="space-y-2">
-      <label><input type="checkbox" checked={acknowledged} disabled={busy}
+      <label className={releaseCheckLabelClassName}><input className={releaseCheckboxClassName} type="checkbox" checked={acknowledged} disabled={busy}
         onChange={event => setAcknowledged(event.currentTarget.checked)} />{t('ReleasePromotionWorkflow.acknowledgement')}</label>
-      <button type="button" disabled={busy || !acknowledged} onClick={() => { if (!pending.current && acknowledged) reset('closed'); }}>
+      <button className={releaseButtonClassName} type="button" disabled={busy || !acknowledged} onClick={() => { if (!pending.current && acknowledged) reset('closed'); }}>
         {t('ReleasePromotionWorkflow.close')}
       </button>
     </div>}

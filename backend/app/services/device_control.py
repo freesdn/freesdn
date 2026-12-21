@@ -32,6 +32,7 @@ from app.adapters.exceptions import (
 )
 from app.adapters.registry import adapter_registry
 from app.core.events import device_event, get_event_bus
+from app.core.url_secrets import reply_text
 from app.models import Controller, Device
 
 logger = logging.getLogger(__name__)
@@ -382,7 +383,20 @@ class DeviceControlService:
                 response.complete()
                 return response
 
-            await self._run_action_session(adapter, device, request, response)
+            from app.core.controller_reach import live_action_scope
+
+            # A task runs this too: the PTZ hold on the read-only switch lasts the
+            # session, not the task (RO-2).
+            async with live_action_scope():
+                if request.action_type == ActionType.CAMERA_PTZ:
+                    # Read-only mode refuses a PTZ move before the camera is connected to
+                    # (the dispatcher checks again, for a switch during the session); a
+                    # stop alone goes through (owner, 2026-12-17 night).
+                    from app.adapters.apply_context import is_ptz_stop, refuse_live_action_now
+
+                    if not is_ptz_stop((request.parameters or {}).get("command")):
+                        await refuse_live_action_now("PTZ move")
+                await self._run_action_session(adapter, device, request, response)
 
             # A notification failure must not rewrite an already obtained device
             # outcome or cause the device command to be issued again.
@@ -546,7 +560,9 @@ class DeviceControlService:
                 perform=perform,
             )
         except HTTPException as exc:
-            return AdapterResult(success=False, error=str(exc.detail), error_code="READ_ONLY")
+            return AdapterResult(
+                success=False, error=reply_text(str(exc.detail)), error_code="READ_ONLY"
+            )
 
     async def _execute_action_with_adapter(
         self,
@@ -570,6 +586,15 @@ class DeviceControlService:
                 )
             case ActionType.LOCATE:
                 duration = params.get("duration", 30)
+                # The adapter's gate acts on read-only mode as it is now (RO-1),
+                # with the switch held until the action's
+                # session ends (``execute_action``'s scope): read-only mode turned on
+                # after the check waits for the locate (RO-2, SORT row 73).
+                from app.core.controller_reach import hold_switch_for_live_action
+                from app.core.runtime_flags import refresh_adapter_read_only
+
+                await hold_switch_for_live_action()
+                await refresh_adapter_read_only()
                 return await adapter.locate_device(device_id, duration)
             case ActionType.FACTORY_RESET:
                 # `if not params.get("confirm")` was a truthiness check, so the
@@ -761,9 +786,15 @@ class DeviceControlService:
             case ActionType.CAMERA_SNAPSHOT:
                 return await adapter.get_snapshot(device_id)
             case ActionType.CAMERA_PTZ:
-                command = params.get("command")
-                speed = params.get("speed", 50)
-                return await adapter.ptz_control(device_id, command, speed)
+                from app.adapters.apply_context import is_ptz_stop, refuse_live_action_now
+                from app.core.controller_reach import live_action_scope
+
+                async with live_action_scope():
+                    command = params.get("command")
+                    if not is_ptz_stop(command):
+                        await refuse_live_action_now("PTZ move")
+                    speed = params.get("speed", 50)
+                    return await adapter.ptz_control(device_id, command, speed)
             case ActionType.CAMERA_REBOOT:
                 return await self._audited_device_action(
                     device, "reboot_device", {}, perform=lambda: adapter.reboot_device(device_id)

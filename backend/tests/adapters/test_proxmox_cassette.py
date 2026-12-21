@@ -2,10 +2,10 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Proxmox adapter — replay against REAL recorded PVE payloads.
 
-Record (lab): FREESDN_RECORD_FIXTURES=1 FREESDN_CASSETTE_DIR=<off-repo> plus the
-connected Proxmox controller (PVEAuditor token), or
-FREESDN_RECORD_HOST/USERNAME/PASSWORD. Reads only — Proxmox is the owner's
-mission-critical cluster (read-only-first). Absent → SKIP. Structural assertions.
+Record (lab cluster only): FREESDN_RECORD_FIXTURES=1 FREESDN_CASSETTE_DIR=<off-repo>
+plus FREESDN_RECORD_HOST (a lab node; from fsdn-build its labmgmt address 10.250.9.31)
+and FREESDN_RECORD_USERNAME / _PASSWORD (an API token as ``user@realm!name`` and its
+secret). Reads only. Absent: SKIP. Structural assertions.
 """
 
 from __future__ import annotations
@@ -42,17 +42,19 @@ async def test_discover_devices_parses_real_payload() -> None:
 
 
 @pytest.mark.parametrize(
-    "cassette,method",
+    "cassette,method,args",
     [
-        ("proxmox/get_all_vms", "get_all_vms"),
-        ("proxmox/get_ceph_status", "get_ceph_status"),
-        ("proxmox/get_backup_jobs", "get_backup_jobs"),
+        ("proxmox/get_all_vms", "get_all_vms", ()),
+        # Ceph is a per-node read; the call without a node was a TypeError.
+        ("proxmox/get_ceph_status", "get_ceph_status", ("pve1",)),
+        ("proxmox/get_backup_jobs", "get_backup_jobs", ()),
+        ("proxmox/get_ha_rules", "get_ha_rules", ()),
     ],
 )
 @pytest.mark.asyncio
-async def test_reads_return_normalized(cassette: str, method: str) -> None:
+async def test_reads_return_normalized(cassette: str, method: str, args: tuple) -> None:
     with use_cassette(cassette, verify_ssl=False):
         async with await _adapter() as adapter:
-            result = await getattr(adapter, method)()
-    assert result is not None
-    assert isinstance(result, (AdapterResult, dict, list))
+            result = await getattr(adapter, method)(*args)
+    assert isinstance(result, AdapterResult)
+    assert result.success, result.error

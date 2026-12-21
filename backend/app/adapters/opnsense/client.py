@@ -29,27 +29,146 @@ Covers:
 """
 
 import asyncio
+import html
+import ipaddress
 import logging
 import random
 import re
 import time
-from typing import Any, ClassVar
+from dataclasses import dataclass
+from typing import Any, ClassVar, NoReturn
 
 import httpx
 
 from app.adapters import io_policy
-from app.adapters.apply_context import FORCE_DOES_NOT_LIFT_READ_ONLY, read_only_refuses_write
+from app.adapters.apply_context import (
+    FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_write,
+    read_only_refuses_write,
+)
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterNotFoundError,
+    AdapterOutcomeUnknownError,
+    AdapterReadOnlyError,
+    AdapterRefusedError,
+    AdapterTimeoutError,
+    AdapterUnreadableWriteError,
     CapabilityNotSupportedError,
 )
 from app.adapters.http_utils import CircuitBreaker
+from app.adapters.opnsense import dhcp26
+from app.adapters.sent_secrets import own_secrets, without_sent_secrets
 from app.core.http_client import _cap_connect_timeout, build_async_client
+from app.core.redaction import secret_values
+from app.core.url_host import url_host
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 
 logger = logging.getLogger(__name__)
+
+# Firewall apply with savepoint (see ``apply_firewall_changes``). OPNsense's
+# rollback timer restores the savepoint after this long unless cancelled; the
+# reachability probe must finish well inside it (3 x 8 s + 2 x 2 s = 28 s).
+_ROLLBACK_SECONDS = 60
+# A saved search's page (what the lab recordings ask), and how many pages a
+# search read whole (:meth:`OPNsenseClient._search_whole`) asks at most.
+_SEARCH_PAGE = 1000
+_SEARCH_PAGES_MAX = 100
+_PROBE_ATTEMPTS = 3
+_PROBE_TIMEOUT_SECONDS = 8
+_PROBE_PAUSE_SECONDS = 2.0
+# A savepoint revision is the config backup's timestamp, e.g. 1764835200.1234.
+_REVISION_RE = re.compile(r"\d{9,12}(?:\.\d{1,6})?")
+# A configuration history entry (``/api/core/backup/backups/this``): the
+# config.xml OPNsense saved at that revision. A rare second save within the
+# same microsecond gets an ``_<hrtime>`` suffix and maps to no revision.
+_BACKUP_ID_RE = re.compile(r"config-(\d{9,12}(?:\.\d{1,6})?)(_\d{1,20})?\.xml")
+# While the new-connection probe runs, the open connection is touched this
+# often so the firewall's web server does not close it as idle (OPNsense's
+# lighttpd: 30 s idle, 15 requests per connection): on OPNsense 26.7+ it is
+# FreeSDN's way back if the new rules lock it out.
+_KEEPALIVE_SECONDS = 10.0
+# The guard holds its one connection this long when idle. httpx closes an idle
+# pooled connection after 5 s by default and quietly dials a NEW one on the
+# next request, which the new rules may block: the lab lockout test of
+# 2026-12-05 lost its way back exactly so (pf itself kept the old state).
+_GUARD_HOLD_SECONDS = 60.0
+
+
+@dataclass(frozen=True)
+class _GuardedLoad:
+    """What a guarded load loads, and what a put-back after a lockout reloads."""
+
+    name: str  # in log lines
+    change: str  # "The {change} cut FreeSDN off ..."
+    previous: str  # "The firewall runs its previous {previous}"
+    by_hand: str  # "... and reload {by_hand}."
+    reload_path: str
+    # A load that can slow FreeSDN's traffic rather than block it (the shaper):
+    # an answer that comes too late counts as cut off (see _slow_probe_deadline).
+    slow_is_cut_off: bool = False
+
+
+_FILTER_LOAD = _GuardedLoad(
+    name="rule",
+    change="new rules",
+    previous="rules",
+    by_hand="the firewall rules",
+    reload_path="/api/firewall/filter/apply",
+)
+_SHAPER_LOAD = _GuardedLoad(
+    name="traffic shaper",
+    change="new traffic shaper settings",
+    previous="traffic shaper settings",
+    by_hand="the traffic shaper (Firewall > Shaper, Apply)",
+    reload_path="/api/trafficshaper/service/reconfigure",
+    slow_is_cut_off=True,
+)
+# A shaper load is cut FreeSDN off when a read over a new connection takes longer
+# than this many times what it took just before the load, and at least the floor.
+# Lab, 2026-12-06: with a 1 Kbit/s pipe on FreeSDN's inbound traffic one status
+# read still got through in about 8 s (every phase under its own timeout), while
+# FreeSDN's next requests, queued behind it, timed out.
+_SLOW_PROBE_FACTOR = 5.0
+_SLOW_PROBE_FLOOR_SECONDS = 5.0
+# ... and at most this, so the guard's open connection is not idle long enough for
+# the web server to close it (lighttpd: max-keep-alive-idle = 30).
+_SLOW_PROBE_CAP_SECONDS = 20.0
+
+
+@dataclass(frozen=True)
+class ConfigRestorePoint:
+    """The firewall's configuration before a FreeSDN rule change.
+
+    ``backup_id`` names the entry in OPNsense's configuration history that
+    holds config.xml as it was; ``revision`` is its timestamp when the id maps
+    back to one (what the 26.1 rollback timer takes).
+    """
+
+    backup_id: str
+    revision: str | None
+
+    @classmethod
+    def from_backup_id(cls, backup_id: object) -> "ConfigRestorePoint | None":
+        """The point for a history id as OPNsense names it, or None for
+        anything else (a staged load reads the id back from FreeSDN's own
+        record of the write)."""
+        if not isinstance(backup_id, str):
+            return None
+        match = _BACKUP_ID_RE.fullmatch(backup_id)
+        if match is None:
+            return None
+        return cls(backup_id=backup_id, revision=None if match.group(2) else match.group(1))
+
+
+def _summarize_reply(reply: Any) -> str:
+    """A short, secret-free description of an OPNsense status reply."""
+    if not isinstance(reply, dict):
+        return type(reply).__name__
+    status = str(reply.get("status", ""))[:60]
+    return f"status={status!r}, keys={sorted(str(k) for k in reply)[:8]}"
 
 
 # OPNsense API paths follow ``/api/{module}/{controller}/{action}[/{uuid}]``.
@@ -134,6 +253,13 @@ def _validate_path(path: str, *, allow_ipv6: bool = False) -> None:
 # matching the dual-gate Omada uses on its apply path.
 _WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
+# An MVC write action (addRule, setItem, delHost, toggleRule, ...). OPNsense answers
+# each with a JSON verdict ({"result": "saved"}, {"uuid": ...}); an action the
+# version does not have answers HTTP 200 with an EMPTY body (lab 26.7, 2026-12-06:
+# the domain override actions Unbound folded into Query Forwarding), which came back
+# as {} and every caller reported as done with nothing written.
+_MVC_WRITE_ACTION = re.compile(r"/(?:add|set|del|toggle)[A-Z][A-Za-z]*(?:/|$)")
+
 # OPNsense's MVC API uses HTTP **POST** for many *read* endpoints — e.g.
 # ``/api/firewall/filter/searchRule``, ``/api/firewall/alias/searchItem``,
 # ``/api/firewall/source_nat/searchRule``. Those mutate nothing, so the
@@ -172,18 +298,28 @@ _READ_POST_VERBS: tuple[str, ...] = (
 # log reads below. Without this, read-only mode refused them (their last
 # segment is not a read verb) and, since force no longer lifts the lock, a
 # monitor-only install could not ping from OPNsense at all, while the MikroTik
-# and pfSense clients already classify their probes as reads.
+# and pfSense clients already classify their probes as reads. 26.x runs a ping
+# as a job held in memory (set, then start/stop/remove by the job's id) and a
+# traceroute through its settings' set; neither touches config.xml (lab, 26.7,
+# 2026-12-06: same checksum, no new history entry).
 _READ_ONLY_PROBE_POSTS: frozenset[str] = frozenset(
     {
-        "/api/diagnostics/interface/ping",
-        "/api/diagnostics/interface/traceroute",
+        "/api/diagnostics/ping/set",
+        "/api/diagnostics/traceroute/set",
+        # A forward DNS lookup: the model is mounted ``:memory:`` (lab 26.7,
+        # 2026-12-07), so its set runs ``drill`` and writes no configuration.
+        "/api/diagnostics/dns_diagnostics/set",
     }
+)
+_PING_JOB_POST = re.compile(
+    r"/api/diagnostics/ping/(?:start|stop|remove)/"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
 
 
 def _is_read_only_post(path: str) -> bool:
     """True if a POST to ``path`` is an OPNsense READ (search/get/list/…)."""
-    if path in _READ_ONLY_PROBE_POSTS:
+    if path in _READ_ONLY_PROBE_POSTS or _PING_JOB_POST.fullmatch(path):
         return True
     # LogController reads are POSTs to exactly these resource paths. Never
     # allow /clear or arbitrary suffixes via this exception.
@@ -239,6 +375,17 @@ def _record_error(error_type: str) -> None:
         pass
 
 
+def _cut_short(exc: BaseException) -> bool:
+    """The answer began and the box closed the connection before its end (h11:
+    "peer closed connection without sending complete message body"). OPNsense 26.7
+    does this to every chunked HTTP/1.1 answer past 64 KB (KTLS, forum topic 52406;
+    the lab box answered whole once its tunable was set): the box is up, and the
+    same read is cut the same way again."""
+    return isinstance(exc, httpx.RemoteProtocolError) and (
+        "without sending complete message body" in str(exc)
+    )
+
+
 def _validate_backup_filename(filename: str) -> str:
     """Accept one filename segment within the existing API path size limit."""
     if (
@@ -251,6 +398,21 @@ def _validate_backup_filename(filename: str) -> str:
     return filename
 
 
+def _config_document(xml_text: str) -> dict[str, Any]:
+    """A downloaded config.xml, checked to be OPNsense's configuration."""
+    try:
+        root = parse_untrusted_xml(xml_text, max_bytes=16 * 1024 * 1024)
+        if root.tag != "opnsense":
+            raise UnsafeXML("Unexpected configuration root")
+    except UnsafeXML:
+        # Full configuration bodies contain credentials and private keys.
+        # Do not include the response or parser exception in diagnostics.
+        raise OPNsenseAPIError(
+            "OPNsense returned an invalid configuration document", status_code=502
+        ) from None
+    return {"config_xml": xml_text}
+
+
 class OPNsenseAPIError(AdapterError):
     """OPNsense API error with HTTP context."""
 
@@ -258,6 +420,362 @@ class OPNsenseAPIError(AdapterError):
         super().__init__(message, adapter_id="opnsense")
         self.status_code = status_code
         self.response = response
+
+
+class OPNsenseRefusedError(OPNsenseAPIError, AdapterRefusedError):
+    """OPNsense refused the request and said why: its API answers a refusal meant
+    for the user (a ``UserException``, e.g. deleting an alias a rule still uses)
+    with HTTP 500 and a JSON body holding ``errorTitle`` and ``errorMessage``; an
+    internal failure is a 500 without a title ("Unexpected error"). Nothing was
+    changed. The message is OPNsense's own text, safe to show (a 409)."""
+
+    def __init__(self, title: str, reason: str) -> None:
+        text = " ".join(html.unescape(f"{title}. {reason}" if reason else title).split())
+        super().__init__(f"OPNsense refused: {text[:500]}", status_code=409)
+
+
+class OPNsenseValidationError(OPNsenseRefusedError):
+    """OPNsense refused a write and said why in the body of an HTTP 200:
+    ``{"result": "failed", "validations": {field: message}}`` (the messages its GUI
+    shows beside each field; lab 26.7: a WireGuard instance without a private key,
+    ``server.privkey: A value is required.``) or ``{"result": "failed", "message":
+    ...}``. Nothing was changed. Both routes showed only the class name
+    (``OPNsenseAPIError``); the reason is OPNsense's own text, safe to show (a 409)."""
+
+    def __init__(self, detail: Any) -> None:
+        if isinstance(detail, dict):
+            reason = "; ".join(
+                f"{field}: {' '.join(map(str, text)) if isinstance(text, list) else text}"
+                for field, text in detail.items()
+            )
+        else:
+            reason = str(detail)
+        super().__init__("It did not accept the change", reason)
+
+
+class OPNsenseNotFoundError(OPNsenseAPIError, AdapterNotFoundError, AdapterRefusedError):
+    """OPNsense has nothing with the id a delete named. Every MVC ``del*``
+    endpoint answers that with HTTP 200 and ``{"result": "not found"}`` (the
+    lab's 26.7: aliases, rules, source NAT, Dnsmasq hosts, routes), which passed
+    as a successful delete. Nothing was changed; the API answers 404.
+
+    ``status_code`` stays None: the client's fallbacks read a 404 as "this
+    OPNsense has no such API" and would try another one."""
+
+    def __init__(
+        self,
+        message: str = (
+            'OPNsense answered "not found": it has nothing with that id, so nothing was changed.'
+        ),
+    ) -> None:
+        super().__init__(message, status_code=None)
+
+
+def _holds_item(reply: Any, key: str) -> bool:
+    """Whether an MVC ``get*`` reply holds an item (``{key: {fields}}``). For an id
+    the box does not hold every getter answers ``[]``, except the alias getter,
+    which still lists the box's aliases under ``content`` (lab 26.7, 18 getters)."""
+    item = reply.get(key) if isinstance(reply, dict) else None
+    return isinstance(item, dict) and any(field != "content" for field in item)
+
+
+class ServiceLockedError(OPNsenseAPIError, AdapterRefusedError):
+    """FreeSDN does not stop a service OPNsense marks ``locked`` (on the lab's
+    26.7: configd, login, pf, routing, sysctl, webgui). OPNsense's own GUI
+    offers only Restart for them: stopping one switches the firewall off, cuts
+    off the web GUI and the API FreeSDN uses, or stops the daemon every change
+    goes through. Nothing was done; safe to show (a 409)."""
+
+    def __init__(self, service: str, description: str) -> None:
+        what = f"{description} ({service})" if description else service
+        super().__init__(
+            f"FreeSDN does not stop {what}: OPNsense marks it locked and offers only "
+            "Restart for it, as stopping it can cut the firewall or FreeSDN's access off. "
+            "Nothing was done.",
+            status_code=409,
+        )
+
+
+def _refuse_if_read_only(method: str, *, force: bool) -> None:
+    """The read-only gate every OPNsense write passes before the box is contacted."""
+    if read_only_refuses_write(_is_adapter_read_only()):
+        _record_request_metric(method, "read_only_blocked")
+        # A policy refusal (403), not an upstream fault (502).
+        raise AdapterReadOnlyError(
+            "ADAPTER_READ_ONLY is set — write refused. Set "
+            "ADAPTER_READ_ONLY=false in the environment AND pass "
+            "force=true on the call to override. Both safeties "
+            "must be down before a write reaches the controller."
+            + (FORCE_DOES_NOT_LIFT_READ_ONLY if force else ""),
+            adapter_id="opnsense",
+        )
+
+
+#: What an OPNsense answer's ``result`` or ``status`` says when it refused ("not found":
+#: its answer to an id it does not have, under HTTP 200 or 404).
+_REFUSED_WORDS = frozenset({"failed", "fail", "failure", "error", "not found"})
+#: What it says when any write was done; an add also says ``saved``, a delete ``deleted``.
+_DONE_WORDS = frozenset({"ok", "done"})
+
+
+def _verdict_words(body: Any) -> list[str]:
+    """The answer's ``result`` and ``status``, as words (trimmed, lower case)."""
+    if not isinstance(body, dict):
+        return []
+    return [
+        str(body[key]).strip().lower() for key in ("result", "status") if body.get(key) is not None
+    ]
+
+
+def _verdicts_disagree(body: Any) -> bool:
+    """Whether a write's answer refuses in one verdict and says anything else in the
+    other, or names the id of what it made: a refusal is one only when every verdict
+    refuses. ``{"result": "failed", "status": "ok"}`` was refused before the apply check
+    could read its ``status``, and ``{"result": "failed",
+    "status": "pending"}`` was a refusal, and a group undid its other members (round
+    35): a write so answered may have been made."""
+    words = _verdict_words(body)
+    refused = any(word in _REFUSED_WORDS for word in words)
+    other = any(word not in _REFUSED_WORDS for word in words) or (
+        isinstance(body, dict) and body.get("uuid") is not None
+    )
+    return refused and other
+
+
+def _json_body(response: httpx.Response) -> Any:
+    """The answer's JSON, or None when it has none."""
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _refusal_disagrees(body: Any, http_status: int) -> bool:
+    """Whether an error answer's body says something its HTTP status does not: an id
+    (``uuid``) it made, or a ``result`` or ``status`` that is neither a refusal word nor
+    the HTTP status. ``{"result": "saved", "uuid": "u1"}`` under an HTTP 400 was a
+    refusal: a write so answered may have been made. A body
+    that is no object says nothing, and the HTTP status stands."""
+    if not isinstance(body, dict):
+        return False
+    if body.get("uuid") is not None:
+        return True
+    for key in ("result", "status"):
+        said = body.get(key)
+        if said is None or (type(said) is int and said == http_status):  # noqa: E721
+            continue  # OPNsense's own refusal repeats the status: {"status": 401, ...}
+        if isinstance(said, str) and said.strip().lower() in _REFUSED_WORDS | {str(http_status)}:
+            continue
+        return True
+    return False
+
+
+def _refusal(response: httpx.Response) -> OPNsenseRefusedError | None:
+    """OPNsense's own refusal in a 500 answer (see ``OPNsenseRefusedError``), or
+    None for any other server error, one whose body also says otherwise included."""
+    if response.status_code != 500:
+        return None
+    body = _json_body(response)
+    if not isinstance(body, dict) or _refusal_disagrees(body, 500):
+        return None
+    title, reason = body.get("errorTitle"), body.get("errorMessage")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return OPNsenseRefusedError(title, reason if isinstance(reason, str) else "")
+
+
+class FirewallSavepointError(OPNsenseAPIError):
+    """No savepoint, so the rules were not loaded. The message is safe to show."""
+
+
+class NotInEffectError(OPNsenseAPIError):
+    """OPNsense would save the change, answer "saved" and never use it, so
+    nothing was written. The message says what to change on the box first;
+    safe to show (a 409)."""
+
+
+class IdsOffError(NotInEffectError):
+    """IDS is turned off in its OPNsense settings, so OPNsense will not start
+    Suricata: its start and restart answer "OK" and leave it stopped. Nothing was
+    done. Safe to show (a 409)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "IDS is turned off in its OPNsense settings, so OPNsense does not start it. "
+            "Nothing was done. Turn IDS on in its settings; that starts it.",
+            status_code=409,
+        )
+
+
+class NotAppliedError(OPNsenseAPIError):
+    """OPNsense took the change but its apply step failed, or the service it
+    applies to is not running afterwards; the message is OPNsense's own result
+    or the service's state, safe to show (a 502)."""
+
+
+_IDS_ALERT_LOG = re.compile(r"eve\.json(?:\.\d{1,6})?")
+
+
+def _ids_status_ok(result: Any, what: str) -> None:
+    status = result.get("status") if isinstance(result, dict) else None
+    if str(status).strip().upper() != "OK":
+        raise NotAppliedError(f"{what}: {str(status).strip()[:300]}")
+
+
+class SourceNatModeError(NotInEffectError):
+    """OPNsense would save a manual source NAT rule and never use it (its source
+    NAT mode is automatic or off), so nothing was written. Safe to show."""
+
+
+class WireGuardOffError(NotInEffectError):
+    """WireGuard is switched off on the OPNsense, so a server or peer would be
+    saved and never come up; nothing was written. Safe to show."""
+
+
+class DhcpNotServedError(NotInEffectError):
+    """No DHCP server on the OPNsense (without ISC DHCP) hands out addresses in
+    the static map's network, so it would be saved and never used; nothing was
+    written. Safe to show."""
+
+
+class StaticMapNotFoundError(OPNsenseAPIError, AdapterNotFoundError):
+    """No Dnsmasq host or Kea reservation has the static map's id (an OPNsense
+    without ISC DHCP). Safe to show. A 404 wherever it surfaces: the gateway page
+    and the staged path say so themselves, and the central handler (which takes
+    the first registered class in the MRO) now does too instead of a 502."""
+
+
+# OPNsense uses manual source NAT rules in these modes only (26.7
+# SourceNatController::searchRuleAction; "advanced" is the GUI's "Manual").
+_SNAT_MANUAL_MODES = frozenset({"hybrid", "advanced"})
+_SNAT_MODE_WORDS = {"automatic": "automatic", "disabled": "switched off"}
+
+
+class FirewallRollbackPending(AdapterConnectionError):
+    """The new rules may cut FreeSDN off; OPNsense restores the savepoint.
+
+    The message is safe to show (no device data) and tells the user the rules
+    revert on their own.
+    """
+
+
+class FirewallKeepUnknown(FirewallRollbackPending, AdapterOutcomeUnknownError):
+    """Cancelling the rollback got no clear answer (a timeout, a cut connection, a 5xx,
+    a redirect): OPNsense may have kept the new rules, or restores the savepoint. The
+    message is safe to show and promises neither (S13 review: the cancel may already
+    have succeeded)."""
+
+
+class FirewallLockoutReverted(AdapterConnectionError):
+    """The new rules cut FreeSDN off, and FreeSDN put the previous configuration
+    back over the connection that was still open. The message is safe to show."""
+
+
+class FirewallRestoreFailed(AdapterConnectionError):
+    """The new rules cut FreeSDN off and FreeSDN could not put the previous
+    configuration back. The message names the backup to restore by hand."""
+
+
+class OPNsenseUnsettledWriteError(OPNsenseAPIError, AdapterOutcomeUnknownError):
+    """A write OPNsense answered with a server error (a 5xx): it may have been made."""
+
+
+class OPNsenseUnusableIdError(OPNsenseUnsettledWriteError):
+    """An add answered with an id that cannot name what it made (``_created``): the item
+    may be on the box, and no id FreeSDN can keep names it."""
+
+
+def _status_disagrees(answer: Any, done: str) -> bool:
+    """Whether an answer's ``status``, when it gives one, says other than that this
+    write was done: ``ok``, ``done``, or the write's own word ``done`` (``saved`` for an
+    add, ``deleted`` for a delete). ``{"result": "deleted", "status": "failed"}`` was
+    taken as deleted, and an add answered ``status: deleted``,
+    or a delete ``status: saved``, as done. OPNsense's own answers give a
+    ``result`` or a ``status``, never both (every write the lab box answered)."""
+    status = answer.get("status") if isinstance(answer, dict) else None
+    return status is not None and str(status).strip().lower() not in _DONE_WORDS | {done}
+
+
+def _deleted(what: str, answer: Any) -> Any:
+    """A delete's answer: ``{"result": "deleted"}`` (and a ``status``, when there is
+    one, that agrees). "not found" and "failed" are raised by the parser; anything else
+    does not say the item is gone."""
+    said = answer.get("result") if isinstance(answer, dict) else None
+    if str(said or "").strip().lower() != "deleted" or _status_disagrees(answer, "deleted"):
+        raise OPNsenseUnsettledWriteError(
+            f"OPNsense did not confirm deleting {what} ({str(said)[:60]!r}); "
+            "the change may have been made, check the device"
+        )
+    return answer
+
+
+#: What a recorded answer cannot keep as written: PostgreSQL stores U+0000 and a lone
+#: surrogate as U+FFFD (``adapter_staging.storable_text``); an id with U+FFFD in it
+#: cannot be told from one so changed.
+_UNSTORABLE_ID = re.compile(r"[\x00\ud800-\udfff\ufffd]")
+
+
+def _created(what: str, answer: Any) -> dict[str, Any]:
+    """An add's answer: ``{"result": "saved", "uuid": ...}`` (lab 26.7: every add
+    recorded answers so). One without an id does not say what was made, or whether
+    anything was, and one with an id and another verdict (``pending``) does not say
+    it was saved: the item may be on the box, and nothing
+    can be made on top of it or removed by that id. The id is taken as written, as
+    a listing names a row (text, not blank, no spaces around it): ``" u1 "`` trimmed was
+    taken as proof that ``u1``, another instance, was this push's.
+    Nor is one the change ledger cannot keep as written (a NUL, a lone
+    surrogate): stored as U+FFFD, it named no instance, and a teardown that looked for it
+    removed nothing and said done."""
+    made = answer.get("uuid") if isinstance(answer, dict) else None
+    said = answer.get("result") if isinstance(answer, dict) else None
+    if isinstance(made, str) and (
+        not made.strip() or made != made.strip() or _UNSTORABLE_ID.search(made)
+    ):
+        # An id was given, and cannot name what was made: said so apart from no id at
+        # all, as a removal must then not look for the item by its description.
+        raise OPNsenseUnusableIdError(
+            f"OPNsense answered the {what} it made with an id FreeSDN cannot use "
+            f"({str(said)[:60]!r}); the change may have been made, check the device"
+        )
+    if not isinstance(made, str):
+        raise OPNsenseUnsettledWriteError(
+            f"OPNsense did not say which {what} it made ({str(said)[:60]!r}, no id); "
+            "the change may have been made, check the device"
+        )
+    if (
+        not isinstance(said, str)
+        or said.strip().lower() != "saved"
+        or _status_disagrees(answer, "saved")
+    ):
+        raise OPNsenseUnsettledWriteError(
+            f"OPNsense answered the {what} it was asked to make with "
+            f"{', '.join(_verdict_words(answer))[:60]!r}, not that it saved it; the change "
+            "may have been made, check the device"
+        )
+    return answer
+
+
+def _applied(what: str, answer: Any) -> Any:
+    """A service reconfigure's answer: 26.7 says ``{"result": "ok"}`` (other services
+    ``{"status": "ok"}``). Every verdict it gives must say ok: one saying ok and the
+    other not (``{"result": "ok", "status": "failed"}``, ``{"result": false,
+    "status": "ok"}``) is unclear, the service may have applied
+    (the first was taken as applied). Anything else did not apply."""
+    verdicts = (
+        [answer[key] for key in ("result", "status") if answer.get(key) is not None]
+        if isinstance(answer, dict)
+        else []
+    )
+    ok = [str(said).strip().lower() == "ok" for said in verdicts]
+    if ok and all(ok):
+        return answer
+    said = ", ".join(repr(v)[:30] for v in verdicts) or "nothing"
+    if any(ok):
+        raise OPNsenseUnsettledWriteError(
+            f"OPNsense answered applying {what} with verdicts that disagree ({said}); it may "
+            "have applied, check the device"
+        )
+    raise OPNsenseAPIError(f"OPNsense did not confirm applying {what} ({said[:60]})")
 
 
 class OPNsenseClient:
@@ -304,8 +822,10 @@ class OPNsenseClient:
         # is ambiguous). On the 2026-11 soak a wedged OPNsense PHP backend held
         # each read the full 60 s, and three retries made that 3 min per read.
         self.read_timeout = min(float(timeout), float(read_timeout))
-        self.base_url = f"https://{host}:{port}"
+        self.base_url = f"https://{url_host(host)}:{port}"
         self._client: httpx.AsyncClient | None = None
+        # Set only on the lockout guard's own client (see _GUARD_HOLD_SECONDS).
+        self._hold_seconds: float | None = None
         # Tagged breaker: state transitions land in the shared
         # ``freesdn_adapter_circuit_state{adapter,host}`` gauge so
         # dashboards graph OPNsense alongside Omada/MikroTik.
@@ -334,6 +854,13 @@ class OPNsenseClient:
     async def connect(self) -> None:
         """Create the underlying httpx session."""
         if self._client is None or self._client.is_closed:
+            options: dict[str, Any] = {}
+            if self._hold_seconds is not None:
+                options["limits"] = httpx.Limits(
+                    max_connections=1,
+                    max_keepalive_connections=1,
+                    keepalive_expiry=self._hold_seconds,
+                )
             self._client = build_async_client(
                 base_url=self.base_url,
                 auth=(self.api_key, self.api_secret),
@@ -343,6 +870,7 @@ class OPNsenseClient:
                 headers={
                     "Accept": "application/json",
                 },
+                **options,
             )
 
     async def close(self) -> None:
@@ -359,7 +887,26 @@ class OPNsenseClient:
 
     # ── low-level HTTP ───────────────────────────────────────────────────
 
-    async def _request(
+    async def _request(self, method: str, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """``_request_uncounted``, each write counted for the staged apply that sends
+        it (``count_device_write``), and every value it sent under a secret's name
+        masked in the error it raises and the answer it returns (``without_sent_secrets``),
+        as is the client's own API secret, sent in the Basic Auth header: OPNsense makes
+        it, 80 characters long."""
+        sent = secret_values(args[0] if args else kwargs.get("data")) | own_secrets(
+            getattr(self, "api_secret", None)
+        )
+        send = without_sent_secrets(
+            self._request_uncounted(method, path, *args, **kwargs), sent, "OPNsense"
+        )
+        if not (
+            method.upper() in _WRITE_METHODS
+            and not (method.upper() == "POST" and _is_read_only_post(path))
+        ):
+            return await send
+        return await count_device_write(send)
+
+    async def _request_uncounted(
         self,
         method: str,
         path: str,
@@ -367,7 +914,10 @@ class OPNsenseClient:
         params: dict | None = None,
         *,
         force: bool = False,
+        text_reply: bool = False,
     ) -> dict[str, Any]:
+        """``text_reply``: the endpoint answers configd's plain text, not JSON
+        (``flushArp``); a 200 with such a body is ``{"response": text}``."""
         method_upper = method.upper()
 
         # ── Path safety ────────────────────────────────────────────
@@ -399,16 +949,8 @@ class OPNsenseClient:
         is_write = method_upper in _WRITE_METHODS and not (
             method_upper == "POST" and _is_read_only_post(path)
         )
-        if is_write and read_only_refuses_write(_is_adapter_read_only()):
-            _record_request_metric(method_upper, "read_only_blocked")
-            raise AdapterError(
-                "ADAPTER_READ_ONLY is set — write refused. Set "
-                "ADAPTER_READ_ONLY=false in the environment AND pass "
-                "force=true on the call to override. Both safeties "
-                "must be down before a write reaches the controller."
-                + (FORCE_DOES_NOT_LIFT_READ_ONLY if force else ""),
-                adapter_id="opnsense",
-            )
+        if is_write:
+            _refuse_if_read_only(method_upper, force=force)
 
         # Circuit breaker check
         if not self._circuit.allow_request():
@@ -458,10 +1000,31 @@ class OPNsenseClient:
                     kw["json"] = data if data is not None else {}
                     kw["headers"] = {"Content-Type": "application/json"}
 
+                # A write follows no redirect: httpx would send a 301/302/303 on as
+                # a GET (ending in an answer that is not this write's) and a 307/308
+                # as the write again. The redirect itself is the answer.
+                if is_write:
+                    kw["follow_redirects"] = False
                 response = await self._client.request(method_upper, path, **kw)
                 from app.adapters._response_limits import check_response_size
 
                 check_response_size(response)  # bound device body before read
+
+                if (
+                    is_write
+                    and 400 <= response.status_code < 500
+                    and _refusal_disagrees(_json_body(response), response.status_code)
+                ):
+                    # Refused by its HTTP status in a body that says otherwise: the
+                    # write may have been made.
+                    self._circuit.record_success()
+                    _record_request_metric(method_upper, f"http_{response.status_code}")
+                    _record_error(f"http_{response.status_code}")
+                    raise OPNsenseUnsettledWriteError(
+                        f"OPNsense refused {path} with HTTP {response.status_code} in an "
+                        "answer that says otherwise; the change may have been made, check "
+                        "the device"
+                    )
 
                 if response.status_code == 401:
                     self._circuit.record_failure()
@@ -472,10 +1035,22 @@ class OPNsenseClient:
                         adapter_id="opnsense",
                     )
 
+                refused = _refusal(response)
+                if refused is not None:
+                    # The box answered and said no, as a 4xx: not a fault of the
+                    # box, so it does not count toward the breaker (see below).
+                    self._circuit.record_success()
+                    _record_request_metric(method_upper, "refused")
+                    _record_error("refused")
+                    raise refused
+
                 if response.status_code >= 500:
-                    # Server error — retryable
-                    raise OPNsenseAPIError(
-                        f"OPNsense API server error {response.status_code}",
+                    # Server error — retryable for a read. A write answered this way
+                    # (a proxy's 504, a 500 after config.xml was written) may have
+                    # been made: not a refusal.
+                    raise (OPNsenseUnsettledWriteError if is_write else OPNsenseAPIError)(
+                        f"OPNsense API server error {response.status_code}"
+                        + ("; the change may have been made, check the device" if is_write else ""),
                         status_code=response.status_code,
                     )
 
@@ -483,7 +1058,8 @@ class OPNsenseClient:
                     msg = f"OPNsense API {response.status_code}"
                     try:
                         body = response.json()
-                        msg = body.get("message", msg)
+                        if isinstance(body, dict):
+                            msg = body.get("message", msg)
                     except (ValueError, KeyError):
                         msg = response.text or msg
                     # 4xx errors are not retryable, but they ARE
@@ -495,9 +1071,80 @@ class OPNsenseClient:
                     _record_error(f"http_{response.status_code}")
                     raise OPNsenseAPIError(msg, status_code=response.status_code)
 
+                if not 200 <= response.status_code < 300:
+                    # httpx follows no redirect: a 1xx or 3xx is no answer to the
+                    # request (a write it carried may or may not have been made).
+                    self._circuit.record_success()
+                    _record_request_metric(method_upper, f"http_{response.status_code}")
+                    _record_error(f"http_{response.status_code}")
+                    if is_write:
+                        raise OPNsenseUnsettledWriteError(
+                            f"OPNsense answered {path} with HTTP {response.status_code}; "
+                            "the change may have been made, check the device"
+                        )
+                    raise OPNsenseAPIError(
+                        f"OPNsense answered {path} with HTTP {response.status_code}",
+                        status_code=response.status_code,
+                    )
+
+                if response.status_code == 206:
+                    # Part of an answer: a listing answered so is not every row there is
+                    # (a removal would read a side left out as gone), and a write
+                    # answered so is not one OPNsense said it finished.
+                    self._circuit.record_success()
+                    _record_request_metric(method_upper, "partial")
+                    _record_error("partial")
+                    if is_write:
+                        raise OPNsenseUnsettledWriteError(
+                            f"OPNsense answered {path} with part of its answer (HTTP 206); "
+                            "the change may have been made, check the device"
+                        )
+                    raise OPNsenseAPIError(
+                        f"OPNsense answered {path} with part of its answer (HTTP 206)",
+                        status_code=response.status_code,
+                    )
+
+                if response.status_code == 202:
+                    # Accepted, not done: a 202 says the request was taken, never that
+                    # the change was made, whatever its body says (``result: ok``); a
+                    # listing so answered is not one OPNsense finished (a removal would
+                    # read ``{"rows":[],"total":0}`` as the side gone).
+                    self._circuit.record_success()
+                    _record_request_metric(method_upper, "accepted_only")
+                    _record_error("accepted_only")
+                    if is_write:
+                        raise OPNsenseUnsettledWriteError(
+                            f"OPNsense accepted {path} (HTTP 202) without saying it was "
+                            "done; the change may have been made, check the device"
+                        )
+                    raise OPNsenseAPIError(
+                        f"OPNsense accepted {path} (HTTP 202) without its answer",
+                        status_code=response.status_code,
+                    )
+
                 # Parse JSON response, handling non-JSON bodies gracefully
                 if not response.text:
                     self._circuit.record_success()
+                    if is_write and _MVC_WRITE_ACTION.search(path) and response.status_code != 200:
+                        # Not the missing-action answer (an empty 200): the write may
+                        # have been made, and nothing says so.
+                        _record_request_metric(method_upper, "empty_write_answer")
+                        _record_error("empty_write_answer")
+                        raise OPNsenseUnsettledWriteError(
+                            f"OPNsense answered {path} with an empty HTTP "
+                            f"{response.status_code}; the change may have been made, "
+                            "check the device"
+                        )
+                    if is_write and _MVC_WRITE_ACTION.search(path):
+                        _record_request_metric(method_upper, "no_such_action")
+                        _record_error("no_such_action")
+                        # 404: no such API on this box (NOT_SUPPORTED on the page,
+                        # and the 26.x fallbacks take it), and nothing was changed.
+                        raise OPNsenseAPIError(
+                            f"OPNsense answered {path} with nothing: this version has "
+                            "no such action, so nothing was changed",
+                            status_code=404,
+                        )
                     _record_request_metric(method_upper, "success")
                     _record_latency(method_upper, time.monotonic() - request_start)
                     return {}
@@ -518,20 +1165,76 @@ class OPNsenseClient:
                     # reasoning as the 4xx branch above.
                     if isinstance(result, dict):
                         _res = result.get("result")
+                        if is_write and _verdicts_disagree(result):
+                            # Refused and done in one answer: the write may have been
+                            # made.
+                            self._circuit.record_success()
+                            _record_request_metric(method_upper, "unsettled_write")
+                            _record_error("unsettled_write")
+                            raise OPNsenseUnsettledWriteError(
+                                f"OPNsense answered {path} with verdicts that disagree "
+                                f"({', '.join(_verdict_words(result))[:60]}); the change "
+                                "may have been made, check the device"
+                            )
+                        if (
+                            is_write
+                            and isinstance(_res, str)
+                            and _res.strip().lower() == "not found"
+                        ):
+                            # A delete of an id the box does not have: it
+                            # answered, so the breaker is not tripped either.
+                            self._circuit.record_success()
+                            _record_request_metric(method_upper, "not_found")
+                            _record_error("not_found")
+                            raise OPNsenseNotFoundError()
                         if isinstance(_res, str) and _res.strip().lower() == "failed":
                             detail = result.get("validations") or result.get("message") or ""
-                            msg = "OPNsense rejected the request (result=failed)"
-                            if detail:
-                                msg = f"{msg}: {detail}"
                             self._circuit.record_success()
                             _record_request_metric(method_upper, "body_error")
                             _record_error("body_error")
-                            raise OPNsenseAPIError(msg, status_code=response.status_code)
+                            if detail:
+                                # OPNsense said why: its text reaches the user.
+                                raise OPNsenseValidationError(detail)
+                            raise OPNsenseAPIError(
+                                "OPNsense rejected the request (result=failed)",
+                                status_code=response.status_code,
+                            )
+                        _said = result.get("status")
+                        if (
+                            is_write
+                            and _res is None
+                            and isinstance(_said, str)
+                            and _said.strip().lower() == "failed"
+                        ):
+                            # A service reload's refusal: refused here, inside the
+                            # counted send, as result=failed is. It was counted accepted
+                            # before the reload's answer was read, so a refused
+                            # standalone reload asked for a check.
+                            # An unclear answer still may have applied.
+                            self._circuit.record_success()
+                            _record_request_metric(method_upper, "body_error")
+                            _record_error("body_error")
+                            # NotAppliedError, as the service checks raise for this
+                            # answer (an IDS rule reload whose Suricata is stopped is
+                            # told apart by it).
+                            raise NotAppliedError(
+                                "OPNsense rejected the request (status=failed)",
+                                status_code=response.status_code,
+                            )
                     self._circuit.record_success()
                     _record_request_metric(method_upper, "success")
                     _record_latency(method_upper, time.monotonic() - request_start)
                     return result
                 except (ValueError, TypeError) as exc:
+                    if (
+                        text_reply
+                        and response.status_code == 200
+                        and "<html" not in response.text.lower()
+                    ):
+                        self._circuit.record_success()
+                        _record_request_metric(method_upper, "success")
+                        _record_latency(method_upper, time.monotonic() - request_start)
+                        return {"response": response.text.strip()[:4000]}
                     snippet = (
                         (response.text[:200] + "...") if len(response.text) > 200 else response.text
                     )
@@ -551,14 +1254,27 @@ class OPNsenseClient:
                     self._circuit.record_failure()
                     _record_request_metric(method_upper, "non_json")
                     _record_error("non_json")
-                    raise AdapterConnectionError(
+                    unreadable = AdapterUnreadableWriteError if is_write else AdapterConnectionError
+                    raise unreadable(
                         f"OPNsense returned non-JSON response on {method} {path} "
                         f"(status={response.status_code}, content-type: {content_type}): "
-                        f"{snippet}{hint}",
+                        f"{snippet}{hint}"
+                        + ("; the change may have been made, check the device" if is_write else ""),
                         adapter_id="opnsense",
                     ) from exc
 
             except (httpx.RequestError, httpx.TimeoutException) as exc:
+                if _cut_short(exc):
+                    # The box answered and cut the answer short: not a fault that
+                    # should trip the breaker (five page loads of one long read
+                    # would cut off every read for a minute), and not retried.
+                    self._circuit.record_success()
+                    _record_request_metric(method_upper, "cut_short")
+                    _record_error("cut_short")
+                    raise AdapterConnectionError(
+                        f"OPNsense ended its answer to {method} {path} early",
+                        adapter_id="opnsense",
+                    ) from exc
                 # io_policy: a timeout or a connect failure is never retried --
                 # the device is slow, wedged or down, and asking again only adds
                 # load and multiplies the wait (3 x 60 s ReadTimeout per read was
@@ -585,8 +1301,14 @@ class OPNsenseClient:
                 err_type = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
                 _record_request_metric(method_upper, err_type)
                 _record_error(err_type)
-                raise AdapterConnectionError(
-                    f"OPNsense connection error after {max_attempts} attempt(s): {exc}",
+                from app.services.adapter_staging import never_sent
+
+                # A write whose connection failed after it left (closed, reset, a
+                # read that timed out) may have been made.
+                sent = is_write and not never_sent(exc)
+                raise (AdapterUnreadableWriteError if sent else AdapterConnectionError)(
+                    f"OPNsense connection error after {max_attempts} attempt(s): {exc}"
+                    + ("; the change may have been made, check the device" if sent else ""),
                     adapter_id="opnsense",
                 ) from exc
 
@@ -613,7 +1335,8 @@ class OPNsenseClient:
                     )
                     await asyncio.sleep(delay)
                     continue
-                self._circuit.record_failure()
+                if not isinstance(exc, AdapterRefusedError):
+                    self._circuit.record_failure()
                 raise
 
             except AdapterAuthenticationError:
@@ -629,17 +1352,38 @@ class OPNsenseClient:
     async def get(self, path: str, params: dict | None = None) -> dict[str, Any]:
         return await self._request("GET", path, params=params)
 
+    async def _set_existing(
+        self, api: str, item: str, uuid: str, body: dict[str, Any], *, force: bool
+    ) -> dict[str, Any]:
+        """Change item ``uuid`` through ``{api}/set{item}``, only if the box holds it.
+
+        OPNsense's ``set*`` endpoints are an upsert (``setBase``, lab 26.7): for a
+        UUID the box does not hold they create a new item from the posted fields
+        over the defaults. An update of a rule, alias, route... deleted on the box
+        since FreeSDN read it (an open page, a change staged earlier) put it back
+        as a new one. The matching ``get*`` is read first; without the item nothing
+        is sent.
+        """
+        (key,) = body
+        if not _holds_item(await self.get(f"{api}/get{item}/{uuid}"), key):
+            raise OPNsenseNotFoundError(
+                f"OPNsense holds no {key} with the id {uuid}, so nothing was changed "
+                "(on OPNsense, an update of an unknown id would create it as a new one)."
+            )
+        return await self.post(f"{api}/set{item}/{uuid}", body, force=force)
+
     async def post(
         self,
         path: str,
         data: dict | None = None,
         *,
         force: bool = False,
+        text_reply: bool = False,
     ) -> dict[str, Any]:
         """POST to ``path``. ``force`` propagates to the read-only gate;
         callers that need to write (typically a staging applier on the
         apply path) pass ``force=True``."""
-        return await self._request("POST", path, data=data, force=force)
+        return await self._request("POST", path, data=data, force=force, text_reply=text_reply)
 
     async def put(
         self,
@@ -794,8 +1538,10 @@ class OPNsenseClient:
     async def update_firewall_rule(
         self, uuid: str, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/firewall/filter/setRule/{uuid}",
+        return await self._set_existing(
+            "/api/firewall/filter",
+            "Rule",
+            uuid,
             {"rule": rule},
             force=force,
         )
@@ -811,8 +1557,355 @@ class OPNsenseClient:
             force=force,
         )
 
-    async def apply_firewall_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/firewall/filter/apply", force=force)
+    async def config_restore_point(self) -> ConfigRestorePoint:
+        """The newest entry of OPNsense's configuration history: config.xml as
+        it is now. Taken BEFORE a rule write, it is the configuration to go back
+        to if the new rules lock FreeSDN out (OPNsense saves a history entry of
+        the NEW config on every save, so the newest entry after the write would
+        already hold the change)."""
+        raw = await self.get("/api/core/backup/backups/this")
+        items = raw.get("items") if isinstance(raw, dict) else None
+        newest = items[0] if isinstance(items, list) and items else None
+        point = ConfigRestorePoint.from_backup_id(
+            newest.get("id") if isinstance(newest, dict) else None
+        )
+        if point is None:
+            raise FirewallSavepointError(
+                "OPNsense listed no configuration history entry, so FreeSDN could not "
+                "put the previous rules back if a change locked it out; nothing was "
+                "written."
+            )
+        return point
+
+    async def apply_firewall_changes(
+        self, *, force: bool = False, restore_to: ConfigRestorePoint | None = None
+    ) -> dict[str, Any]:
+        """Load the filter rules with a way back if they lock FreeSDN out.
+
+        FreeSDN manages the firewall over the network, so a rule that blocks
+        FreeSDN would lock it out with no way to undo the change.
+
+        Up to OPNsense 26.1 this is the GUI's own safety net: apply with a
+        revision (the firewall starts a timer and puts that revision's rules
+        back after ``_ROLLBACK_SECONDS`` unless told otherwise), prove the API
+        still answers on a NEW connection (pf keeps the states of open ones),
+        and only then cancel the rollback. The revision must be the
+        configuration from BEFORE the write (``restore_to``): a savepoint taken
+        now already holds the new rules, so rolling back to it would reload
+        them. Without ``restore_to`` the savepoint is the only revision there
+        is (callers that stage the write and the load separately).
+
+        OPNsense 26.7 removed the savepoint, apply-with-revision and
+        cancelRollback actions (opnsense/core #10411). There FreeSDN guards the
+        load itself (``_apply_with_own_guard``), which needs ``restore_to``;
+        without it FreeSDN does not load rules it could not take back.
+        """
+        saved: Any = None
+        try:
+            saved = await self.post("/api/firewall/filter/savepoint", force=force)
+        except OPNsenseAPIError as exc:
+            if exc.status_code == 200:
+                # Refused in its answer ({"status": "failed"}): no savepoint, as below.
+                raise FirewallSavepointError(
+                    "OPNsense took no firewall savepoint, so FreeSDN did not load the new "
+                    "rules (it refused the savepoint). The change is saved but not active; "
+                    "apply it in the OPNsense GUI or retry."
+                ) from exc
+            if exc.status_code != 404:
+                raise
+            if restore_to is None:
+                raise FirewallSavepointError(
+                    "This OPNsense has no firewall savepoint (OPNsense 26.7 removed it). "
+                    "FreeSDN loads rules there only right after a change it made itself, "
+                    "when it knows the configuration to put back. The change is saved but "
+                    "not active; apply it in the OPNsense GUI.",
+                    status_code=404,
+                ) from exc
+            no_savepoint = True
+        else:
+            no_savepoint = False
+        # Outside the handler, so a guard error is not chained to the 404.
+        if no_savepoint and restore_to is not None:
+            return await self._apply_with_own_guard(restore_to, force=force)
+        revision = str(saved.get("revision") or "") if isinstance(saved, dict) else ""
+        status = str(saved.get("status") or "").lower() if isinstance(saved, dict) else ""
+        if status != "ok" or not _REVISION_RE.fullmatch(revision):
+            raise FirewallSavepointError(
+                "OPNsense took no firewall savepoint, so FreeSDN did not load the new "
+                f"rules (savepoint reply: {_summarize_reply(saved)}). The change is saved "
+                "but not active; apply it in the OPNsense GUI or retry."
+            )
+        if restore_to is not None:
+            if restore_to.revision is None:
+                raise FirewallSavepointError(
+                    "OPNsense's configuration history entry from before the change has no "
+                    "revision the rollback timer can take, so FreeSDN did not load the new "
+                    "rules. The change is saved but not active; apply it in the OPNsense "
+                    "GUI or retry."
+                )
+            revision = restore_to.revision
+        reverting = (
+            f"OPNsense restores the previous firewall rules within {_ROLLBACK_SECONDS} "
+            f"seconds (savepoint {revision})."
+        )
+        try:
+            applied = await self.post(f"/api/firewall/filter/apply/{revision}", force=force)
+        except (AdapterConnectionError, AdapterTimeoutError, httpx.HTTPError) as exc:
+            raise FirewallRollbackPending(
+                f"The firewall stopped answering while it loaded the new rules. {reverting}",
+                adapter_id="opnsense",
+            ) from exc
+        if not await self._answers_on_a_new_connection():
+            raise FirewallRollbackPending(
+                "FreeSDN cannot reach the firewall after loading the new rules; the "
+                f"change would lock it out. {reverting}",
+                adapter_id="opnsense",
+            )
+        keep_unknown = (
+            "FreeSDN does not know whether the firewall kept the new rules: cancelling "
+            "the rollback got no clear answer. If the cancel did not take, OPNsense "
+            f"restores the previous firewall rules within {_ROLLBACK_SECONDS} seconds "
+            f"(savepoint {revision}); check the firewall's rules after that."
+        )
+        try:
+            cancelled = await self.post(
+                f"/api/firewall/filter/cancelRollback/{revision}", force=force
+            )
+        except (
+            AdapterOutcomeUnknownError,
+            AdapterConnectionError,
+            AdapterTimeoutError,
+            httpx.HTTPError,
+        ) as exc:
+            # No clear answer: the cancel may have taken, so neither outcome is promised.
+            raise FirewallKeepUnknown(keep_unknown, adapter_id="opnsense") from exc
+        except AdapterError as exc:
+            # OPNsense answered and refused (a 4xx): its rollback timer still runs.
+            raise FirewallRollbackPending(
+                "FreeSDN could not keep the new rules (the firewall refused to cancel the "
+                f"rollback). {reverting}",
+                adapter_id="opnsense",
+            ) from exc
+        if not isinstance(cancelled, dict) or cancelled.get("status") is None:
+            # An answer naming no status (``{}``) does not say the cancel took; taken as
+            # done, the rules could come back a minute after FreeSDN reported them kept
+            # (12-17 evening review, Medium). OPNsense's own answer names one.
+            raise FirewallKeepUnknown(keep_unknown, adapter_id="opnsense")
+        if _status_disagrees(cancelled, "ok"):
+            # An answer that does not say OK did not cancel it, and was taken as done:
+            # the rules came back a minute after FreeSDN reported them kept.
+            raise FirewallRollbackPending(
+                "FreeSDN could not keep the new rules (the firewall did not confirm "
+                f"cancelling the rollback). {reverting}",
+                adapter_id="opnsense",
+            )
+        return applied
+
+    def _sibling(
+        self, *, timeout: float, read_timeout: float, hold_seconds: float | None = None
+    ) -> "OPNsenseClient":
+        """Another client for the same firewall with a connection pool of its
+        own: its first request opens a NEW TCP connection. With
+        ``hold_seconds`` it keeps that one connection while idle that long."""
+        sibling = OPNsenseClient(
+            self.host,
+            self.api_key,
+            self.api_secret,
+            port=self.port,
+            verify_ssl=self.verify_ssl,
+            timeout=timeout,
+            max_retries=1,
+            read_timeout=read_timeout,
+        )
+        sibling._hold_seconds = hold_seconds
+        return sibling
+
+    async def _answers_on_a_new_connection(self, *, deadline: float | None = None) -> bool:
+        """A read over a fresh TCP connection, retried while the rollback runs.
+        With ``deadline``, an answer must also come within that many seconds, and
+        there is one attempt: on a slowed link every further handshake queues in
+        front of the guard's own way back (lab, 2026-12-06)."""
+        attempts = 1 if deadline is not None else _PROBE_ATTEMPTS
+        for attempt in range(attempts):
+            probe = self._sibling(
+                timeout=_PROBE_TIMEOUT_SECONDS, read_timeout=_PROBE_TIMEOUT_SECONDS
+            )
+            try:
+                if deadline is None:
+                    await probe.get_system_status()
+                else:
+                    await asyncio.wait_for(probe.get_system_status(), timeout=deadline)
+                return True
+            except AdapterAuthenticationError:
+                # It answered: the rules let FreeSDN in. A credential problem is
+                # not what the rollback protects against.
+                return True
+            except (AdapterError, httpx.HTTPError, TimeoutError) as exc:
+                logger.warning(
+                    "OPNsense %s did not answer after a change (attempt %d): %s",
+                    self.host,
+                    attempt + 1,
+                    exc,
+                )
+            finally:
+                await probe.close()
+            if attempt + 1 < attempts:
+                await asyncio.sleep(_PROBE_PAUSE_SECONDS)
+        return False
+
+    async def _apply_with_own_guard(
+        self,
+        restore_to: ConfigRestorePoint,
+        *,
+        force: bool,
+        apply_path: str = "/api/firewall/filter/apply",
+        load: _GuardedLoad | None = None,
+    ) -> dict[str, Any]:
+        """OPNsense 26.7+: load, prove a NEW connection still gets in, and if
+        not, put ``restore_to`` back over the connection that is still open.
+
+        pf keeps the state of an established connection when it loads new
+        rules, so a connection opened before the load survives a rule that
+        blocks FreeSDN; only new connections are refused. The guard opens one
+        of its own with the load request: this client's connection may already
+        be close to the web server's per-connection request cap (OPNsense's
+        lighttpd: ``max-keep-alive-requests = 15``, ``max-keep-alive-idle =
+        30``), and the way back must not be closed under it. While the probe
+        runs, that connection is read every ``_KEEPALIVE_SECONDS`` (never
+        cancelled mid-request, which would close it) and held open by the
+        guard's own pool for ``_GUARD_HOLD_SECONDS`` (httpx drops an idle
+        connection after 5 s by default and dials a new one); it then carries the
+        restore: ``revert_backup`` (config.xml as it was before the change)
+        and a filter reload. About five requests in all, none more than
+        ``_KEEPALIVE_SECONDS`` apart. ``load`` names what is loaded and what
+        a put-back reloads (the filter rules by default).
+        """
+        load = load or _FILTER_LOAD
+        deadline = await self._slow_probe_deadline() if load.slow_is_cut_off else None
+        guard = self._sibling(
+            timeout=self.timeout, read_timeout=self.read_timeout, hold_seconds=_GUARD_HOLD_SECONDS
+        )
+        try:
+            try:
+                applied = await guard.post(apply_path, force=force)
+            except (AdapterConnectionError, AdapterTimeoutError, httpx.HTTPError) as exc:
+                # The load may have happened; whether FreeSDN is locked out is
+                # unknown, so put the previous configuration back.
+                logger.warning(
+                    "OPNsense %s did not answer the %s load: %s", self.host, load.name, exc
+                )
+                await guard._restore_after_lockout(
+                    restore_to, force=force, load=load, deadline=deadline
+                )
+            stop = asyncio.Event()
+            warm = asyncio.create_task(guard._keep_connection_warm(stop))
+            try:
+                reachable = await self._answers_on_a_new_connection(deadline=deadline)
+            finally:
+                stop.set()
+                await warm
+            if reachable:
+                return applied
+            await guard._restore_after_lockout(
+                restore_to, force=force, load=load, deadline=deadline
+            )
+        finally:
+            await guard.close()
+
+    async def _slow_probe_deadline(self) -> float:
+        """How long a read over a new connection may take after a load that can
+        slow FreeSDN down: ``_SLOW_PROBE_FACTOR`` times what one takes now, at
+        least ``_SLOW_PROBE_FLOOR_SECONDS`` and at most ``_SLOW_PROBE_CAP_SECONDS`` (the
+        floor alone when it fails now)."""
+        probe = self._sibling(timeout=_PROBE_TIMEOUT_SECONDS, read_timeout=_PROBE_TIMEOUT_SECONDS)
+        started = time.monotonic()
+        try:
+            await probe.get_system_status()
+        except AdapterAuthenticationError:
+            pass  # it answered
+        except (AdapterError, httpx.HTTPError):
+            return _SLOW_PROBE_FLOOR_SECONDS
+        finally:
+            await probe.close()
+        took = time.monotonic() - started
+        return min(
+            _SLOW_PROBE_CAP_SECONDS, max(_SLOW_PROBE_FLOOR_SECONDS, _SLOW_PROBE_FACTOR * took)
+        )
+
+    async def _keep_connection_warm(self, stop: asyncio.Event) -> None:
+        """Read over the open connection until ``stop`` is set (see
+        ``_apply_with_own_guard``). Failures are ignored: this only keeps the
+        connection from going idle, and it bypasses the circuit breaker so a
+        blocked attempt cannot close the way back."""
+        while True:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=_KEEPALIVE_SECONDS)
+                return
+            except TimeoutError:
+                pass
+            client = self._client
+            if client is None or client.is_closed:
+                return
+            try:
+                # The read timeout of the guard's own requests, not the probe's: a
+                # read that times out closes this connection, the way back. On a
+                # shaped link one keep-alive read took longer than the probe's 8 s
+                # (lab, 2026-12-06), and the put-back had to dial a new connection.
+                await client.get(
+                    "/api/core/system/status", timeout=_cap_connect_timeout(self.read_timeout)
+                )
+            except httpx.HTTPError:
+                pass
+
+    async def _restore_after_lockout(
+        self,
+        restore_to: ConfigRestorePoint,
+        *,
+        force: bool,
+        load: _GuardedLoad | None = None,
+        deadline: float | None = None,
+    ) -> NoReturn:
+        """Put the configuration from before the change back, load it, and say
+        what happened. Always raises: FirewallLockoutReverted when FreeSDN can
+        reach the firewall again, FirewallRestoreFailed otherwise."""
+        load = load or _FILTER_LOAD
+        by_hand = (
+            f"Restore configuration history entry {restore_to.backup_id} on the OPNsense "
+            f"console or GUI (System > Configuration > History) and reload {load.by_hand}."
+        )
+        try:
+            reply = await self.post(
+                f"/api/core/backup/revert_backup/{restore_to.backup_id}", force=force
+            )
+            status = str(reply.get("status") or "") if isinstance(reply, dict) else ""
+            if status != "reverted":
+                raise FirewallRestoreFailed(
+                    f"The {load.change} cut FreeSDN off from the firewall, and OPNsense did not "
+                    f"put the previous configuration back (reply: {_summarize_reply(reply)}). "
+                    + by_hand,
+                    adapter_id="opnsense",
+                )
+            await self.post(load.reload_path, force=force)
+        except FirewallRestoreFailed:
+            raise
+        except (AdapterError, httpx.HTTPError) as exc:
+            raise FirewallRestoreFailed(
+                f"The {load.change} cut FreeSDN off from the firewall, and putting the previous "
+                f"configuration back failed ({type(exc).__name__}). " + by_hand,
+                adapter_id="opnsense",
+            ) from exc
+        if await self._answers_on_a_new_connection(deadline=deadline):
+            raise FirewallLockoutReverted(
+                f"The {load.change} would have cut FreeSDN off from the firewall, so FreeSDN put "
+                "the configuration from before the change back and reloaded it. The firewall "
+                f"runs its previous {load.previous}; the change is not on it.",
+                adapter_id="opnsense",
+            )
+        raise FirewallRestoreFailed(
+            f"The {load.change} cut FreeSDN off from the firewall. FreeSDN put the configuration "
+            "from before the change back, but still cannot reach the firewall. " + by_hand,
+            adapter_id="opnsense",
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Firewall Aliases
@@ -833,17 +1926,25 @@ class OPNsenseClient:
     async def update_alias(
         self, uuid: str, alias: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/firewall/alias/setItem/{uuid}",
+        return await self._set_existing(
+            "/api/firewall/alias",
+            "Item",
+            uuid,
             {"alias": alias},
             force=force,
         )
 
     async def delete_alias(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/firewall/alias/delItem/{uuid}", force=force)
+        # Only ``{"result": "deleted"}`` says the alias is gone: ``pending`` or an empty
+        # answer was taken as done, and a rollback finished with the alias on the box.
+        return _deleted(
+            "an alias", await self.post(f"/api/firewall/alias/delItem/{uuid}", force=force)
+        )
 
     async def apply_alias_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/firewall/alias/reconfigure", force=force)
+        # Only an ok says the aliases were loaded (lab 26.7: {"status": "ok"}): an
+        # answer that said otherwise was taken as done.
+        return _applied("aliases", await self.post("/api/firewall/alias/reconfigure", force=force))
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT
@@ -856,7 +1957,9 @@ class OPNsenseClient:
         )
 
     async def get_port_forwards(self) -> dict[str, Any]:
-        return await self.get("/api/firewall/nat/get")
+        # ``/api/firewall/nat/get`` does not exist (404 on 26.7); port
+        # forwards are the d_nat controller's.
+        return await self.get_port_forward_rules()
 
     # ═══════════════════════════════════════════════════════════════════════
     # DHCP
@@ -865,11 +1968,49 @@ class OPNsenseClient:
     async def get_dhcp_leases(self) -> dict[str, Any]:
         return await self.get("/api/dhcpv4/leases/searchLease")
 
-    async def get_dhcp_static_mappings(self) -> dict[str, Any]:
-        return await self.post(
-            "/api/dhcpv4/settings/searchStaticMap",
-            {"current": 1, "rowCount": 1000},
+    async def get_dhcp_leases_any(self) -> dict[str, Any]:
+        """ISC's lease search, or on an OPNsense without ISC DHCP (a stock 26.x,
+        where ``/api/dhcpv4/*`` is a 404) Dnsmasq's and Kea's, see
+        :meth:`_dhcp_search_26`."""
+        try:
+            return await self.get_dhcp_leases()
+        except OPNsenseAPIError as exc:
+            if exc.status_code != 404:
+                raise
+        return await self._dhcp_search_26("/api/dnsmasq/leases/search", "/api/kea/leases4/search")
+
+    async def get_dhcp_static_mappings_any(self) -> dict[str, Any]:
+        """The Dnsmasq hosts that carry a hardware address or client id (one
+        without is a DNS-only entry) and the Kea reservations. ISC DHCP's static
+        maps have no API on any OPNsense (see ``add_dhcp_static_mapping``)."""
+        answer = await self._dhcp_search_26(
+            "/api/dnsmasq/settings/searchHost", "/api/kea/dhcpv4/searchReservation"
         )
+        rows = [
+            row
+            for row in answer["rows"]
+            if row["dhcp_server"] != "dnsmasq" or row.get("hwaddr") or row.get("client_id")
+        ]
+        return {**answer, "rows": rows, "rowCount": len(rows), "total": len(rows)}
+
+    async def _dhcp_search_26(self, dnsmasq_path: str, kea_path: str) -> dict[str, Any]:
+        """One search answer from Dnsmasq's and Kea's: a 26.x box has both in core
+        and serves DHCP from either. Each row keeps its server's own field names
+        and says which server it came from (``dhcp_server``: "dnsmasq" or "kea").
+        A server this box does not route is left out; neither routed is a 404."""
+        rows: list[dict[str, Any]] = []
+        routed = False
+        for server, path in (("dnsmasq", dnsmasq_path), ("kea", kea_path)):
+            reply = await self._routed_or_none("POST", path)
+            if reply is None:
+                continue
+            routed = True
+            rows += [{**row, "dhcp_server": server} for row in self._search_rows(reply)]
+        if not routed:
+            raise OPNsenseAPIError(
+                "This OPNsense answers neither ISC DHCP nor Dnsmasq nor Kea.", status_code=404
+            )
+        return {"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}
 
     # ═══════════════════════════════════════════════════════════════════════
     # DNS (Unbound)
@@ -894,7 +2035,11 @@ class OPNsenseClient:
         return await self.post(f"/api/unbound/settings/delHostOverride/{uuid}", force=force)
 
     async def apply_dns_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/unbound/service/reconfigure", force=force)
+        # Only an ok says it loaded (lab 26.7 answers {"status": "ok"}); any other
+        # answer was taken as applied.
+        return _applied(
+            "DNS (Unbound)", await self.post("/api/unbound/service/reconfigure", force=force)
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN – WireGuard
@@ -904,16 +2049,53 @@ class OPNsenseClient:
         return await self.get("/api/wireguard/general/get")
 
     async def get_wireguard_peers(self) -> dict[str, Any]:
-        return await self.post(
-            "/api/wireguard/client/searchClient",
-            {"current": 1, "rowCount": 1000},
-        )
+        return await self._search_whole("/api/wireguard/client/searchClient")
 
     async def get_wireguard_servers(self) -> dict[str, Any]:
-        return await self.post(
-            "/api/wireguard/server/searchServer",
-            {"current": 1, "rowCount": 1000},
-        )
+        return await self._search_whole("/api/wireguard/server/searchServer")
+
+    async def _search_whole(self, path: str) -> dict[str, Any]:
+        """A saved search read whole: its first page as always (1000 rows) and, while
+        the listing holds more, the pages after it, put together as one first page of
+        every row. A tunnel's removal reads these listings and refuses one that is not
+        complete, so a listing over 1000 rows was refused, after an earlier step of the
+        removal could already have deleted part of the tunnel (gate 10).
+
+        The pages are joined only when each answers its own page of the total the first
+        gave, with rows, and no row twice; otherwise the first page is returned as it
+        came, and the removal's check refuses it as a listing short of its total."""
+        first = await self.post(path, {"current": 1, "rowCount": _SEARCH_PAGE})
+        if not (
+            isinstance(first, dict)
+            and isinstance(first.get("rows"), list)
+            and type(first.get("total")) is int  # noqa: E721
+            and first.get("current") == 1
+            and len(first["rows"]) == _SEARCH_PAGE
+            and first["total"] > _SEARCH_PAGE
+        ):
+            return first
+        total: int = first["total"]
+        rows: list[Any] = list(first["rows"])
+        page = 1
+        while len(rows) < total:
+            page += 1
+            if page > _SEARCH_PAGES_MAX:
+                return first
+            answer = await self.post(path, {"current": page, "rowCount": _SEARCH_PAGE})
+            more = answer.get("rows") if isinstance(answer, dict) else None
+            if (
+                not isinstance(more, list)
+                or not more
+                or len(more) > _SEARCH_PAGE
+                or answer.get("total") != total
+                or answer.get("current") != page
+            ):
+                return first
+            rows += more
+        ids = [row.get("uuid") for row in rows if isinstance(row, dict)]
+        if len(rows) != total or len(ids) != len(rows) or len(set(ids)) != len(ids):
+            return first
+        return {**first, "rows": rows, "rowCount": len(rows), "current": 1}
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN – OpenVPN
@@ -923,10 +2105,7 @@ class OPNsenseClient:
         return await self.get("/api/openvpn/export/providers")
 
     async def get_openvpn_instances(self) -> dict[str, Any]:
-        return await self.post(
-            "/api/openvpn/instances/search",
-            {"current": 1, "rowCount": 1000},
-        )
+        return await self._search_whole("/api/openvpn/instances/search")
 
     # ═══════════════════════════════════════════════════════════════════════
     # Gateway / Routing
@@ -942,13 +2121,36 @@ class OPNsenseClient:
     async def get_services(self) -> dict[str, Any]:
         return await self.get("/api/core/service/search")
 
+    async def _service_row(self, service: str, *, force: bool) -> dict[str, Any]:
+        """The core service list's row for ``service`` (its id or its name).
+
+        OPNsense acts on any name and answers ``{"result": "ok"}`` (lab 26.7), so
+        a service the box does not have was reported as started or stopped. The
+        read-only gate refuses first, before the box is contacted."""
+        _refuse_if_read_only("POST", force=force)
+        raw = await self.get_services()
+        rows = raw.get("rows") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            raise OPNsenseAPIError("OPNsense returned an invalid service list", status_code=502)
+        for row in rows:
+            if isinstance(row, dict) and service in (row.get("id"), row.get("name")):
+                return row
+        raise OPNsenseNotFoundError(
+            f"OPNsense has no service named {service!r}, so nothing was done."
+        )
+
     async def restart_service(self, service: str, *, force: bool = False) -> dict[str, Any]:
+        await self._service_row(service, force=force)
         return await self.post(f"/api/core/service/restart/{service}", force=force)
 
     async def stop_service(self, service: str, *, force: bool = False) -> dict[str, Any]:
+        row = await self._service_row(service, force=force)
+        if str(row.get("locked") or "0").strip() not in ("0", "", "False", "false"):
+            raise ServiceLockedError(service, str(row.get("description") or ""))
         return await self.post(f"/api/core/service/stop/{service}", force=force)
 
     async def start_service(self, service: str, *, force: bool = False) -> dict[str, Any]:
+        await self._service_row(service, force=force)
         return await self.post(f"/api/core/service/start/{service}", force=force)
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1000,7 +2202,17 @@ class OPNsenseClient:
         return await self.get("/api/core/firmware/upgradestatus")
 
     async def get_firmware_changelog(self) -> dict[str, Any]:
-        return await self.get("/api/core/firmware/changelog/list")
+        """The changelogs the firewall knows: ``changelog`` of ``core/firmware/info``.
+
+        26.7 has no ``changelog/list``: it reads ``list`` as a version and answers
+        ``{"status": "failure"}`` (lab, 2026-12-07). The list is empty until the
+        firewall has fetched its changelogs (``changelog/update``, a download from its
+        mirror); one version's text is ``changelog/{version}``. The rows are passed on
+        as the firewall gives them (not yet seen filled on the lab box).
+        """
+        info = await self.get("/api/core/firmware/info")
+        rows = info.get("changelog") if isinstance(info, dict) else None
+        return {"changelog": rows if isinstance(rows, list) else []}
 
     async def get_installed_packages(self) -> dict[str, Any]:
         return await self.post(
@@ -1042,18 +2254,17 @@ class OPNsenseClient:
 
     async def download_config(self) -> dict[str, Any]:
         """Download the current running configuration (XML)."""
-        xml_text = await self.download_config_xml()
-        try:
-            root = parse_untrusted_xml(xml_text, max_bytes=16 * 1024 * 1024)
-            if root.tag != "opnsense":
-                raise UnsafeXML("Unexpected configuration root")
-        except UnsafeXML:
-            # Full configuration bodies contain credentials and private keys.
-            # Do not include the response or parser exception in diagnostics.
-            raise OPNsenseAPIError(
-                "OPNsense returned an invalid configuration document", status_code=502
-            ) from None
-        return {"config_xml": xml_text}
+        return _config_document(await self.download_config_xml())
+
+    async def download_backup(self, filename: str) -> dict[str, Any]:
+        """One configuration history entry (an id from ``get_backup_list``).
+
+        ``download_config`` is the newest entry: OPNsense keeps a history entry
+        of every configuration it saves, the newest being the running one (lab
+        26.7: byte for byte). An id it does not have answers an empty body,
+        refused here as an invalid document."""
+        filename = _validate_backup_filename(filename)
+        return _config_document(await self.get_raw(f"/api/core/backup/download/this/{filename}"))
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT — Source NAT (CRUD)
@@ -1062,16 +2273,62 @@ class OPNsenseClient:
     async def get_source_nat_rule(self, uuid: str) -> dict[str, Any]:
         return await self.get(f"/api/firewall/source_nat/getRule/{uuid}")
 
+    async def source_nat_mode(self) -> str | None:
+        """The selected source NAT mode: automatic, hybrid, advanced (the GUI's
+        "Manual") or disabled; "" if the reply names none. None for an OPNsense
+        without the 26.x settings endpoint (404)."""
+        try:
+            reply = await self.get("/api/firewall/source_nat/get")
+        except OPNsenseAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        general = reply.get("filter", {}).get("general", {}) if isinstance(reply, dict) else {}
+        options = general.get("snat_mode") if isinstance(general, dict) else None
+        if isinstance(options, str):
+            return options
+        if isinstance(options, dict):
+            return next(
+                (
+                    str(key)
+                    for key, option in options.items()
+                    if isinstance(option, dict) and str(option.get("selected")) == "1"
+                ),
+                "",
+            )
+        return ""
+
+    async def _refuse_unused_source_nat(self) -> None:
+        """Refuse a manual source NAT rule OPNsense would not use.
+
+        In its automatic (default) and disabled source NAT modes OPNsense saves
+        a manual rule, answers "saved", and neither loads nor lists it (seen on
+        the lab's 26.7): FreeSDN reported success for a rule with no effect. An
+        OPNsense that does not say its mode is not checked."""
+        mode = await self.source_nat_mode()
+        if mode and mode not in _SNAT_MANUAL_MODES:
+            raise SourceNatModeError(
+                f"This OPNsense's source NAT is {_SNAT_MODE_WORDS.get(mode, mode)}, and in that "
+                "mode it saves a manual rule but never uses it. Nothing was written. Set the "
+                "mode to Hybrid (or Manual) on the Source NAT page under Firewall > NAT in "
+                "OPNsense first.",
+                status_code=409,
+            )
+
     async def add_source_nat_rule(
         self, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        await self._refuse_unused_source_nat()
         return await self.post("/api/firewall/source_nat/addRule", {"rule": rule}, force=force)
 
     async def update_source_nat_rule(
         self, uuid: str, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/firewall/source_nat/setRule/{uuid}",
+        await self._refuse_unused_source_nat()
+        return await self._set_existing(
+            "/api/firewall/source_nat",
+            "Rule",
+            uuid,
             {"rule": rule},
             force=force,
         )
@@ -1079,68 +2336,243 @@ class OPNsenseClient:
     async def delete_source_nat_rule(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
         return await self.post(f"/api/firewall/source_nat/delRule/{uuid}", force=force)
 
-    async def apply_source_nat_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/firewall/source_nat/apply", force=force)
+    async def apply_source_nat_changes(
+        self, *, force: bool = False, restore_to: ConfigRestorePoint | None = None
+    ) -> dict[str, Any]:
+        """Load source NAT: the same load as the filter rules, with the same way back.
+
+        OPNsense's source NAT rules live in the Filter model with the filter
+        rules (``Firewall/Filter.xml``: rules, snatrules, npt, onetoone), and
+        every one of its apply actions runs the same ``filter reload``. A source
+        NAT change can cut FreeSDN off like a rule change, so it loads through
+        ``apply_firewall_changes``: up to 26.1 the rollback timer restores the
+        Filter model, on 26.7 FreeSDN guards the load itself."""
+        return await self.apply_firewall_changes(force=force, restore_to=restore_to)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT — Port Forwards / Destination NAT (CRUD)
     # ═══════════════════════════════════════════════════════════════════════
+    # OPNsense's DNatController answers under ``d_nat`` (its router turns the
+    # class name into snake case); ``/api/firewall/dnat`` is a 404 on 26.7, so
+    # every port-forward read and write failed. The model (``Firewall/DNat.xml``)
+    # mounts config.xml's own ``<nat><rule>`` with its legacy names: ``disabled``,
+    # ``descr``, ``target``, ``local-port``, nested ``source`` / ``destination``.
 
     async def get_port_forward_rules(self) -> dict[str, Any]:
         return await self.post(
-            "/api/firewall/dnat/searchRule",
+            "/api/firewall/d_nat/searchRule",
             {"current": 1, "rowCount": 1000},
         )
 
     async def get_port_forward_rule(self, uuid: str) -> dict[str, Any]:
-        return await self.get(f"/api/firewall/dnat/getRule/{uuid}")
+        return await self.get(f"/api/firewall/d_nat/getRule/{uuid}")
 
     async def add_port_forward_rule(
         self, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post("/api/firewall/dnat/addRule", {"rule": rule}, force=force)
+        return await self.post("/api/firewall/d_nat/addRule", {"rule": rule}, force=force)
 
     async def update_port_forward_rule(
         self, uuid: str, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(f"/api/firewall/dnat/setRule/{uuid}", {"rule": rule}, force=force)
+        return await self._set_existing(
+            "/api/firewall/d_nat", "Rule", uuid, {"rule": rule}, force=force
+        )
 
     async def delete_port_forward_rule(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/firewall/dnat/delRule/{uuid}", force=force)
+        return await self.post(f"/api/firewall/d_nat/delRule/{uuid}", force=force)
 
-    async def apply_port_forward_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/firewall/dnat/apply", force=force)
+    async def apply_port_forward_changes(
+        self, *, force: bool = False, restore_to: ConfigRestorePoint | None = None
+    ) -> dict[str, Any]:
+        """Load port forwards with FreeSDN's own guard, on every version.
+
+        The load is the same ``filter reload`` as the filter rules, and a port
+        forward of the firewall's own port (WAN 443, say) takes FreeSDN's next
+        connection elsewhere. Port forwards are not in the Filter model, so the
+        rollback timer up to 26.1 would not put them back: FreeSDN restores the
+        configuration history entry from before the change itself
+        (``_apply_with_own_guard``) and does not load without one."""
+        if restore_to is None:
+            raise FirewallSavepointError(
+                "FreeSDN loads port forwards only when it knows the configuration to put "
+                "back if they cut it off from the firewall, and OPNsense listed no "
+                "configuration history entry from before the change. The change is saved "
+                "but not active; apply it in the OPNsense GUI."
+            )
+        return await self._apply_with_own_guard(
+            restore_to, force=force, apply_path="/api/firewall/d_nat/apply"
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # DHCP — Extended (CRUD)
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_dhcp_static_mapping(self, uuid: str) -> dict[str, Any]:
-        return await self.get(f"/api/dhcpv4/settings/getStaticMap/{uuid}")
+    # A static map goes to the server that hands out its address: a Kea
+    # reservation or a Dnsmasq host (``dhcp26``). ISC DHCP (core up to 25.7, the
+    # os-isc-dhcp plugin since 26.1) has no API for its static maps or settings:
+    # its MVC API is leases and service control only, and the maps live in
+    # config.xml behind the legacy services_dhcp_edit.php (OPNsense's source,
+    # 23.7 to 26.1, read 2026-12-10). FreeSDN called /api/dhcpv4/settings/
+    # *StaticMap first, which every OPNsense answers with 404.
 
     async def add_dhcp_static_mapping(
         self, mapping: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        fields = dhcp26.static_map_fields(mapping)
+        if not (fields.get("ip") and fields.get("mac")):
+            raise dhcp26.StaticMapFieldError(
+                "A static map needs a MAC address and an IP address. Nothing was written."
+            )
+        server, subnet = await self._static_map_server_26(fields["ip"])
+        if server == "kea":
+            return await self.post(
+                "/api/kea/dhcpv4/addReservation",
+                {"reservation": dhcp26.kea_reservation(fields, subnet)},
+                force=force,
+            )
         return await self.post(
-            "/api/dhcpv4/settings/addStaticMap",
-            {"staticmap": mapping},
-            force=force,
+            "/api/dnsmasq/settings/addHost", {"host": dhcp26.dnsmasq_host(fields)}, force=force
         )
 
     async def update_dhcp_static_mapping(
         self, uuid: str, mapping: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        fields = dhcp26.static_map_fields(mapping)
+        holder = await self._static_map_holder_26(uuid)
+        subnet = None
+        if fields.get("ip"):
+            # A new address must still be handed out by the server holding the map.
+            _, subnet = await self._static_map_server_26(fields["ip"], only=holder)
+        if holder == "kea":
+            return await self.post(
+                f"/api/kea/dhcpv4/setReservation/{uuid}",
+                {"reservation": dhcp26.kea_reservation(fields, subnet)},
+                force=force,
+            )
         return await self.post(
-            f"/api/dhcpv4/settings/setStaticMap/{uuid}",
-            {"staticmap": mapping},
+            f"/api/dnsmasq/settings/setHost/{uuid}",
+            {"host": dhcp26.dnsmasq_host(fields)},
             force=force,
         )
 
     async def delete_dhcp_static_mapping(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/dhcpv4/settings/delStaticMap/{uuid}", force=force)
+        holder = await self._static_map_holder_26(uuid)
+        if holder == "kea":
+            return await self.post(f"/api/kea/dhcpv4/delReservation/{uuid}", force=force)
+        return await self.post(f"/api/dnsmasq/settings/delHost/{uuid}", force=force)
 
     async def apply_dhcp_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/dhcpv4/service/reconfigure", force=force)
+        """Load the DHCP servers FreeSDN writes to (Dnsmasq, Kea) that are on.
+
+        This reloaded ISC's dhcpd wherever the box has it (its service API exists)
+        and loaded Dnsmasq and Kea only after a 404, so on a box with ISC beside
+        them a static map FreeSDN wrote was saved and not loaded. FreeSDN never
+        writes to ISC (see ``add_dhcp_static_mapping``).
+        """
+        state = await self._dhcp_state_26(networks=False)
+        loaded: dict[str, Any] = {}
+        refused: list[tuple[str, OPNsenseAPIError]] = []
+        # Each server is loaded whatever the other answered: the change may be the
+        # other's (a refused Dnsmasq left Kea unloaded).
+        for name, on, reload in (
+            ("dnsmasq", state["dnsmasq_on"], self.reconfigure_dnsmasq),
+            ("kea", state["kea_on"], self.apply_kea_changes),
+        ):
+            if not on:
+                continue
+            try:
+                loaded[name] = await reload(force=force)
+            except OPNsenseAPIError as exc:
+                refused.append((name, exc))
+        if len(refused) == 1:
+            raise refused[0][1]
+        if refused:
+            # Each named: two refusals may read alike.
+            raise OPNsenseAPIError("; ".join(f"{name}: {exc}" for name, exc in refused))
+        return {"status": "ok", "reconfigured": loaded}
+
+    async def _routed_or_none(self, method: str, path: str) -> Any:
+        """The answer, or None where this OPNsense does not route ``path`` (404)."""
+        try:
+            if method == "GET":
+                return await self.get(path)
+            return await self.post(path, {"current": 1, "rowCount": -1})
+        except OPNsenseAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    async def _dhcp_state_26(self, *, networks: bool = True) -> dict[str, Any]:
+        """Which 26.x DHCP servers are on and, with ``networks``, the networks
+        Dnsmasq hands out addresses in and Kea's subnets (search rows)."""
+        dnsmasq = await self._routed_or_none("GET", "/api/dnsmasq/settings/get")
+        kea = await self._routed_or_none("GET", "/api/kea/dhcpv4/get")
+        dnsmasq_settings = dnsmasq.get("dnsmasq") if isinstance(dnsmasq, dict) else None
+        kea_general = (kea.get("dhcpv4") or {}).get("general") if isinstance(kea, dict) else None
+        state: dict[str, Any] = {
+            "dnsmasq_on": isinstance(dnsmasq_settings, dict)
+            and str(dnsmasq_settings.get("enable")) == "1",
+            "kea_on": isinstance(kea_general, dict) and str(kea_general.get("enabled")) == "1",
+            "dnsmasq_networks": [],
+            "kea_subnets": [],
+        }
+        if networks and state["dnsmasq_on"]:
+            ranges = await self._routed_or_none("POST", "/api/dnsmasq/settings/searchRange")
+            interfaces = await self.get("/api/interfaces/overview/export")
+            state["dnsmasq_networks"] = dhcp26.dnsmasq_networks(
+                self._search_rows(ranges), interfaces if isinstance(interfaces, list) else []
+            )
+        if networks and state["kea_on"]:
+            subnets = await self._routed_or_none("POST", "/api/kea/dhcpv4/searchSubnet")
+            state["kea_subnets"] = self._search_rows(subnets)
+        return state
+
+    @staticmethod
+    def _search_rows(reply: Any) -> list[dict[str, Any]]:
+        rows = reply.get("rows") if isinstance(reply, dict) else None
+        return [row for row in rows or [] if isinstance(row, dict)]
+
+    async def _static_map_server_26(
+        self, ip: str, *, only: str | None = None
+    ) -> tuple[str, str | None]:
+        """("kea", subnet uuid) or ("dnsmasq", None): the switched-on server that
+        hands out ``ip`` (Kea first: a Kea subnet names its addresses exactly).
+        ``only`` limits it to the server already holding the map. Raises
+        :class:`DhcpNotServedError` when none does."""
+        state = await self._dhcp_state_26()
+        if only in (None, "kea") and state["kea_on"]:
+            subnet = dhcp26.kea_subnet_for(ip, state["kea_subnets"])
+            if subnet:
+                return "kea", subnet
+        if only in (None, "dnsmasq") and state["dnsmasq_on"]:
+            if dhcp26.serves(ip, state["dnsmasq_networks"]):
+                return "dnsmasq", None
+        servers = {"kea": "Kea", "dnsmasq": "Dnsmasq"}
+        which = servers[only] if only else "Dnsmasq or Kea"
+        raise DhcpNotServedError(
+            f"No DHCP server on this OPNsense ({which}) hands out addresses in the network "
+            f"of {ip}, so it would save this static map and never use it. Nothing was "
+            "written. Add a DHCP range for that network under Services > Dnsmasq DNS & DHCP "
+            "(or a subnet under Services > Kea DHCP) in OPNsense first.",
+            status_code=409,
+        )
+
+    async def _static_map_holder_26(self, uuid: str) -> str:
+        """Which 26.x server holds the static map ``uuid``: "dnsmasq" or "kea"
+        (each answers its own get with the record, an unknown id with [])."""
+        for server, path in (
+            ("dnsmasq", f"/api/dnsmasq/settings/getHost/{uuid}"),
+            ("kea", f"/api/kea/dhcpv4/getReservation/{uuid}"),
+        ):
+            record = await self._routed_or_none("GET", path)
+            if isinstance(record, dict) and record:
+                return server
+        raise StaticMapNotFoundError(
+            f"No Dnsmasq host or Kea reservation on this OPNsense has the id {uuid}. "
+            "Nothing was written.",
+            status_code=404,
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # DNS — Extended (domain overrides, update)
@@ -1152,15 +2584,22 @@ class OPNsenseClient:
     async def update_dns_override(
         self, uuid: str, override: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/unbound/settings/setHostOverride/{uuid}",
+        return await self._set_existing(
+            "/api/unbound/settings",
+            "HostOverride",
+            uuid,
             {"host": override},
             force=force,
         )
 
+    # Domain overrides are Unbound's Query Forwarding entries (the ``dot`` model,
+    # ``type`` "forward") in current OPNsense (moved in 23.x). The old ``*DomainOverride`` actions
+    # answer an empty body on 26.7 (lab, 2026-12-06): the list read empty and every
+    # write said done with nothing written.
+
     async def get_dns_domain_overrides(self) -> dict[str, Any]:
         return await self.post(
-            "/api/unbound/settings/searchDomainOverride",
+            "/api/unbound/settings/searchForward",
             {"current": 1, "rowCount": 1000},
         )
 
@@ -1168,22 +2607,24 @@ class OPNsenseClient:
         self, override: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         return await self.post(
-            "/api/unbound/settings/addDomainOverride",
-            {"domain": override},
+            "/api/unbound/settings/addForward",
+            {"dot": {**override, "type": "forward"}},
             force=force,
         )
 
     async def update_dns_domain_override(
         self, uuid: str, override: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/unbound/settings/setDomainOverride/{uuid}",
-            {"domain": override},
+        return await self._set_existing(
+            "/api/unbound/settings",
+            "Forward",
+            uuid,
+            {"dot": {**override, "type": "forward"}},
             force=force,
         )
 
     async def delete_dns_domain_override(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/unbound/settings/delDomainOverride/{uuid}", force=force)
+        return await self.post(f"/api/unbound/settings/delForward/{uuid}", force=force)
 
     async def get_unbound_status(self) -> dict[str, Any]:
         return await self.get("/api/unbound/service/status")
@@ -1195,26 +2636,64 @@ class OPNsenseClient:
     async def get_wireguard_server(self, uuid: str) -> dict[str, Any]:
         return await self.get(f"/api/wireguard/server/getServer/{uuid}")
 
+    async def wireguard_enabled(self) -> bool | None:
+        """Whether WireGuard is switched on (Enable WireGuard, on the Instances
+        page under VPN > WireGuard). None if this OPNsense does not say: no
+        settings endpoint (404) or no ``enabled`` value in the reply."""
+        try:
+            reply = await self.get_wireguard_status()
+        except OPNsenseAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        general = reply.get("general") if isinstance(reply, dict) else None
+        enabled = general.get("enabled") if isinstance(general, dict) else None
+        if enabled is None or str(enabled) == "":
+            return None
+        return str(enabled) == "1"
+
+    async def refuse_wireguard_off(self) -> None:
+        """Refuse a WireGuard server or peer write while WireGuard is off.
+
+        With WireGuard switched off OPNsense saves the instance or peer, answers
+        "saved", and brings nothing up (seen on the lab's 26.7: no wg interface
+        until the switch was on): FreeSDN reported success for a tunnel that
+        never ran. Deletes stay allowed; an OPNsense that does not say is not
+        checked."""
+        if await self.wireguard_enabled() is False:
+            raise WireGuardOffError(
+                "WireGuard is switched off on this OPNsense, so it would save this and "
+                "never bring the tunnel up. Nothing was written. Tick Enable WireGuard on "
+                "the Instances page under VPN > WireGuard in OPNsense and apply first.",
+                status_code=409,
+            )
+
     async def add_wireguard_server(
         self, server: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            "/api/wireguard/server/addServer",
-            {"server": server},
-            force=force,
+        await self.refuse_wireguard_off()
+        return _created(
+            "WireGuard server",
+            await self.post("/api/wireguard/server/addServer", {"server": server}, force=force),
         )
 
     async def update_wireguard_server(
         self, uuid: str, server: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/wireguard/server/setServer/{uuid}",
+        await self.refuse_wireguard_off()
+        return await self._set_existing(
+            "/api/wireguard/server",
+            "Server",
+            uuid,
             {"server": server},
             force=force,
         )
 
     async def delete_wireguard_server(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/wireguard/server/delServer/{uuid}", force=force)
+        return _deleted(
+            "a WireGuard instance",
+            await self.post(f"/api/wireguard/server/delServer/{uuid}", force=force),
+        )
 
     async def get_wireguard_peer(self, uuid: str) -> dict[str, Any]:
         return await self.get(f"/api/wireguard/client/getClient/{uuid}")
@@ -1222,29 +2701,62 @@ class OPNsenseClient:
     async def add_wireguard_peer(
         self, peer: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            "/api/wireguard/client/addClient",
-            {"client": peer},
-            force=force,
+        await self.refuse_wireguard_off()
+        return _created(
+            "WireGuard peer",
+            await self.post("/api/wireguard/client/addClient", {"client": peer}, force=force),
         )
 
     async def update_wireguard_peer(
         self, uuid: str, peer: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/wireguard/client/setClient/{uuid}",
+        await self.refuse_wireguard_off()
+        return await self._set_existing(
+            "/api/wireguard/client",
+            "Client",
+            uuid,
             {"client": peer},
             force=force,
         )
 
     async def delete_wireguard_peer(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/wireguard/client/delClient/{uuid}", force=force)
+        return _deleted(
+            "a WireGuard peer",
+            await self.post(f"/api/wireguard/client/delClient/{uuid}", force=force),
+        )
 
     async def apply_wireguard_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/wireguard/service/reconfigure", force=force)
+        return _applied(
+            "WireGuard", await self.post("/api/wireguard/service/reconfigure", force=force)
+        )
+
+    async def get_first(self, *paths: str) -> Any:
+        """GET the first of ``paths`` this OPNsense has: a 404 ("Endpoint not
+        found", the path is not routed on this version) tries the next one."""
+        for path in paths[:-1]:
+            try:
+                return await self.get(path)
+            except OPNsenseAPIError as exc:
+                if exc.status_code != 404:
+                    raise
+        return await self.get(paths[-1])
+
+    async def post_first(self, payload: dict[str, Any], *paths: str) -> Any:
+        """``get_first`` for read-only POST searches."""
+        for path in paths[:-1]:
+            try:
+                return await self.post(path, payload)
+            except OPNsenseAPIError as exc:
+                if exc.status_code != 404:
+                    raise
+        return await self.post(paths[-1], payload)
 
     async def get_wireguard_handshakes(self) -> dict[str, Any]:
-        return await self.get("/api/wireguard/service/showhandshake")
+        # 26.x: service/show lists interfaces and peers with their handshakes;
+        # service/showhandshake is the older text dump.
+        return await self.get_first(
+            "/api/wireguard/service/show", "/api/wireguard/service/showhandshake"
+        )
 
     async def get_wireguard_config(self) -> dict[str, Any]:
         return await self.get("/api/wireguard/service/showconf")
@@ -1259,49 +2771,62 @@ class OPNsenseClient:
     async def add_openvpn_instance(
         self, instance: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            "/api/openvpn/instances/add",
-            {"instance": instance},
-            force=force,
+        return _created(
+            "OpenVPN instance",
+            await self.post(
+                "/api/openvpn/instances/add",
+                {"instance": instance},
+                force=force,
+            ),
         )
 
     async def update_openvpn_instance(
         self, uuid: str, instance: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/openvpn/instances/set/{uuid}",
+        return await self._set_existing(
+            "/api/openvpn/instances",
+            "",
+            uuid,
             {"instance": instance},
             force=force,
         )
 
     async def delete_openvpn_instance(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(f"/api/openvpn/instances/del/{uuid}", force=force)
+        return _deleted(
+            "an OpenVPN instance",
+            await self.post(f"/api/openvpn/instances/del/{uuid}", force=force),
+        )
 
     async def apply_openvpn_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/openvpn/service/reconfigure", force=force)
+        return _applied("OpenVPN", await self.post("/api/openvpn/service/reconfigure", force=force))
 
     async def get_openvpn_sessions(self) -> dict[str, Any]:
         return await self.get("/api/openvpn/service/searchSessions")
 
-    async def kill_openvpn_session(self, session_id: str, *, force: bool = False) -> dict[str, Any]:
-        # accept ``force`` so the staging applier and
-        # adapter-level helper can opt in to the write through the
-        # universal ``ADAPTER_READ_ONLY`` gate.
-        #
-        # Real OPNsense session IDs have the shape
-        # ``<remote_ip>:<port>`` or ``<remote_ip>:<port>:<cn>`` and
-        # contain colons. The tightened ``_SAFE_PATH_RE`` no longer
-        # admits raw ``:``, so URL-encode the session_id here. The
-        # caller (the adapter helper) already validated the session
-        # ID against the session-id regex; this is just the encoding
-        # step so the path regex still passes.
-        from urllib.parse import quote
+    async def kill_openvpn_session(
+        self, server_id: str, session_id: str, *, force: bool = False
+    ) -> dict[str, Any]:
+        """End one client's session on server (or instance) ``server_id``;
+        ``session_id`` is the client's address and port, or its common name.
 
-        encoded = quote(session_id, safe="")
-        return await self.post(
-            f"/api/openvpn/service/killSession/{encoded}",
+        ``killSession`` reads both from the body (OPNsense 21.7 to 26.7). FreeSDN
+        put the session in the path with no body: OPNsense answered
+        ``{"status": "invalid"}``, ended nothing, and FreeSDN said "killed" (lab
+        26.7). The answer is ``killed``, or ``not_found`` / ``server_not_found``."""
+        result = await self.post(
+            "/api/openvpn/service/killSession",
+            {"server_id": server_id, "session_id": session_id},
             force=force,
         )
+        status = str(result.get("status") if isinstance(result, dict) else result).strip()
+        if status in ("not_found", "server_not_found"):
+            raise OPNsenseNotFoundError(
+                f"OPNsense has no OpenVPN session {session_id} on server {server_id} "
+                "(it may have ended already), so nothing was ended."
+            )
+        if status != "killed":
+            raise NotAppliedError(f"OPNsense did not end the OpenVPN session: {status[:200]}")
+        return result
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN — IPsec
@@ -1328,14 +2853,50 @@ class OPNsenseClient:
     async def get_ipsec_sa(self) -> dict[str, Any]:
         return await self.get("/api/ipsec/leases/pool")
 
+    async def get_ipsec_connections(self) -> dict[str, Any]:
+        return await self.get("/api/ipsec/connections/searchConnection")
+
+    async def get_ipsec_children(self) -> dict[str, Any]:
+        return await self.get("/api/ipsec/connections/searchChild")
+
+    async def get_ipsec_sessions(self) -> dict[str, Any]:
+        return await self.get("/api/ipsec/sessions/searchPhase1")
+
+    async def get_ipsec_child_sessions(self, connection: str) -> dict[str, Any]:
+        return await self.post("/api/ipsec/sessions/searchPhase2", {"id": connection})
+
+    async def _ipsec_session(self, tunnel: str, *, force: bool) -> None:
+        """Refuse a connect or disconnect of a tunnel the box has not loaded.
+
+        OPNsense answers ``{"result": "ok"}`` to a connect of any name (lab 26.7,
+        2026-12-05: an all-zero uuid), so a tunnel the box does not have was
+        reported as connecting. The read-only gate refuses first, before the box
+        is contacted."""
+        _refuse_if_read_only("POST", force=force)
+        raw = await self.get_ipsec_sessions()
+        rows = raw.get("rows") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            raise OPNsenseAPIError(
+                "OPNsense returned an invalid IPsec session list", status_code=502
+            )
+        if not any(isinstance(row, dict) and tunnel == row.get("name") for row in rows):
+            raise OPNsenseNotFoundError(
+                f"OPNsense has no IPsec tunnel {tunnel!r} loaded (enabled, with IPsec "
+                "switched on), so nothing was done."
+            )
+
     async def connect_ipsec_tunnel(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
+        await self._ipsec_session(uuid, force=force)
         return await self.post(f"/api/ipsec/sessions/connect/{uuid}", force=force)
 
     async def disconnect_ipsec_tunnel(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
+        await self._ipsec_session(uuid, force=force)
         return await self.post(f"/api/ipsec/sessions/disconnect/{uuid}", force=force)
 
     async def apply_ipsec_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/ipsec/service/reconfigure", force=force)
+        # Only an ok says it loaded (the lab's 26.7 answered {"status": "ok"},
+        # read 2026-12-15); any other answer was taken as applied.
+        return _applied("IPsec", await self.post("/api/ipsec/service/reconfigure", force=force))
 
     # ═══════════════════════════════════════════════════════════════════════
     # Routing — Static Routes (CRUD) + Kernel Table
@@ -1358,8 +2919,10 @@ class OPNsenseClient:
     async def update_static_route(
         self, uuid: str, route: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/routes/routes/setroute/{uuid}",
+        return await self._set_existing(
+            "/api/routes/routes",
+            "route",
+            uuid,
             {"route": route},
             force=force,
         )
@@ -1368,7 +2931,11 @@ class OPNsenseClient:
         return await self.post(f"/api/routes/routes/delroute/{uuid}", force=force)
 
     async def apply_route_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/routes/routes/reconfigure", force=force)
+        # Only an ok says it loaded (lab 26.7 answers {"status": "ok"}); any other
+        # answer was taken as applied.
+        return _applied(
+            "the routes", await self.post("/api/routes/routes/reconfigure", force=force)
+        )
 
     async def get_routing_table(self) -> dict[str, Any]:
         return await self.get("/api/diagnostics/interface/getRoutes")
@@ -1381,11 +2948,17 @@ class OPNsenseClient:
         return await self.get("/api/diagnostics/interface/getNdp")
 
     async def flush_arp(self, *, force: bool = False) -> dict[str, Any]:
-        # accept ``force`` (write-shaped diagnostic).
-        return await self.post(
-            "/api/diagnostics/interface/flushArp",
-            force=force,
+        """Empty the ARP cache. OPNsense answers configd's text, one line per
+        entry (``10.250.0.1 (10.250.0.1) deleted`` on the lab's 26.7), not JSON:
+        read as JSON, a flush that worked was a connection error."""
+        result = await self.post(
+            "/api/diagnostics/interface/flushArp", force=force, text_reply=True
         )
+        text = str(result.get("response", "")) if isinstance(result, dict) else ""
+        deleted = [
+            line.split()[0] for line in text.splitlines() if line.strip().endswith(" deleted")
+        ]
+        return {"deleted": deleted}
 
     async def get_vip_status(self) -> dict[str, Any]:
         """Virtual IPs (CARP, alias, etc.)."""
@@ -1410,15 +2983,18 @@ class OPNsenseClient:
         )
 
     async def toggle_ids_rule(
-        self, sid: str, enabled: bool, *, force: bool = False
+        self, sid: str, enabled: bool | None = None, *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/ids/settings/toggleRule/{sid}/{1 if enabled else 0}",
-            force=force,
-        )
-
-    async def get_ids_rulesets(self) -> dict[str, Any]:
-        return await self.get("/api/ids/settings/getRulesetproperties")
+        # toggleRule/{sids}/{enabled}: with no state OPNsense flips the rule.
+        suffix = "" if enabled is None else f"/{1 if enabled else 0}"
+        result = await self.post(f"/api/ids/settings/toggleRule/{sid}{suffix}", force=force)
+        if not result:
+            # A SID no installed rule has: OPNsense changes nothing and answers
+            # an empty list (the lab's 26.7), which passed as a changed rule.
+            raise OPNsenseNotFoundError(
+                f"OPNsense has no installed IDS rule with SID {sid}, so nothing was changed."
+            )
+        return result
 
     async def get_ids_alerts(self, limit: int = 500) -> dict[str, Any]:
         return await self.post(
@@ -1426,14 +3002,61 @@ class OPNsenseClient:
             {"current": 1, "rowCount": limit},
         )
 
-    async def drop_ids_alert_log(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/ids/service/dropAlertLog", force=force)
+    async def get_ids_alert_logs(self) -> list[dict[str, Any]]:
+        """Suricata's alert logs: ``eve.json`` (the current one, listed even when
+        empty) and the rotated ``eve.json.N`` that hold anything."""
+        result = await self.get("/api/ids/service/getAlertLogs")
+        return [row for row in result if isinstance(row, dict)] if isinstance(result, list) else []
+
+    async def drop_ids_alert_log(
+        self, filename: str = "eve.json", *, force: bool = False
+    ) -> dict[str, Any]:
+        """Empty Suricata's current alert log (``eve.json``) or delete a rotated one.
+
+        ``dropAlertLog`` needs the file's name (without one it answers "failed" and
+        does nothing) and answers "ok" whether or not the file exists, so the log
+        is looked up first: ``dropped`` says whether there was one to clear."""
+        name = filename.strip()
+        if not _IDS_ALERT_LOG.fullmatch(name):
+            raise ValueError("IDS alert log must be eve.json or eve.json.<number>")
+        if name not in {str(row.get("filename")) for row in await self.get_ids_alert_logs()}:
+            return {"status": "ok", "dropped": False, "filename": name}
+        result = await self.post("/api/ids/service/dropAlertLog", {"filename": name}, force=force)
+        status = result.get("status") if isinstance(result, dict) else None
+        if str(status).strip().lower() != "ok":
+            raise NotAppliedError(f"OPNsense did not clear the IDS alert log {name}: {status}")
+        return {"status": "ok", "dropped": True, "filename": name}
 
     async def apply_ids_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/ids/service/reconfigure", force=force)
+        """Apply the saved IDS settings (``reconfigure``): its ``status`` is "OK",
+        or why not ("error installing ids rules (...)"), which passed as applied."""
+        return await self._ids_service_post(
+            "/api/ids/service/reconfigure",
+            "OPNsense saved the IDS settings but could not apply them",
+            force=force,
+        )
 
     async def reload_ids_rules(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/ids/service/reloadRules", force=force)
+        """Install and load the rules as configured; ``status`` is configd's
+        answer ("OK" with trailing newlines on the lab's 26.7)."""
+        return await self._ids_service_post(
+            "/api/ids/service/reloadRules",
+            "OPNsense changed the IDS rules but could not reload them",
+            force=force,
+        )
+
+    async def _ids_service_post(self, path: str, what: str, *, force: bool) -> dict[str, Any]:
+        """An IDS service call whose answer says whether it applied: an answer refused
+        in the request ({"status": "failed"}) says so with what too.
+        """
+        try:
+            result = await self.post(path, force=force)
+        except NotAppliedError as exc:
+            if exc.status_code == 200:
+                raise NotAppliedError(f"{what}: failed", status_code=200) from exc
+            raise
+        _ids_status_ok(result, what)
+        return result
 
     async def get_ids_status(self) -> dict[str, Any]:
         return await self.get("/api/ids/service/status")
@@ -1448,7 +3071,20 @@ class OPNsenseClient:
         return await self.post("/api/ids/service/restart", force=force)
 
     async def update_ids_rules_download(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/ids/service/updateRules", force=force)
+        """Download the enabled rulesets and install them. Lab 26.7: OPNsense waits for
+        the download; ``status`` is "OK" (with newlines) or "template error". Its configd
+        action ignores errors (``errors:no``), so "OK" does not prove a download: the
+        rulesets' own dates (``list_ids_rulesets``) do."""
+        result = await self.post("/api/ids/service/updateRules", force=force)
+        _ids_status_ok(result, "OPNsense could not update the IDS rules")
+        return result
+
+    async def list_ids_rulesets(self) -> list[dict[str, Any]]:
+        """The rulesets OPNsense offers: ``filename``, ``description``, ``enabled``
+        ("1"/"0") and ``modified_local`` (when its file was last downloaded, or None)."""
+        raw = await self.post("/api/ids/settings/listRulesets", {"current": 1, "rowCount": -1})
+        rows = raw.get("rows") if isinstance(raw, dict) else None
+        return [r for r in rows or [] if isinstance(r, dict)]
 
     # ═══════════════════════════════════════════════════════════════════════
     # Traffic Shaper (ipfw pipes / queues / rules)
@@ -1466,8 +3102,10 @@ class OPNsenseClient:
     async def update_shaper_pipe(
         self, uuid: str, pipe: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/trafficshaper/settings/setPipe/{uuid}",
+        return await self._set_existing(
+            "/api/trafficshaper/settings",
+            "Pipe",
+            uuid,
             {"pipe": pipe},
             force=force,
         )
@@ -1493,8 +3131,10 @@ class OPNsenseClient:
     async def update_shaper_queue(
         self, uuid: str, queue: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/trafficshaper/settings/setQueue/{uuid}",
+        return await self._set_existing(
+            "/api/trafficshaper/settings",
+            "Queue",
+            uuid,
             {"queue": queue},
             force=force,
         )
@@ -1518,8 +3158,10 @@ class OPNsenseClient:
     async def update_shaper_rule(
         self, uuid: str, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/trafficshaper/settings/setRule/{uuid}",
+        return await self._set_existing(
+            "/api/trafficshaper/settings",
+            "Rule",
+            uuid,
             {"rule": rule},
             force=force,
         )
@@ -1527,47 +3169,130 @@ class OPNsenseClient:
     async def delete_shaper_rule(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
         return await self.post(f"/api/trafficshaper/settings/delRule/{uuid}", force=force)
 
-    async def apply_shaper_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/trafficshaper/service/reconfigure", force=force)
+    async def apply_shaper_changes(
+        self, *, force: bool = False, restore_to: ConfigRestorePoint | None = None
+    ) -> dict[str, Any]:
+        """Load the traffic shaper with FreeSDN's own guard, on every version.
+
+        A pipe on traffic that includes FreeSDN's own connections can slow them
+        until the firewall no longer answers in time (at 1 Kbit/s a TLS handshake
+        takes tens of seconds), and OPNsense has no rollback timer for the shaper
+        on any version. The load (template, ``shaper reload``, ``ipfw reload``; pf
+        is not touched) goes through ``_apply_with_own_guard``: a NEW connection
+        must still get an answer, otherwise the configuration from before the
+        change is put back over the connection that is still open and the shaper
+        reloaded. FreeSDN does not load without a configuration to put back."""
+        if restore_to is None:
+            raise FirewallSavepointError(
+                "FreeSDN loads traffic shaper changes only when it knows the configuration "
+                "to put back if they cut it off from the firewall, and OPNsense listed no "
+                "configuration history entry from before the change. The change is saved "
+                "but not active; apply it in the OPNsense GUI."
+            )
+        return await self._apply_with_own_guard(
+            restore_to, force=force, apply_path=_SHAPER_LOAD.reload_path, load=_SHAPER_LOAD
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Diagnostics — extended
     # ═══════════════════════════════════════════════════════════════════════
 
     async def dns_lookup(self, hostname: str) -> dict[str, Any]:
-        # Hostnames may include ``:`` (IPv6) or other reserved
-        # characters; URL-encode to keep the path regex happy. The
-        # diagnostics path opts into the loosened regex which DOES
-        # permit raw ``:``, but encoding is the safer baseline.
-        from urllib.parse import quote
+        """Look ``hostname`` up from the firewall (see ``diagnostic_reads``).
 
-        encoded = quote(hostname, safe="")
-        return await self.get(f"/api/diagnostics/dns/reverse_lookup/{encoded}")
+        An address is a reverse lookup, ``GET diagnostics/dns/reverse_lookup`` with
+        ``?address=`` (as a path segment, as this sent it before, 26.7 answers an
+        empty body). A name is a forward lookup through ``dns_diagnostics/set``, an
+        in-memory model that writes no configuration.
+        """
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            return await self.post(
+                "/api/diagnostics/dns_diagnostics/set",
+                {"dns": {"settings": {"hostname": hostname, "server": ""}}},
+            )
+        return await self.get("/api/diagnostics/dns/reverse_lookup", params={"address": hostname})
 
     async def ping(self, host: str, count: int = 3, *, force: bool = False) -> dict[str, Any]:
-        return await self.post(
-            "/api/diagnostics/interface/ping",
-            {"address": host, "count": str(count)},
+        """Ping ``host`` from the firewall, ``count`` echo requests (one a second).
+
+        26.x runs a ping as a job: ``ping/set`` makes it, ``start`` runs it until it is
+        stopped, ``searchJobs`` shows what it sent and got back. The old
+        ``diagnostics/interface/ping`` answers 404 (lab, 26.7, 2026-12-06), so FreeSDN's
+        ping never worked there. The job is stopped and removed once ``count`` were
+        sent, it failed (``last_error``, e.g. an unknown host) or ``count + 5`` seconds
+        passed; its row is returned (``send``, ``received``, ``loss`` as "0.0%",
+        ``min``, ``avg``, ``max``, ``std-dev`` in ms, ``last_error``)."""
+        settings = {"hostname": host, "fam": "ip6" if ":" in host else "ip"}
+        made = await self.post(
+            "/api/diagnostics/ping/set",
+            {"ping": {"settings": {**settings, "description": "FreeSDN ping"}}},
             force=force,
         )
+        job = made.get("uuid") if isinstance(made, dict) else None
+        if not isinstance(job, str) or not _PING_JOB_POST.fullmatch(
+            f"/api/diagnostics/ping/start/{job}"
+        ):
+            raise OPNsenseAPIError("OPNsense did not make the ping job", status_code=502)
+        row: dict[str, Any] = {}
+        try:
+            await self.post(f"/api/diagnostics/ping/start/{job}", force=force)
+            deadline = time.monotonic() + count + 5
+            while True:
+                await asyncio.sleep(1)
+                jobs = await self.get("/api/diagnostics/ping/searchJobs")
+                row = next((r for r in self._search_rows(jobs) if r.get("id") == job), {})
+                sent = row.get("send")
+                if (
+                    (isinstance(sent, int) and sent >= count)
+                    or row.get("last_error")
+                    or time.monotonic() >= deadline
+                ):
+                    break
+        finally:
+            for verb in ("stop", "remove"):
+                try:
+                    await self.post(f"/api/diagnostics/ping/{verb}/{job}", force=force)
+                except Exception as exc:  # the answer is already in hand
+                    logger.warning("OPNsense %s: ping job %s failed: %s", self.host, verb, exc)
+        return row
 
     async def traceroute(self, host: str, *, force: bool = False) -> dict[str, Any]:
+        """Trace the route to ``host`` from the firewall (ICMP).
+
+        26.x answers at once: ``{"result": "ok", "response": {"rows": [{"ttl",
+        "address", "host", "AS", "probes"}], "notice": "traceroute to ..."}}``; an
+        unknown host is no rows and the error as the notice. About 20 s when the host
+        does not answer. The old ``diagnostics/interface/traceroute`` answers 404."""
+        settings = {
+            "hostname": host,
+            "ipproto": "inet6" if ":" in host else "inet",
+            "protocol": "icmp",
+        }
         return await self.post(
-            "/api/diagnostics/interface/traceroute",
-            {"address": host},
-            force=force,
+            "/api/diagnostics/traceroute/set", {"traceroute": {"settings": settings}}, force=force
         )
 
-    async def get_connections(self) -> dict[str, Any]:
-        """Active connection tracking table (state table)."""
-        return await self.get("/api/diagnostics/firewall/pf_states")
+    async def get_connections(self, limit: int = 1000) -> dict[str, Any]:
+        """The state table: ``POST diagnostics/firewall/query_states``, a paged search
+        (``rows``, ``total``). ``pf_states`` answers only the table's size."""
+        return await self.post(
+            "/api/diagnostics/firewall/query_states", {"current": 1, "rowCount": limit}
+        )
 
     async def get_pf_info(self) -> dict[str, Any]:
-        """PF (packet filter) statistics."""
-        return await self.get("/api/diagnostics/firewall/pf_info")
+        """PF state table counters and limits: ``{"info": ..., "memory": ...}``.
+
+        ``pf_info`` is gone (not routed on 26.1 or 26.7); ``pf_statistics`` takes
+        the section to show and answers ``[]`` without one.
+        """
+        info = await self.get("/api/diagnostics/firewall/pf_statistics/info")
+        memory = await self.get("/api/diagnostics/firewall/pf_statistics/memory")
+        return {"info": info, "memory": memory}
 
     async def get_pf_statistics(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/firewall/pf_statistics")
+        return await self.get("/api/diagnostics/firewall/pf_statistics/info")
 
     async def get_memory_stats(self) -> dict[str, Any]:
         return await self.get("/api/diagnostics/system/memory")
@@ -1600,8 +3325,10 @@ class OPNsenseClient:
     async def update_cron_job(
         self, uuid: str, job: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/cron/settings/setJob/{uuid}",
+        return await self._set_existing(
+            "/api/cron/settings",
+            "Job",
+            uuid,
             {"job": job},
             force=force,
         )
@@ -1610,7 +3337,9 @@ class OPNsenseClient:
         return await self.post(f"/api/cron/settings/delJob/{uuid}", force=force)
 
     async def apply_cron_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/cron/service/reconfigure", force=force)
+        # Only an ok says it loaded (lab 26.7 answers {"status": "ok"}); any other
+        # answer was taken as applied.
+        return _applied("cron", await self.post("/api/cron/service/reconfigure", force=force))
 
     # ═══════════════════════════════════════════════════════════════════════
     # VLAN Interface CRUD
@@ -1636,8 +3365,10 @@ class OPNsenseClient:
     async def update_vlan_item(
         self, uuid: str, vlan: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/interfaces/vlan_settings/setItem/{uuid}",
+        return await self._set_existing(
+            "/api/interfaces/vlan_settings",
+            "Item",
+            uuid,
             {"vlan": vlan},
             force=force,
         )
@@ -1646,7 +3377,11 @@ class OPNsenseClient:
         return await self.post(f"/api/interfaces/vlan_settings/delItem/{uuid}", force=force)
 
     async def apply_vlan_changes(self, *, force: bool = False) -> dict[str, Any]:
-        return await self.post("/api/interfaces/vlan_settings/reconfigure", force=force)
+        # Only an ok says it loaded (lab 26.7 answers {"status": "ok"}); any other
+        # answer was taken as applied.
+        return _applied(
+            "the VLANs", await self.post("/api/interfaces/vlan_settings/reconfigure", force=force)
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Interface Assignment
@@ -1657,43 +3392,42 @@ class OPNsenseClient:
         return await self.get("/api/interfaces/overview/export")
 
     # ═══════════════════════════════════════════════════════════════════════
-    # ISC DHCPv4 Scope / Subnet
+    # DHCPv4 Scope / Subnet
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_dhcpv4_settings(self) -> dict[str, Any]:
-        """Full DHCPv4 service configuration (scopes per interface)."""
-        return await self.get("/api/dhcpv4/settings/get")
-
-    async def set_dhcpv4_interface(
-        self,
-        iface: str,
-        settings: dict[str, Any],
-        *,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Update DHCP settings for a specific interface (scope).
-
-        validate ``iface`` as an opaque ID before it lands
-        anywhere near the request body, and accept ``force`` so the
-        sanctioned write path can opt past the read-only gate.
-        ``iface`` is interpolated into the JSON body, not the URL —
-        so the adapter-level path validator does not catch it; we
-        validate explicitly here.
-        """
-        # Imported lazily to avoid a top-of-module circular dep with
-        # callers that wire ``validate_id`` into adapter helpers.
-        from app.adapters.validation import validate_id
-
-        validate_id(iface, label="dhcpv4_iface")
-        return await self.post(
-            "/api/dhcpv4/settings/set",
-            {"dhcpd": {iface: settings}},
-            force=force,
-        )
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # KEA DHCPv4 Scope / Subnet  (OPNsense 24.7+)
-    # ═══════════════════════════════════════════════════════════════════════
+    async def dhcp_scope_sources(self) -> dict[str, Any]:
+        """What this OPNsense's DHCPv4 scopes are read from (``dhcp_scope_reads``):
+        Dnsmasq's settings and ranges (``dnsmasq``, ``ranges``), Kea's general
+        settings and subnets (``kea``, ``subnets``) and the interfaces export. A
+        server whose API this box does not route (404) is None: a box before 24.1
+        has neither. ISC DHCP has no settings API on any OPNsense (its
+        ``dhcpv4/settings/get`` was asked first and is a 404 everywhere)."""
+        dnsmasq = await self._routed_or_none("GET", "/api/dnsmasq/settings/get")
+        kea = await self._routed_or_none("GET", "/api/kea/dhcpv4/get")
+        settings = dnsmasq.get("dnsmasq") if isinstance(dnsmasq, dict) else None
+        kea_v4 = kea.get("dhcpv4") if isinstance(kea, dict) else None
+        general = kea_v4.get("general") if isinstance(kea_v4, dict) else None
+        sources: dict[str, Any] = {
+            "dnsmasq": settings if isinstance(settings, dict) else None,
+            "ranges": [],
+            "kea": general if isinstance(general, dict) else None,
+            "subnets": [],
+            "interfaces": [],
+        }
+        if sources["dnsmasq"] is not None:
+            sources["ranges"] = self._search_rows(
+                await self._routed_or_none("POST", "/api/dnsmasq/settings/searchRange")
+            )
+        if sources["kea"] is not None:
+            sources["subnets"] = self._search_rows(
+                await self._routed_or_none("POST", "/api/kea/dhcpv4/searchSubnet")
+            )
+        if any(sources[k] is not None for k in ("dnsmasq", "kea")):
+            export = await self.get("/api/interfaces/overview/export")
+            sources["interfaces"] = (
+                [row for row in export if isinstance(row, dict)] if isinstance(export, list) else []
+            )
+        return sources
 
     async def get_kea_dhcpv4_subnets(self) -> dict[str, Any]:
         """List KEA DHCPv4 subnets."""
@@ -1708,10 +3442,11 @@ class OPNsenseClient:
         *,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Create a KEA DHCPv4 subnet."""
+        """Create a Kea DHCPv4 subnet. The item is ``subnet4``: a body under any other
+        name is answered ``result: failed`` with no validations (lab, 26.7)."""
         return await self.post(
             "/api/kea/dhcpv4/addSubnet",
-            {"subnet": subnet},
+            {"subnet4": subnet},
             force=force,
         )
 
@@ -1722,10 +3457,12 @@ class OPNsenseClient:
         *,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Update a KEA DHCPv4 subnet."""
-        return await self.post(
-            f"/api/kea/dhcpv4/setSubnet/{uuid}",
-            {"subnet": subnet},
+        """Update a Kea DHCPv4 subnet (the item is ``subnet4``, as for an add)."""
+        return await self._set_existing(
+            "/api/kea/dhcpv4",
+            "Subnet",
+            uuid,
+            {"subnet4": subnet},
             force=force,
         )
 
@@ -1734,5 +3471,81 @@ class OPNsenseClient:
         return await self.post(f"/api/kea/dhcpv4/delSubnet/{uuid}", force=force)
 
     async def apply_kea_changes(self, *, force: bool = False) -> dict[str, Any]:
-        """Reconfigure the KEA DHCP service."""
-        return await self.post("/api/kea/service/reconfigure", force=force)
+        """Reconfigure the KEA DHCP service: done only when it says ok (lab 26.7
+        answers {"status": "ok"})."""
+        return _applied("Kea", await self.post("/api/kea/service/reconfigure", force=force))
+
+    async def get_kea_listen_interfaces(self) -> list[str]:
+        """The interfaces Kea DHCPv4 listens on (empty: none). Kea serves a subnet only
+        on an interface it listens on whose address is in that subnet."""
+        raw = await self.get("/api/kea/dhcpv4/get")
+        dhcpv4 = raw.get("dhcpv4") if isinstance(raw, dict) else None
+        general = dhcpv4.get("general") if isinstance(dhcpv4, dict) else None
+        field = general.get("interfaces") if isinstance(general, dict) else None
+        if not isinstance(field, dict):
+            return []
+        return [
+            str(name)
+            for name, opt in field.items()
+            if isinstance(opt, dict) and str(opt.get("selected", "0")) in ("1", "true", "True")
+        ]
+
+    async def set_kea_listen_interfaces(
+        self, names: list[str], *, force: bool = False
+    ) -> dict[str, Any]:
+        return await self.post(
+            "/api/kea/dhcpv4/set",
+            {"dhcpv4": {"general": {"interfaces": ",".join(names)}}},
+            force=force,
+        )
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # Dnsmasq DHCP ranges  (the DHCP server of a stock OPNsense 26.x)
+    # ═══════════════════════════════════════════════════════════════════════
+
+    async def dhcp_servers_26(self) -> dict[str, bool]:
+        """Which 26.x DHCP servers are switched on: ``kea_on``, ``dnsmasq_on``.
+
+        Both are in core and both APIs answer whether or not the server runs (the
+        lab's 26.7 answers Kea's subnet search with Kea off), so only their own
+        enable switch says which one hands out addresses."""
+        state = await self._dhcp_state_26(networks=False)
+        return {"kea_on": bool(state["kea_on"]), "dnsmasq_on": bool(state["dnsmasq_on"])}
+
+    async def search_dnsmasq_ranges(self) -> dict[str, Any]:
+        return await self.post("/api/dnsmasq/settings/searchRange", {"current": 1, "rowCount": -1})
+
+    async def add_dnsmasq_range(
+        self, dhcp_range: dict[str, Any], *, force: bool = False
+    ) -> dict[str, Any]:
+        return await self.post("/api/dnsmasq/settings/addRange", {"range": dhcp_range}, force=force)
+
+    async def del_dnsmasq_range(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
+        from app.adapters.validation import validate_id
+
+        validate_id(uuid, label="dnsmasq_range")
+        return await self.post(f"/api/dnsmasq/settings/delRange/{uuid}", force=force)
+
+    async def get_dnsmasq_listen_interfaces(self) -> list[str]:
+        """The interfaces Dnsmasq is set to listen on; empty means every interface."""
+        raw = await self.get("/api/dnsmasq/settings/get")
+        settings = raw.get("dnsmasq") if isinstance(raw, dict) else None
+        field = settings.get("interface") if isinstance(settings, dict) else None
+        if not isinstance(field, dict):
+            return []
+        return [
+            str(name)
+            for name, opt in field.items()
+            if isinstance(opt, dict) and str(opt.get("selected", "0")) in ("1", "true", "True")
+        ]
+
+    async def set_dnsmasq_listen_interfaces(
+        self, names: list[str], *, force: bool = False
+    ) -> dict[str, Any]:
+        return await self.post(
+            "/api/dnsmasq/settings/set", {"dnsmasq": {"interface": ",".join(names)}}, force=force
+        )
+
+    async def reconfigure_dnsmasq(self, *, force: bool = False) -> dict[str, Any]:
+        # Done only when it says ok (lab 26.7 answers {"status": "ok"}).
+        return _applied("Dnsmasq", await self.post("/api/dnsmasq/service/reconfigure", force=force))

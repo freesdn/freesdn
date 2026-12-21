@@ -22,7 +22,12 @@ import { hypervisorApi } from '@/lib/api';
 import { formatBytes } from './helpers';
 import type { HypervisorTabProps } from './types';
 import type { HypervisorRRDPoint, HypervisorVM } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatDecimal } from '@/lib/number';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const buildTimeframes = (t: TFunction) => [
   { value: 'hour', label: t('MonitoringTab.timeframes.hour') },
   { value: 'day', label: t('MonitoringTab.timeframes.day') },
@@ -32,7 +37,7 @@ const buildTimeframes = (t: TFunction) => [
 
 function formatTime(ts: number): string {
   const d = new Date(ts * 1000);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return formatDateTime(d, 'timeShort');
 }
 
 function MetricChart({
@@ -80,8 +85,8 @@ function MetricChart({
             <XAxis dataKey="time" tickFormatter={formatTime} tick={{ fontSize: 10 }} interval="preserveStartEnd" />
             <YAxis tick={{ fontSize: 10 }} tickFormatter={yFormatter} width={50} />
             <Tooltip
-              labelFormatter={(v) => new Date((v as number) * 1000).toLocaleString()}
-              formatter={(v, name) => [yFormatter ? yFormatter(Number(v)) : Number(v).toFixed(2), String(name)]}
+              labelFormatter={(v) => formatDateTime(new Date((v as number) * 1000))}
+              formatter={(v, name) => [yFormatter ? yFormatter(Number(v)) : formatDecimal(Number(v), 2), String(name)]}
               contentStyle={{ fontSize: 12 }}
             />
             {lines.map((line) => (
@@ -110,13 +115,13 @@ const DEFAULT_MAX_POINTS = 500;
 export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
   const { t } = useTranslation('hypervisor');
   const TIMEFRAMES = buildTimeframes(t);
-  const [timeframe, setTimeframe] = useState('hour');
-  const [selectedNode, setSelectedNode] = useState('');
+  const [timeframe, setTimeframe] = useRememberedState<string>('monitoringTimeframe', 'hour');
+  const [selectedNode, setSelectedNode] = useRememberedState<string>('monitoringNode', '');
   useEffect(() => {
     if (!selectedNode && nodes.length > 0) {
       setSelectedNode(nodes[0].node);
     }
-  }, [nodes, selectedNode]);
+  }, [nodes, selectedNode, setSelectedNode]);
   const [selectedVM, setSelectedVM] = useState<{ node: string; vmid: number; vmType: string } | null>(null);
 
   // Alert hysteresis settings
@@ -126,16 +131,16 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
   const activeNode = selectedNode || nodes[0]?.node || '';
 
   // Node RRD data
-  const { data: nodeRrdResp, isLoading: nodeRrdLoading, isError: nodeRrdError } = useQuery({
+  const { data: nodeRrdResp, isLoading: nodeRrdLoading, isError: nodeRrdError, error: nodeRrdFailure, refetch: refetchNodeRrd } = useQuery({
     queryKey: ['hypervisor', 'rrd', 'node', controllerId, activeNode, timeframe],
     queryFn: () => hypervisorApi.getNodeRRD(controllerId, activeNode, timeframe, DEFAULT_MAX_POINTS),
     enabled: !!controllerId && !!activeNode && !selectedVM,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
   const nodeRrd = nodeRrdResp?.data || [];
 
   // VM RRD data
-  const { data: vmRrdResp, isLoading: vmRrdLoading, isError: vmRrdError } = useQuery({
+  const { data: vmRrdResp, isLoading: vmRrdLoading, isError: vmRrdError, error: vmRrdFailure, refetch: refetchVmRrd } = useQuery({
     queryKey: ['hypervisor', 'rrd', 'vm', controllerId, selectedVM?.node, selectedVM?.vmid, timeframe],
     queryFn: () => {
       if (selectedVM!.vmType === 'lxc') {
@@ -144,7 +149,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
       return hypervisorApi.getVMRRD(controllerId, selectedVM!.node, selectedVM!.vmid, timeframe, DEFAULT_MAX_POINTS);
     },
     enabled: !!controllerId && !!selectedVM,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
   const vmRrd = vmRrdResp?.data || [];
 
@@ -171,7 +176,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm">{t('MonitoringTab.controls.timeframe')}</Label>
           <Select value={timeframe} onValueChange={setTimeframe}>
-            <SelectTrigger className="w-[140px]">
+            <SelectTrigger aria-label={t('MonitoringTab.controls.timeframe')} className="w-[140px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -186,7 +191,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
           <div className="flex items-center gap-2">
             <Label className="text-sm">{t('MonitoringTab.controls.node')}</Label>
             <Select value={activeNode} onValueChange={setSelectedNode}>
-              <SelectTrigger className="w-[160px]">
+              <SelectTrigger aria-label={t('MonitoringTab.controls.node')} className="w-[160px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -211,7 +216,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
               }
             }}
           >
-            <SelectTrigger className="w-[220px]">
+            <SelectTrigger aria-label={t('MonitoringTab.controls.vmCt')} className="w-[220px]">
               <SelectValue placeholder={t('MonitoringTab.controls.nodeMetricsPlaceholder')} />
             </SelectTrigger>
             <SelectContent>
@@ -227,7 +232,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
       </div>
 
       {isError ? (
-        <ErrorState message={t('MonitoringTab.errorState')} />
+        <ErrorState message={getApiErrorMessage(selectedVM ? vmRrdFailure : nodeRrdFailure, t('MonitoringTab.errorState'))} onRetry={() => void (selectedVM ? refetchVmRrd() : refetchNodeRrd())} />
       ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-[250px]" />)}
@@ -239,7 +244,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             icon={Cpu}
             data={rrdData}
             lines={[
-              { key: 'cpu', name: t('MonitoringTab.charts.cpu.cpu'), color: '#3b82f6' },
+              { key: 'cpu', name: t('MonitoringTab.charts.cpu.cpu'), color: 'hsl(var(--primary))' },
             ]}
             yFormatter={(v) => `${(v * 100).toFixed(0)}%`}
           />
@@ -248,8 +253,8 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             icon={MemoryStick}
             data={rrdData}
             lines={[
-              { key: 'mem', name: t('MonitoringTab.charts.memory.used'), color: '#8b5cf6' },
-              { key: 'maxmem', name: t('MonitoringTab.charts.memory.total'), color: '#a5b4fc' },
+              { key: 'mem', name: t('MonitoringTab.charts.memory.used'), color: 'hsl(var(--chart-4))' },
+              { key: 'maxmem', name: t('MonitoringTab.charts.memory.total'), color: 'hsl(var(--chart-4) / 0.5)' },
             ]}
             yFormatter={(v) => formatBytes(v)}
           />
@@ -258,8 +263,8 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             icon={Network}
             data={rrdData}
             lines={[
-              { key: 'netin', name: t('MonitoringTab.charts.network.in'), color: '#10b981' },
-              { key: 'netout', name: t('MonitoringTab.charts.network.out'), color: '#f59e0b' },
+              { key: 'netin', name: t('MonitoringTab.charts.network.in'), color: 'hsl(var(--success))' },
+              { key: 'netout', name: t('MonitoringTab.charts.network.out'), color: 'hsl(var(--warning))' },
             ]}
             yFormatter={(v) => formatBytes(v) + '/s'}
           />
@@ -268,8 +273,8 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             icon={HardDrive}
             data={rrdData}
             lines={[
-              { key: 'diskread', name: t('MonitoringTab.charts.disk.read'), color: '#06b6d4' },
-              { key: 'diskwrite', name: t('MonitoringTab.charts.disk.write'), color: '#ef4444' },
+              { key: 'diskread', name: t('MonitoringTab.charts.disk.read'), color: 'hsl(var(--info))' },
+              { key: 'diskwrite', name: t('MonitoringTab.charts.disk.write'), color: 'hsl(var(--destructive))' },
             ]}
             yFormatter={(v) => formatBytes(v) + '/s'}
           />

@@ -15,9 +15,10 @@ import { AlertTriangle, CheckCircle2, Database, HelpCircle } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { databaseBackupApi, type DatabaseBackupState, type DatabaseBackupStatus } from '@/lib/api/configBackups';
 import { useAuthStore } from '@/stores/authStore';
+import { formatDateTime } from '@/lib/formatLocale';
 
 function formatWhen(value: string | null): string | null {
-  return value ? new Date(value).toLocaleString() : null;
+  return value ? formatDateTime(new Date(value)) : null;
 }
 
 const KNOWN_STATES = new Set<DatabaseBackupState>([

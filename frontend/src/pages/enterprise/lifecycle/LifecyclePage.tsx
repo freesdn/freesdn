@@ -55,8 +55,11 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { cn } from '@/lib/utils';
+import { filledColumns } from '@/lib/filledColumns';
 import { devicesApi, enterpriseApi, type LifecycleLogEntry } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 const LIFECYCLE_STATES = [
   'discovered', 'adopting', 'provisioning', 'managed',
@@ -135,7 +138,7 @@ export default function LifecyclePage() {
   const { t } = useTranslation('enterprise');
   const STATE_LABEL = useMemo(() => buildStateLabel(t), [t]);
   const [search, setSearch] = useState('');
-  const [filterState, setFilterState] = useState('all');
+  const [filterState, setFilterState] = useRememberedState<string>('filterState', 'all');
   const [selectedDevice, setSelectedDevice] = useState<DeviceWithLifecycle | null>(null);
   const [selectedDevices, setSelectedDevices] = useState<DeviceWithLifecycle[]>([]);
   const [showTransition, setShowTransition] = useState(false);
@@ -264,13 +267,13 @@ export default function LifecyclePage() {
     {
       id: 'changed', header: t('LifecyclePage.columns.lastChanged'), accessorKey: 'lifecycle_changed_at',
       cell: (r) => r.lifecycle_changed_at
-        ? <span className="text-sm text-muted-foreground">{new Date(r.lifecycle_changed_at).toLocaleString()}</span>
+        ? <span className="text-sm text-muted-foreground">{formatDateTime(new Date(r.lifecycle_changed_at))}</span>
         : <span className="text-muted-foreground">-</span>,
     },
     {
       id: 'error', header: t('LifecyclePage.columns.error'), accessorKey: 'lifecycle_error',
       cell: (r) => r.lifecycle_error
-        ? <span className="text-sm text-destructive truncate max-w-xs">{r.lifecycle_error}</span>
+        ? <span title={r.lifecycle_error} className="text-sm text-destructive truncate max-w-xs">{r.lifecycle_error}</span>
         : <span className="text-muted-foreground">-</span>,
     },
     {
@@ -296,7 +299,7 @@ export default function LifecyclePage() {
   const historyColumns: DataTableColumn<LifecycleLogEntry>[] = [
     {
       id: 'time', header: t('LifecyclePage.historyColumns.time'), accessorKey: 'created_at', sortable: true,
-      cell: (r) => <span className="text-sm">{new Date(r.created_at).toLocaleString()}</span>,
+      cell: (r) => <span className="text-sm">{formatDateTime(new Date(r.created_at))}</span>,
     },
     {
       id: 'transition', header: t('LifecyclePage.historyColumns.transition'),
@@ -362,6 +365,7 @@ export default function LifecyclePage() {
                 <div key={state} className="flex items-center gap-1">
                   {i > 0 && <ArrowRight className="h-3 w-3 text-muted-foreground mx-1" />}
                   <button
+                    aria-pressed={filterState === state}
                     onClick={() => setFilterState(filterState === state ? 'all' : state)}
                     className={cn(
                       'flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors',
@@ -382,12 +386,13 @@ export default function LifecyclePage() {
       <PageToolbar>
         <SearchBar
           value={search}
+          resultCount={filtered.length}
           onChange={setSearch}
           placeholder={t('LifecyclePage.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={filterState} onValueChange={setFilterState}>
-          <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder={t('LifecyclePage.allStates')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.state')} className="w-full sm:w-[180px]"><SelectValue placeholder={t('LifecyclePage.allStates')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('LifecyclePage.allStates')}</SelectItem>
             {LIFECYCLE_STATES.map(s => <SelectItem key={s} value={s}>{STATE_LABEL[s]}</SelectItem>)}
@@ -401,8 +406,9 @@ export default function LifecyclePage() {
       </PageToolbar>
 
       <DataTable
-        data={filtered}
-        columns={columns}
+        data={filtered} searchQuery={search}
+        // The Error column shows only while some listed device has a lifecycle error.
+        columns={filledColumns(filtered, columns, { error: (r) => r.lifecycle_error })}
         isLoading={isLoading}
         selectable
         onSelectionChange={setSelectedDevices}
@@ -467,7 +473,7 @@ export default function LifecyclePage() {
             <div className="space-y-2">
               <Label>{t('LifecyclePage.transitionDialog.transitionTo')}</Label>
               <Select value={transitionTarget} onValueChange={setTransitionTarget}>
-                <SelectTrigger><SelectValue placeholder={t('LifecyclePage.transitionDialog.selectTarget')} /></SelectTrigger>
+                <SelectTrigger aria-label={t('LifecyclePage.transitionDialog.transitionTo')}><SelectValue placeholder={t('LifecyclePage.transitionDialog.selectTarget')} /></SelectTrigger>
                 <SelectContent>
                   {VALID_TRANSITIONS[selectedDevice?.lifecycle_state ?? 'discovered']?.map(s => (
                     <SelectItem key={s} value={s}>{STATE_LABEL[s] ?? s}</SelectItem>

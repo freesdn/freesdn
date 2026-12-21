@@ -17,8 +17,39 @@ import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { countFormatter } from '@/lib/i18nCountFormatter';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import axios, { AxiosError } from 'axios';
+
+// No test talks to a real server. An axios request that nothing mocks fails at
+// once and names its URL, instead of opening a socket to happy-dom's page
+// origin (localhost:3000): the gateway page's pending-changes badge alone
+// logged thousands of ECONNREFUSED errors per run. Every `axios.create`
+// instance (the app's `api` client included) inherits this adapter; a test
+// that passes its own adapter or mocks the module is unaffected.
+axios.defaults.adapter = async (config) => {
+  const url = `${config.baseURL ?? ''}${config.url ?? ''}`;
+  throw new AxiosError(
+    `unmocked request in a test: ${(config.method ?? 'get').toUpperCase()} ${url}`,
+    AxiosError.ERR_NETWORK,
+    config,
+  );
+};
+
+// The same for fetch(): a request to a server that no test stubbed fails at once and names its URL. Recorded
+// camera playback polled its playlist this way and reached localhost:3000. data: and blob: URLs stay local and
+// still work; a test that stubs fetch (vi.stubGlobal, vi.spyOn) replaces this guard as before.
+{
+  const realFetch = globalThis.fetch;
+  if (typeof realFetch === 'function') {
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (/^(data|blob):/i.test(url)) return realFetch(input, init);
+      return Promise.reject(new TypeError(`unmocked fetch in a test: ${init?.method ?? 'GET'} ${url}`));
+    }) as typeof fetch;
+  }
+}
 
 // Initialize the GLOBAL i18n instance with the real English bundles so that
 // components using useTranslation() rendered via a bare @testing-library
@@ -41,13 +72,13 @@ if (!i18n.isInitialized) {
   } catch {
     /* leave empty, components fall back to keys */
   }
-  void i18n.use(initReactI18next).init({
+  void i18n.use(initReactI18next).use(countFormatter).init({
     lng: 'en',
     fallbackLng: 'en',
     defaultNS: 'common',
     ns: Object.keys(enResources),
     resources: { en: enResources },
-    interpolation: { escapeValue: false },
+    interpolation: { escapeValue: false, alwaysFormat: true },
     react: { useSuspense: false },
   });
 }
@@ -65,6 +96,16 @@ Object.defineProperty(Element.prototype, 'animate', {
 
 afterEach(() => {
   cleanup();
+  // Remembered search text (useRememberedSearch) is per history entry, and a test has only one: do not let one
+  // test's search fill the next test's box.
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k?.startsWith('freesdn:search:')) sessionStorage.removeItem(k);
+    }
+  } catch {
+    // No storage in this environment.
+  }
 });
 
 // ---------------------------------------------------------------------------

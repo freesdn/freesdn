@@ -104,7 +104,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
         <Icon className="h-5 w-5" />
       </div>
       <div className="flex-1 min-w-0">
-        <h4 className="font-semibold text-foreground">{toast.title}</h4>
+        <p className="font-semibold text-foreground">{toast.title}</p>
         {toast.description && (
           <p className="text-sm text-muted-foreground mt-1">
             {toast.description}
@@ -123,7 +123,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
         type="button"
         onClick={() => onRemove(toast.id)}
         aria-label={t('Toast.dismiss')}
-        className="shrink-0 text-muted-foreground hover:text-foreground transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="-m-1 shrink-0 p-1 text-muted-foreground hover:text-foreground transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       >
         <X className="h-4 w-4" aria-hidden="true" />
       </button>

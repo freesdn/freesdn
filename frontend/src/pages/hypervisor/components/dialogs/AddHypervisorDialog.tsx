@@ -12,9 +12,11 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useSiteStore } from '@/stores/siteStore';
 import type { TFunction } from 'i18next';
 import { Loader2, Server, Eye, EyeOff, XCircle, CheckCircle, TestTube, Zap, Info } from 'lucide-react';
 import { z } from 'zod';
+import { deviceHostValid } from '@/lib/hostUrl';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
@@ -55,7 +57,11 @@ const buildSchema = (t: TFunction) =>
     .object({
       name: z.string().min(1, t('AddHypervisorDialog.validation.nameRequired')),
       site_id: z.string().min(1, t('AddHypervisorDialog.validation.siteRequired')),
-      host: z.string().min(1, t('AddHypervisorDialog.validation.hostRequired')),
+      host: z
+        .string()
+        .trim()
+        .min(1, t('AddHypervisorDialog.validation.hostRequired'))
+        .refine(deviceHostValid, t('common:netInput.deviceHost')),
       port: z.coerce.number().int().min(1).max(65535),
       use_ssl: z.boolean(),
       verify_ssl: z.boolean(),
@@ -106,6 +112,8 @@ const defaultValues: HypervisorFormValues = {
 
 export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogProps) {
   const { t } = useTranslation('hypervisor');
+  // Start on the site picked in the header (All Sites leaves it to the user).
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const queryClient = useQueryClient();
   const [showSecret, setShowSecret] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
@@ -170,7 +178,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
       title={t('AddHypervisorDialog.title')}
       description={t('AddHypervisorDialog.description')}
       schema={schema}
-      defaultValues={defaultValues}
+      defaultValues={{ ...defaultValues, site_id: selectedSiteId ?? '' }}
       submitLabel={t('AddHypervisorDialog.submitLabel')}
       contentClassName="sm:max-w-[520px] max-h-[85vh] overflow-y-auto"
       onSubmit={async (values) => {
@@ -184,6 +192,12 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
           const v = form.getValues();
           if (!v.host || !v.host.trim()) {
             setTestError(t('AddHypervisorDialog.validation.hostRequired'));
+            return;
+          }
+          // A URL or host:port in the host field fails the test with an error that does not say why; show the field's.
+          if (!deviceHostValid(v.host)) {
+            await form.trigger('host');
+            setTestError(t('common:netInput.deviceHost'));
             return;
           }
           if (v.auth_mode === 'token') {
@@ -204,7 +218,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
           try {
             const payload: Record<string, unknown> = {
               controller_type: 'proxmox',
-              host: v.host,
+              host: v.host.trim(),
               port: v.port,
               username: v.auth_mode === 'password' ? v.username : '',
               password: v.auth_mode === 'password' ? v.password : '',
@@ -258,7 +272,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                 <FormItem>
                   <FormLabel>{t('AddHypervisorDialog.fields.name')}</FormLabel>
                   <FormControl>
-                    <Input placeholder={t('AddHypervisorDialog.placeholders.name')} {...field} />
+                    <Input aria-required="true" placeholder={t('AddHypervisorDialog.placeholders.name')} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -274,7 +288,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                   <FormLabel>{t('AddHypervisorDialog.fields.site')}</FormLabel>
                   <Select value={field.value} onValueChange={field.onChange}>
                     <FormControl>
-                      <SelectTrigger>
+                      <SelectTrigger aria-required="true">
                         <SelectValue placeholder={t('AddHypervisorDialog.placeholders.site')} />
                       </SelectTrigger>
                     </FormControl>
@@ -299,7 +313,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                     <FormItem>
                       <FormLabel>{t('AddHypervisorDialog.fields.host')}</FormLabel>
                       <FormControl>
-                        <Input placeholder={t('AddHypervisorDialog.placeholders.host')} {...field} />
+                        <Input aria-required="true" placeholder={t('AddHypervisorDialog.placeholders.host')} {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -313,7 +327,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                   <FormItem>
                     <FormLabel>{t('AddHypervisorDialog.fields.port')}</FormLabel>
                     <FormControl>
-                      <Input type="number" min={1} max={65535} {...field} />
+                      <Input aria-required="true" type="number" min={1} max={65535} {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -330,6 +344,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                   <FormLabel>{t('AddHypervisorDialog.fields.authMethod')}</FormLabel>
                   <div className="grid grid-cols-2 gap-2">
                     <button
+                      aria-pressed={field.value === 'token'}
                       type="button"
                       className={`flex items-center justify-center gap-2 rounded-md border p-3 text-sm transition-colors ${
                         field.value === 'token'
@@ -341,6 +356,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                       {t('AddHypervisorDialog.authModes.token')}
                     </button>
                     <button
+                      aria-pressed={field.value === 'password'}
                       type="button"
                       className={`flex items-center justify-center gap-2 rounded-md border p-3 text-sm transition-colors ${
                         field.value === 'password'
@@ -372,7 +388,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                     <FormItem>
                       <FormLabel>{t('AddHypervisorDialog.fields.tokenId')}</FormLabel>
                       <FormControl>
-                        <Input placeholder={t('AddHypervisorDialog.placeholders.tokenId')} {...field} />
+                        <Input aria-required="true" placeholder={t('AddHypervisorDialog.placeholders.tokenId')} {...field} />
                       </FormControl>
                       <FormDescription>
                         {t('AddHypervisorDialog.tokenIdFormatPrefix')} <code className="text-xs">user@realm!tokenname</code>
@@ -387,24 +403,26 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t('AddHypervisorDialog.fields.tokenSecret')}</FormLabel>
-                      <FormControl>
-                        <div className="relative">
-                          <Input
+                      <div className="relative">
+                        <FormControl>
+                          <Input verbatim
+                            aria-required="true"
                             type={showSecret ? 'text' : 'password'}
+                            autoComplete="new-password"
                             placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
                             {...field}
                           />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-                            onClick={() => setShowSecret(!showSecret)}
-                          >
-                            {showSecret ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
-                          </Button>
-                        </div>
-                      </FormControl>
+                        </FormControl>
+                        <Button aria-label={showSecret ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showSecret}
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                          onClick={() => setShowSecret(!showSecret)}
+                        >
+                          {showSecret ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                        </Button>
+                      </div>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -422,7 +440,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                     <FormItem>
                       <FormLabel>{t('AddHypervisorDialog.fields.username')}</FormLabel>
                       <FormControl>
-                        <Input placeholder="root" {...field} />
+                        <Input verbatim aria-required="true" placeholder="root" {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -434,24 +452,26 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t('AddHypervisorDialog.fields.password')}</FormLabel>
-                      <FormControl>
-                        <div className="relative">
+                      <div className="relative">
+                        <FormControl>
                           <Input
+                            aria-required="true"
                             type={showSecret ? 'text' : 'password'}
+                            autoComplete="new-password"
                             placeholder="••••••••"
                             {...field}
                           />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-                            onClick={() => setShowSecret(!showSecret)}
-                          >
-                            {showSecret ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
-                          </Button>
-                        </div>
-                      </FormControl>
+                        </FormControl>
+                        <Button aria-label={showSecret ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showSecret}
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                          onClick={() => setShowSecret(!showSecret)}
+                        >
+                          {showSecret ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                        </Button>
+                      </div>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -546,12 +566,12 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
               {testResult && (
                 <div className={`rounded-md p-3 text-sm space-y-2 ${
                   testResult.success
-                    ? 'bg-emerald-500/10 border border-emerald-500/20'
+                    ? 'bg-success/10 border border-success/20'
                     : 'bg-destructive/10 border border-destructive/20'
                 }`}>
                   <div className="flex items-center gap-2 font-medium">
                     {testResult.success ? (
-                      <><CheckCircle className="h-4 w-4 text-emerald-500" /><span className="text-emerald-700 dark:text-emerald-400">{t('AddHypervisorDialog.test.successful')}</span></>
+                      <><CheckCircle className="h-4 w-4 text-success" /><span className="text-success">{t('AddHypervisorDialog.test.successful')}</span></>
                     ) : (
                       <><XCircle className="h-4 w-4 text-destructive" /><span className="text-destructive">{t('AddHypervisorDialog.test.failedLabel')}</span></>
                     )}

@@ -39,7 +39,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import and_, case, delete, func, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -204,6 +205,128 @@ def _resolve_status(row: Any, source: DeviceSource) -> str:
     return source.status_map.get(str(raw), source.default_status)
 
 
+#: The stale sweep (``app/tasks/sync.py``) marks a device offline once it has not been
+#: seen for this long.
+DEVICE_STALE_AFTER = timedelta(minutes=30)
+
+
+def _imported_status(row: Any, source: DeviceSource, stale_cutoff: datetime) -> tuple[str, bool]:
+    """The status an import gives a source row, and whether a task reads the row.
+
+    A row no task reads (``DeviceSource.status_read``) has no status once its last
+    reading is older than the stale sweep's window: it is imported as "unknown", and
+    the sweep leaves its device alone. An NVR no task reads (an ONVIF one, or one with
+    no stored login) went offline 30 minutes after its last sync, as if a read had
+    failed (R13)."""
+    if source.status_read is None or source.status_read(row):
+        return _resolve_status(row, source), True
+    last_seen = getattr(row, source.field_map.get("last_seen", "last_seen"), None)
+    if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=UTC)
+    if not isinstance(last_seen, datetime) or last_seen < stale_cutoff:
+        return "unknown", False
+    return _resolve_status(row, source), False
+
+
+#: Fields the operator owns once the device row exists: an import writes them when it
+#: makes the row, or brings back one that was deleted, and leaves them afterwards.
+_OPERATOR_OWNED = ("is_active", "is_managed", "lifecycle_state")
+
+
+def _conflict_set(
+    stmt: Any,
+    values: dict[str, Any],
+    *,
+    dated_status: bool = False,
+    stale_cutoff: datetime | None = None,
+) -> dict[str, Any]:
+    """What an import writes over a device row that already exists.
+
+    For a source whose ``last_seen`` dates its status (``status_dated_by_last_seen``),
+    an older observation does not reverse a newer state: the row keeps its status when
+    it was seen later than the source's row, or when it is offline and the source saw
+    its status before the stale sweep's window; and ``last_seen`` never moves back. A
+    Proxmox node gone from its cluster kept its stored online, the sweep marked its
+    device offline and every import put online back (baseline review B27).
+
+    The operator owns ``is_active``, ``is_managed`` and ``lifecycle_state`` once the row
+    exists, and its name once they changed it: ``discovery_data.source_name`` keeps the
+    name the source last gave, and a name that differs from it was set here. An import
+    wrote the source's values over all four, so a local rename, deactivation or
+    decommission came undone at the next import (baseline review B28). A row the source
+    shows again after it was deleted starts over with the source's values.
+
+    A row from before 27.01 records no source name, and nothing else on it tells an
+    operator's rename from a source rename the last 26.12 import had not seen: a
+    device rename writes no audit row, and the firmware record copies the shown name
+    at every check. Its first import keeps a name that differs from the source's and
+    records the source's; a rename made after the last 26.12 import was overwritten
+    once by the first import after the upgrade (R18). The cost: a source rename made
+    after that last import, and not yet imported, stays the shown name until the
+    operator renames the device (a Proxmox node is still asked for by the recorded
+    name)."""
+    table = Device.__table__
+    new = stmt.excluded
+    set_: dict[str, Any] = {k: v for k, v in values.items() if k != "external_id"}
+    readopted = table.c.deleted_at.isnot(None)
+    for column in _OPERATOR_OWNED:
+        if column in set_:
+            set_[column] = case((readopted, new[column]), else_=table.c[column])
+    if "name" in set_ and "discovery_data" in set_:
+        # No recorded name (a row from before 27.01): the source's counts as the last
+        # one imported, so a name that differs from it is kept (R18).
+        imported = func.coalesce(table.c.discovery_data["source_name"].astext, new.name)
+        renamed = and_(~readopted, table.c.name != imported)
+        set_["name"] = case((renamed, table.c.name), else_=new.name)
+        set_["discovery_data"] = table.c.discovery_data.op("||", return_type=JSONB)(
+            new.discovery_data
+        )
+    if dated_status and "last_seen" in set_ and stale_cutoff is not None:
+        newer_here = or_(
+            table.c.last_seen > new.last_seen,
+            and_(table.c.status == "offline", new.last_seen < stale_cutoff),
+        )
+        set_["status"] = case((and_(~readopted, newer_here), table.c.status), else_=new.status)
+        set_["last_seen"] = func.greatest(table.c.last_seen, new.last_seen)
+    return set_
+
+
+def _last_read_name(device: Any) -> str | None:
+    """The name the controller gave ``device`` at the discovery's last read: the
+    ``name`` of the raw data merged into ``device_metadata`` (Omada, UniFi). None
+    when it holds none."""
+    meta = getattr(device, "device_metadata", None)
+    name = meta.get("name") if isinstance(meta, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def apply_source_name(device: Any, name: str | None) -> None:
+    """Give an existing device row the name an ORM import read for it (the controller
+    discovery, ``app/tasks/discovery.py``), by :func:`_conflict_set`'s rule for an
+    upsert: ``discovery_data.source_name`` keeps the name the source last gave, and a
+    shown name that differs from it was set here (an operator's rename, a ZTP name), so
+    it stays. A row with no name recorded yet (made before 27.01) is judged by the
+    name the controller gave at its last read, kept in the raw data the discovery
+    merges into ``device_metadata`` after this; a row with neither takes the source's.
+
+    The controller discovery wrote the controller's name over a local rename at every
+    run, every five minutes (R5; B28 fixed the module imports). It writes no
+    ``is_active``, ``is_managed`` or ``lifecycle_state``, so those were never undone
+    there.
+
+    The first run after the upgrade wrote the controller's name over a rename made
+    before it, since such a row recorded no source name (R17)."""
+    data = dict(device.discovery_data or {})
+    recorded = data.get("source_name")
+    imported = recorded if recorded is not None else _last_read_name(device)
+    if imported is None or device.name == imported:
+        device.name = name
+    if name and recorded != name:
+        data["source_name"] = name
+        # A new dict: the JSONB column sees the change.
+        device.discovery_data = data
+
+
 # ---------------------------------------------------------------------------
 # Service
 # ---------------------------------------------------------------------------
@@ -249,16 +372,20 @@ class DeviceSyncService:
         # organization (no cross-tenant placement, no cross-tenant fallback).
         from app.models.core import Site
 
+        # Oldest first: a device whose source names no site falls back to its
+        # organization's first site, the same one every run (see _sync_source_batch).
         site_org_map: dict[UUID, UUID] = {
             row.id: row.organization_id
             for row in (
                 await session.execute(
-                    select(Site.id, Site.organization_id).where(Site.deleted_at.is_(None))
+                    select(Site.id, Site.organization_id)
+                    .where(Site.deleted_at.is_(None))
+                    .order_by(Site.created_at, Site.id)
                 )
             )
         }
         valid_site_ids: set[UUID] = set(site_org_map)
-        fallback_site_id = next(iter(valid_site_ids), None)
+        fallback_site_id = next(iter(site_org_map), None)
 
         try:
             for module in module_registry.modules.values():
@@ -425,19 +552,21 @@ class DeviceSyncService:
         # 3. Load existing shadow devices for this prefix (batch, not N+1)
         prefix_pattern = f"{source.external_id_prefix}:%"
         existing_result = await session.execute(
-            select(Device.external_id).where(
+            select(Device.external_id, Device.site_id).where(
                 Device.external_id.like(prefix_pattern), Device.deleted_at.is_(None)
             )
         )
-        existing_ext_ids: set[str] = {row[0] for row in existing_result}
+        existing_sites: dict[str, UUID] = {row[0]: row[1] for row in existing_result}
+        existing_ext_ids: set[str] = set(existing_sites)
 
         # 4. Atomic upsert each row
         created = 0
+        stale_cutoff = datetime.now(UTC) - DEVICE_STALE_AFTER
         for row in source_rows:
             ext_id = f"{source.external_id_prefix}:{row.id}"
             raw_fields = _extract_fields(row, source)
             fields = _sanitize_fields(raw_fields, source, is_plugin=is_plugin)
-            status = _resolve_status(row, source)
+            status, status_read = _imported_status(row, source, stale_cutoff)
             name = (
                 source.name_resolver(row) if source.name_resolver else fields.get("name")
             ) or "Unknown"
@@ -463,11 +592,19 @@ class DeviceSyncService:
             # keeps the allowed-site set scoped to the row's own org.
             row_org_id = getattr(row, "organization_id", None) or getattr(row, "org_id", None)
             if row_org_id is not None:
-                allowed_site_ids = {sid for sid, oid in site_org_map.items() if oid == row_org_id}
-                row_fallback_site_id = next(iter(allowed_site_ids), None)
+                org_sites = [sid for sid, oid in site_org_map.items() if oid == row_org_id]
+                allowed_site_ids = set(org_sites)
+                row_fallback_site_id = org_sites[0] if org_sites else None
             else:
                 allowed_site_ids = valid_site_ids
                 row_fallback_site_id = fallback_site_id
+            # A row whose source names no site stays in the site it is in. The
+            # fallback was the first of a set, so a gateway without a site moved
+            # whenever a site was added (the lab OPNsense's row went to the new
+            # Lab Branch, 2026-12-09), and a bulk job or a tunnel by site followed it.
+            kept_site_id = existing_sites.get(ext_id)
+            if kept_site_id is not None and kept_site_id in allowed_site_ids:
+                row_fallback_site_id = kept_site_id
 
             site_id = fields.get("site_id")
             if source.site_id_resolver:
@@ -504,7 +641,14 @@ class DeviceSyncService:
                 # deleted_at — otherwise it stays hidden forever (the external_id
                 # unique index is keyed on external_id, so the same row is reused).
                 "deleted_at": None,
+                # The name the source gave, kept apart from the name shown: the
+                # operator may rename the device (B28).
+                "discovery_data": {"source_name": name},
             }
+            if source.status_read is not None:
+                # Whether a task reads it: the stale sweep leaves a device none reads
+                # (R13). Kept in discovery_data, which no reply carries.
+                values["discovery_data"]["status_read"] = status_read
             # Add optional fields
             for f in (
                 "model",
@@ -533,7 +677,13 @@ class DeviceSyncService:
             stmt = stmt.on_conflict_do_update(
                 index_elements=["external_id"],
                 index_where=text("external_id IS NOT NULL"),
-                set_={k: v for k, v in values.items() if k != "external_id"},
+                set_=_conflict_set(
+                    stmt,
+                    values,
+                    # A row no task reads takes the import's status as it is (R13).
+                    dated_status=source.status_dated_by_last_seen and status_read,
+                    stale_cutoff=stale_cutoff,
+                ),
             )
             await session.execute(stmt)
 
@@ -571,6 +721,7 @@ class DeviceSyncService:
             "is_managed": True,
             "lifecycle_state": "managed",
         }
+        values["discovery_data"] = {"source_name": values["name"]}
         if model:
             values["model"] = _sanitize_log_safe(model)[:MAX_STRING_LENGTH]
         if firmware_version:
@@ -586,7 +737,7 @@ class DeviceSyncService:
         stmt = stmt.on_conflict_do_update(
             index_elements=["external_id"],
             index_where=text("external_id IS NOT NULL"),
-            set_={k: v for k, v in values.items() if k != "external_id"},
+            set_=_conflict_set(stmt, values),
         ).returning(Device.__table__.c.id)
         result = await session.execute(stmt)
         return result.scalar_one()
@@ -612,16 +763,20 @@ class DeviceSyncService:
 
         from app.models.core import Site
 
+        # Oldest first: a device whose source names no site falls back to its
+        # organization's first site, the same one every run (see _sync_source_batch).
         site_org_map: dict[UUID, UUID] = {
             row.id: row.organization_id
             for row in (
                 await session.execute(
-                    select(Site.id, Site.organization_id).where(Site.deleted_at.is_(None))
+                    select(Site.id, Site.organization_id)
+                    .where(Site.deleted_at.is_(None))
+                    .order_by(Site.created_at, Site.id)
                 )
             )
         }
         valid_site_ids: set[UUID] = set(site_org_map)
-        fallback_site_id = next(iter(valid_site_ids), None)
+        fallback_site_id = next(iter(site_org_map), None)
 
         results: dict[str, int] = {}
         new_count = 0

@@ -76,12 +76,14 @@ if [[ -z "$ENV_FILE" ]]; then
 fi
 [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] || die 3 "env file $ENV_FILE is not a regular file"
 
-# Last assignment wins, as with docker compose --env-file. Values are read, never
-# evaluated.
-env_value() { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
-KEY_PATH="$(env_value BACKUP_GPG_PUBLIC_KEY_PATH)"
-RECIPIENT="$(env_value BACKUP_GPG_RECIPIENT)"
-[[ -n "$IMAGE" ]] || IMAGE="$(env_value POSTGRES_IMAGE)"
+# Each value as Docker Compose reads it, through the installer's reader: the shell's
+# first, then the file's last assignment (a quoted value across lines, an inline
+# comment, references). Values are read, never evaluated. A line-by-line grep took a
+# line inside a multiline quoted value for an assignment (gate 03 round 20).
+env_value() { python3 "$SCRIPT_DIR/env_value.py" "$ENV_FILE" "$1"; }
+KEY_PATH="$(env_value BACKUP_GPG_PUBLIC_KEY_PATH)" || die 3 "cannot read $ENV_FILE as Docker Compose does"
+RECIPIENT="$(env_value BACKUP_GPG_RECIPIENT)" || die 3 "cannot read $ENV_FILE as Docker Compose does"
+[[ -n "$IMAGE" ]] || IMAGE="$(env_value POSTGRES_IMAGE)" || die 3 "cannot read $ENV_FILE as Docker Compose does"
 [[ -n "$IMAGE" ]] || IMAGE="freesdn-postgres:local"
 
 [[ -n "$KEY_PATH" ]] || die 3 "BACKUP_GPG_PUBLIC_KEY_PATH is not set in $ENV_FILE (the tier templates set ./secrets/backup-public.asc)"

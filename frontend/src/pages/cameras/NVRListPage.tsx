@@ -11,9 +11,10 @@
  *  - Linked navigation to NVR detail pages
  */
 
+import { hostPort } from '@/lib/hostUrl';
 import { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
@@ -60,10 +61,11 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { EmptyState, ErrorState, NoResultsState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { vendorLabel } from '@/components/ui/type-badge';
 import { useToast } from '@/hooks/use-toast';
 import { Download } from 'lucide-react';
 import { AddDeviceDialog } from '@/components/cameras/AddDeviceDialog';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -75,7 +77,15 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { textMatches } from '@/lib/search';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -140,7 +150,7 @@ function StorageBar({ totalGb, usedGb }: { totalGb?: number; usedGb?: number }) 
   const freeGb = totalGb - used;
 
   const formatTb = (gb: number) => {
-    if (gb >= 1024) return `${(gb / 1024).toFixed(1)} TB`;
+    if (gb >= 1024) return `${formatDecimal((gb / 1024), 1)} TB`;
     return `${Math.round(gb)} GB`;
   };
 
@@ -182,8 +192,8 @@ function NVRCard({
 
   return (
     <Card
-      className="cursor-pointer hover:border-primary/40 transition-colors group"
-      onClick={() => onNavigate(nvr.id)}
+      className={cn('cursor-pointer hover:border-primary/40 transition-colors group', PRESSABLE_FOCUS)}
+      {...opensPage(`/cameras/nvrs/${nvr.id}`, () => onNavigate(nvr.id), { role: null })}
     >
       <CardContent noOffset className="p-4 space-y-3">
         {/* Header */}
@@ -196,13 +206,13 @@ function NVRCard({
               <Server className={cn('h-5 w-5', nvr.status === 'online' ? 'text-success' : 'text-muted-foreground')} />
             </div>
             <div className="min-w-0">
-              <h3 className="font-semibold text-sm truncate">{nvr.name}</h3>
-              <p className="text-xs text-muted-foreground truncate">{nvr.ip_address}:{nvr.port}</p>
+              <h2 title={nvr.name} className="font-semibold text-sm truncate">{nvr.name}</h2>
+              <p className="text-xs text-muted-foreground truncate" title={hostPort(nvr.ip_address, nvr.port)}>{hostPort(nvr.ip_address, nvr.port)}</p>
             </div>
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <Button variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity">
+              <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -228,7 +238,7 @@ function NVRCard({
         <div className="flex items-center justify-between">
           <NVRStatusBadge status={nvr.status} />
           {nvr.model && (
-            <span className="text-[11px] text-muted-foreground truncate max-w-[50%]">{nvr.model}</span>
+            <span title={nvr.model} className="text-[11px] text-muted-foreground truncate max-w-[50%]">{nvr.model}</span>
           )}
         </div>
 
@@ -253,11 +263,11 @@ function NVRCard({
           <span>
             {nvr.firmware_version
               ? t('NVRListPage.card.firmware', { version: nvr.firmware_version })
-              : nvr.vendor || t('NVRListPage.card.unknownVendor')}
+              : vendorLabel(nvr.vendor) || t('NVRListPage.card.unknownVendor')}
           </span>
           <span className="flex items-center gap-1">
             {nvr.last_synced_at
-              ? t('NVRListPage.card.synced', { date: new Date(nvr.last_synced_at).toLocaleDateString() })
+              ? t('NVRListPage.card.synced', { date: formatDateTime(new Date(nvr.last_synced_at), 'date') })
               : t('NVRListPage.card.neverSynced')}
             <ChevronRight className="h-3 w-3" />
           </span>
@@ -277,7 +287,7 @@ export default function NVRListPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   // Persist view mode to URL search params so it survives navigation/reload.
   const [viewMode, setViewModeState] = useState<ViewMode>(() => {
     const v = searchParams.get('view');
@@ -302,24 +312,27 @@ export default function NVRListPage() {
   const { data: nvrsData, isLoading, isError, refetch } = useQuery({
     queryKey: ['nvrs', { siteId: selectedSiteId }],
     queryFn: async () => (await nvrApi.getAll({ limit: 200, site_id: selectedSiteId || undefined })).data,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
 
   const { data: statsData } = useQuery({
     queryKey: ['nvr-stats', { siteId: selectedSiteId }],
     queryFn: async () => (await nvrApi.getStats({ site_id: selectedSiteId || undefined })).data,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const { data: streamStatsData } = useQuery({
     queryKey: ['stream-stats', { siteId: selectedSiteId }],
     queryFn: async () => (await nvrApi.getStreamStats()).data,
-    refetchInterval: 5_000,
+    refetchInterval: pollUntilFinal(5_000),
   });
 
   const stats = statsData || { total: 0, online: 0, offline: 0, error: 0 };
   const streamStats = streamStatsData || { active_streams: 0, target_fps: 0, frame_interval_ms: 0 };
+  // A count with no answer (still on its way, or the read failed) reads "-", not 0: until 2026-12-08 a failed
+  // stats read said "0 NVRs, no NVRs" above a list of recorders.
+  const nvrCount = (value: number): number | string => (statsData ? value : '-');
 
   const { toast } = useToast();
 
@@ -370,14 +383,14 @@ export default function NVRListPage() {
   const filteredNVRs = useMemo(() => {
     const nvrs: NVRDevice[] = nvrsData?.items ?? [];
     let list = nvrs;
-    if (search) {
-      const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (q) {
       list = list.filter((n) =>
         n.name.toLowerCase().includes(q) ||
-        n.ip_address.includes(q) ||
+        n.ip_address.toLowerCase().includes(q) ||
         n.model?.toLowerCase().includes(q) ||
         n.serial_number?.toLowerCase().includes(q) ||
-        n.mac_address?.toLowerCase().includes(q)
+        textMatches(n.mac_address, q)
       );
     }
     if (statusFilter !== 'all') {
@@ -406,15 +419,7 @@ export default function NVRListPage() {
       headers.map((h) => escape((n as unknown as Record<string, unknown>)[h])).join(','),
     );
     const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `nvrs_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`nvrs_${localDate()}.csv`, csv);
   }, [filteredNVRs]);
 
   // ── Bulk delete (confirm → Promise.allSettled → summary toast) ──
@@ -466,7 +471,7 @@ export default function NVRListPage() {
     <div className="space-y-6">
       <PageHeader
         title={t('NVRListPage.header.title')}
-        description={t('NVRListPage.header.description', { total: stats.total, online: stats.online })}
+        description={statsData ? t('NVRListPage.header.description', { count: stats.total, total: stats.total, online: stats.online }) : undefined}
         icon={Server}
         onRefresh={() => refetch()}
         refreshing={isLoading}
@@ -480,31 +485,31 @@ export default function NVRListPage() {
         stats={[
           {
             title: t('NVRListPage.stats.totalNvrs'),
-            value: stats.total,
+            value: nvrCount(stats.total),
             icon: Server,
             variant: 'primary',
             description: t('NVRListPage.stats.configuredRecorders'),
           },
           {
             title: t('NVRListPage.stats.online'),
-            value: stats.online,
+            value: nvrCount(stats.online),
             icon: Wifi,
             variant: 'success',
-            description: stats.total > 0 ? t('NVRListPage.stats.reachable', { pct: Math.round((stats.online / stats.total) * 100) }) : t('NVRListPage.stats.noNvrs'),
+            description: !statsData ? t('NVRListPage.stats.notAvailable') : stats.total > 0 ? t('NVRListPage.stats.reachable', { pct: Math.round((stats.online / stats.total) * 100) }) : t('NVRListPage.stats.noNvrs'),
           },
           {
             title: t('NVRListPage.stats.offline'),
-            value: stats.offline,
+            value: nvrCount(stats.offline),
             icon: WifiOff,
             variant: 'destructive',
             description: t('NVRListPage.stats.needsAttention'),
           },
           {
             title: t('NVRListPage.stats.activeStreams'),
-            value: streamStats.active_streams,
+            value: streamStatsData ? streamStats.active_streams : '-',
             icon: Activity,
             variant: 'info',
-            description: streamStats.active_streams > 0 ? t('NVRListPage.stats.fpsTarget', { fps: streamStats.target_fps }) : t('NVRListPage.stats.noLiveStreams'),
+            description: !streamStatsData ? t('NVRListPage.stats.notAvailable') : streamStats.active_streams > 0 ? t('NVRListPage.stats.fpsTarget', { fps: streamStats.target_fps }) : t('NVRListPage.stats.noLiveStreams'),
           },
         ]}
       />
@@ -512,12 +517,13 @@ export default function NVRListPage() {
       <PageToolbar>
         <SearchBar
           value={search}
+          resultCount={filteredNVRs.length}
           onChange={setSearch}
           placeholder={t('NVRListPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('NVRListPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -542,25 +548,29 @@ export default function NVRListPage() {
         )}
         <div className="ml-auto flex items-center border rounded-md">
           <Button
+            aria-pressed={viewMode === 'grid'}
             variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
             size="icon"
             className="h-9 w-9 rounded-r-none"
             onClick={() => setViewMode('grid')}
-            aria-label={t('NVRListPage.toolbar.gridView')}
+            aria-label={t('NVRListPage.toolbar.gridView')} title={t('NVRListPage.toolbar.gridView')}
           >
             <LayoutGrid className="h-4 w-4" />
           </Button>
           <Button
+            aria-pressed={viewMode === 'table'}
             variant={viewMode === 'table' ? 'secondary' : 'ghost'}
             size="icon"
             className="h-9 w-9 rounded-l-none"
             onClick={() => setViewMode('table')}
-            aria-label={t('NVRListPage.toolbar.tableView')}
+            aria-label={t('NVRListPage.toolbar.tableView')} title={t('NVRListPage.toolbar.tableView')}
           >
             <List className="h-4 w-4" />
           </Button>
         </div>
       </PageToolbar>
+
+      <ListCapNote shown={nvrsData?.items?.length ?? 0} total={nvrsData?.total} />
 
       {isError && (
         <ErrorState message={t('NVRListPage.error.loadFailed')} onRetry={() => refetch()} />
@@ -603,7 +613,7 @@ export default function NVRListPage() {
       {/* Table View · canonical DataTable */}
       {viewMode === 'table' && filteredNVRs.length > 0 && (
         <DataTable
-          data={filteredNVRs}
+          data={filteredNVRs} searchQuery={search}
           columns={[
             {
               id: 'name',
@@ -613,12 +623,12 @@ export default function NVRListPage() {
                 <div className="flex items-center gap-2">
                   <Server className="h-4 w-4 text-muted-foreground shrink-0" />
                   <div>
-                    <button
-                      onClick={() => navigate(`/cameras/nvrs/${nvr.id}`)}
+                    <Link to={`/cameras/nvrs/${nvr.id}`}
+
                       className="font-medium text-sm hover:text-primary hover:underline text-left"
                     >
                       {nvr.name}
-                    </button>
+                    </Link>
                     {nvr.serial_number && (
                       <p className="text-[10px] text-muted-foreground">{t('NVRListPage.table.serialNumber', { serial: nvr.serial_number.slice(-12) })}</p>
                     )}
@@ -631,7 +641,7 @@ export default function NVRListPage() {
               id: 'ip',
               header: t('NVRListPage.table.ipAddress'),
               accessorFn: (nvr) => nvr.ip_address,
-              cell: (nvr) => <span className="text-sm font-mono">{nvr.ip_address}:{nvr.port}</span>,
+              cell: (nvr) => <span className="text-sm font-mono">{hostPort(nvr.ip_address, nvr.port)}</span>,
             },
             {
               id: 'model',
@@ -661,7 +671,7 @@ export default function NVRListPage() {
                 return (
                   <div className="flex items-center gap-2 min-w-[80px]">
                     <Progress value={pct} className={cn('h-1.5 flex-1', pct > 90 ? '[&>div]:bg-destructive' : pct > 75 ? '[&>div]:bg-warning' : '')} />
-                    <span className="text-[10px] text-muted-foreground w-8">{pct}%</span>
+                    <span className="text-[10px] text-muted-foreground w-8">{formatPercent(pct)}</span>
                   </div>
                 );
               },
@@ -681,7 +691,7 @@ export default function NVRListPage() {
               accessorFn: (nvr) => (nvr.last_synced_at ? new Date(nvr.last_synced_at).getTime() : 0),
               cell: (nvr) => (
                 <span className="text-xs text-muted-foreground">
-                  {nvr.last_synced_at ? new Date(nvr.last_synced_at).toLocaleDateString() : t('NVRListPage.table.never')}
+                  {nvr.last_synced_at ? formatDateTime(new Date(nvr.last_synced_at), 'date') : t('NVRListPage.table.never')}
                 </span>
               ),
             },
@@ -693,7 +703,7 @@ export default function NVRListPage() {
                 <div className="flex items-center justify-end">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-7 w-7">
+                      <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-7 w-7">
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -701,7 +711,7 @@ export default function NVRListPage() {
                       <DropdownMenuItem onClick={() => navigate(`/cameras/nvrs/${nvr.id}`)}>
                         <Settings className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.viewDetails')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => syncMut.mutate(nvr.id)}>
+                      <DropdownMenuItem disabled={syncMut.isPending} onClick={() => syncMut.mutate(nvr.id)}>
                         <RefreshCw className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.syncChannels')}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />

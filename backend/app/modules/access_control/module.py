@@ -67,7 +67,7 @@ class AccessControlModule(BaseModule):
         """Return the module manifest."""
         return ModuleManifest(
             id="access_control",
-            name="Access Control",
+            name="Access control",
             version="1.0.0",
             description="Physical access control, door management, and credential management",
             author="FreeSDN Team",

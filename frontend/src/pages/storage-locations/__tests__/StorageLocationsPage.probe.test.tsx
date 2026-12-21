@@ -68,10 +68,10 @@ async function action(id = first) {
   const trigger = card!.querySelector('button[aria-haspopup="menu"]'); expect(trigger).not.toBeNull();
   fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false, pointerType: 'mouse' });
   const menu = await screen.findByRole('menu');
-  return within(menu).getByRole('menuitem', { name: 'Test Connection' });
+  return within(menu).getByRole('menuitem', { name: 'Test connection' });
 }
 async function start() { fireEvent.click(await action()); }
-const result = () => screen.findByRole('dialog', { name: 'Connection Test Passed' });
+const result = () => screen.findByRole('dialog', { name: 'Connection test passed' });
 function hold() {
   let release!: () => void; const pending = new Promise<void>(resolve => { release = resolve; });
   releases.push(release); const entered = vi.fn();
@@ -92,14 +92,14 @@ it.each(['unchanged', 'user', 'organization', 'logout', 'role', 'inactive', 'cyc
       if (transition === 'unchanged') useAuthStore.setState({ user: user() });
     });
     if (transition === 'unchanged') expect(await result()).toBeInTheDocument();
-    else await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Connection Test Passed' })).not.toBeInTheDocument());
+    else await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Connection test passed' })).not.toBeInTheDocument());
     expect(probes()).toHaveLength(1);
   },
 );
 
 it('preserves an ordinary completed negative result', async () => {
   success = false; mount(); await start();
-  const dialog = await screen.findByRole('dialog', { name: 'Connection Test Failed' });
+  const dialog = await screen.findByRole('dialog', { name: 'Connection test failed' });
   expect(within(dialog).getByText(marker)).toBeInTheDocument(); expect(probes()).toHaveLength(1);
 });
 

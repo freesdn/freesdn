@@ -50,6 +50,9 @@ async def comparison(db_session, monkeypatch):
         calls=[],
         current=AdapterResult.ok({"config_xml": CURRENT}),
         history=AdapterResult.ok({"backups": [{"config_xml": BACKUP}]}),
+        # Set: the adapter lists history without content and downloads an
+        # entry by name (OPNsense), answering from this mapping.
+        entries=None,
     )
 
     async def result(name):
@@ -74,9 +77,17 @@ async def comparison(db_session, monkeypatch):
         async def get_backup_list(self):
             return await result("history")
 
+    class HistoryAdapter(Adapter):
+        async def download_backup(self, filename):
+            f.calls.append(f"entry:{filename}")
+            value = f.entries[filename]
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
     def create(**kwargs):
         f.created += 1
-        return Adapter()
+        return Adapter() if f.entries is None else HistoryAdapter()
 
     monkeypatch.setattr(adapter_registry, "create_adapter", create)
     app = FastAPI()
@@ -259,6 +270,99 @@ async def test_existing_admission_denials_do_not_contact_device(comparison, deni
     response = await request(f)
     assert response.status_code == (404 if denial == "organization" else 403)
     assert not f.created and not f.calls
+
+
+# OPNsense: the history lists entries without content, newest first, and the
+# newest is the running configuration itself (lab 26.7, byte for byte).
+NEWEST = {"filename": "config-2.xml", "timestamp": "t2", "description": "alias deleted"}
+BEFORE = {"filename": "config-1.xml", "timestamp": "t1", "description": "rule added"}
+RUNNING = (
+    "<opnsense><system><hostname>fw-new</hostname>"
+    "<user><password>owned-hash-new</password></user></system></opnsense>"
+)
+EARLIER = (
+    "<opnsense><system><hostname>fw-old</hostname>"
+    "<user><password>owned-hash-old</password></user></system></opnsense>"
+)
+
+
+def entry(xml):
+    return AdapterResult.ok({"config_xml": xml})
+
+
+def opnsense_history(f, entries, backups=(NEWEST, BEFORE)):
+    f.current = entry(RUNNING)
+    f.history = AdapterResult.ok({"backups": list(backups)})
+    f.entries = entries
+
+
+async def test_opnsense_compares_with_the_entry_before_the_running_one(comparison):
+    f = comparison
+    opnsense_history(f, {"config-2.xml": entry(RUNNING), "config-1.xml": entry(EARLIER)})
+    response = await request(f)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["has_changes"] is True and data["summary"] == "2 additions, 2 deletions"
+    assert data["diff_lines"][:2] == ["--- config-1.xml", "+++ Running Config"]
+    assert any("fw-new" in line for line in data["diff_lines"])
+    # Secrets as the device configuration backups show them: fingerprints.
+    assert "owned-hash" not in response.text
+    assert data["compared_with"] == BEFORE and data["truncated"] is False
+    assert data["backup_size"] == len(EARLIER) and data["current_size"] == len(RUNNING)
+    assert [c for c in f.calls if c.startswith("entry:")] == [
+        "entry:config-2.xml",
+        "entry:config-1.xml",
+    ]
+    assert f.created == f.disconnected == 1
+
+
+async def test_a_newest_entry_unlike_the_running_one_is_the_comparison(comparison):
+    f = comparison
+    opnsense_history(f, {"config-2.xml": entry(EARLIER)})
+    data = (await request(f)).json()
+    assert data["has_changes"] is True and data["compared_with"] == NEWEST
+    assert "entry:config-1.xml" not in f.calls
+
+
+async def test_a_single_entry_like_the_running_one_has_no_changes(comparison):
+    f = comparison
+    opnsense_history(f, {"config-2.xml": entry(RUNNING)}, backups=(NEWEST,))
+    data = (await request(f)).json()
+    assert data["has_changes"] is False and data["compared_with"] == NEWEST
+
+
+async def test_an_entry_that_is_not_opnsense_xml_is_no_comparison(comparison):
+    f = comparison
+    opnsense_history(f, {"config-2.xml": entry(f"{SECRET} not xml")})
+    response = await request(f)
+    assert response.status_code == 502 and SECRET not in response.text
+
+
+@pytest.mark.parametrize(
+    "answer,status",
+    [
+        (AdapterResult.fail(SECRET, error_code="DOWNLOAD_FAILED"), 502),
+        (AdapterResult.fail(SECRET, error_code="NOT_SUPPORTED"), 501),
+        (RuntimeError(SECRET), 502),
+        (entry("   "), 502),
+        (AdapterResult.ok({SECRET: SECRET}), 502),
+    ],
+)
+async def test_an_entry_that_cannot_be_read_is_no_comparison(comparison, answer, status):
+    f = comparison
+    opnsense_history(f, {"config-2.xml": entry(RUNNING), "config-1.xml": answer})
+    response = await request(f)
+    assert response.status_code == status
+    assert SECRET not in response.text and "has_changes" not in response.text
+    assert f.created == f.disconnected == 1
+
+
+@pytest.mark.parametrize("second", [None, {}, {"filename": ""}, {"filename": 7}])
+async def test_an_invalid_earlier_entry_is_no_comparison(comparison, second):
+    f = comparison
+    opnsense_history(f, {"config-2.xml": entry(RUNNING)}, backups=(NEWEST, second))
+    response = await request(f)
+    assert response.status_code == 502 and "has_changes" not in response.text
 
 
 @pytest.mark.parametrize("field", ["current", "history"])

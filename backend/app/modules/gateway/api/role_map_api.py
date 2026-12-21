@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import CurrentUser, require_permissions
+from app.core.dependencies import CurrentUser, changes_nothing, require_permissions
 from app.core.site_access import assert_can_access_site
 from app.db import get_session
 from app.modules.gateway.schemas import (
@@ -103,7 +103,7 @@ async def remove_role_map(
 # ── POST  /gateway/topology/{site_id}/validate ──────────────────────────
 
 
-@router.post("/{site_id}/validate")
+@router.post("/{site_id}/validate", dependencies=[Depends(changes_nothing)])
 async def validate_role_map(
     site_id: UUID,
     body: SiteRoleMapUpdate,

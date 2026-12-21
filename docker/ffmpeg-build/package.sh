@@ -13,7 +13,7 @@ done
 cp -a /staging/usr/local/share/ffmpeg/. /out/usr/local/share/ffmpeg/
 source_dir=/out/usr/share/freesdn-sources/ffmpeg
 cp /build/ffmpeg-9.1.tar.xz /build/ffmpeg-9.1.tar.xz.asc /build/ffmpeg-devel.asc \
-  /build/posix-ioctl.patch \
+  /build/posix-ioctl.patch /build/rtsp-same-origin-redirect.patch \
   /build/source-lock.json /build/verified-inputs.sha256 \
   /build/build.sh /build/package.sh /build/install-runtime.sh /build/NOTICE \
   /build/build-packages.txt /build/signature-status.txt "$source_dir/"

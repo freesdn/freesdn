@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -132,6 +133,17 @@ security_session_factory = async_sessionmaker(
     security_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
 )
 
+# A live device action's hold on the read-only switch (RO-2, app/core/controller_reach.py):
+# a connection of its own, opened and closed with the action, so it never waits behind the
+# pooled engine's checkouts and never outlives the action's event loop. Its lock wait is
+# bounded by the hold's own deadline and lock_timeout, not a command timeout.
+hold_engine = create_async_engine(
+    str(settings.DATABASE_URL),
+    hide_parameters=True,
+    poolclass=NullPool,
+    connect_args={"timeout": 5, "statement_cache_size": 0},
+)
+
 
 # -------------------------------------------------------------------------
 # Celery / background-task session factory  (NullPool – no connection reuse)
@@ -159,6 +171,154 @@ celery_session_factory = async_sessionmaker(
 )
 
 CelerySessionLocal = celery_session_factory
+
+
+# Durable automation runs keep their leases and record their steps on connections of
+# their own: the main pool's connections are what actions' handlers hold, some through
+# a slow call (an LLM provider's, up to five minutes), and renewals that waited for one
+# let the lease lapse under a live action (recovery then closed its run). Its first
+# RUN_DB_RESERVED connections are opened once and kept (``reserve_run_connections``,
+# from the runtime's start and every recovery pass), so a database that refuses new
+# connections still takes a run's bookkeeping; behind PgBouncer they go to a database
+# alias with a server pool of its own (RUN_DB_NAME). Short transactions only: a
+# command is bounded by the driver, as is a connect.
+#
+# A connect is bounded far below the run's shortest window (a result asked once more at
+# shutdown has three tenths of RUN_LEASE_SECONDS, eighteen seconds): with both reserved
+# connections in use a write opens an overflow one, and a connect that does not answer
+# must not take the whole window while a reserved connection comes back; the next
+# attempt gets it.
+RUN_DB_CONNECT_TIMEOUT = 3.0
+#: How long a run's bookkeeping waits for a pooled connection of its own.
+RUN_DB_POOL_TIMEOUT = 5.0
+
+
+def build_run_engine(url: str, reserved: int | None = None) -> AsyncEngine:
+    """The run path's engine: ``reserved`` (RUN_DB_RESERVED) connections held, more
+    opened when needed. 0 holds none (a connection per step, no reservation): the test
+    suite's default, where a held connection would outlive each test's event loop."""
+    held = settings.RUN_DB_RESERVED if reserved is None else reserved
+    connect_args = {
+        "statement_cache_size": 0,
+        "timeout": RUN_DB_CONNECT_TIMEOUT,
+        "command_timeout": 30,
+    }
+    if held <= 0:
+        return create_async_engine(
+            url, hide_parameters=True, poolclass=NullPool, connect_args=connect_args
+        )
+    return create_async_engine(
+        url,
+        hide_parameters=True,
+        pool_size=held,
+        max_overflow=max(0, settings.RUN_DB_MAX_OVERFLOW),
+        pool_timeout=RUN_DB_POOL_TIMEOUT,
+        pool_pre_ping=True,
+        connect_args=connect_args,
+    )
+
+
+run_engine = build_run_engine(settings.run_database_url)
+
+run_session_factory = async_sessionmaker(
+    run_engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
+
+def build_result_engine(url: str, reserved: int | None = None) -> AsyncEngine:
+    """The engine a durable run keeps each finished action's result through
+    (``core.automation_run_results``, G03-6): one connection of its own, held open by
+    :func:`reserve_run_connections` and used for nothing else, so a database at its
+    connection limit, or a run pool whose connections all wait on a locked row, still
+    takes the result. 0 reserved (RUN_DB_RESERVED, the test suite's default): a
+    connection per insert, none held."""
+    held = settings.RUN_DB_RESERVED if reserved is None else reserved
+    connect_args = {
+        "statement_cache_size": 0,
+        "timeout": RUN_DB_CONNECT_TIMEOUT,
+        "command_timeout": 30,
+    }
+    if held <= 0:
+        return create_async_engine(
+            url, hide_parameters=True, poolclass=NullPool, connect_args=connect_args
+        )
+    return create_async_engine(
+        url,
+        hide_parameters=True,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=RUN_DB_POOL_TIMEOUT,
+        pool_pre_ping=True,
+        connect_args=connect_args,
+    )
+
+
+result_engine = build_result_engine(settings.result_database_url)
+
+result_session_factory = async_sessionmaker(
+    result_engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
+
+async def _hold_result_connection() -> None:
+    """Open, or check, the one connection runs keep their results through
+    (:func:`build_result_engine`), and keep it in its pool. Best effort."""
+    from sqlalchemy import text
+
+    bound = result_session_factory.kw.get("bind")
+    if not isinstance(bound, AsyncEngine) or getattr(bound.pool, "size", None) is None:
+        return  # none held (RUN_DB_RESERVED=0)
+    try:
+        async with bound.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001 - the run pool's own are still checked
+        logger.warning(
+            "Automation runs could not hold the connection they keep results through: %s",
+            type(exc).__name__,
+        )
+
+
+async def reserve_run_connections() -> int:
+    """Open the run path's reserved connections, or check the ones held, and keep them
+    in its pool; how many are held. A connection the database or PgBouncer dropped is
+    opened again here while capacity allows, not first when a run needs it."""
+    from sqlalchemy import text
+
+    await _hold_result_connection()
+    bound = run_session_factory.kw.get("bind")
+    size = getattr(bound.pool, "size", None) if isinstance(bound, AsyncEngine) else None
+    if bound is None or size is None:
+        return 0  # no reservation (RUN_DB_RESERVED=0)
+    held: list[Any] = []
+    try:
+        for _ in range(size()):
+            connection = await bound.connect()
+            held.append(connection)
+            await connection.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Automation runs hold %d of their reserved database connections: %s",
+            len(held),
+            type(exc).__name__,
+        )
+    finally:
+        for connection in held:
+            try:
+                await connection.close()  # back to the pool, held there
+            except Exception as exc:  # noqa: BLE001 - one that fails leaves the others
+                logger.warning(
+                    "Automation runs could not hand a reserved database connection back: %s",
+                    type(exc).__name__,
+                )
+    return len(held)
 
 
 # =========================================================================
@@ -316,7 +476,15 @@ async def dispose_api_engines() -> None:
     """
     import asyncio
 
-    engines = (engine, _audit_engine, readiness_engine, logdb_engine, readiness_logdb_engine)
+    engines = (
+        engine,
+        _audit_engine,
+        run_engine,
+        result_engine,
+        readiness_engine,
+        logdb_engine,
+        readiness_logdb_engine,
+    )
     results = await asyncio.gather(
         *(item.dispose() for item in engines if item is not None), return_exceptions=True
     )

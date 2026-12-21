@@ -24,6 +24,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Save, Loader2, AlertTriangle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
@@ -32,6 +33,7 @@ import { useToast } from '@/hooks/use-toast';
 import { agentsApi } from '@/lib/api/agents';
 import type { AgentDetail } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
 
 interface Props {
   agent: AgentDetail;
@@ -140,14 +142,13 @@ export function AgentSettingsPanel({ agent }: Props) {
           </div>
           <div>
             <Label htmlFor="agent-poll">{t('AgentSettingsPanel.general.pollIntervalLabel')}</Label>
-            <Input
+            <IntegerInput
               id="agent-poll"
-              type="number"
               min={10}
               max={3600}
               value={pollInterval}
-              onChange={(e) =>
-                setPollInterval(parseInt(e.target.value, 10) || 30)
+              onValueChange={(n) =>
+                setPollInterval(n)
               }
             />
             <div className="text-xs text-muted-foreground mt-1">
@@ -166,14 +167,13 @@ export function AgentSettingsPanel({ agent }: Props) {
             <Label htmlFor="agent-threshold">
               {t('AgentSettingsPanel.offlineAlerts.thresholdLabel')}
             </Label>
-            <Input
+            <IntegerInput
               id="agent-threshold"
-              type="number"
               min={60}
               max={86400}
               value={offlineThreshold}
-              onChange={(e) =>
-                setOfflineThreshold(parseInt(e.target.value, 10) || 180)
+              onValueChange={(n) =>
+                setOfflineThreshold(n)
               }
             />
             <div className="text-xs text-muted-foreground mt-1">
@@ -182,7 +182,7 @@ export function AgentSettingsPanel({ agent }: Props) {
           </div>
           <div>
             <Label htmlFor="agent-email">{t('AgentSettingsPanel.offlineAlerts.emailLabel')}</Label>
-            <Input
+            <Input inputMode="email"
               id="agent-email"
               placeholder={t('AgentSettingsPanel.offlineAlerts.emailPlaceholder')}
               value={emailRecipients}
@@ -203,7 +203,7 @@ export function AgentSettingsPanel({ agent }: Props) {
           </div>
           <div>
             <Label htmlFor="agent-webhook">{t('AgentSettingsPanel.offlineAlerts.webhookLabel')}</Label>
-            <Input
+            <Input inputMode="url" verbatim
               id="agent-webhook"
               placeholder="https://example.com/hook"
               value={webhookUrl}
@@ -214,14 +214,14 @@ export function AgentSettingsPanel({ agent }: Props) {
       </Card>
 
       {agent.offline_notified_at ? (
-        <Card className="border-amber-500 bg-amber-50 dark:bg-amber-950/20">
+        <Card className="border-warning bg-warning/10">
           <CardContent className="p-3 flex items-center gap-3 text-sm">
-            <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-warning flex-shrink-0" />
             <div>
               <div className="font-medium">{t('AgentSettingsPanel.lastAlert.title')}</div>
               <div className="text-xs text-muted-foreground">
                 {t('AgentSettingsPanel.lastAlert.detail', {
-                  timestamp: new Date(agent.offline_notified_at).toLocaleString(),
+                  timestamp: formatDateTime(new Date(agent.offline_notified_at)),
                 })}
               </div>
             </div>

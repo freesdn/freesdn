@@ -133,6 +133,17 @@ staged_changes_total: Counter = Counter(
 # best-effort about publish so a broken bus never blocks an apply,
 # but high/critical events shouldn't disappear silently. Operators
 # alert on increases here.
+# Events that started no automation run although a rule may match: delivered more
+# than RUN_ADMIT_EVENTS_FOR after they were made (a bus or worker outage), or made
+# before this installation's durable runs began (before_runs_began), or come while the
+# database could not say when they began (database_unavailable), or whose runs could not be
+# recorded within RUN_ADMIT_SECONDS (admission_timeout). Each is logged too.
+automation_events_not_run_total: Counter = Counter(
+    "freesdn_automation_events_not_run_total",
+    "Events that started no automation run, by reason",
+    ["reason"],
+)
+
 event_publish_failures_total: Counter = Counter(
     "freesdn_event_publish_failures_total",
     "EventBus publish failures for high/critical change events",

@@ -10,25 +10,47 @@ Uses the REST API introduced in RouterOS 7.1+.
 """
 
 import asyncio
+import contextlib
+import ipaddress
 import logging
 import re
+import time
 from typing import Any, ClassVar
 
+from app.adapters.apply_context import undoing_own_writes, write_refused
 from app.adapters.base import (
+    OUTCOME_UNKNOWN,
     AdapterManifest,
     AdapterResult,
     BaseAdapter,
     DeviceTypeCapabilities,
     DiscoveredDevice,
+    already_existed,
+    answer_lost,
+    same_addresses,
 )
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterOutcomeUnknownError,
+    AdapterReadOnlyError,
 )
-from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
+from app.adapters.mikrotik import dhcp_scopes, ipsec, openvpn, wireguard
+from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient, PPPServiceMismatch
 from app.adapters.vlan_tag import vlan_tag
+from app.adapters.wireguard_link import (
+    UNSETTLED_SIDE,
+    TunnelSideError,
+    is_tunnel_side,
+    push_unsettled,
+    removal_unsettled,
+    replaced_note,
+    side_name,
+    tunnel_side,
+)
+from app.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +65,10 @@ logger = logging.getLogger(__name__)
 # an unbounded cache here would leak indefinitely. Use ``functools.lru_cache``
 # with maxsize OR an explicit TTL+size policy in ``app.core.cache``
 # if a future patch needs caching at this layer.
+
+
+#: The words RouterOS writes a boolean field as.
+_MT_BOOL_WORDS = frozenset({"true", "false", "yes", "no"})
 
 
 def _mt_bool(value: Any) -> bool:
@@ -76,6 +102,9 @@ def _mt_bool(value: Any) -> bool:
 # given VID falls inside it. The wire grammar matches the create-side
 # regex at ``client._BRIDGE_VLAN_IDS_RE``.
 _VID_TOKEN_RE = re.compile(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*$")
+
+# A RouterOS item id (``*8D``); anything else answers 400 "no such command prefix".
+_PPP_SESSION_ID = re.compile(r"\*[0-9A-Fa-f]{1,8}")
 
 
 def _vid_in_set(vid: int, spec: str) -> bool:
@@ -120,6 +149,271 @@ def _vid_alone(vid: Any, spec: str) -> bool:
     low = int(match.group(1))
     high = int(match.group(2)) if match.group(2) else low
     return low == high == vid_int
+
+
+class RouterOSUnsettledWriteError(AdapterOutcomeUnknownError):
+    """A write RouterOS answered without the row it made: it may have been made."""
+
+
+#: The fields an add names its row by. RouterOS answers an add with the row it made,
+#: these as they were sent (every one of the 81 adds the lab router answered); it
+#: rewrites others (``yes`` as ``true``, ``24h`` as ``1d``).
+_NAMED_BY = ("name", "interface", "list", "bridge", "vlan-id", "vlan-ids", "address")
+
+
+def _same_named(field: str, sent: Any, answered: Any, *, network: bool = False) -> bool:
+    """``answered`` names what ``sent`` named: an address as the same address and
+    prefix (a host's ``/32`` the host alone), its host bits kept: ``192.0.2.99/24``
+    is not the gateway ``192.0.2.1/24`` asked for.
+
+    A ``network`` (a DHCP network, an address-list entry) may also be answered as the
+    network the address sent lies in (``10.40.0.7/24`` as ``10.40.0.0/24``), that
+    network only: read as another row, the add was left unknown.
+    """
+    if str(sent) == str(answered):
+        return True
+    if field != "address":
+        return False
+    try:
+        if ipaddress.ip_interface(str(sent).strip()) == ipaddress.ip_interface(
+            str(answered).strip()
+        ):
+            return True
+        return network and str(answered).strip() == str(
+            ipaddress.ip_network(str(sent).strip(), strict=False)
+        )
+    except ValueError:
+        return False
+
+
+def _id_key(row_id: str) -> str:
+    """A RouterOS id as the router reads it: its hex digits in either case (``*1a`` is
+    ``*1A``)."""
+    return row_id.upper()
+
+
+def _created_id(
+    answer: Any,
+    what: str,
+    *,
+    sent: dict[str, Any] | None = None,
+    known: set[str] | frozenset[str] = frozenset(),
+    network: bool = False,
+) -> str:
+    """The id of the row a RouterOS REST add made: the add answers with the row it
+    made, ``.id`` included (RouterOS 7.5 and earlier: the new id under ``ret``). An
+    answer without either (an empty 2xx, a blank id, anything else) leaves it unknown
+    whether the row was made, never taken as made. So does an id with space around it
+    (``"*B "``: the listing names the row ``*B``, and the undo took the row for gone),
+    and an answer naming two ids (``.id`` and ``ret`` apart).
+
+    So does an answer that is not the row this add asked for: a row whose name (or
+    interface, list, bridge, address) is not the one ``sent`` named, or whose id a
+    listing read before the add (``known``) already held. Taken as made, an earlier row
+    of someone else's was this call's to roll back, and its rollback removed it.
+    """
+    row_id = None
+    if isinstance(answer, dict):
+        row_id = answer.get(".id") if ".id" in answer else answer.get("ret")
+        if ".id" in answer and "ret" in answer and answer.get("ret") != row_id:
+            raise RouterOSUnsettledWriteError(f"RouterOS answered the {what} add with two ids")
+    if not _canonical_id(row_id):
+        raise RouterOSUnsettledWriteError(
+            f"RouterOS answered the {what} add without the row it made"
+        )
+    if _id_key(row_id) in {_id_key(str(k)) for k in known}:
+        raise RouterOSUnsettledWriteError(
+            f"RouterOS answered the {what} add with a row it had before"
+        )
+    if sent and isinstance(answer, dict):
+        for field in _NAMED_BY:
+            if (
+                field in sent
+                and field in answer
+                and not _same_named(field, sent[field], answer[field], network=network)
+            ):
+                raise RouterOSUnsettledWriteError(
+                    f"RouterOS answered the {what} add with a row of another {field}"
+                )
+    return str(row_id)
+
+
+def _vid_list_usable(value: str) -> bool:
+    """A bridge VLAN list read token by token as :func:`_vid_in_set` reads it, every
+    token a tag or a range of tags (1 to 4094). One the matcher would skip (``3 0``)
+    is no list: read as "not this VLAN", the delete fell through to an L3 interface."""
+    for token in value.split(","):
+        match = _VID_TOKEN_RE.match(token)
+        if not match:
+            return False
+        if not all(1 <= int(tag) <= 4094 for tag in match.groups() if tag is not None):
+            return False
+    return True
+
+
+def _canonical_id(row_id: Any) -> bool:
+    """``row_id`` is an id as RouterOS writes it: text (``*1F``), with nothing around
+    it. Ids are compared as they are written: one with space around it named no row
+    of a listing, and a row still there was taken for gone."""
+    return isinstance(row_id, str) and bool(row_id) and row_id == row_id.strip()
+
+
+def _has_id(row: dict[str, Any]) -> bool:
+    """``row`` carries its id: RouterOS answers it as text (``*1F``)."""
+    return _canonical_id(row.get(".id"))
+
+
+def _usable(field: str, value: Any) -> bool:
+    """A field a listing's row is matched by, usable for what it means: a VLAN tag (1
+    to 4094) for ``vlan-id``, a bridge VLAN list (``10,20-25``) for ``vlan-ids``,
+    otherwise text that is not blank (RouterOS answers every field as text). A blank
+    tag read as VLAN 0, and a name that is no name as "not that one"."""
+    if field == "vlan-id":
+        return vlan_tag(value) is not None
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if field == "vlan-ids":
+        return _vid_list_usable(value)
+    return True
+
+
+def _rows(raw: Any, what: str, *fields: str, need_id: bool = True) -> list[dict[str, Any]]:
+    """The rows of a listing a removal, a lookup or a duplicate check relies on: a list
+    of rows, each with its id (unless ``need_id`` is False) and the ``fields`` it is
+    matched by, each usable for what it means (:func:`_usable`). An empty answer
+    (RouterOS turns an empty body into ``{}``), a row without its id, or one without a
+    usable field it is matched by (a VLAN without its tag read as "not that VLAN") is
+    not "none there". Ids a listing carries are each as RouterOS writes them, and each
+    once, ``need_id`` or not: a DHCP server is found by its interface, and a second
+    server naming its id was the one its removal took."""
+    if not isinstance(raw, list) or not all(
+        isinstance(row, dict)
+        and (_has_id(row) if need_id or ".id" in row else True)
+        and all(_usable(field, row.get(field)) for field in fields)
+        for row in raw
+    ):
+        raise MikroTikAPIError(f"RouterOS answered the {what} listing without its rows")
+    _ids_once(raw, what)
+    return raw
+
+
+def _ids_once(rows: list[dict[str, Any]], what: str) -> None:
+    """A listing that names one id twice (once for the row a removal looks for, once
+    for another) does not say which row a delete by that id removes
+    (both were taken, and a bridge entry's undo took the first). One id in
+    two spellings (``*1a``, ``*1A``) is one id twice: RouterOS reads its hex digits
+    either way."""
+    ids = [_id_key(str(row[".id"])) for row in rows if ".id" in row]
+    if len(set(ids)) != len(ids):
+        raise MikroTikAPIError(f"RouterOS answered the {what} listing with one id twice")
+
+
+def _write_failure(what: str, exc: BaseException, made: bool) -> AdapterResult:
+    """A distribution write that raised: an unknown outcome when part of it may be on
+    the router (a write was answered, or the answer to one was lost), a refusal
+    otherwise."""
+    if not isinstance(exc, AdapterReadOnlyError) and (made or answer_lost(exc)):
+        return AdapterResult.fail(
+            f"{what}: {exc}; part of it may be on this router: check it",
+            error_code=OUTCOME_UNKNOWN,
+        )
+    return AdapterResult.fail(f"{what}: {exc}")
+
+
+async def _turn_still_held() -> None:
+    """Raise unless the device's write turn is still this push's (E50): asked before each
+    delete of a cleanup, which a lapsed turn left to run while another push wrote."""
+    from app.core.device_slot import turn_still_held
+
+    if not await turn_still_held():
+        raise MikroTikAPIError(
+            "The router's write turn ended before the cleanup was done; nothing more was removed"
+        )
+
+
+#: Why a refused push's cleanup left the interface it made: a peer on it is not this
+#: push's (E50).
+_ANOTHER_PEER = (
+    "RouterOS lists a peer on the interface this push made that is not this push's (one "
+    "added by hand meanwhile); it and the interface were left alone"
+)
+
+
+class _AmbiguousVlanError(Exception):
+    """Several VLAN interfaces carry the tag a distribution step names."""
+
+    code = "AMBIGUOUS_VLAN"
+
+
+class _AmbiguousDhcpServerError(_AmbiguousVlanError):
+    """Several DHCP servers sit on the interface a distribution step names: which one is
+    the scope's cannot be told (G10-18)."""
+
+    code = "AMBIGUOUS_DHCP_SERVER"
+
+
+class _PoolOfAnotherServerError(_AmbiguousDhcpServerError):
+    """The address pool a DHCP scope's name gives serves the DHCP server on another
+    interface (another segment sharing the tag): taken up, that segment's range changed
+    (12-18 recheck)."""
+
+
+#: What a DHCP server's ``address-pool`` holds when it hands out no pool's addresses.
+_NO_POOL = "static-only"
+
+
+def _pool_served_elsewhere(servers: list[dict[str, Any]], pool: str, interface: str) -> str | None:
+    """The interface, other than ``interface``, of a DHCP server that uses the address
+    pool ``pool``; None when no other server does. ``static-only`` (or no name) is no
+    pool: two servers that both name it share nothing, and a removal left its own DHCP
+    networks behind as another segment's."""
+    if not pool or not pool.strip() or pool.strip() == _NO_POOL:
+        return None
+    for row in servers:
+        if row.get("address-pool") == pool and row.get("interface", "") != interface:
+            return str(row.get("interface", ""))
+    return None
+
+
+def _another_segment_may_share(
+    interface: str, router_iface: str, carrying: list[str] | None, servers: list[dict[str, Any]]
+) -> bool:
+    """Whether a DHCP network named for the scope ``interface`` may be another segment's.
+
+    The engine's ``vlan<id>`` names a scope's networks, not the router's interface the
+    tag resolved to: when another interface carries the tag (or, its VLAN interfaces
+    unread, another interface has a DHCP server), a network of that name can be that
+    segment's. Another name (``ether1``) is the router's own interface."""
+    if re.fullmatch(r"vlan\d{1,4}", interface) is None:
+        return False
+    if carrying is not None:
+        return any(name != router_iface for name in carrying)
+    return any(str(row.get("interface", "")) != router_iface for row in servers)
+
+
+def _network_of_held(network: Any, held: list[Any]) -> bool:
+    """Whether the DHCP network is the subnet of one of the addresses ``held``: how
+    RouterOS ties a network to the server on that address's interface. An address that
+    only lies in it is not enough: 10.20.0.1/24 on the interface lies in another
+    segment's 10.20.0.0/16 too, and the removal took that segment's network (
+    High). A network that is no address's subnet there is kept and named."""
+    try:
+        subnet = ipaddress.ip_network(str(network or "").strip(), strict=False)
+    except ValueError:
+        return False
+    return any(address.network == subnet for address in held)
+
+
+def _listed(raw: Any, what: str, key: str) -> list[dict[str, Any]]:
+    """The rows of a WireGuard listing a removal relies on. An empty answer (RouterOS
+    turns an empty body into ``{}``), or a row without its id or the ``key`` the
+    removal recognises it by, is not "none left"."""
+    if not isinstance(raw, list) or not all(
+        isinstance(row, dict) and _has_id(row) and _usable(key, row.get(key)) for row in raw
+    ):
+        raise MikroTikAPIError(f"RouterOS answered the WireGuard {what} listing without its rows")
+    _ids_once(raw, f"WireGuard {what}")
+    return raw
 
 
 class MikroTikAdapter(BaseAdapter):
@@ -458,6 +752,22 @@ class MikroTikAdapter(BaseAdapter):
         except Exception as exc:
             return AdapterResult.fail(str(exc))
 
+    async def update_firewall_rule_clearing(
+        self, rule_id: str, rule: dict[str, Any], clear: list[str]
+    ) -> AdapterResult:
+        """Edit a filter rule and clear the matches named in ``clear`` (RouterOS ``unset``).
+
+        The caller has checked the result against the rule on the router
+        (``rule_clears.edit_problem``).
+        """
+        from app.adapters.mikrotik.rule_clears import apply_rule_edit
+
+        try:
+            result = await apply_rule_edit(self._api, "filter", rule_id, rule, clear)
+            return AdapterResult.ok(data=result, message="Rule updated")
+        except Exception as exc:
+            return AdapterResult.fail(str(exc))
+
     async def delete_firewall_rule(self, rule_id: str) -> AdapterResult:
         try:
             result = await self._api.delete_firewall_filter_rule(rule_id)
@@ -604,23 +914,331 @@ class MikroTikAdapter(BaseAdapter):
             def _ok(val: Any, fallback: Any) -> Any:
                 return fallback if isinstance(val, BaseException) else val
 
+            # RouterOS answers each WireGuard interface with its ``private-key``,
+            # peers with ``preshared-key`` (and ``private-key`` where RouterOS keeps
+            # a client's), and the L2TP server with its ``ipsec-secret``. The page,
+            # the gateway sync (which stores the rows) and the brain need none of
+            # them: masked here, as on pfSense, OPNsense and OpenWrt. Seen on the
+            # lab CHR 7.25.2.
             return AdapterResult.ok(
-                data={
-                    "ipsec": {
-                        "policies": _ok(ipsec_policies, []),
-                        "peers": _ok(ipsec_peers, []),
-                        "active": _ok(ipsec_active, []),
-                    },
-                    "wireguard": {
-                        "interfaces": _ok(wg_ifaces, []),
-                        "peers": _ok(wg_peers, []),
-                    },
-                    "l2tp": _ok(l2tp, None),
-                    "pptp": _ok(pptp, None),
-                }
+                data=redact_secrets(
+                    {
+                        "ipsec": {
+                            "policies": _ok(ipsec_policies, []),
+                            "peers": _ok(ipsec_peers, []),
+                            "active": _ok(ipsec_active, []),
+                        },
+                        "wireguard": {
+                            "interfaces": _ok(wg_ifaces, []),
+                            "peers": _ok(wg_peers, []),
+                        },
+                        "l2tp": _ok(l2tp, None),
+                        "pptp": _ok(pptp, None),
+                    }
+                )
             )
         except Exception as exc:
             return AdapterResult.fail(str(exc))
+
+    # ---- WireGuard: the gateway page's view (``wireguard.py``) ----------------
+
+    async def get_wireguard_servers(self) -> AdapterResult:
+        try:
+            interfaces, peers, addresses = await asyncio.gather(
+                self._api.get("/interface/wireguard"),
+                self._api.get("/interface/wireguard/peers"),
+                self._api.get_ip_addresses(),
+            )
+            return AdapterResult.ok(data=wireguard.servers(interfaces, peers, addresses))
+        except Exception as exc:
+            return AdapterResult.fail(
+                f"The WireGuard interfaces could not be read ({type(exc).__name__})"
+            )
+
+    async def get_wireguard_peers(self) -> AdapterResult:
+        try:
+            rows = await self._api.get("/interface/wireguard/peers")
+            return AdapterResult.ok(data=wireguard.peers(rows, time.time()))
+        except Exception as exc:
+            return AdapterResult.fail(
+                f"The WireGuard peers could not be read ({type(exc).__name__})"
+            )
+
+    async def get_wireguard_handshakes(self) -> AdapterResult:
+        try:
+            rows = await self._api.get("/interface/wireguard/peers")
+            return AdapterResult.ok(data=wireguard.handshakes(rows, time.time()))
+        except Exception as exc:
+            return AdapterResult.fail(
+                f"The WireGuard handshakes could not be read ({type(exc).__name__})"
+            )
+
+    # ---- IPsec: the gateway page's view (``ipsec.py``) ------------------------
+
+    async def get_ipsec_tunnels(self) -> AdapterResult:
+        try:
+            peers, identities, policies, proposals, active = await asyncio.gather(
+                self._api.get_ipsec_peers(),
+                self._api.get_ipsec_identities(),
+                self._api.get_ipsec_policies(),
+                self._api.get_ipsec_proposals(),
+                self._api.get_ipsec_active(),
+            )
+            return AdapterResult.ok(
+                data=ipsec.tunnels(peers, identities, policies, proposals, active)
+            )
+        except Exception as exc:
+            return AdapterResult.fail(
+                f"The IPsec peers and policies could not be read ({type(exc).__name__})"
+            )
+
+    async def get_ipsec_status(self) -> AdapterResult:
+        try:
+            active, peers, profiles, policies = await asyncio.gather(
+                self._api.get_ipsec_active(),
+                self._api.get_ipsec_peers(),
+                self._api.get_ipsec_profiles(),
+                self._api.get_ipsec_policies(),
+            )
+            return AdapterResult.ok(data=ipsec.status(active, peers, profiles, policies))
+        except Exception as exc:
+            return AdapterResult.fail(
+                f"The IPsec security associations could not be read ({type(exc).__name__})"
+            )
+
+    # ---- OpenVPN: the gateway page's view (``openvpn.py``) --------------------
+
+    async def get_openvpn_status(self) -> AdapterResult:
+        try:
+            servers, clients, active = await asyncio.gather(
+                self._api.get_ovpn_servers(),
+                self._api.get_ovpn_clients(),
+                self._api.get_ppp_active(),
+            )
+            return AdapterResult.ok(
+                data={
+                    "instances": openvpn.instances(servers, clients),
+                    "sessions": openvpn.sessions(active, time.time())["sessions"],
+                }
+            )
+        except Exception as exc:
+            return AdapterResult.fail(f"The OpenVPN servers and clients could not be read: {exc}")
+
+    async def get_openvpn_sessions(self) -> AdapterResult:
+        try:
+            return AdapterResult.ok(
+                data=openvpn.sessions(await self._api.get_ppp_active(), time.time())
+            )
+        except Exception as exc:
+            return AdapterResult.fail(f"The OpenVPN sessions could not be read: {exc}")
+
+    async def kill_openvpn_session(self, session_id: str) -> AdapterResult:
+        """End a connected OpenVPN client by its ``/ppp/active`` id (the session row's
+        ``id``); the client refuses a PPP session of another service."""
+        if not _PPP_SESSION_ID.fullmatch(session_id or ""):
+            return AdapterResult.fail(
+                f"{session_id!r} is not a RouterOS session id (like *8D); nothing was ended.",
+                error_code="INVALID_IDENTIFIER",
+            )
+        try:
+            ended = await self._api.end_ovpn_session(session_id, force=self._direct_write_force)
+        except AdapterReadOnlyError as exc:
+            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+        except PPPServiceMismatch as exc:
+            return AdapterResult.fail(str(exc), error_code="CONFLICT")
+        except MikroTikAPIError as exc:
+            if exc.status_code == 404:
+                return AdapterResult.fail(
+                    f"No OpenVPN session {session_id} is connected to this router (it may "
+                    "have ended already); nothing was ended.",
+                    error_code="NOT_FOUND",
+                )
+            return AdapterResult.fail(f"RouterOS did not end the session: {exc}")
+        except Exception as exc:
+            logger.exception("MikroTik %s: OpenVPN session end failed", self.host)
+            return AdapterResult.fail(f"RouterOS did not end the session: {exc}")
+        who = ended["name"] or session_id
+        where = f" ({ended['address']})" if ended["address"] else ""
+        return AdapterResult.ok(
+            data={"id": session_id, **ended},
+            message=(
+                f"Ended the OpenVPN session of {who}{where}. A client set to reconnect "
+                "comes back; disable its PPP secret to keep it out."
+            ),
+        )
+
+    # ---- Site-to-site tunnels (WireGuard) ------------------------------------
+
+    async def push_vpn_config(self, device_id: str, config: dict[str, Any]) -> AdapterResult:
+        """One side of a site-to-site WireGuard tunnel (``app.adapters.wireguard_link``)
+        as an interface and a peer on it, both named ``s2s-<mark>`` (the peer by its
+        comment) so ``remove_vpn_config`` finds them; a refused peer removes its
+        interface again. A push replaces the side an earlier push made for the same
+        tunnel (new keys from generate-keys, or a retry): its interface would hold the
+        same listen port.
+
+        WireGuard is built into RouterOS 7, always on. RouterOS adds no routes for a
+        peer's allowed addresses: routing the other side's networks over the tunnel
+        (an address on the interface and routes) is still set up on the router."""
+        if not is_tunnel_side(config):
+            return AdapterResult.fail(
+                "RouterOS takes a site-to-site tunnel only as FreeSDN's generated "
+                "WireGuard keys (generate-keys), so nothing was pushed",
+                error_code="UNSUPPORTED_VPN_TYPE",
+            )
+        try:
+            side = tunnel_side(config)
+        except TunnelSideError as exc:
+            return AdapterResult.fail(f"{exc}, so nothing was pushed", error_code="INVALID_CONFIG")
+        force = self._direct_write_force
+        replaced: list[str] = []
+        replace_done = False  # the earlier side, if any, is gone in full
+        made = False  # part of this side is on the router and was not removed again
+        try:
+            # The interfaces there before the add, as the replacement read them: an
+            # answer naming one of them is not the row this add made, and a refused
+            # peer's cleanup removed it (an unrelated interface, with its peers: 12-18
+            # review, High).
+            before: set[str] = set()
+            await self._remove_wireguard_side(side.name, replaced, before)
+            replace_done = True
+            interface = wireguard.interface_body(side)
+            answer = await self._api.add_wireguard_interface(interface, force=force)
+            made = True  # answered: the interface may be on the router
+            interface_id = _created_id(answer, "interface", sent=interface, known=before)
+            try:
+                peer = wireguard.peer_body(side)
+                _created_id(
+                    await self._api.add_wireguard_peer(peer, force=force), "peer", sent=peer
+                )
+            except Exception:
+                try:
+                    # The interface this push made goes again, by the id its add
+                    # answered (the earlier side named so went before it was made): the
+                    # apply then made nothing.
+                    with undoing_own_writes(1):
+                        await self._remove_made_side(
+                            interface_id, force, side.name, side.peer_public_key
+                        )
+                    made = False
+                except Exception:  # noqa: BLE001 - the side stays half made: said below
+                    pass
+                raise
+        except AdapterReadOnlyError as exc:
+            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+        except Exception as exc:
+            logger.exception("MikroTik %s: WireGuard tunnel push failed", self.host)
+            failure = f"RouterOS did not take the tunnel ({type(exc).__name__})"
+            lost = push_unsettled(exc, made=made)
+            note, unsure = replaced_note("router", replaced, complete=replace_done, clean=not lost)
+            failure += note
+            if unsure or lost:
+                return AdapterResult.fail(failure + UNSETTLED_SIDE, error_code=OUTCOME_UNKNOWN)
+            return AdapterResult.fail(failure, error_code="WIREGUARD_PUSH_FAILED")
+        return AdapterResult.ok(
+            data={
+                "interface": side.name,
+                "name": side.name,
+                "public_key": side.public_key,
+                "replaced": replaced,
+            },
+            message=f"WireGuard tunnel {side.name} configured"
+            + (", replacing the side pushed before" if replaced else "")
+            + f": listening on {side.listen_port}",
+        )
+
+    async def _remove_wireguard_side(
+        self, name: str, removed: list[str], kept: set[str] | None = None
+    ) -> None:
+        """Delete the peers on the interface ``name`` (or marked with it), then the
+        interface, adding each to ``removed`` as it goes. RouterOS ids are stable.
+        ``kept`` gets the ids of the interfaces left on the router."""
+        force = self._direct_write_force
+        for row in _listed(await self._api.get("/interface/wireguard/peers"), "peer", "interface"):
+            if name in (row.get("interface"), row.get("comment")):
+                await self._api.delete_wireguard_peer(row[".id"], force=force)
+                removed.append(f"wg_peer:{row['.id']}")
+        for row in _listed(await self._api.get("/interface/wireguard"), "interface", "name"):
+            if row.get("name") == name:
+                await self._api.delete_wireguard_interface(row[".id"], force=force)
+                removed.append(f"wg_interface:{name}")
+            elif kept is not None and row.get(".id"):
+                kept.add(str(row[".id"]))
+
+    async def _peers_on(self, interface: str) -> list[dict[str, Any]]:
+        """The WireGuard peers RouterOS lists on ``interface``."""
+        rows = _listed(await self._api.get("/interface/wireguard/peers"), "peer", "interface")
+        return [row for row in rows if row.get("interface") == interface]
+
+    async def _remove_made_side(
+        self, interface_id: str, force: bool, name: str, peer_key: str
+    ) -> None:
+        """Delete the WireGuard interface a push made, by the id its add answered, and
+        the peers on it (a peer whose add went unanswered may be there). Removed by
+        name, a side another push of the same tunnel made under that name in the
+        meantime went too, and the apply still said it made nothing.
+        An interface no longer listed under that id is left alone, and
+        an error says so. Only this push's peer goes (this side's peer key and name):
+        with another peer on the interface, one added by hand meanwhile, nothing goes;
+        the peers are read again just before the interface goes, and one added while
+        this push's went keeps the interface too (E50). An error says so."""
+        rows = _listed(await self._api.get("/interface/wireguard"), "interface", "name")
+        # Its id as the router reads it: an add answering ``*1a`` lists the row as
+        # ``*1A`` (12-17 late review, Low).
+        made = next(
+            (row for row in rows if _id_key(str(row.get(".id") or "")) == _id_key(interface_id)),
+            None,
+        )
+        if made is None:
+            raise MikroTikAPIError("RouterOS no longer lists the interface this push made")
+        if made.get("name") != name:
+            # Not the interface this push made, whatever the add answered: left alone.
+            raise MikroTikAPIError(
+                "RouterOS lists another interface under the id this push's add answered; "
+                "it was left alone"
+            )
+        on_it = await self._peers_on(name)
+        if any(row.get("public-key") != peer_key or row.get("comment") != name for row in on_it):
+            raise MikroTikAPIError(_ANOTHER_PEER)
+        for row in on_it:
+            await _turn_still_held()
+            await self._api.delete_wireguard_peer(row[".id"], force=force)
+        await _turn_still_held()
+        if await self._peers_on(name):  # read again at once: one added meanwhile (E50)
+            raise MikroTikAPIError(_ANOTHER_PEER)
+        await self._api.delete_wireguard_interface(str(made[".id"]), force=force)
+
+    async def remove_vpn_config(
+        self, device_id: str, tunnel_id: str, vpn_type: str | None = None
+    ) -> AdapterResult:
+        """What ``push_vpn_config`` made for ``tunnel_id``: its peers and interface.
+        RouterOS makes each change as it is sent: nothing saved waits to be applied.
+        ``vpn_type`` is not needed: every side this push makes is WireGuard."""
+        name = side_name(tunnel_id)
+        if not name:
+            return AdapterResult.fail(
+                "No tunnel id to find the tunnel by; nothing was removed",
+                error_code="INVALID_IDENTIFIER",
+            )
+        removed: list[str] = []
+        try:
+            await self._remove_wireguard_side(name, removed)
+        except AdapterReadOnlyError as exc:
+            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+        except Exception as exc:
+            logger.exception("MikroTik %s: WireGuard tunnel removal failed", self.host)
+            failure = f"RouterOS did not remove the tunnel ({type(exc).__name__})"
+            if removed or answer_lost(exc):
+                return AdapterResult.fail(
+                    failure + removal_unsettled("router", removed), error_code=OUTCOME_UNKNOWN
+                )
+            return AdapterResult.fail(failure, error_code="WIREGUARD_REMOVE_FAILED")
+        return AdapterResult.ok(
+            data={"removed": removed, "tunnel_id": tunnel_id},
+            message=f"Removed {len(removed)} VPN resource(s)"
+            if removed
+            else "No matching VPN resources found — may already be removed",
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # QoS
@@ -636,9 +1254,19 @@ class MikroTikAdapter(BaseAdapter):
     # Logs
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_system_log(self) -> AdapterResult:
+    async def get_system_log(self, limit: int = 100) -> AdapterResult:
+        """The router's newest log entries, newest first."""
         try:
-            return AdapterResult.ok(data=await self._api.get_logs())
+            return AdapterResult.ok(data=await self._api.get_logs(limit=limit))
+        except Exception as exc:
+            return AdapterResult.fail(str(exc))
+
+    async def get_firewall_log(self, limit: int = 100) -> AdapterResult:
+        """What firewall rules with logging on wrote, newest first: RouterOS has no
+        separate firewall log, such rules write to the router's log under the
+        ``firewall`` topic."""
+        try:
+            return AdapterResult.ok(data=await self._api.get_logs(limit=limit, topic="firewall"))
         except Exception as exc:
             return AdapterResult.fail(str(exc))
 
@@ -721,6 +1349,34 @@ class MikroTikAdapter(BaseAdapter):
     # DHCP — extended
     # ═══════════════════════════════════════════════════════════════════════
 
+    async def get_dhcp_scopes(self) -> AdapterResult:
+        """Every DHCP server on this router as a scope row (``dhcp_scopes.scopes``): its
+        interface, the names it goes by (``vlan<tag>`` on a VLAN interface), on or off,
+        and its pool's range.
+
+        Without it the base adapter answered NOT_SUPPORTED, and the drift checks on a
+        MikroTik brain saw no scope, so a distributed VLAN's scope deleted on the router
+        went unseen (PLAN-27.01, the DHCP drift row).
+        """
+        try:
+            rows = dhcp_scopes.scopes(
+                await self._api.get_dhcp_servers(),
+                await self._api.get_ip_pools(),
+                await self._api.get_vlan_interfaces(),
+            )
+        except Exception as exc:
+            return AdapterResult.fail(f"The DHCP servers could not be read ({type(exc).__name__})")
+        return AdapterResult.ok(data={"scopes": rows, "count": len(rows)})
+
+    async def reboot_device(self, device_id: str = "") -> AdapterResult:
+        """Reboot the router: the gateway page's reboot and a bulk reboot. The adapter
+        had none, so both answered NOT_SUPPORTED for a MikroTik gateway."""
+        try:
+            await self._api.reboot(force=self._direct_write_force)
+        except Exception as exc:
+            return AdapterResult.fail(f"The reboot was refused ({type(exc).__name__}: {exc})")
+        return AdapterResult.ok(message="Reboot initiated")
+
     async def get_dhcp_static_mappings(self) -> AdapterResult:
         try:
             leases = await self._api.get_dhcp_leases()
@@ -776,9 +1432,9 @@ class MikroTikAdapter(BaseAdapter):
         ``api``/``www-ssl``: if the re-enable fails for any reason
         (transient network blip, RouterOS spinning under load, breaker
         tripping) the service stays disabled. This is therefore hardened:
-          1. Idempotent: if service is already disabled, skip the
-             disable step entirely (operator-requested restart on an
-             already-down service is a no-op, not an error).
+          1. A service that is off is left off: a restart is refused, not a
+             way to switch on a service the operator turned off (telnet, ftp).
+             It was enabled "idempotently".
           2. Re-enable is retried up to 3 times with exponential
              backoff before giving up.
           3. On final re-enable failure we emit a structured
@@ -798,13 +1454,36 @@ class MikroTikAdapter(BaseAdapter):
                 return AdapterResult.fail(f"Service {service_name} not found")
 
             sid = target.get(".id", "")
-            already_disabled = _mt_bool(target.get("disabled"))
+            state = target.get("disabled")
+            if not (
+                isinstance(state, bool)
+                or (isinstance(state, str) and state.strip().lower() in _MT_BOOL_WORDS)
+            ):
+                # Read as "on", a service that was off was switched on.
+                return AdapterResult.fail(
+                    f"Service {service_name}'s on/off state is unreadable "
+                    f"({state!r}); nothing was changed"
+                )
+            if _mt_bool(state):
+                return AdapterResult.fail(
+                    f"Service {service_name} is off on this router; a restart leaves it "
+                    "off. Turn it on in RouterOS first",
+                    error_code="CONFLICT",
+                )
 
-            # Step 1: disable (skipped if already disabled — idempotent).
-            if not already_disabled:
+            # Step 1: disable. A disable RouterOS did not refuse (its answer lost, or
+            # no acknowledgement) may have turned the service off: it is enabled
+            # again all the same. Raising here left it off, the management service
+            # with it.
+            disable_unsettled: Exception | None = None
+            try:
                 await self._api.update_service(
                     sid, {"disabled": "true"}, force=self._direct_write_force
                 )
+            except Exception as exc:
+                if write_refused(exc):
+                    raise
+                disable_unsettled = exc
 
             # Step 2: re-enable with bounded retries. Each retry uses
             # exponential backoff (0.5s, 1s, 2s) so transient breaker
@@ -847,6 +1526,13 @@ class MikroTikAdapter(BaseAdapter):
                     f"Service {service_name} restart failed after retries: {last_exc}"
                 )
 
+            if disable_unsettled is not None:
+                return AdapterResult.fail(
+                    f"Service {service_name} is enabled, but RouterOS did not confirm "
+                    f"that it was turned off first ({disable_unsettled}), so it may not "
+                    "have restarted",
+                    error_code=OUTCOME_UNKNOWN,
+                )
             return AdapterResult.ok(message=f"Service {service_name} restarted")
         except Exception as exc:
             return AdapterResult.fail(str(exc))
@@ -898,8 +1584,6 @@ class MikroTikAdapter(BaseAdapter):
             # request body for /system/backup/save). The applied
             # response is persisted to ``adapter_pending_changes`` so
             # we do not want secrets at rest there.
-            from app.core.redaction import redact_secrets
-
             result = redact_secrets(result)
             return AdapterResult.ok(data=result, message="Backup created")
         except Exception as exc:
@@ -970,43 +1654,167 @@ class MikroTikAdapter(BaseAdapter):
         except (ValueError, TypeError):
             return default
 
+    async def _vlan_ifaces(self, vlan_id: int) -> list[dict[str, Any]]:
+        """Every VLAN interface carrying ``vlan_id`` (one per parent at most)."""
+        vlans = _rows(await self._api.get_vlan_interfaces(), "VLAN interface", "vlan-id", "name")
+        return [v for v in vlans if self._safe_int(v.get("vlan-id", 0)) == vlan_id]
+
     async def _find_vlan_iface(self, vlan_id: int) -> dict[str, Any] | None:
-        """Find an existing VLAN interface by vlan-id."""
-        vlans = await self._api.get_vlan_interfaces()
-        for v in vlans:
-            if self._safe_int(v.get("vlan-id", 0)) == vlan_id:
-                return v
-        return None
+        """An existing VLAN interface carrying vlan-id (the first: "is it there")."""
+        found = await self._vlan_ifaces(vlan_id)
+        return found[0] if found else None
 
-    async def _find_ip_for_interface(self, iface_name: str) -> dict[str, Any] | None:
-        """Find IP address entry assigned to an interface."""
-        addrs = await self._api.get_ip_addresses()
-        for a in addrs:
-            if a.get("interface", "") == iface_name:
-                return a
-        return None
+    async def _addresses_on(self, iface_name: str) -> list[str]:
+        """The ids of the IP addresses on ``iface_name``, read before anything is
+        removed: a listing it cannot read fails the removal with nothing sent."""
+        if not iface_name:
+            return []
+        return [
+            str(row[".id"])
+            for row in _rows(await self._api.get_ip_addresses(), "IP address", "interface")
+            if row.get("interface") == iface_name
+        ]
 
-    async def _find_dhcp_server_for_interface(self, iface_name: str) -> dict[str, Any] | None:
-        """Find DHCP server assigned to an interface."""
-        servers = await self._api.get_dhcp_servers()
-        for s in servers:
-            if s.get("interface", "") == iface_name:
-                return s
-        return None
+    async def _addresses_held_on(self, iface_name: str) -> list[Any] | None:
+        """The IP addresses (with their prefix) on ``iface_name``; None when the listing
+        cannot be read. A disabled or invalid address is not held: one kept from the
+        other segment's subnet made that segment's network this one's (High)."""
+        try:
+            rows = _rows(await self._api.get_ip_addresses(), "IP address", "interface")
+        except Exception as exc:  # noqa: BLE001 - unknown: the caller keeps what it cannot place
+            logger.debug("IP address listing unreadable: %s", exc)
+            return None
+        held: list[Any] = []
+        for row in rows:
+            if row.get("interface") != iface_name:
+                continue
+            if _mt_bool(row.get("disabled")) or _mt_bool(row.get("invalid")):
+                continue
+            with contextlib.suppress(ValueError):
+                held.append(ipaddress.ip_interface(str(row.get("address", "")).strip()))
+        return held
 
-    async def _find_pool_by_name(self, pool_name: str) -> dict[str, Any] | None:
-        """Find IP pool by name."""
-        pools = await self._api.get_ip_pools()
+    async def _delete_addresses(self, address_ids: list[str], done: list[str] | None = None) -> int:
+        """Delete the IP addresses ``address_ids``; how many went. Each one deleted is
+        added to ``done`` as it goes."""
+        for address_id in address_ids:
+            await self._api.delete_ip_address(address_id, force=self._direct_write_force)
+            if done is not None:
+                done.append(address_id)
+        return len(address_ids)
+
+    async def _find_dhcp_server_for_interface(
+        self, iface_name: str, listed: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any] | None:
+        """The DHCP server on an interface, or None; ``listed`` gets every server listed.
+
+        Two servers on the interface (RouterOS lists each under its own id, one of them
+        perhaps disabled) are refused: the first match was taken, so a removal or a
+        suppress acted on one and said the scope was handled while the other still
+        served the VLAN (gate 10, G10-18).
+        """
+        # A server is found by its interface: one listed without its id is still there
+        # (its removal then fails and says so).
+        servers = _rows(
+            await self._api.get_dhcp_servers(), "DHCP server", "interface", need_id=False
+        )
+        if listed is not None:
+            listed.extend(servers)
+        found = [s for s in servers if s.get("interface", "") == iface_name]
+        if len(found) > 1:
+            raise _AmbiguousDhcpServerError(
+                f"{len(found)} DHCP servers are on {iface_name}; nothing was changed: keep "
+                "the one you mean on the router and remove the others"
+            )
+        return found[0] if found else None
+
+    async def _resolve_dhcp_interface(
+        self, interface: str, seen: dict[str, list[str]] | None = None
+    ) -> str:
+        """The router's interface for a DHCP scope the distribution names ``vlan<id>``.
+
+        The distribution engine calls the brain's VLAN interface ``vlan<id>``; on MikroTik
+        that interface carries the VLAN's own name (``create_vlan_interface``), so RouterOS
+        refused the scope's DHCP server ("input does not match any value of interface",
+        seen on the lab CHR) and no MikroTik brain ever served DHCP on a distributed VLAN.
+        An interface of exactly that name wins; otherwise ``vlan<id>`` is the one VLAN
+        interface carrying that tag (several: refused, nothing written).
+
+        ``seen["carrying"]`` gets the names of every VLAN interface with the tag, when
+        the listing was read.
+        """
+        match = re.fullmatch(r"vlan(\d{1,4})", interface)
+        if match is None:
+            return interface
+        parent = self.config.get("parent_interface")
+        if parent:
+            # The VLAN interface is the one on the parent the gateway's settings name,
+            # where tier 1 made or found it: resolved by name first, a ``vlan20`` on
+            # another port (another segment sharing the tag) got the scope (12-18
+            # review, High).
+            tag = int(match.group(1))
+            tagged = [
+                v
+                for v in _rows(
+                    await self._api.get_vlan_interfaces(), "VLAN interface", "vlan-id", "name"
+                )
+                if self._safe_int(v.get("vlan-id", 0)) == tag
+            ]
+            if seen is not None:
+                seen["carrying"] = [str(v.get("name", "")) for v in tagged]
+            on_parent = [
+                str(v.get("name", "")) for v in tagged if str(v.get("interface")) == parent
+            ]
+            if len(on_parent) == 1:
+                return on_parent[0]
+            raise _AmbiguousVlanError(
+                f"{len(on_parent)} VLAN interfaces carry VLAN {tag} on {parent}, the parent "
+                "the gateway's settings name; nothing was changed"
+            )
+        interfaces = _rows(await self._api.get_interfaces(), "interface", "name")
+        if any(row.get("name") == interface for row in interfaces):
+            return interface
+        tag = int(match.group(1))
+        carrying = [
+            str(v.get("name", ""))
+            for v in _rows(
+                await self._api.get_vlan_interfaces(), "VLAN interface", "vlan-id", "name"
+            )
+            if self._safe_int(v.get("vlan-id", 0)) == tag
+        ]
+        if seen is not None:
+            seen["carrying"] = list(carrying)
+        if len(carrying) > 1:
+            raise _AmbiguousVlanError(
+                f"{len(carrying)} VLAN interfaces carry VLAN {tag} ({', '.join(carrying)}); "
+                "nothing was changed"
+            )
+        return carrying[0] if carrying else interface
+
+    async def _find_pool_by_name(
+        self, pool_name: str, ids: set[str] | None = None
+    ) -> dict[str, Any] | None:
+        """Find IP pool by name; ``ids`` gets every pool's id the listing names."""
+        pools = _rows(await self._api.get_ip_pools(), "address pool", "name")
+        if ids is not None:
+            ids.update(str(p[".id"]) for p in pools)
         for p in pools:
             if p.get("name", "") == pool_name:
                 return p
         return None
 
-    async def _find_dhcp_network_for_subnet(self, subnet: str) -> dict[str, Any] | None:
-        """Find DHCP network by subnet address."""
-        networks = await self._api.get_dhcp_networks()
+    async def _find_dhcp_network_for_subnet(
+        self, subnet: str, ids: set[str] | None = None
+    ) -> dict[str, Any] | None:
+        """Find DHCP network by subnet address; ``ids`` gets every network's id the
+        listing names."""
+        networks = _rows(await self._api.get_dhcp_networks(), "DHCP network", "address")
+        if ids is not None:
+            ids.update(str(n[".id"]) for n in networks)
         for n in networks:
-            if n.get("address", "") == subnet:
+            # As the add's check reads it: 10.40.0.7/24 is the network 10.40.0.0/24
+            # (a reapply added a second network).
+            if _same_named("address", subnet, n.get("address", ""), network=True):
                 return n
         return None
 
@@ -1030,10 +1838,23 @@ class MikroTikAdapter(BaseAdapter):
         for iface in ifaces:
             if iface.get("type") == "bridge" and _mt_bool(iface.get("running")):
                 return iface.get("name", "bridge1")
-        # Fall back to first running ethernet
-        for iface in ifaces:
-            if iface.get("type") == "ether" and _mt_bool(iface.get("running")):
-                return iface.get("name", "ether1")
+        # No bridge: a running ethernet port, and not the one that leads out while
+        # another runs. The first running port alone put the VLAN, its gateway
+        # address and DHCP server on the uplink: on the lab CHR (2026-12-09) ether1
+        # carries the default route and FreeSDN's own management address, ether2 the
+        # LAN. A router with one port (a router on a stick) keeps it.
+        ethers = [
+            str(iface.get("name") or "ether1")
+            for iface in ifaces
+            if iface.get("type") == "ether" and _mt_bool(iface.get("running"))
+        ]
+        if len(ethers) > 1:
+            uplinks = await self._uplink_interfaces()
+            inside = [name for name in ethers if name not in uplinks]
+            if inside:
+                return inside[0]
+        if ethers:
+            return ethers[0]
         raise AdapterError(
             "MikroTik: cannot auto-resolve parent interface for VLAN "
             "distribution — no running bridge or ethernet interface "
@@ -1041,6 +1862,46 @@ class MikroTikAdapter(BaseAdapter):
             "interface state.",
             adapter_id="mikrotik",
         )
+
+    async def _uplink_interfaces(self) -> set[str]:
+        """The interfaces that lead out of the router: the active default route's, a
+        DHCP client's and the WAN interface list's. A read that fails names none, so
+        the resolver falls back to the first running port, as before."""
+        names: set[str] = set()
+        with contextlib.suppress(Exception):
+            hops: list[str] = []
+            for route in await self._api.get_routes():
+                if str(route.get("dst-address") or "") != "0.0.0.0/0":
+                    continue
+                if not _mt_bool(route.get("active")):
+                    continue
+                gateway = str(route.get("immediate-gw") or route.get("gateway") or "")
+                hop, _, iface = gateway.partition("%")
+                if iface:
+                    names.add(iface)
+                    continue
+                try:
+                    ipaddress.ip_address(hop)
+                except ValueError:
+                    if hop:
+                        names.add(hop)  # the gateway is an interface (pppoe-out1)
+                    continue
+                hops.append(hop)
+            if hops:
+                for row in await self._api.get_ip_addresses():
+                    with contextlib.suppress(ValueError):
+                        net = ipaddress.ip_interface(str(row.get("address"))).network
+                        if any(ipaddress.ip_address(hop) in net for hop in hops):
+                            names.add(str(row.get("interface")))
+        with contextlib.suppress(Exception):
+            for row in await self._api.get("/ip/dhcp-client"):
+                if row.get("interface") and not _mt_bool(row.get("disabled")):
+                    names.add(str(row["interface"]))
+        with contextlib.suppress(Exception):
+            for row in await self._api.get("/interface/list/member"):
+                if str(row.get("list") or "").upper() == "WAN" and row.get("interface"):
+                    names.add(str(row["interface"]))
+        return names
 
     # ── Tier 1: VLAN Interface CRUD ──────────────────────────────────────
 
@@ -1075,16 +1936,50 @@ class MikroTikAdapter(BaseAdapter):
                 f"VLAN tag {vlan_id} out of range 1-4094",
                 error_code="INVALID_VLAN_TAG",
             )
+        made = False  # the interface exists: a later failure leaves part of it
+        iface_id: str | None = None
         try:
-            # Check for duplicate
-            existing = await self._find_vlan_iface(vlan_id)
-            if existing:
+            # Check for duplicate. The listing's ids are rows the add cannot have
+            # made.
+            listing = _rows(
+                await self._api.get_vlan_interfaces(), "VLAN interface", "vlan-id", "name"
+            )
+            known = {str(v[".id"]) for v in listing}
+            tagged = [v for v in listing if self._safe_int(v.get("vlan-id", 0)) == vlan_id]
+            # The parent the gateway's settings name comes before a guess, as for
+            # OPNsense and OpenWrt; it was dropped (12-17 evening logic review).
+            parent = (
+                parent_if
+                or self.config.get("parent_interface")
+                or await self._resolve_parent_interface()
+            )
+            if tagged:
+                # Only an interface with the tag on the parent this VLAN goes on is its
+                # own. One on another parent is another segment that shares the number:
+                # taken as the VLAN's, its DHCP server was the one the distribution
+                # turned off.
+                existing = next((v for v in tagged if str(v.get("interface")) == parent), None)
+                if existing is None and any(
+                    not _usable("interface", v.get("interface")) for v in tagged
+                ):
+                    return AdapterResult.fail(
+                        f"RouterOS listed a VLAN {vlan_id} interface without its parent; "
+                        "nothing was changed"
+                    )
+                if existing is None:
+                    elsewhere = ", ".join(
+                        sorted(f"{v.get('name')} on {v.get('interface')}" for v in tagged)
+                    )
+                    return AdapterResult.fail(
+                        f"VLAN {vlan_id} is already on this router on another parent "
+                        f"({elsewhere}), not on {parent}; nothing was changed",
+                        error_code="VLAN_ON_ANOTHER_PARENT",
+                    )
                 return AdapterResult.ok(
-                    data={"id": existing.get(".id"), "vlan_id": vlan_id},
+                    data={"id": existing.get(".id"), "vlan_id": vlan_id, "already_existed": True},
                     message=f"VLAN {vlan_id} already exists",
                 )
 
-            parent = parent_if or await self._resolve_parent_interface()
             iface_name = name or f"vlan{vlan_id}"
 
             # 1. Create the VLAN interface
@@ -1102,6 +1997,14 @@ class MikroTikAdapter(BaseAdapter):
                 comment=description if description else "",
                 force=self._direct_write_force,
             )
+            made = True  # answered: the interface may be on the router
+            # Its tag too: a row answered for another tag is not the one asked for.
+            iface_id = _created_id(
+                result,
+                "VLAN interface",
+                sent={"name": iface_name, "interface": parent, "vlan-id": str(vlan_id)},
+                known=known,
+            )
 
             # 2. Assign IP address if provided
             ip_result = None
@@ -1112,11 +2015,17 @@ class MikroTikAdapter(BaseAdapter):
                 ip_result = await self._api.add_ip_address(
                     addr, iface_name, force=self._direct_write_force
                 )
+                _created_id(ip_result, "address", sent={"address": addr, "interface": iface_name})
 
             return AdapterResult.ok(
                 data={
                     "vlan_id": vlan_id,
                     "interface_name": iface_name,
+                    # What it made, its id on the router and its parent: an undo
+                    # removes this interface only, never another carrying the tag (a
+                    # brain's as a limb's).
+                    "made": "vlan_interface",
+                    "interface_id": iface_id,
                     "parent": parent,
                     "address": f"{gateway_ip}/{prefix}" if gateway_ip and subnet else None,
                     "vlan_result": result,
@@ -1124,9 +2033,29 @@ class MikroTikAdapter(BaseAdapter):
                 },
                 message=f"VLAN {vlan_id} interface created on {parent}",
             )
-        except MikroTikAPIError as exc:
-            return AdapterResult.fail(f"Failed to create VLAN {vlan_id}: {exc}")
         except Exception as exc:
+            if not isinstance(exc, AdapterReadOnlyError) and (made or answer_lost(exc)):
+                # The interface exists (its address did not follow), or the answer
+                # to a write was lost: part of it may be on the router. What it made
+                # stays with the unresolved change, for the check that follows (its id
+                # was lost from the answer).
+                return AdapterResult(
+                    success=False,
+                    data=(
+                        {
+                            "vlan_id": vlan_id,
+                            "interface_name": iface_name,
+                            "made": "vlan_interface",
+                            "interface_id": iface_id,
+                            "parent": parent,
+                        }
+                        if iface_id
+                        else None
+                    ),
+                    error=f"Failed to create VLAN {vlan_id}: {exc}; part of it may be on "
+                    "this router: check it",
+                    error_code=OUTCOME_UNKNOWN,
+                )
             return AdapterResult.fail(f"Failed to create VLAN {vlan_id}: {exc}")
 
     async def delete_vlan_interface(
@@ -1134,6 +2063,7 @@ class MikroTikAdapter(BaseAdapter):
         vlan_id: int | None = None,
         *,
         iface_id: str | None = None,
+        parent: str | None = None,
     ) -> AdapterResult:
         """
         Distribution-engine entrypoint — passes force=True to the
@@ -1143,21 +2073,84 @@ class MikroTikAdapter(BaseAdapter):
 
         Delete a VLAN sub-interface from MikroTik.
 
-        Called by the distribution engine (rollback) with vlan_id.
-        Removes the VLAN interface and its IP address.
+        Called by the distribution engine (rollback) with vlan_id, or with the
+        ``iface_id`` (and ``parent``) the interface's create answered. Removes the VLAN
+        interface and its IP addresses. By id, it removes that interface only while it
+        still has the tag and parent it was made with: one gone is already absent, one
+        that changed is refused, and another carrying the tag is never looked for.
         """
+        touched = False  # a removal was sent
+        # What a removal did: an address it deleted. A refusal of the first delete
+        # (nothing gone) is a refusal, not an unknown outcome.
+        deleted: list[str] = []
         try:
             if iface_id:
-                # Direct deletion by .id
-                await self._api.delete_vlan_interface(iface_id, force=self._direct_write_force)
-                return AdapterResult.ok(message=f"VLAN interface {iface_id} deleted")
+                if not _canonical_id(iface_id):
+                    return AdapterResult.fail(
+                        f"{iface_id!r} is not a RouterOS id; nothing was deleted",
+                        error_code="INVALID_IDENTIFIER",
+                    )
+                if vlan_id is not None and vlan_tag(vlan_id) is None:
+                    # an expected tag that is not a tag skipped
+                    # the comparison below.
+                    return AdapterResult.fail(
+                        f"{vlan_id!r} is not a VLAN tag (1 to 4094); nothing was deleted",
+                        error_code="INVALID_VLAN_ID",
+                    )
+                # Direct deletion by .id, with the addresses on it.
+                listed = _rows(await self._api.get_vlan_interfaces(), "VLAN interface", "name")
+                # Found as RouterOS reads an id (either case), deleted as it lists it:
+                # an id answered as ``*1a`` and listed as ``*1A`` read as gone, and
+                # the interface stayed.
+                row = next(
+                    (v for v in listed if _id_key(str(v.get(".id"))) == _id_key(iface_id)),
+                    None,
+                )
+                if row is None:
+                    return AdapterResult.ok(
+                        data={"vlan_id": vlan_id, "already_absent": True},
+                        message=f"VLAN interface {iface_id} already absent",
+                    )
+                # The tag as ``vlan_tag`` reads it (1 to 4094, never ``40.5`` as 40):
+                # one it cannot read is not the tag the interface was made with.
+                changed = [
+                    what
+                    for what, made_with, now in (
+                        (
+                            "tag",
+                            None if vlan_id is None else vlan_tag(vlan_id),
+                            vlan_tag(row.get("vlan-id")),
+                        ),
+                        ("parent", parent, row.get("interface")),
+                    )
+                    if made_with is not None and made_with != now
+                ]
+                if changed:
+                    return AdapterResult.fail(
+                        f"VLAN interface {iface_id} has another {' and '.join(changed)} "
+                        "than it was made with (or one FreeSDN cannot read); nothing was "
+                        "deleted: remove it on the router if it should go",
+                        error_code="VLAN_INTERFACE_CHANGED",
+                    )
+                addresses = await self._addresses_on(str(row.get("name", "")))
+                touched = True
+                removed = await self._delete_addresses(addresses, deleted)
+                await self._api.delete_vlan_interface(
+                    str(row[".id"]), force=self._direct_write_force
+                )
+                return AdapterResult.ok(
+                    data={"addresses_deleted": removed},
+                    message=f"VLAN interface {iface_id} deleted",
+                )
 
             if vlan_id is None:
                 return AdapterResult.fail("Either vlan_id or iface_id is required")
 
             matches = [
                 v
-                for v in await self._api.get_vlan_interfaces()
+                for v in _rows(
+                    await self._api.get_vlan_interfaces(), "VLAN interface", "vlan-id", "name"
+                )
                 if self._safe_int(v.get("vlan-id", 0)) == vlan_id
             ]
             if len(matches) > 1:
@@ -1168,27 +2161,37 @@ class MikroTikAdapter(BaseAdapter):
                 )
             existing = matches[0] if matches else None
             if not existing:
-                return AdapterResult.ok(message=f"VLAN {vlan_id} already absent")
+                return AdapterResult.ok(
+                    data={"vlan_id": vlan_id, "already_absent": True},
+                    message=f"VLAN {vlan_id} already absent",
+                )
 
             iface_name = existing.get("name", "")
             mt_id = existing.get(".id", "")
 
-            # Remove IP addresses on this interface first
-            ip_entry = await self._find_ip_for_interface(iface_name)
-            if ip_entry and ip_entry.get(".id"):
-                await self._api.delete_ip_address(ip_entry[".id"], force=self._direct_write_force)
+            # Every address on it first: RouterOS keeps an address whose interface
+            # is deleted (an invalid entry), and only the first one went before.
+            addresses = await self._addresses_on(iface_name)
+            touched = True
+            removed = await self._delete_addresses(addresses, deleted)
 
             # Remove the VLAN interface
             await self._api.delete_vlan_interface(mt_id, force=self._direct_write_force)
 
             return AdapterResult.ok(
-                data={"vlan_id": vlan_id, "interface_name": iface_name},
+                data={
+                    "vlan_id": vlan_id,
+                    "interface_name": iface_name,
+                    "addresses_deleted": removed,
+                },
                 message=f"VLAN {vlan_id} interface deleted",
             )
-        except MikroTikAPIError as exc:
-            return AdapterResult.fail(f"Failed to delete VLAN {vlan_id}: {exc}")
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to delete VLAN {vlan_id}: {exc}")
+            if not touched:
+                # Only read so far (the interface, the addresses on it): nothing was
+                # sent, so even a read that timed out is a plain failure.
+                return AdapterResult.fail(f"Failed to delete VLAN {vlan_id}: {exc}")
+            return _write_failure(f"Failed to delete VLAN {vlan_id}", exc, bool(deleted))
 
     # ── Tier 2: DHCP Scope CRUD ──────────────────────────────────────────
 
@@ -1227,40 +2230,71 @@ class MikroTikAdapter(BaseAdapter):
         # scope on a production router would silently leak addresses
         # or shadow another DHCP scope's pool.
         created: list[tuple[str, str]] = []
+        updated = False  # a row taken up was changed: not undone on a failure
         try:
+            # The names (pool, server, network comment) keep the engine's name, so
+            # delete_dhcp_scope finds them by it; the server sits on the router's.
+            router_iface = await self._resolve_dhcp_interface(interface)
             # Check for existing DHCP server on this interface
-            existing = await self._find_dhcp_server_for_interface(interface)
+            servers: list[dict[str, Any]] = []
+            existing = await self._find_dhcp_server_for_interface(router_iface, servers)
             if existing:
                 return AdapterResult.ok(
-                    data={"id": existing.get(".id")},
+                    data={"id": existing.get(".id"), "already_existed": True},
                     message=f"DHCP server already exists on {interface}",
                 )
 
             pool_name = f"FreeSdn_{interface}_pool"
             server_name = f"FreeSdn_{interface}"
+            # The names keep the engine's ``vlan<id>`` while the server goes on the tag on
+            # the configured parent: a pool of that name serving the server on another
+            # interface (another segment sharing the tag) is that segment's, and taking it
+            # up changed its range (12-18 recheck). Refused before anything is written.
+            elsewhere = _pool_served_elsewhere(servers, pool_name, router_iface)
+            if elsewhere is not None:
+                raise _PoolOfAnotherServerError(
+                    f"the address pool {pool_name} serves the DHCP server on {elsewhere}, "
+                    "another interface; nothing was changed"
+                )
 
             # Convert lease_time seconds to MikroTik format
             lease_str = f"{lease_time // 3600}h" if lease_time >= 3600 else f"{lease_time // 60}m"
 
-            # RouterOS 7.5 and earlier return the new row's ID
-            # under ``ret``; 7.6+ returns it under ``.id``. Read both
-            # keys so rollback walks a populated ``created`` list and
-            # actually tears the partial scope down on failure.
-            def _new_row_id(resp: Any) -> str | None:
-                if not isinstance(resp, dict):
-                    return None
-                # Prefer 7.6+ shape; fall back to 7.5-style ``ret``.
-                rid = resp.get(".id") or resp.get("ret")
-                return rid if isinstance(rid, str) and rid else None
+            # Each add answers with the row it made (``_created_id``: ``.id``, or ``ret``
+            # from RouterOS 7.5 and earlier), so a rollback walks a complete ``created``
+            # list; one answered without either may be on the router.
+            # A person who removes only the server on the router (Winbox "remove" on
+            # the server row) leaves the engine's pool and DHCP network behind. They
+            # are taken up again, not added twice: RouterOS refuses a second pool of
+            # the name ("pool with such name exists", lab CHR 2026-12-10), so a drift
+            # reapply failed. Rows taken up are not this call's to roll back.
+            reused: list[str] = []
 
             # 1. Create IP pool
             pool_range = f"{range_start}-{range_end}"
-            pool_resp = await self._api.add_ip_pool(
-                pool_name, pool_range, force=self._direct_write_force
-            )
-            pool_id = _new_row_id(pool_resp)
-            if pool_id:
-                created.append(("pool", pool_id))
+            pool_ids: set[str] = set()
+            pool = await self._find_pool_by_name(pool_name, pool_ids)
+            if pool is None:
+                pool_resp = await self._api.add_ip_pool(
+                    pool_name, pool_range, force=self._direct_write_force
+                )
+                created.append(
+                    (
+                        "pool",
+                        _created_id(
+                            pool_resp, "address pool", sent={"name": pool_name}, known=pool_ids
+                        ),
+                    )
+                )
+            else:
+                reused.append("pool")
+                if pool.get("ranges") != pool_range:
+                    await self._api.update_ip_pool(
+                        pool[".id"], {"ranges": pool_range}, force=self._direct_write_force
+                    )
+                    # Acknowledged: a refusal changed nothing; a lost answer is an
+                    # unknown outcome by itself (``_write_failure``).
+                    updated = True
 
             # 2. Create DHCP network
             net_data: dict[str, Any] = {}
@@ -1275,46 +2309,85 @@ class MikroTikAdapter(BaseAdapter):
             if ntp_servers:
                 net_data["ntp-server"] = ",".join(ntp_servers)
             net_data["comment"] = f"FreeSdn managed – {interface}"
-            if net_data.get("address"):
+            net_ids: set[str] = set()
+            network = (
+                await self._find_dhcp_network_for_subnet(net_data["address"], net_ids)
+                if net_data.get("address")
+                else None
+            )
+            if network is not None:
+                # One network per subnet: a second row for it would leave RouterOS
+                # to pick either. The engine's own row is brought to the canonical
+                # values; a row someone else made for the subnet is left as it is.
+                reused.append("network")
+                if network.get("comment") == net_data["comment"]:
+                    # The network as the lookup found it (10.40.0.7/24 is 10.40.0.0/24)
+                    # is no change: patched, a refused server add after it read as an
+                    # unknown outcome.
+                    changed = {
+                        k: v
+                        for k, v in net_data.items()
+                        if network.get(k) != v
+                        and not (
+                            k == "address" and _same_named(k, v, network.get(k, ""), network=True)
+                        )
+                    }
+                    if changed:
+                        await self._api.update_dhcp_network(
+                            network[".id"], changed, force=self._direct_write_force
+                        )
+                        updated = True
+            elif net_data.get("address"):
                 net_resp = await self._api.add_dhcp_network(
                     net_data, force=self._direct_write_force
                 )
-                net_id = _new_row_id(net_resp)
-                if net_id:
-                    created.append(("network", net_id))
+                created.append(
+                    (
+                        "network",
+                        _created_id(
+                            net_resp, "DHCP network", sent=net_data, known=net_ids, network=True
+                        ),
+                    )
+                )
 
             # 3. Create DHCP server
             server_data: dict[str, Any] = {
                 "name": server_name,
-                "interface": interface,
+                "interface": router_iface,
                 "address-pool": pool_name,
                 "lease-time": lease_str,
                 "disabled": "false",
             }
             result = await self._api.add_dhcp_server(server_data, force=self._direct_write_force)
-            srv_id = _new_row_id(result)
-            if srv_id:
-                created.append(("server", srv_id))
+            created.append(("server", _created_id(result, "DHCP server", sent=server_data)))
 
             return AdapterResult.ok(
                 data={
                     "interface": interface,
+                    "router_interface": router_iface,
                     "pool_name": pool_name,
                     "server_name": server_name,
                     "range": pool_range,
                     "result": result,
+                    "reused": reused,
                 },
                 message=f"DHCP scope created on {interface}",
             )
-        except MikroTikAPIError as exc:
-            await self._rollback_dhcp_scope(created)
-            return AdapterResult.fail(f"Failed to create DHCP scope on {interface}: {exc}")
+        except _AmbiguousVlanError as exc:
+            return AdapterResult.fail(
+                f"Failed to create DHCP scope on {interface}: {exc}", error_code=exc.code
+            )
         except Exception as exc:
-            await self._rollback_dhcp_scope(created)
-            return AdapterResult.fail(f"Failed to create DHCP scope on {interface}: {exc}")
+            # A refusal after rows were made and removed again left nothing; an add
+            # answered without its row, or a lost answer, may have (``_write_failure``).
+            removed = await self._rollback_dhcp_scope(created)
+            return _write_failure(
+                f"Failed to create DHCP scope on {interface}", exc, updated or not removed
+            )
 
-    async def _rollback_dhcp_scope(self, created: list[tuple[str, str]]) -> None:
-        """Best-effort delete of partial DHCP-scope creates.
+    async def _rollback_dhcp_scope(self, created: list[tuple[str, str]]) -> bool:
+        """Best-effort delete of partial DHCP-scope creates: True when every row
+        was removed again.
 
         Walks ``created`` in reverse so we tear down in the opposite
         order from which the rows were added. Each delete swallows
@@ -1322,21 +2395,27 @@ class MikroTikAdapter(BaseAdapter):
         original exception that triggered it. Logged at WARNING so
         an operator can see what got orphaned if cleanup fails.
         """
+        removed = True
         for kind, row_id in reversed(created):
             try:
-                if kind == "pool":
-                    await self._api.delete_ip_pool(row_id, force=self._direct_write_force)
-                elif kind == "network":
-                    await self._api.delete_dhcp_network(row_id, force=self._direct_write_force)
-                elif kind == "server":
-                    await self._api.delete_dhcp_server(row_id, force=self._direct_write_force)
+                # Each delete removes a row this same call made (by the id its add
+                # answered): a scope made and removed again made nothing.
+                with undoing_own_writes(1):
+                    if kind == "pool":
+                        await self._api.delete_ip_pool(row_id, force=self._direct_write_force)
+                    elif kind == "network":
+                        await self._api.delete_dhcp_network(row_id, force=self._direct_write_force)
+                    elif kind == "server":
+                        await self._api.delete_dhcp_server(row_id, force=self._direct_write_force)
             except Exception as cleanup_exc:
+                removed = False
                 logger.warning(
                     "DHCP scope rollback partial: %s id=%s did not delete cleanly: %s",
                     kind,
                     row_id,
                     cleanup_exc,
                 )
+        return removed
 
     async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
         """
@@ -1370,12 +2449,17 @@ class MikroTikAdapter(BaseAdapter):
         """
         deleted: list[dict[str, Any]] = []
 
-        def _record(kind: str, row_id: str, *, ok: bool, error: str = "") -> None:
+        lost: list[bool] = []  # a failed delete whose answer was lost: it may be gone
+
+        def _record(
+            kind: str, row_id: str, *, ok: bool, error: str = "", exc: BaseException | None = None
+        ) -> None:
             """Append a structured entry so the caller can audit
             exactly which RouterOS rows were touched and which failed."""
             entry = {"kind": kind, "id": row_id, "ok": ok}
             if not ok:
                 entry["error"] = error
+                lost.append(exc is not None and answer_lost(exc))
             deleted.append(entry)
 
         def _interface_token_match(comment: str, target: str) -> bool:
@@ -1391,27 +2475,59 @@ class MikroTikAdapter(BaseAdapter):
         try:
             # 1. Find and delete DHCP server (exact interface match —
             #    _find_dhcp_server_for_interface already does ``==``).
-            server = await self._find_dhcp_server_for_interface(interface)
+            seen: dict[str, list[str]] = {}
+            router_iface = await self._resolve_dhcp_interface(interface, seen)
+            servers: list[dict[str, Any]] = []
+            server = await self._find_dhcp_server_for_interface(router_iface, servers)
             pool_name_from_server = ""
             if server:
-                pool_name_from_server = server.get("address-pool", "")
-                srv_id = server.get(".id", "")
+                # Its id and its pool are read before anything goes: a server listed
+                # without a usable id has nothing a removal could be addressed to, and
+                # one whose pool reads blank was removed with its pool left behind (the
+                # pool lookup found nothing, and the scope said removed).
+                pool_name_from_server = server.get("address-pool")
+                if not _has_id(server) or not _usable("address-pool", pool_name_from_server):
+                    raise MikroTikAPIError(
+                        f"RouterOS listed the DHCP server on {router_iface} without a usable "
+                        "id or address pool; nothing was removed"
+                    )
+                srv_id = server[".id"]
                 try:
                     await self._api.delete_dhcp_server(srv_id, force=self._direct_write_force)
                     _record("server", srv_id, ok=True)
                 except Exception as exc:  # noqa: BLE001
-                    _record("server", srv_id, ok=False, error=str(exc))
+                    _record("server", srv_id, ok=False, error=str(exc), exc=exc)
 
-                # 2. Delete associated IP pool by exact name match.
-                if pool_name_from_server:
-                    pool = await self._find_pool_by_name(pool_name_from_server)
-                    if pool and pool.get(".id"):
-                        pid = pool[".id"]
-                        try:
-                            await self._api.delete_ip_pool(pid, force=self._direct_write_force)
-                            _record("pool", pid, ok=True)
-                        except Exception as exc:  # noqa: BLE001
-                            _record("pool", pid, ok=False, error=str(exc))
+            # 2. Delete the IP pool by exact name: the server's, or the engine's own
+            #    name when the server was already removed on the router (its pool
+            #    stayed behind and was never removed).
+            pool_name = pool_name_from_server or f"FreeSdn_{interface}_pool"
+            # The pool serves a DHCP server on another interface too: that pool, and the
+            # DHCP networks named for the scope, are that segment's as well (12-18
+            # recheck), whether or not this interface had a server. Only this
+            # interface's server goes: removing the pool with it took the other
+            # segment's addresses (12-18, High).
+            elsewhere = _pool_served_elsewhere(servers, pool_name, router_iface)
+            left_alone = (
+                f"the address pool {pool_name} serves the DHCP server on {elsewhere}, "
+                f"another interface; it and the DHCP networks named for {interface} were "
+                "left alone"
+                if elsewhere is not None
+                else ""
+            )
+            if elsewhere is not None and not server:
+                return AdapterResult.ok(
+                    data={"deleted": [], "interface": interface, "left_in_place": left_alone},
+                    message=f"No DHCP scope found on {interface}; {left_alone}",
+                )
+            pool = None if elsewhere is not None else await self._find_pool_by_name(pool_name)
+            if pool and pool.get(".id"):
+                pid = pool[".id"]
+                try:
+                    await self._api.delete_ip_pool(pid, force=self._direct_write_force)
+                    _record("pool", pid, ok=True)
+                except Exception as exc:  # noqa: BLE001
+                    _record("pool", pid, ok=False, error=str(exc), exc=exc)
 
             # 3. Delete DHCP networks that belong to THIS interface.
             #    Strategy: a FreeSdn-managed scope's network row has
@@ -1420,27 +2536,75 @@ class MikroTikAdapter(BaseAdapter):
             #    interface name as an *exact whitespace-delimited
             #    token* — not a substring. This prevents the
             #    ether1/ether10 silent-cascade described above.
-            networks = await self._api.get_dhcp_networks()
+            networks: list[dict[str, Any]] = []
+            if elsewhere is None:
+                networks = [
+                    net
+                    for net in _rows(await self._api.get_dhcp_networks(), "DHCP network")
+                    if "FreeSdn" in net.get("comment", "")
+                    and _interface_token_match(net.get("comment", ""), interface)
+                ]
+            # Another interface carries the tag (another segment): a network named for
+            # the scope is this one's only when it is the subnet of an address on this
+            # interface; the others are left, and the result says so. Two static-only
+            # servers share no pool, and the removal took the other segment's networks
+            # by their name.
+            kept_note = ""
+            if networks and _another_segment_may_share(
+                interface, router_iface, seen.get("carrying"), servers
+            ):
+                held = await self._addresses_held_on(router_iface)
+                mine = [
+                    net
+                    for net in networks
+                    if held is not None and _network_of_held(net.get("address"), held)
+                ]
+                kept_ids = ", ".join(str(net.get(".id", "")) for net in networks if net not in mine)
+                if kept_ids and held is None:
+                    kept_note = (
+                        f"the DHCP networks named for {interface} ({kept_ids}) were left "
+                        f"alone: the addresses on {router_iface} could not be read, and "
+                        "another interface carries the same VLAN"
+                    )
+                elif kept_ids:
+                    kept_note = (
+                        f"the DHCP networks named for {interface} that are not the subnet "
+                        f"of an address on {router_iface} ({kept_ids}) were left alone: "
+                        "another interface carries the same VLAN"
+                    )
+                networks = mine
+            # What it left in place on purpose, beside the message: a distribution step
+            # keeps the data, not the message, and a removal read done with another
+            # segment's networks kept and named nowhere.
+            left = "; ".join(note for note in (left_alone, kept_note) if note)
             for net in networks:
-                comment = net.get("comment", "")
-                if "FreeSdn" not in comment:
-                    continue
-                if not _interface_token_match(comment, interface):
-                    continue
                 net_id = net.get(".id", "")
                 try:
                     await self._api.delete_dhcp_network(net_id, force=self._direct_write_force)
                     _record("network", net_id, ok=True)
                 except Exception as exc:  # noqa: BLE001
-                    _record("network", net_id, ok=False, error=str(exc))
+                    _record("network", net_id, ok=False, error=str(exc), exc=exc)
 
             successes = [d for d in deleted if d["ok"]]
             failures = [d for d in deleted if not d["ok"]]
             if not deleted:
                 return AdapterResult.ok(
-                    data={"deleted": [], "interface": interface},
-                    message=f"No DHCP scope found on {interface}",
+                    data={
+                        "deleted": [],
+                        "interface": interface,
+                        **({"left_in_place": left} if left else {}),
+                    },
+                    message="; ".join(
+                        note for note in (f"No DHCP scope found on {interface}", kept_note) if note
+                    ),
                 )
+            data = {
+                "deleted": deleted,
+                "interface": interface,
+                "success_count": len(successes),
+                "failure_count": len(failures),
+                **({"left_in_place": left} if left else {}),
+            }
             if failures:
                 logger.warning(
                     "mikrotik.delete_dhcp_scope.partial interface=%s ok=%d fail=%d",
@@ -1448,19 +2612,44 @@ class MikroTikAdapter(BaseAdapter):
                     len(successes),
                     len(failures),
                 )
+                # A scope half removed is not removed: an undo that reported it
+                # done left the rest serving (or holding the pool) unseen.
+                kinds = ", ".join(f"{d['kind']} {d['id']}" for d in failures)
+                if not successes and not any(lost):
+                    # Every delete refused: nothing changed, a plain failure.
+                    return AdapterResult(
+                        success=False,
+                        data=data,
+                        error=f"DHCP scope on {interface} not removed; still there: {kinds}",
+                        error_code="DELETE_FAILED",
+                    )
+                return AdapterResult(
+                    success=False,
+                    data=data,
+                    error=f"DHCP scope on {interface} only partly removed; still there: {kinds}",
+                    error_code="PARTIAL_DELETE",
+                )
 
+            done = f"DHCP scope deleted from {interface}"
             return AdapterResult.ok(
-                data={
-                    "deleted": deleted,
-                    "interface": interface,
-                    "success_count": len(successes),
-                    "failure_count": len(failures),
-                },
-                message=f"DHCP scope deleted from {interface}",
+                data=data,
+                message="; ".join(note for note in (done, left_alone, kept_note) if note),
             )
-        except MikroTikAPIError as exc:
-            return AdapterResult.fail(f"Failed to delete DHCP scope on {interface}: {exc}")
+        except _AmbiguousVlanError as exc:
+            return AdapterResult.fail(
+                f"Failed to delete DHCP scope on {interface}: {exc}", error_code=exc.code
+            )
         except Exception as exc:
+            if any(d["ok"] for d in deleted) or any(lost):
+                # Part of the scope went before a lookup failed: not removed, and
+                # not untouched either.
+                return AdapterResult(
+                    success=False,
+                    data={"deleted": deleted, "interface": interface},
+                    error=f"DHCP scope on {interface} only partly removed ({exc}); check "
+                    "the router",
+                    error_code="PARTIAL_DELETE",
+                )
             return AdapterResult.fail(f"Failed to delete DHCP scope on {interface}: {exc}")
 
     # ── Tier 2: Alias (address-list) CRUD ─────────────────────────────────
@@ -1488,16 +2677,47 @@ class MikroTikAdapter(BaseAdapter):
         MikroTik address-lists differ from OPNsense aliases: each
         member is a separate entry sharing the same list name.
         """
+        made = False  # an entry add was answered: it may be on the router
         try:
             if alias and isinstance(alias, dict):
                 name = alias.get("name", name)
-                members = alias.get("members", members)
-                description = alias.get("description", description)
+                # The gateway API sends ``content``; reading only ``members``
+                # created an address list with no entries.
+                members = alias.get("content", alias.get("members", members))
+                description = alias.get("description") or description
 
             if not name:
                 return AdapterResult.fail("Alias name is required")
 
             members = members or []
+            if not members:
+                # RouterOS has no empty address list: it exists through its entries.
+                return AdapterResult.fail(
+                    f"Alias '{name}' needs at least one address: a MikroTik address list "
+                    "exists only through its entries",
+                    error_code="INVALID_CONFIG",
+                )
+            # A list of this name is the router's: adding to it merged FreeSDN's
+            # entries into it, and deleting the alias then took the router's own
+            # entries too. The same entries again change nothing; others are refused.
+            current = [
+                str(entry.get("address", ""))
+                for entry in _rows(
+                    await self._api.get_firewall_address_lists(), "address-list", "list", "address"
+                )
+                if entry.get("list") == name
+            ]
+            if current:
+                if same_addresses(current, members):
+                    return AdapterResult.ok(
+                        data={"name": name, "members": members, "already_existed": True},
+                        message=f"Address-list '{name}' was already there; nothing changed",
+                    )
+                return AdapterResult.fail(
+                    f"The router already has an address list named '{name}' with other "
+                    "entries; nothing was changed",
+                    error_code="ALIAS_EXISTS",
+                )
             created = []
             for member in members:
                 entry = await self._api.add_firewall_address_list(
@@ -1506,16 +2726,22 @@ class MikroTikAdapter(BaseAdapter):
                     comment=description if description else "",
                     force=self._direct_write_force,
                 )
-                created.append(entry)
+                made = True
+                created.append(
+                    _created_id(
+                        entry,
+                        "address-list entry",
+                        sent={"list": name, "address": member},
+                        network=True,
+                    )
+                )
 
             return AdapterResult.ok(
                 data={"name": name, "entries_created": len(created), "members": members},
                 message=f"Address-list '{name}' created with {len(created)} entries",
             )
-        except MikroTikAPIError as exc:
-            return AdapterResult.fail(f"Failed to create alias '{name}': {exc}")
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to create alias '{name}': {exc}")
+            return _write_failure(f"Failed to create alias '{name}'", exc, made)
 
     async def delete_alias(
         self,
@@ -1534,6 +2760,7 @@ class MikroTikAdapter(BaseAdapter):
         If *name* is given, all entries with that list name are deleted.
         If *entry_id* is given, only that single entry is deleted.
         """
+        deleted = 0
         try:
             if entry_id and not name:
                 await self._api.delete_firewall_address_list(
@@ -1545,8 +2772,9 @@ class MikroTikAdapter(BaseAdapter):
                 return AdapterResult.fail("Either name or entry_id is required")
 
             # Delete all entries with this list name
-            all_entries = await self._api.get_firewall_address_lists()
-            deleted = 0
+            all_entries = _rows(
+                await self._api.get_firewall_address_lists(), "address-list", "list"
+            )
             for entry in all_entries:
                 if entry.get("list", "") == name:
                     eid = entry.get(".id", "")
@@ -1563,10 +2791,8 @@ class MikroTikAdapter(BaseAdapter):
                 data={"name": name, "entries_deleted": deleted},
                 message=f"Address-list '{name}' deleted ({deleted} entries)",
             )
-        except MikroTikAPIError as exc:
-            return AdapterResult.fail(f"Failed to delete alias '{name}': {exc}")
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to delete alias '{name}': {exc}")
+            return _write_failure(f"Failed to delete alias '{name}'", exc, deleted > 0)
 
     # ── Tier 3: Limb-role VLAN / DHCP suppression ─────────────────────────
 
@@ -1586,25 +2812,78 @@ class MikroTikAdapter(BaseAdapter):
         intent rather than an interface stub.
         """
         try:
-            # Try bridge VLAN first (switch/limb mode)
-            bridges = await self._api.get_bridge_interfaces()
+            # Try bridge VLAN first (switch/limb mode). An empty or unreadable listing
+            # is a failure: read as "no bridge", the VLAN became an L3 interface.
+            bridges = _rows(
+                await self._api.get_bridge_interfaces(), "bridge", "name", need_id=False
+            )
             if bridges:
-                bridge_name = bridges[0].get("name", "bridge1")
-                await self._api.add_bridge_vlan(
-                    bridge_name,
-                    str(vlan_id),
-                    comment=name or f"FreeSdn VLAN {vlan_id}",
-                    force=self._direct_write_force,
+                bridge_name = bridges[0]["name"]
+                tag = vlan_tag(vlan_id)
+                if tag is None:
+                    return AdapterResult.fail(
+                        f"A MikroTik VLAN is created by its tag (1 to 4094), and "
+                        f"{str(vlan_id).strip()!r} is not one; nothing was created",
+                        error_code="INVALID_IDENTIFIER",
+                    )
+                # A bridge entry that already carries the tag (alone or in a list
+                # such as "10,20,30") is the VLAN there before this call: report it,
+                # so undoing the distribution leaves it in place. A failed listing,
+                # or a row without its bridge or a VLAN list it can read, is a
+                # failure, never "not there".
+                listed = _rows(
+                    await self._api.get_bridge_vlans(strict=True),
+                    "bridge VLAN",
+                    "bridge",
+                    "vlan-ids",
                 )
+                carried = [
+                    bv
+                    for bv in listed
+                    if bv.get("bridge") == bridge_name
+                    and _vid_in_set(tag, str(bv.get("vlan-ids", "")))
+                ]
+                if carried:
+                    return AdapterResult.ok(
+                        data={
+                            "vlan_id": tag,
+                            "bridge": bridge_name,
+                            "matched_spec": carried[0].get("vlan-ids"),
+                            "already_existed": True,
+                        },
+                        message=f"Bridge {bridge_name} already carries VLAN {tag}; nothing changed",
+                    )
+                vlan_id = tag
+                # The entry it answers is the one it asked for (this bridge, this tag),
+                # and none the listing held: another bridge's entry for the tag, taken
+                # as made, was the one its undo removed.
+                entry_id = _created_id(
+                    await self._api.add_bridge_vlan(
+                        bridge_name,
+                        str(vlan_id),
+                        comment=name or f"FreeSdn VLAN {vlan_id}",
+                        force=self._direct_write_force,
+                    ),
+                    "bridge VLAN",
+                    sent={"bridge": bridge_name, "vlan-ids": str(vlan_id)},
+                    known={str(bv[".id"]) for bv in listed},
+                )
+                # The entry it made (its id on the router and its bridge): its undo
+                # removes that entry, never another carrying the tag.
                 return AdapterResult.ok(
-                    data={"vlan_id": vlan_id, "bridge": bridge_name},
+                    data={
+                        "vlan_id": vlan_id,
+                        "bridge": bridge_name,
+                        "made": "bridge_vlan",
+                        "entry_id": entry_id,
+                    },
                     message=f"Bridge VLAN {vlan_id} created on {bridge_name}",
                 )
             # Fallback to L3 VLAN interface — forward kwargs so the
             # full intent (subnet/gateway_ip/description/parent_if)
             # makes it through. ``create_vlan_interface`` is itself a
             # distribution-engine entrypoint that passes force=True.
-            return await self.create_vlan_interface(
+            made = await self.create_vlan_interface(
                 vlan_id,
                 name=name,
                 subnet=kwargs.get("subnet", ""),
@@ -1612,12 +2891,31 @@ class MikroTikAdapter(BaseAdapter):
                 description=kwargs.get("description", ""),
                 parent_if=kwargs.get("parent_if"),
             )
-        except MikroTikAPIError as exc:
-            return AdapterResult.fail(f"Failed to create VLAN {vlan_id}: {exc}")
+            # What it made, for its undo (an L3 interface, never a bridge entry).
+            if made.success and isinstance(made.data, dict) and not already_existed(made):
+                made.data["made"] = "vlan_interface"
+            if made.success and isinstance(made.data, dict):
+                # The interface the VLAN is on (made, or there before), for its DHCP
+                # suppression.
+                made.data.setdefault("interface_id", made.data.get("id"))
+            return made
         except Exception as exc:
+            if answer_lost(exc):
+                return AdapterResult.fail(
+                    f"Failed to create VLAN {vlan_id}: {exc}; the answer was lost, so it may "
+                    "be on this router: check it",
+                    error_code=OUTCOME_UNKNOWN,
+                )
             return AdapterResult.fail(f"Failed to create VLAN {vlan_id}: {exc}")
 
-    async def delete_vlan(self, vlan_id: int) -> AdapterResult:
+    async def delete_vlan(
+        self,
+        vlan_id: int,
+        *,
+        bridge_only: bool = False,
+        bridge: str | None = None,
+        entry_id: str | None = None,
+    ) -> AdapterResult:
         """
         Distribution-engine entrypoint — passes force=True to the
         underlying client because this method IS the sanctioned write
@@ -1627,7 +2925,10 @@ class MikroTikAdapter(BaseAdapter):
         Delete an L2 VLAN from a MikroTik limb device.
 
         Removes the bridge VLAN entry if present, otherwise removes
-        the L3 VLAN interface.
+        the L3 VLAN interface. ``bridge_only``: the undo of a bridge VLAN entry a
+        distribution made, which never removes an L3 interface with the same tag;
+        ``entry_id`` and ``bridge`` name that entry (as its create answered), and only it
+        is removed: another bridge's entry with the tag, or one made after it, is not.
         """
         try:
             # Try bridge VLANs first.
@@ -1653,7 +2954,42 @@ class MikroTikAdapter(BaseAdapter):
             # whole entry goes, so "10,20,30" took VLANs 10 and 30 with 20.
             # A failed listing is a failure: read as "no bridge VLANs", the
             # delete fell through to an L3 interface with the same tag.
-            bridge_vlans = await self._api.get_bridge_vlans(strict=True)
+            # A row without its id or a VLAN list it can read is not "not this
+            # VLAN" either: read so, the delete fell through to an L3 interface.
+            bridge_vlans = _rows(
+                await self._api.get_bridge_vlans(strict=True), "bridge VLAN", "vlan-ids"
+            )
+            if entry_id is not None:
+                if not _canonical_id(entry_id):
+                    return AdapterResult.fail(
+                        f"{entry_id!r} is not a RouterOS id; nothing was deleted",
+                        error_code="INVALID_IDENTIFIER",
+                    )
+                # Either case, as the VLAN interface's undo;
+                # deleted by the id as listed.
+                mine = [
+                    bv for bv in bridge_vlans if _id_key(str(bv.get(".id"))) == _id_key(entry_id)
+                ]
+                if not mine:
+                    return AdapterResult.ok(
+                        data={"vlan_id": vlan_id, "already_absent": True},
+                        message=f"The bridge VLAN entry made for VLAN {vlan_id} is already gone",
+                    )
+                vids = str(mine[0].get("vlan-ids", ""))
+                if mine[0].get("bridge") != bridge or not _vid_alone(vlan_id, vids):
+                    return AdapterResult.fail(
+                        f"The bridge VLAN entry made for VLAN {vlan_id} ({entry_id}) now "
+                        f"carries {vids} on {mine[0].get('bridge')}; nothing was deleted: "
+                        "check it on the router",
+                        error_code="BRIDGE_VLAN_CHANGED",
+                    )
+                await self._api.delete_bridge_vlan(
+                    str(mine[0][".id"]), force=self._direct_write_force
+                )
+                return AdapterResult.ok(
+                    data={"vlan_id": vlan_id, "matched_spec": vids},
+                    message=f"Bridge VLAN {vlan_id} deleted",
+                )
             rows = [bv for bv in bridge_vlans if _vid_in_set(vlan_id, str(bv.get("vlan-ids", "")))]
             if len(rows) > 1:
                 return AdapterResult.fail(
@@ -1675,6 +3011,13 @@ class MikroTikAdapter(BaseAdapter):
                     data={"vlan_id": vlan_id, "matched_spec": vids},
                     message=f"Bridge VLAN {vlan_id} deleted",
                 )
+            if bridge_only:
+                # The bridge entry the distribution made is gone already: an L3
+                # interface with the same tag was never its to remove.
+                return AdapterResult.ok(
+                    data={"vlan_id": vlan_id, "already_absent": True},
+                    message=f"Bridge VLAN {vlan_id} already absent",
+                )
             # Fallback to L3 VLAN interface
             return await self.delete_vlan_interface(vlan_id=vlan_id)
         except MikroTikAPIError as exc:
@@ -1682,7 +3025,9 @@ class MikroTikAdapter(BaseAdapter):
         except Exception as exc:
             return AdapterResult.fail(f"Failed to delete VLAN {vlan_id}: {exc}")
 
-    async def suppress_dhcp(self, vlan_id: int) -> AdapterResult:
+    async def suppress_dhcp(
+        self, vlan_id: int, bridge: str | None = None, interface_id: str | None = None
+    ) -> AdapterResult:
         """
         Distribution-engine entrypoint — passes force=True to the
         underlying client because this method IS the sanctioned write
@@ -1693,10 +3038,72 @@ class MikroTikAdapter(BaseAdapter):
 
         Finds and disables/removes the DHCP server bound to the
         VLAN interface.
+
+        ``bridge``: the bridge the distribution's ``create_vlan`` put the VLAN on, as
+        it answered. The interface on that bridge is the VLAN's, not one on the bridge
+        listed first now: a bridge added or removed between the two steps changes the
+        first. A bridge no longer listed changes nothing.
+        ``interface_id``: the VLAN interface a create on a router without a bridge made
+        (or found): its server, whatever bridges the router has now (a bridge added
+        since has its own VLAN interface). An interface no longer
+        listed changes nothing.
         """
         try:
-            # Find the VLAN interface name
-            vlan_iface = await self._find_vlan_iface(vlan_id)
+            # Find the VLAN interface name. Two interfaces with the tag (on two
+            # parents): either may be the distribution's, and the other's DHCP server
+            # is not its to turn off.
+            carrying = await self._vlan_ifaces(vlan_id)
+            if interface_id is not None:
+                carrying = [v for v in carrying if str(v.get(".id")) == str(interface_id)]
+                if not carrying:
+                    return AdapterResult.fail(
+                        f"The VLAN {vlan_id} interface the distribution put the VLAN on "
+                        f"({interface_id}) is no longer on the router; nothing was changed"
+                    )
+            # A limb with a bridge has the VLAN on its first one (``create_vlan``'s
+            # choice). An interface with the tag on another bridge or port is another
+            # segment, and its DHCP server is not this VLAN's to turn off (G10-7, gate
+            # 10). A listing it cannot read, or a VLAN interface listed
+            # without its parent, is a failure: nothing is changed.
+            bridges = _rows(
+                await self._api.get_bridge_interfaces(), "bridge", "name", need_id=False
+            )
+            if interface_id is not None:
+                bridges = []  # the interface is the VLAN's; no bridge picks it
+            elif bridge is not None and bridge not in {str(b.get("name")) for b in bridges}:
+                return AdapterResult.fail(
+                    f"Bridge {bridge}, which VLAN {vlan_id} was made on, is no longer on "
+                    "the router; nothing was changed"
+                )
+            if interface_id is None and any(
+                not _usable("interface", v.get("interface")) for v in carrying
+            ):
+                # On a router without a bridge too: an interface listed without its
+                # parent cannot be told from another segment's.
+                # One the distribution named by its id needs no parent.
+                return AdapterResult.fail(
+                    f"RouterOS listed a VLAN {vlan_id} interface without its parent; "
+                    "nothing was changed"
+                )
+            if bridges and carrying:
+                bridge_name = bridge if bridge is not None else bridges[0]["name"]
+                elsewhere = [v for v in carrying if v.get("interface") != bridge_name]
+                carrying = [v for v in carrying if v.get("interface") == bridge_name]
+                if not carrying:
+                    return AdapterResult.ok(
+                        message=(
+                            f"No VLAN {vlan_id} interface on {bridge_name}, nothing to "
+                            f"suppress; the one on {elsewhere[0]['interface']} is another "
+                            "segment's and stays as it is"
+                        ),
+                    )
+            if len(carrying) > 1:
+                return AdapterResult.fail(
+                    f"{len(carrying)} VLAN interfaces carry VLAN {vlan_id}; nothing was "
+                    "changed: turn DHCP off on the one you mean on the router",
+                    error_code="AMBIGUOUS_VLAN",
+                )
+            vlan_iface = carrying[0] if carrying else None
             if not vlan_iface:
                 return AdapterResult.ok(
                     message=f"No VLAN {vlan_id} interface found — nothing to suppress",
@@ -1709,6 +3116,11 @@ class MikroTikAdapter(BaseAdapter):
                     message=f"No DHCP server on {iface_name} — already suppressed",
                 )
 
+            if not _has_id(server):
+                return AdapterResult.fail(
+                    f"RouterOS listed the DHCP server on {iface_name} without its id; "
+                    "nothing was changed"
+                )
             # Disable the DHCP server rather than deleting (safer)
             await self._api.update_dhcp_server(
                 server[".id"], {"disabled": "true"}, force=self._direct_write_force
@@ -1716,6 +3128,10 @@ class MikroTikAdapter(BaseAdapter):
             return AdapterResult.ok(
                 data={"vlan_id": vlan_id, "interface": iface_name},
                 message=f"DHCP suppressed on {iface_name}",
+            )
+        except _AmbiguousVlanError as exc:
+            return AdapterResult.fail(
+                f"Failed to suppress DHCP for VLAN {vlan_id}: {exc}", error_code=exc.code
             )
         except MikroTikAPIError as exc:
             return AdapterResult.fail(f"Failed to suppress DHCP for VLAN {vlan_id}: {exc}")

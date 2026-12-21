@@ -173,6 +173,7 @@
       "http": "HTTP {{code}}",
       "dlqEmpty": "No hay entradas fallidas · todas las entregas están en buen estado.",
       "attemptsCount": "· {{n}} intentos",
+      "attemptsCount_one": "· {{n}} intento",
       "unknownFailure": "Fallo desconocido",
       "finalAttempt": "Último intento: {{time}}",
       "replayed": "Reintentado: {{time}}"

@@ -20,6 +20,7 @@ Supported features::
 
     proxmox.ha.group       create | delete  (target_id = group name)
     proxmox.ha.resource    create | delete  (target_id = sid like vm:100)
+    proxmox.ha.rule        create | update | delete  (target_id = rule; Proxmox VE 9)
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter
@@ -45,6 +47,9 @@ _APPLY: dict[tuple[str, str], str] = {
     ("proxmox.ha.group", "delete"): "delete_ha_group",
     ("proxmox.ha.resource", "create"): "create_ha_resource",
     ("proxmox.ha.resource", "delete"): "delete_ha_resource",
+    ("proxmox.ha.rule", "create"): "create_ha_rule",
+    ("proxmox.ha.rule", "update"): "update_ha_rule",
+    ("proxmox.ha.rule", "delete"): "delete_ha_rule",
 }
 
 
@@ -72,6 +77,10 @@ class GatewayProxmoxHaService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox HA config."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     async def _get_proxmox_adapter(
         self, controller_id: UUID, organization_id: UUID
@@ -103,7 +112,7 @@ class GatewayProxmoxHaService(GatewayServiceBase):
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(items),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -124,7 +133,7 @@ class GatewayProxmoxHaService(GatewayServiceBase):
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(items),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -138,7 +147,7 @@ class GatewayProxmoxHaService(GatewayServiceBase):
             "controller_id": controller_id,
             "ok": result.success,
             "data": redact_secrets(result.data),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 

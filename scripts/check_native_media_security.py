@@ -36,6 +36,7 @@ RECIPE_FILES = (
     "source-lock.json",
     "verified-inputs.sha256",
     "posix-ioctl.patch",
+    "rtsp-same-origin-redirect.patch",
     "ffmpeg-devel.asc",
     "NOTICE",
 )

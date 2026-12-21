@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
+from app.core.url_secrets import reply_text
 from app.models import UserRole
 
 logger = logging.getLogger(__name__)
@@ -569,7 +570,7 @@ async def create_integration(
         # returned 500 with a stack trace in the log instead of a
         # clean 422 for ``https://169.254.169.254/...`` etc.
         logger.info("Integration create rejected: %s", exc)
-        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(exc)))
 
     integration = Integration(
         organization_id=org_id,
@@ -661,7 +662,9 @@ async def update_integration(
             )
         except ValueError as exc:
             logger.info("Integration update rejected: %s", exc)
-            raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+            raise HTTPException(
+                http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(exc))
+            )
 
     row.updated_at = datetime.now(UTC)
     await session.flush()
@@ -815,7 +818,7 @@ async def test_integration(
         # to the caller rather than surfacing an opaque 500 stack trace.
         await session.rollback()
         logger.warning("Integration test dispatch failed (webhook=%s): %s", row.webhook_id, exc)
-        return {"status": "error", "error": str(exc)}
+        return {"status": "error", "error": reply_text(str(exc))}
     await session.commit()
 
     if not result:

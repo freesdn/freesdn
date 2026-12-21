@@ -18,7 +18,9 @@ import {
 } from '@/components/ui/table';
 import { hypervisorApi } from '@/lib/api';
 import { formatBytes } from './helpers';
+import { formatDecimal, formatPercent } from '@/lib/number';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 interface CephTabProps {
   controllerId: string;
   nodes: { node: string; status: string }[];
@@ -27,10 +29,10 @@ interface CephTabProps {
 function healthBadge(health: string | undefined, t: (key: string) => string) {
   if (!health) return <Badge variant="secondary">{t('CephTab.status.unknown')}</Badge>;
   if (health === 'HEALTH_OK') {
-    return <Badge className="bg-green-600 text-white">{health}</Badge>;
+    return <Badge className="bg-success text-success-foreground">{health}</Badge>;
   }
   if (health === 'HEALTH_WARN') {
-    return <Badge className="bg-amber-500 text-white">{health}</Badge>;
+    return <Badge className="bg-warning text-warning-foreground">{health}</Badge>;
   }
   return <Badge variant="destructive">{health}</Badge>;
 }
@@ -48,7 +50,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
     queryKey: ['hypervisor', 'ceph-status', controllerId, queryNode],
     queryFn: () => hypervisorApi.getCephStatus(controllerId, queryNode),
     enabled: !!controllerId && !!queryNode,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
   const cephStatus = statusResp?.data;
 
@@ -61,7 +63,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
     queryKey: ['hypervisor', 'ceph-detail', controllerId, queryNode],
     queryFn: () => hypervisorApi.getCephDetail(controllerId, queryNode),
     enabled: !!controllerId && !!queryNode,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });  const detail: any = detailResp?.data || {};  const osds: any[] = detail.osds || [];  const pools: any[] = detail.pools || [];  // The API field is `monitors` (CephDetailResponse.monitors). Neither `mons`
   // nor `mon` has ever existed on the payload, so the Monitors table always
   // rendered empty.
@@ -140,7 +142,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">{t('CephTab.status.usage')}</p>
-                <p className="text-sm font-medium">{cephStatus.used_percent.toFixed(1)}%</p>
+                <p className="text-sm font-medium">{formatPercent(cephStatus.used_percent, 1)}</p>
               </div>
             </div>
           </CardContent>
@@ -176,16 +178,16 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
                 <span>{t('CephTab.storage.capacity')}</span>
                 <span>
                   {formatBytes(cephStatus.used_bytes)} / {formatBytes(cephStatus.total_bytes)} (
-                  {cephStatus.used_percent.toFixed(1)}%)
+                  {formatPercent(cephStatus.used_percent, 1)})
                 </span>
               </div>
               <Progress
                 value={cephStatus.used_percent}
                 className={`h-2 ${
                   cephStatus.used_percent > 85
-                    ? '[&>div]:bg-red-500'
+                    ? '[&>div]:bg-destructive'
                     : cephStatus.used_percent > 70
-                      ? '[&>div]:bg-amber-500'
+                      ? '[&>div]:bg-warning'
                       : ''
                 }`}
               />
@@ -235,7 +237,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
                         </TableCell>
                         <TableCell>
                           {osd.up ? (
-                            <Badge className="bg-green-600 text-white">{t('CephTab.osds.up')}</Badge>
+                            <Badge className="bg-success text-success-foreground">{t('CephTab.osds.up')}</Badge>
                           ) : (
                             <Badge variant="destructive">{t('CephTab.osds.down')}</Badge>
                           )}
@@ -243,7 +245,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
                         <TableCell>
                           {osd.in !== false && osd.in !== 0 ? (
                             <span className="flex items-center gap-1">
-                              <CheckCircle className="h-3 w-3 text-green-500" />
+                              <CheckCircle className="h-3 w-3 text-success" />
                               <span className="text-xs">{t('CephTab.osds.yes')}</span>
                             </span>
                           ) : (
@@ -306,7 +308,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
                     <TableCell className="text-xs">{pool.crush_rule ?? '-'}</TableCell>
                     <TableCell className="text-xs">
                       {pool.bytes_used != null
-                        ? `${formatBytes(pool.bytes_used)} (${pool.percent_used != null ? (pool.percent_used * 100).toFixed(1) + '%' : '-'})`
+                        ? `${formatBytes(pool.bytes_used)} (${pool.percent_used != null ? formatDecimal((pool.percent_used * 100), 1) + '%' : '-'})`
                         : '-'}
                     </TableCell>
                   </TableRow>

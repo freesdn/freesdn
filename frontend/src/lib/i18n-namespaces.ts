@@ -51,6 +51,7 @@ export const TRANSLATION_NAMESPACES = [
   'voip',
   'firewall',
   'about',
+  'fabric',
 ] as const;
 
 export type TranslationNamespace = (typeof TRANSLATION_NAMESPACES)[number];

@@ -8,6 +8,7 @@
  * detail dialog.
  */
 
+import { typeLabel, vendorLabel } from '@/components/ui/type-badge';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -26,6 +27,8 @@ import {
 } from 'lucide-react';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
+import { MaturityBadge } from '@/components/ui/maturity-badge';
+import type { AdapterMaturityLevel, AdapterWriteMaturity } from '@/lib/api/adapters';
 import { Button } from '@/components/ui/button';
 import { SearchBar } from '@/components/ui/search-bar';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -56,7 +59,18 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { discoveryApi, type Driver } from '@/lib/api';
 import { safeExternalUrl } from '@/lib/utils';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
+import { localDate } from '@/lib/localInput';
+
+/** A device type a driver supports ("iot_device"), in the reader's language (common:DeviceTypeIcon.types). */
+function deviceTypeText(t: (key: string, opts: { defaultValue: string }) => string, type: string): string {
+  const key = type.toLowerCase().replace(/_device$/, '');
+  return t(`common:DeviceTypeIcon.types.${key}`, { defaultValue: typeLabel(type) });
+}
+
 
 type DeviceTypeFilter = 'all' | 'switch' | 'router' | 'camera' | 'access_point' | 'nvr';
 
@@ -68,12 +82,27 @@ function getDeviceIcon(deviceTypes: string[]) {
   return Server;
 }
 
+const WRITE_GRADES: readonly string[] = ['live_validated', 'partial', 'mock_tested', 'disabled', 'not_implemented', 'experimental'];
+
+/** The served grades as MaturityBadge input; null when the driver carries none (generic). */
+function maturityInfo(d: Driver) {
+  if (!d.read_maturity) return null;
+  return {
+    maturity: d.read_maturity as AdapterMaturityLevel,
+    notes: '',
+    write_maturity: d.write_maturity && WRITE_GRADES.includes(d.write_maturity)
+      ? (d.write_maturity as AdapterWriteMaturity)
+      : undefined,
+  };
+}
+
 export default function DriversPage() {
   const { t } = useTranslation('drivers');
   const [searchQuery, setSearchQuery] = useState('');
-  const [deviceTypeFilter, setDeviceTypeFilter] = useState<DeviceTypeFilter>('all');
-  const [vendorFilter, setVendorFilter] = useState<string>('all');
+  const [deviceTypeFilter, setDeviceTypeFilter] = useRememberedState<DeviceTypeFilter>('deviceTypeFilter', 'all');
+  const [vendorFilter, setVendorFilter] = useRememberedState<string>('vendorFilter', 'all');
   const [selectedDriver, setSelectedDriver] = useState<Driver | null>(null);
+  const selectedInfo = selectedDriver ? maturityInfo(selectedDriver) : null;
   const [detailsDialogOpen, setDetailsDialogOpen] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Driver[]>([]);
 
@@ -169,15 +198,7 @@ export default function DriversPage() {
           .join(','),
       ),
     ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `drivers-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`drivers-${localDate()}.csv`, csv);
   };
 
   // Columns
@@ -197,10 +218,10 @@ export default function DriversPage() {
               <Icon className="h-4 w-4 text-muted-foreground" />
             </div>
             <div className="min-w-0">
-              <div className="font-medium hover:text-primary hover:underline truncate">
+              <div title={driver.name} className="font-medium hover:text-primary hover:underline truncate">
                 {driver.name}
               </div>
-              <div className="text-xs text-muted-foreground truncate">{driver.vendor}</div>
+              <div title={typeLabel(driver.vendor)} className="text-xs text-muted-foreground truncate">{typeLabel(driver.vendor)}</div>
             </div>
           </button>
         );
@@ -210,11 +231,21 @@ export default function DriversPage() {
       id: 'version',
       header: t('DriversPage.columns.version'),
       accessorKey: 'version',
-      cell: (driver) => (
-        <Badge variant="secondary" className="font-mono text-xs">
-          v{driver.version}
-        </Badge>
-      ),
+      cell: (driver) =>
+        driver.version ? (
+          <Badge variant="secondary" className="whitespace-nowrap font-mono text-xs">
+            v{driver.version}
+          </Badge>
+        ) : null,
+    },
+    {
+      id: 'maturity',
+      header: t('DriversPage.columns.maturity'),
+      accessorFn: (d) => d.read_maturity ?? '',
+      cell: (driver) => {
+        const info = maturityInfo(driver);
+        return info ? <MaturityBadge info={info} /> : null;
+      },
     },
     {
       id: 'device_types',
@@ -224,7 +255,7 @@ export default function DriversPage() {
         <div className="flex flex-wrap items-center gap-1 max-w-[280px]">
           {driver.device_types.slice(0, 3).map((type) => (
             <Badge key={type} variant="outline" className="text-xs">
-              {type}
+              {deviceTypeText(t, type)}
             </Badge>
           ))}
           {driver.device_types.length > 3 && (
@@ -286,7 +317,7 @@ export default function DriversPage() {
           icon={Cpu}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('DriversPage.errors.loadFailed')}
+          message={getApiErrorMessage(error, t('DriversPage.errors.loadFailed'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -351,19 +382,20 @@ export default function DriversPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={filteredDrivers.length}
           onChange={setSearchQuery}
           placeholder={t('DriversPage.filters.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={vendorFilter} onValueChange={setVendorFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-full sm:w-[180px]">
             <SelectValue placeholder={t('DriversPage.filters.allVendors')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('DriversPage.filters.allVendors')}</SelectItem>
             {vendors.map((v) => (
               <SelectItem key={v} value={v}>
-                {v}
+                {typeLabel(v)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -372,7 +404,7 @@ export default function DriversPage() {
           value={deviceTypeFilter}
           onValueChange={(v) => setDeviceTypeFilter(v as DeviceTypeFilter)}
         >
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-full sm:w-[180px]">
             <SelectValue placeholder={t('DriversPage.filters.allDeviceTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -393,7 +425,7 @@ export default function DriversPage() {
 
       {/* Table */}
       <DataTable
-        data={filteredDrivers}
+        data={filteredDrivers} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -427,7 +459,8 @@ export default function DriversPage() {
               {selectedDriver?.name}
             </DialogTitle>
             <DialogDescription>
-              {selectedDriver?.vendor} • {t('DriversPage.dialog.versionLabel', { version: selectedDriver?.version })}
+              {vendorLabel(selectedDriver?.vendor)}
+              {selectedDriver?.version && <> • {t('DriversPage.dialog.versionLabel', { version: selectedDriver.version })}</>}
             </DialogDescription>
           </DialogHeader>
 
@@ -452,22 +485,30 @@ export default function DriversPage() {
                       {driverDetails.id}
                     </code>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground">{t('DriversPage.overview.version')}</span>
-                    <Badge variant="secondary">{driverDetails.version}</Badge>
-                  </div>
+                  {driverDetails.version && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-muted-foreground">{t('DriversPage.overview.version')}</span>
+                      <Badge variant="secondary">{driverDetails.version}</Badge>
+                    </div>
+                  )}
+                  {selectedInfo && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm text-muted-foreground">{t('DriversPage.columns.maturity')}</span>
+                      <MaturityBadge info={selectedInfo} />
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground">{t('DriversPage.overview.vendor')}</span>
-                    <span className="font-medium">{driverDetails.vendor}</span>
+                    <span className="font-medium">{vendorLabel(driverDetails.vendor)}</span>
                   </div>
                 </div>
 
                 <div>
-                  <h4 className="text-sm font-medium mb-2">{t('DriversPage.overview.supportedDeviceTypes')}</h4>
+                  <h3 className="text-sm font-medium mb-2">{t('DriversPage.overview.supportedDeviceTypes')}</h3>
                   <div className="flex flex-wrap gap-2">
                     {driverDetails.device_types.map((type) => (
                       <Badge key={type} variant="outline">
-                        {type}
+                        {deviceTypeText(t, type)}
                       </Badge>
                     ))}
                   </div>
@@ -475,7 +516,7 @@ export default function DriversPage() {
 
                 {driverDetails.description && (
                   <div>
-                    <h4 className="text-sm font-medium mb-2">{t('DriversPage.overview.descriptionHeading')}</h4>
+                    <h3 className="text-sm font-medium mb-2">{t('DriversPage.overview.descriptionHeading')}</h3>
                     <p className="text-sm text-muted-foreground">{driverDetails.description}</p>
                   </div>
                 )}
@@ -489,6 +530,7 @@ export default function DriversPage() {
                     >
                       <ExternalLink className="h-4 w-4 mr-2" />
                       {t('DriversPage.overview.viewDocumentation')}
+                      <NewTabHint />
                     </a>
                   </Button>
                 )}

@@ -313,6 +313,13 @@ celery_app.conf.update(
             "schedule": 5.0,
             "options": {"queue": "default"},
         },
+        # A notification retry recorded with its delivery whose attempt never came
+        # (a task the broker lost, a worker stopped holding it) is sent again.
+        "sweep-due-notification-retries": {
+            "task": "app.tasks.notification_retry.sweep_due_retries",
+            "schedule": 300.0,
+            "options": {"queue": "default"},
+        },
         # Worker heartbeat - every 30 seconds
         # Proves worker is alive for the health endpoint (O(1) Redis GET)
         # Routed to "default" queue so the main worker (which always listens
@@ -602,10 +609,11 @@ celery_app.conf.update(
             "schedule": crontab(minute="*/5"),
             "options": {"queue": "metrics"},
         },
-        # Alert Rules: evaluate all rules - every 3 minutes
+        # Alert Rules: every minute; each rule is evaluated once its own check
+        # interval has passed (AlertRuleService.evaluate_all_rules, due_only).
         "alert-rules-evaluate-all": {
             "task": "app.tasks.alert_rules.evaluate_all_alert_rules",
-            "schedule": crontab(minute="*/3"),
+            "schedule": crontab(minute="*"),
             "options": {"queue": "default"},
         },
         # Alert Rules: auto-resolve stale alerts - every 10 minutes
@@ -728,8 +736,9 @@ celery_app.conf.update(
                 "expires": _expires(settings.CAMERA_HEALTH_INTERVAL_SECONDS),
             },
         },
-        # Camera: NVR alert ingestion - every CAMERA_ALERT_POLL_INTERVAL_SECONDS
-        # (30 s: the recorder only returns what it currently buffers).
+        # Camera: alert ingestion (NVRs and cameras without one) - every
+        # CAMERA_ALERT_POLL_INTERVAL_SECONDS (30 s); each read listens to the device's
+        # alert stream for 5 s (HikvisionAdapter.EVENT_STATE_WINDOW_S).
         "camera-ingest-alerts": {
             "task": "cameras.ingest_nvr_alerts",
             "schedule": _every(settings.CAMERA_ALERT_POLL_INTERVAL_SECONDS),
@@ -803,16 +812,11 @@ celery_app.conf.update(
             "schedule": crontab(hour=1, minute=0),
             "options": {"queue": "default"},
         },
-        # Reap adapter_pending_changes rows stuck in "applying" - every 1 min.
-        # If the apply worker is killed mid-call (SIGKILL/OOM/Omada hang),
-        # the row stays in "applying" forever; this task flips rows older
-        # than 5 min to "failed" so operators can recover.
-        "reap-stuck-omada-pending-changes": {
-            "task": "app.tasks.maintenance.reap_stuck_omada_pending_changes",
-            "schedule": crontab(minute="*/1"),
-            "kwargs": {"max_age_minutes": 5},
-            "options": {"queue": "default"},
-        },
+        # (No "reap-stuck-omada-pending-changes" entry: it swept the same stale
+        # ``applying`` rows as "cleanup-stale-applying-changes" every minute, with five
+        # minutes for every feature, so it took over a Proxmox ISO upload the shared
+        # sweep gives two hours. Its task stays for messages an older beat queued and
+        # runs the shared sweep: SORT B45.)
         # Collector retention prune (C5): drop old syslog/SNMP-trap
         # rows and old NetFlow records per the per-org CollectorConfig
         # retention policy. Without this both collector tables grow
@@ -902,8 +906,8 @@ celery_app.conf.update(
         },
         # VoIP: import new call detail records from every active PBX into
         # voip.call_logs (Call History page + call stats). Fans out one
-        # voip.sync_cdr per PBX; each run is incremental from the newest stored
-        # call, bounded to a few days and 2000 records per day, deduplicated on
+        # voip.sync_cdr per PBX; each run is incremental from the last day read,
+        # bounded to a few days, each read in pages of 1000, deduplicated on
         # the CDR uniqueid, and records its outcome on the PBX row. A PBX
         # without a FreePBX Admin API (OAuth2) application is marked
         # "unsupported" without being contacted.
@@ -1045,6 +1049,11 @@ def set_task_request_id(
     req_id = headers.get("x-request-id") or (f"task-{task_id}" if task_id else None)
     if req_id:
         request_id_var.set(req_id)
+    # The task is one operation: the controllers it loads, as it loaded them, are
+    # what its staged writes are checked against (US-2, ``app/core/controller_reach.py``).
+    from app.core.controller_reach import begin_operation
+
+    begin_operation()
 
 
 @task_postrun.connect  # type: ignore[untyped-decorator]
@@ -1055,6 +1064,17 @@ def clear_task_request_id(sender: Any = None, **_: Any) -> None:
     previous task's request_id into the next task's log records.
     """
     request_id_var.set(None)
+    from app.core.controller_reach import operation_var
+
+    operation_var.set(None)
+
+
+@worker_process_init.connect  # type: ignore[untyped-decorator]
+def mark_module_loading_child(**_: Any) -> None:
+    """A prefork child misses the modules ``on_worker_ready`` loads; tasks load them."""
+    from app.modules.loader import mark_worker_child
+
+    mark_worker_child()
 
 
 @worker_ready.connect  # type: ignore[untyped-decorator]

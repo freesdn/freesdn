@@ -3,6 +3,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText, keyLabel } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -42,6 +43,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -89,7 +91,7 @@ import {
 
 import { accessPointsApi } from '@/lib/api';
 import { controllersApi } from '@/lib/api/controllers';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import type {
   AccessPointSummary,
   AccessPointDetail,
@@ -98,35 +100,34 @@ import type {
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useConfigValueFormatter } from '@/lib/format-value';
+import { formatSpan } from '@/lib/duration';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { formatPercent } from '@/lib/number';
+import { localDate } from '@/lib/localInput';
 
 // ─── Helper Functions ────────────────────────────────────────────────────────
 
 const formatUptime = (seconds: number) => {
   if (!seconds) return '-';
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
+  return formatSpan(seconds);
 };
 
 const formatBytes = (bytes: number) => {
   if (!bytes) return '0 B';
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  if (bytes < 1024 * 1024 * 1024 * 1024) return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
-  return (bytes / (1024 * 1024 * 1024 * 1024)).toFixed(2) + ' TB';
+  return formatByteSize(bytes, { fixed: true });
 };
 
 const getStatusColor = (status: string) => {
   switch (status?.toLowerCase()) {
-    case 'online': return 'bg-green-500';
-    case 'offline': return 'bg-red-500';
-    case 'adopting': return 'bg-yellow-500';
-    case 'provisioning': return 'bg-blue-500';
-    case 'degraded': return 'bg-orange-500';
+    case 'online': return 'bg-success';
+    case 'offline': return 'bg-destructive';
+    case 'adopting': return 'bg-warning';
+    case 'provisioning': return 'bg-info';
+    case 'degraded': return 'bg-degraded';
     default: return 'bg-muted-foreground';
   }
 };
@@ -239,6 +240,7 @@ function BandIcon({ band, className }: { band: string; className?: string }) {
 
 export default function AccessPointsPage() {
   const { t } = useTranslation('accessPoints');
+  const formatValue = useConfigValueFormatter();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { deviceId: deviceIdFromUrl, tab: tabFromUrl } = useParams<{ deviceId?: string; tab?: string }>();
@@ -246,8 +248,8 @@ export default function AccessPointsPage() {
   const [selectedAP, setSelectedAP] = useState<AccessPointSummary | null>(null);
   const [activeTab, setActiveTab] = useState(tabFromUrl || 'overview');
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [siteFilter, setSiteFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
+  const [siteFilter, setSiteFilter] = useRememberedState<string>('siteFilter', 'all');
 
   const selectAP = useCallback((ap: AccessPointSummary | null) => {
     setSelectedAP(ap);
@@ -535,7 +537,7 @@ export default function AccessPointsPage() {
       toast({ title: t('AccessPointsPage.toast.errorTitle'), description: t('AccessPointsPage.list.emptyTitle'), variant: "destructive" });
       return;
     }
-    const headers = ['Name', 'Model', 'Vendor', 'MAC Address', 'IP Address', 'Site', 'Status', 'Firmware', 'Clients', 'Uptime (s)', 'CPU %', 'Memory %'];
+    const headers = ['Name', 'Model', 'Vendor', 'MAC address', 'IP address', 'Site', 'Status', 'Firmware', 'Clients', 'Uptime (s)', 'CPU %', 'Memory %'];
     // Route through the shared guarded escaper: it adds the spreadsheet
     // formula-injection neutralisation this local copy
     // lacked, and also quotes on a bare CR.
@@ -545,15 +547,7 @@ export default function AccessPointsPage() {
       ap.status, ap.firmware_version, ap.clients, ap.uptime, ap.cpu_usage, ap.memory_usage,
     ].map(escape).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `access-points-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`access-points-${localDate()}.csv`, csv);
   }, [filteredAPs, toast, t]);
 
   // ── Confirm Action Handler ───────────────────────────────────────────────
@@ -596,7 +590,7 @@ export default function AccessPointsPage() {
         <PageHeader
           icon={Wifi}
           title={selectedAP.name}
-          description={`${selectedAP.vendor} ${selectedAP.model} • ${selectedAP.mac_address} • ${selectedAP.ip_address}`}
+          description={`${vendorLabel(selectedAP.vendor)} ${selectedAP.model} • ${selectedAP.mac_address} • ${selectedAP.ip_address}`}
           breadcrumbs={
             <button
               type="button"
@@ -610,7 +604,7 @@ export default function AccessPointsPage() {
           actions={
             <>
               <Badge variant={getStatusBadgeVariant(selectedAP.status)}>
-                {selectedAP.status}
+                {statusText(t, selectedAP.status)}
               </Badge>
               <Button
                 variant="outline"
@@ -631,7 +625,7 @@ export default function AccessPointsPage() {
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm">
+                  <Button aria-label={t('common:moreActions')} variant="outline" size="sm">
                     <MoreVertical className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -643,7 +637,7 @@ export default function AccessPointsPage() {
                     <Edit className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.rename')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => locateMutation.mutate(selectedAP.id)}>
+                  <DropdownMenuItem disabled={locateMutation.isPending} onClick={() => locateMutation.mutate(selectedAP.id)}>
                     <Locate className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.locateFlashLed')}
                   </DropdownMenuItem>
@@ -678,7 +672,7 @@ export default function AccessPointsPage() {
             </CardHeader>
             <CardContent>
               <div className="flex items-center gap-2">
-                <Users className="h-5 w-5 text-blue-500" />
+                <Users className="h-5 w-5 text-info" />
                 <span className="text-2xl font-bold">{detail?.clients ?? selectedAP.clients ?? 0}</span>
               </div>
             </CardContent>
@@ -691,12 +685,12 @@ export default function AccessPointsPage() {
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-sm">
                   <span>{t('AccessPointsPage.summary.cpu')}</span>
-                  <span className="font-medium">{detail?.cpu_usage ?? 0}%</span>
+                  <span className="font-medium">{formatPercent(detail?.cpu_usage ?? 0)}</span>
                 </div>
                 <Progress value={detail?.cpu_usage ?? 0} className="h-1.5" />
                 <div className="flex items-center justify-between text-sm">
                   <span>{t('AccessPointsPage.summary.mem')}</span>
-                  <span className="font-medium">{detail?.memory_usage ?? 0}%</span>
+                  <span className="font-medium">{formatPercent(detail?.memory_usage ?? 0)}</span>
                 </div>
                 <Progress value={detail?.memory_usage ?? 0} className="h-1.5" />
               </div>
@@ -736,7 +730,7 @@ export default function AccessPointsPage() {
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <span className="text-sm">{t('AccessPointsPage.summary.led')}</span>
-                  <Switch
+                  <Switch aria-label={t('AccessPointsPage.summary.led')}
                     checked={detail?.led_enabled ?? false}
                     onCheckedChange={(checked) => ledMutation.mutate({ apId: selectedAP.id, enabled: checked })}
                     disabled={ledMutation.isPending}
@@ -744,7 +738,7 @@ export default function AccessPointsPage() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-sm">{t('AccessPointsPage.summary.mesh')}</span>
-                  <Switch
+                  <Switch aria-label={t('AccessPointsPage.summary.mesh')}
                     checked={detail?.mesh_enabled ?? false}
                     onCheckedChange={(checked) => meshMutation.mutate({ apId: selectedAP.id, enabled: checked })}
                     disabled={meshMutation.isPending}
@@ -781,7 +775,7 @@ export default function AccessPointsPage() {
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.model')}</dt>
                     <dd className="font-medium">{selectedAP.model}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.vendor')}</dt>
-                    <dd className="font-medium">{selectedAP.vendor}</dd>
+                    <dd className="font-medium">{vendorLabel(selectedAP.vendor)}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.macAddress')}</dt>
                     <dd className="font-mono text-xs">{selectedAP.mac_address}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.ipAddress')}</dt>
@@ -812,7 +806,7 @@ export default function AccessPointsPage() {
                         <div key={radio.band} className="rounded-lg border p-3 space-y-2">
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
-                              <Radio className="h-4 w-4 text-blue-500" />
+                              <Radio className="h-4 w-4 text-info" />
                               <span className="font-semibold">{getBandLabel(radio.band)}</span>
                             </div>
                             <Badge variant="outline" className="text-xs">
@@ -891,8 +885,8 @@ export default function AccessPointsPage() {
                 <Card key={radio.band}>
                   <CardHeader className="flex flex-row items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="rounded-lg bg-blue-500/10 p-2">
-                        <Radio className="h-5 w-5 text-blue-500" />
+                      <div className="rounded-lg bg-info/10 p-2">
+                        <Radio className="h-5 w-5 text-info" />
                       </div>
                       <div>
                         <CardTitle className="text-lg">{t('AccessPointsPage.radio.bandRadio', { band: getBandLabel(radio.band) })}</CardTitle>
@@ -970,7 +964,7 @@ export default function AccessPointsPage() {
                         <TableRow key={ssid.index}>
                           <TableCell>
                             <div className="flex items-center gap-2">
-                              <Wifi className="h-4 w-4 text-blue-500" />
+                              <Wifi className="h-4 w-4 text-info" />
                               <span className="font-medium">{ssid.ssid}</span>
                             </div>
                           </TableCell>
@@ -1060,8 +1054,8 @@ export default function AccessPointsPage() {
                             <div className="flex items-center gap-1">
                               <Signal className="h-3 w-3" />
                               <span className={`text-sm ${
-                                client.signal > -50 ? 'text-green-500' :
-                                client.signal > -70 ? 'text-yellow-500' : 'text-red-500'
+                                client.signal > -50 ? 'text-success' :
+                                client.signal > -70 ? 'text-warning' : 'text-destructive'
                               }`}>
                                 {client.signal} dBm
                               </span>
@@ -1249,14 +1243,14 @@ export default function AccessPointsPage() {
                           <div>
                             <div className="flex justify-between text-sm mb-1">
                               <span className="text-muted-foreground">{t('AccessPointsPage.rfHealth.utilization')}</span>
-                              <span className={`font-medium ${avgUtil > 70 ? 'text-red-500' : avgUtil > 40 ? 'text-yellow-500' : 'text-green-500'}`}>{avgUtil}%</span>
+                              <span className={`font-medium ${avgUtil > 70 ? 'text-destructive' : avgUtil > 40 ? 'text-warning' : 'text-success'}`}>{formatPercent(avgUtil)}</span>
                             </div>
                             <Progress value={avgUtil} className="h-2" />
                           </div>
                           <div>
                             <div className="flex justify-between text-sm mb-1">
                               <span className="text-muted-foreground">{t('AccessPointsPage.rfHealth.interference')}</span>
-                              <span className={`font-medium ${avgInterference > 30 ? 'text-red-500' : avgInterference > 15 ? 'text-yellow-500' : 'text-green-500'}`}>{avgInterference}%</span>
+                              <span className={`font-medium ${avgInterference > 30 ? 'text-destructive' : avgInterference > 15 ? 'text-warning' : 'text-success'}`}>{formatPercent(avgInterference)}</span>
                             </div>
                             <Progress value={avgInterference} className="h-2" />
                           </div>
@@ -1298,9 +1292,9 @@ export default function AccessPointsPage() {
 
                         return (
                           <div key={band} className="mb-6 last:mb-0">
-                            <h4 className="text-sm font-medium mb-2 flex items-center gap-1.5">
+                            <h3 className="text-sm font-medium mb-2 flex items-center gap-1.5">
                               <BandIcon band={band} />{getBandLabel(band)}
-                            </h4>
+                            </h3>
                             <div className="overflow-x-auto">
                               <div className="inline-grid gap-px bg-border rounded-lg overflow-hidden" style={{ gridTemplateColumns: `140px repeat(${channels.length}, minmax(48px, 1fr))` }}>
                                 {/* Header row */}
@@ -1317,15 +1311,16 @@ export default function AccessPointsPage() {
                                       const hasData = util !== undefined;
                                       const bg = !hasData
                                         ? 'bg-muted/30'
-                                        : util > 80 ? 'bg-red-500' : util > 60 ? 'bg-orange-500' : util > 40 ? 'bg-yellow-500' : util > 20 ? 'bg-emerald-400' : 'bg-emerald-500';
-                                      const text = !hasData ? '' : util > 50 ? 'text-white' : 'text-foreground';
+                                        : util > 80 ? 'bg-destructive' : util > 60 ? 'bg-degraded' : util > 40 ? 'bg-warning' : util > 20 ? 'bg-success/60' : 'bg-success';
+                                      // The text takes each step's own foreground: white on the amber and orange steps was hard to read.
+                                      const text = !hasData ? '' : util > 80 ? 'text-destructive-foreground' : util > 60 ? 'text-degraded-foreground' : util > 40 ? 'text-warning-foreground' : 'text-foreground';
                                       return (
                                         <div
                                           key={`${mac}:${ch}`}
                                           className={`${bg} ${text} px-1 py-1.5 text-xs text-center font-mono transition-colors`}
-                                          title={hasData ? `${name} · ${t('AccessPointsPage.common.ch')} ${ch}: ${util}%` : t('AccessPointsPage.rfHealth.noData')}
+                                          title={hasData ? `${name} · ${t('AccessPointsPage.common.ch')} ${ch}: ${formatPercent(util)}` : t('AccessPointsPage.rfHealth.noData')}
                                         >
-                                          {hasData ? `${util}%` : ''}
+                                          {hasData ? `${formatPercent(util)}` : ''}
                                         </div>
                                       );
                                     })}
@@ -1337,7 +1332,7 @@ export default function AccessPointsPage() {
                             <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
                               <span>{t('AccessPointsPage.rfHealth.low')}</span>
                               <div className="flex gap-px">
-                                {[{ c: 'bg-emerald-500', l: '0-20%' }, { c: 'bg-emerald-400', l: '20-40%' }, { c: 'bg-yellow-500', l: '40-60%' }, { c: 'bg-orange-500', l: '60-80%' }, { c: 'bg-red-500', l: '80%+' }].map(s => (
+                                {[{ c: 'bg-success', l: '0-20%' }, { c: 'bg-success/60', l: '20-40%' }, { c: 'bg-warning', l: '40-60%' }, { c: 'bg-degraded', l: '60-80%' }, { c: 'bg-destructive', l: '80%+' }].map(s => (
                                   <div key={s.l} className={`${s.c} w-8 h-3 rounded-sm`} title={s.l} />
                                 ))}
                               </div>
@@ -1385,16 +1380,16 @@ export default function AccessPointsPage() {
                               <div className="flex items-center gap-2">
                                 <div className="w-16 bg-muted rounded-full h-2">
                                   <div
-                                    className={`h-2 rounded-full ${(item.utilization_percent || 0) > 70 ? 'bg-red-500' : (item.utilization_percent || 0) > 40 ? 'bg-yellow-500' : 'bg-green-500'}`}
+                                    className={`h-2 rounded-full ${(item.utilization_percent || 0) > 70 ? 'bg-destructive' : (item.utilization_percent || 0) > 40 ? 'bg-warning' : 'bg-success'}`}
                                     style={{ width: `${Math.min(item.utilization_percent || 0, 100)}%` }}
                                   />
                                 </div>
-                                <span className="text-sm">{item.utilization_percent || 0}%</span>
+                                <span className="text-sm">{formatPercent(item.utilization_percent || 0)}</span>
                               </div>
                             </TableCell>
                             <TableCell>
-                              <span className={`text-sm ${(item.interference_percent || 0) > 30 ? 'text-red-500' : (item.interference_percent || 0) > 15 ? 'text-yellow-500' : ''}`}>
-                                {item.interference_percent || 0}%
+                              <span className={`text-sm ${(item.interference_percent || 0) > 30 ? 'text-destructive' : (item.interference_percent || 0) > 15 ? 'text-warning' : ''}`}>
+                                {formatPercent(item.interference_percent || 0)}
                               </span>
                             </TableCell>
                             <TableCell className="text-sm">{item.noise_floor_dbm != null ? `${item.noise_floor_dbm} dBm` : '-'}</TableCell>
@@ -1442,19 +1437,19 @@ export default function AccessPointsPage() {
                 <div className="grid gap-4 md:grid-cols-3">
                   <Card>
                     <CardContent noOffset>
-                      <div className="text-2xl font-bold text-red-500">{(rogueAps || []).filter((r: any) => r.classification === 'rogue').length}</div>
+                      <div className="text-2xl font-bold text-destructive">{(rogueAps || []).filter((r: any) => r.classification === 'rogue').length}</div>
                       <p className="text-sm text-muted-foreground">{t('AccessPointsPage.rogueAps.rogueApsLabel')}</p>
                     </CardContent>
                   </Card>
                   <Card>
                     <CardContent noOffset>
-                      <div className="text-2xl font-bold text-yellow-500">{(rogueAps || []).filter((r: any) => r.classification === 'neighbor').length}</div>
+                      <div className="text-2xl font-bold text-warning">{(rogueAps || []).filter((r: any) => r.classification === 'neighbor').length}</div>
                       <p className="text-sm text-muted-foreground">{t('AccessPointsPage.rogueAps.neighborApsLabel')}</p>
                     </CardContent>
                   </Card>
                   <Card>
                     <CardContent noOffset>
-                      <div className="text-2xl font-bold text-green-500">{(rogueAps || []).filter((r: any) => r.classification === 'known').length}</div>
+                      <div className="text-2xl font-bold text-success">{(rogueAps || []).filter((r: any) => r.classification === 'known').length}</div>
                       <p className="text-sm text-muted-foreground">{t('AccessPointsPage.rogueAps.knownApsLabel')}</p>
                     </CardContent>
                   </Card>
@@ -1499,13 +1494,13 @@ export default function AccessPointsPage() {
                               {rogue.band && <Badge variant="outline" className="text-xs">{getBandLabel(rogue.band)}</Badge>}
                             </TableCell>
                             <TableCell>
-                              <span className={`font-medium ${(rogue.signal || -100) > -50 ? 'text-green-500' : (rogue.signal || -100) > -70 ? 'text-yellow-500' : 'text-red-500'}`}>
+                              <span className={`font-medium ${(rogue.signal || -100) > -50 ? 'text-success' : (rogue.signal || -100) > -70 ? 'text-warning' : 'text-destructive'}`}>
                                 {rogue.signal != null ? `${rogue.signal} dBm` : '-'}
                               </span>
                             </TableCell>
                             <TableCell className="text-xs">{rogue.security || '-'}</TableCell>
                             <TableCell className="text-xs">{rogue.detecting_ap_name || rogue.detecting_ap_mac || '-'}</TableCell>
-                            <TableCell className="text-xs">{rogue.last_seen ? new Date(rogue.last_seen).toLocaleString() : '-'}</TableCell>
+                            <TableCell className="text-xs">{rogue.last_seen ? formatDateTime(new Date(rogue.last_seen)) : '-'}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -1554,8 +1549,8 @@ export default function AccessPointsPage() {
                       <Card key={key}>
                         <CardContent noOffset>
                           <div className="flex justify-between items-center">
-                            <span className="text-sm text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                            <span className="font-medium">{typeof value === 'boolean' ? (value ? t('AccessPointsPage.common.enabled') : t('AccessPointsPage.common.disabled')) : String(value ?? '-')}</span>
+                            <span className="text-sm text-muted-foreground">{keyLabel(key)}</span>
+                            <span className="font-medium">{typeof value === 'boolean' ? (value ? t('AccessPointsPage.common.enabled') : t('AccessPointsPage.common.disabled')) : formatValue(value)}</span>
                           </div>
                         </CardContent>
                       </Card>
@@ -1567,20 +1562,18 @@ export default function AccessPointsPage() {
                       <CardHeader className="pb-2">
                         <CardTitle className="text-base flex items-center gap-2">
                           <Sliders className="h-4 w-4" />
-                          {getBandLabel(key) !== key ? getBandLabel(key) : key.replace(/_/g, ' ')}
+                          {getBandLabel(key) !== key ? getBandLabel(key) : keyLabel(key)}
                         </CardTitle>
                       </CardHeader>
                       <CardContent>
                         <dl className="space-y-2 text-sm">
                           {Object.entries(value).map(([settingKey, settingVal]: [string, any]) => (
                             <div key={settingKey} className="flex justify-between">
-                              <dt className="text-muted-foreground capitalize">{settingKey.replace(/_/g, ' ')}</dt>
+                              <dt className="text-muted-foreground">{keyLabel(settingKey)}</dt>
                               <dd className="font-medium">
                                 {typeof settingVal === 'boolean'
                                   ? (settingVal ? <Badge variant="default" className="text-xs">{t('AccessPointsPage.common.enabled')}</Badge> : <Badge variant="secondary" className="text-xs">{t('AccessPointsPage.common.disabled')}</Badge>)
-                                  : Array.isArray(settingVal)
-                                    ? settingVal.join(', ')
-                                    : String(settingVal ?? '-')
+                                  : formatValue(settingVal)
                                 }
                               </dd>
                             </div>
@@ -1611,7 +1604,7 @@ export default function AccessPointsPage() {
                         <div className="text-sm font-medium">{t('AccessPointsPage.radioSettings.dot11rTitle')}</div>
                         <div className="text-xs text-muted-foreground">{t('AccessPointsPage.radioSettings.dot11rDescription')}</div>
                       </div>
-                      <Switch
+                      <Switch aria-label={t('AccessPointsPage.radioSettings.dot11rTitle')}
                         checked={radioSettings.fast_roaming_enabled ?? radioSettings.dot11r ?? false}
                         onCheckedChange={(checked: boolean) =>
                           radioSettingsMutation.mutate({ fast_roaming_enabled: checked, dot11r: checked })
@@ -1626,7 +1619,7 @@ export default function AccessPointsPage() {
                         <div className="text-sm font-medium">{t('AccessPointsPage.radioSettings.dot11kTitle')}</div>
                         <div className="text-xs text-muted-foreground">{t('AccessPointsPage.radioSettings.dot11kDescription')}</div>
                       </div>
-                      <Switch
+                      <Switch aria-label={t('AccessPointsPage.radioSettings.dot11kTitle')}
                         checked={radioSettings.dot11k ?? radioSettings.rrm_enabled ?? false}
                         onCheckedChange={(checked: boolean) =>
                           radioSettingsMutation.mutate({ dot11k: checked, rrm_enabled: checked })
@@ -1641,7 +1634,7 @@ export default function AccessPointsPage() {
                         <div className="text-sm font-medium">{t('AccessPointsPage.radioSettings.dot11vTitle')}</div>
                         <div className="text-xs text-muted-foreground">{t('AccessPointsPage.radioSettings.dot11vDescription')}</div>
                       </div>
-                      <Switch
+                      <Switch aria-label={t('AccessPointsPage.radioSettings.dot11vTitle')}
                         checked={radioSettings.dot11v ?? radioSettings.bss_transition ?? false}
                         onCheckedChange={(checked: boolean) =>
                           radioSettingsMutation.mutate({ dot11v: checked, bss_transition: checked })
@@ -1671,6 +1664,7 @@ export default function AccessPointsPage() {
               <DialogTitle>{t('AccessPointsPage.renameDialog.title')}</DialogTitle>
               <DialogDescription>{t('AccessPointsPage.renameDialog.description')}</DialogDescription>
             </DialogHeader>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); renameMutation.mutate({ apId: selectedAP.id, name: renameName }); }}>
             <div className="py-4">
               <Label htmlFor="ap-name">{t('AccessPointsPage.renameDialog.nameLabel')}</Label>
               <Input
@@ -1681,14 +1675,15 @@ export default function AccessPointsPage() {
               />
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setRenameDialogOpen(false)}>{t('AccessPointsPage.common.cancel')}</Button>
+              <Button type="button" variant="outline" onClick={() => setRenameDialogOpen(false)}>{t('AccessPointsPage.common.cancel')}</Button>
               <Button
-                onClick={() => renameMutation.mutate({ apId: selectedAP.id, name: renameName })}
+                type="submit"
                 disabled={!renameName.trim() || renameMutation.isPending}
               >
                 {renameMutation.isPending ? t('AccessPointsPage.common.saving') : t('AccessPointsPage.common.save')}
               </Button>
             </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -1699,6 +1694,13 @@ export default function AccessPointsPage() {
               <DialogTitle>{t('AccessPointsPage.radioDialog.title', { band: editingRadio ? getBandLabel(editingRadio.band) : '' })}</DialogTitle>
               <DialogDescription>{t('AccessPointsPage.radioDialog.description')}</DialogDescription>
             </DialogHeader>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (editingRadio && selectedAP) {
+                    updateRadioMutation.mutate({
+                      apId: selectedAP.id,
+                      band: getCanonicalBand(editingRadio.band),
+                      data: { channel: editingRadio.channel, tx_power: editingRadio.tx_power },
+                    });
+                  } }}>
             {editingRadio && (
               <div className="space-y-4 py-4">
                 <div>
@@ -1707,7 +1709,7 @@ export default function AccessPointsPage() {
                     value={String(editingRadio.channel)}
                     onValueChange={(v) => setEditingRadio({ ...editingRadio, channel: parseInt(v) })}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('AccessPointsPage.radio.channel')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1720,10 +1722,9 @@ export default function AccessPointsPage() {
                 </div>
                 <div>
                   <Label>{t('AccessPointsPage.radioDialog.txPowerLabel')}</Label>
-                  <Input
-                    type="number"
+                  <IntegerInput aria-label={t('AccessPointsPage.radioDialog.txPowerLabel')}
                     value={editingRadio.tx_power}
-                    onChange={(e) => setEditingRadio({ ...editingRadio, tx_power: parseInt(e.target.value) || 0 })}
+                    onValueChange={(n) => setEditingRadio({ ...editingRadio, tx_power: n })}
                     min={1}
                     max={30}
                   />
@@ -1731,22 +1732,15 @@ export default function AccessPointsPage() {
               </div>
             )}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setRadioDialogOpen(false)}>{t('AccessPointsPage.common.cancel')}</Button>
+              <Button type="button" variant="outline" onClick={() => setRadioDialogOpen(false)}>{t('AccessPointsPage.common.cancel')}</Button>
               <Button
-                onClick={() => {
-                  if (editingRadio && selectedAP) {
-                    updateRadioMutation.mutate({
-                      apId: selectedAP.id,
-                      band: getCanonicalBand(editingRadio.band),
-                      data: { channel: editingRadio.channel, tx_power: editingRadio.tx_power },
-                    });
-                  }
-                }}
+                type="submit"
                 disabled={updateRadioMutation.isPending}
               >
                 {updateRadioMutation.isPending ? t('AccessPointsPage.common.applying') : t('AccessPointsPage.common.apply')}
               </Button>
             </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
 
@@ -1800,7 +1794,7 @@ export default function AccessPointsPage() {
           <span className={cn('h-2 w-2 shrink-0 rounded-full', getStatusColor(ap.status))} aria-hidden="true" />
           <div className="min-w-0">
             <div className="font-medium truncate max-w-[16rem]" title={ap.name}>{ap.name}</div>
-            <div className="text-xs text-muted-foreground truncate max-w-[16rem]">{ap.model || '-'}</div>
+            <div title={ap.model || '-'} className="text-xs text-muted-foreground truncate max-w-[16rem]">{ap.model || '-'}</div>
           </div>
         </div>
       ),
@@ -1873,7 +1867,7 @@ export default function AccessPointsPage() {
               <Eye className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.viewDetails')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => locateMutation.mutate(ap.id)}>
+            <DropdownMenuItem disabled={locateMutation.isPending} onClick={() => locateMutation.mutate(ap.id)}>
               <Locate className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.locate')}
             </DropdownMenuItem>
@@ -1948,11 +1942,12 @@ export default function AccessPointsPage() {
         <SearchBar
           placeholder={t('AccessPointsPage.list.searchPlaceholder')}
           value={searchQuery}
+          resultCount={filteredAPs.length}
           onChange={setSearchQuery}
           className="w-full sm:w-auto"
         />
         <Select value={siteFilter} onValueChange={setSiteFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.site')} className="w-full sm:w-[180px]">
             <SelectValue placeholder={t('AccessPointsPage.list.allSitesPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -1963,7 +1958,7 @@ export default function AccessPointsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('AccessPointsPage.list.allStatusesPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -1992,6 +1987,7 @@ export default function AccessPointsPage() {
           scanned and sorted; the row opens the access point. */}
       <DataTable<AccessPointSummary>
         data={filteredAPs}
+        searchQuery={searchQuery}
         columns={apColumns}
         isLoading={apLoading}
         error={apError}

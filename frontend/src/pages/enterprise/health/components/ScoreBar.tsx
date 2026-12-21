@@ -15,10 +15,10 @@ export function ScoreBar({ label, score, icon: Icon }: { label: string; score: n
     );
   }
   const color =
-    score >= 90 ? 'bg-green-500' :
-    score >= 70 ? 'bg-amber-500' :
-    score >= 50 ? 'bg-orange-500' :
-    'bg-red-500';
+    score >= 90 ? 'bg-success' :
+    score >= 70 ? 'bg-warning' :
+    score >= 50 ? 'bg-degraded' :
+    'bg-destructive';
 
   return (
     <div className="flex items-center gap-3">

@@ -43,7 +43,7 @@ function renderTab(onHaltGateway: () => void) {
 }
 
 describe('GatewaySystemTab halt confirmation', () => {
-  it('explains the power-off and does not halt on Cancel', async () => {
+  it('explains what a halt does and does not halt on Cancel', async () => {
     const user = userEvent.setup();
     const onHalt = vi.fn();
     renderTab(onHalt);
@@ -51,8 +51,8 @@ describe('GatewaySystemTab halt confirmation', () => {
     await user.click(screen.getByRole('button', { name: 'Halt' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByRole('heading', { name: 'Halt this gateway?' })).toBeInTheDocument();
-    expect(within(dialog).getByText(/powers off right away/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/FreeSDN cannot turn it back on/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/stay powered on after it halts/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/FreeSDN cannot start it again/)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());

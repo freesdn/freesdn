@@ -114,16 +114,23 @@ def accepted_task(feature: str, response: dict[str, Any]) -> dict[str, Any] | No
         if action in ("upload", "delete") and CERTIFICATE_ACTIONS[action][0] == feature:
             return {"status": "pending", "detail": "certificate_awaiting_readback"}
         return {"status": "unknown", "detail": "invalid_certificate_acknowledgement"}
-    from app.services.hypervisor_cluster_operations import ACTIONS, FEATURES
+    from app.services.hypervisor_cluster_operations import ACTIONS, FEATURES, NODE_POWER_MANUAL
 
     if feature in FEATURES:
         action = data.get("cluster_operation") if isinstance(data, dict) else None
         if isinstance(action, str) and action in ACTIONS and ACTIONS[action][0] == feature:
-            return (
-                {"status": "unknown", "detail": "node_power_requires_manual_verification"}
-                if action.startswith("node.")
-                else {"status": "pending", "detail": "ha_configuration_awaiting_readback"}
-            )
+            if not action.startswith("node."):
+                return {"status": "pending", "detail": "ha_configuration_awaiting_readback"}
+            assert isinstance(data, dict)
+            manual = data.get("node_power_observation")
+            if manual is None:
+                return {"status": "pending", "detail": "node_power_awaiting_readback"}
+            if (
+                action == "node.shutdown"
+                and isinstance(manual, str)
+                and manual in NODE_POWER_MANUAL
+            ):
+                return {"status": "unknown", "detail": NODE_POWER_MANUAL[manual]}
         return {"status": "unknown", "detail": "invalid_cluster_acknowledgement"}
     from app.services.hypervisor_guest_changes import accepted_readback
 
@@ -139,6 +146,53 @@ def accepted_task(feature: str, response: dict[str, Any]) -> dict[str, Any] | No
         # Retain uncertainty without persisting untrusted content as an ID.
         return {"status": "unknown", "detail": "invalid_task_id"}
     return None
+
+
+MIGRATION_FEATURES = frozenset({"proxmox.vm.migrate", "proxmox.container.migrate"})
+# Proxmox's HA manager takes a queued request on its next round (about 10 s).
+_HA_SETTLE = timedelta(seconds=60)
+
+
+async def _migration_readback(
+    adapter: Any, change: AdapterPendingChange, now: datetime
+) -> dict[str, Any]:
+    """Where the guest is once its migrate task finished.
+
+    A finished task is not proof the guest moved, as for creation, deletion and guest
+    changes: for an HA resource the task hands the request to Proxmox's HA manager, which
+    moves the guest on a later round, or not. (On VE 9.3 a request an HA rule forbids
+    already fails the task: "ha-manager migrate vm:201 pve2 failed: exit code 2", lab
+    2026-12-07.) So success needs the guest on the target node; while HA is still moving it
+    (or has not had its round yet) the observation keeps running.
+    """
+    payload = change.payload or {}
+    target = payload.get("target")
+    # The guest the migration moved, chosen as both appliers chose it (`_coerce_vmid`:
+    # the row's target first, then the payload): a request carrying two different ids
+    # was verified against the payload's guest while the other one was moved (gate 02
+    # follow-up).
+    candidate = change.target_id if change.target_id is not None else payload.get("vmid")
+    try:
+        vmid = str(int(str(candidate))) if candidate is not None else ""
+    except ValueError:
+        vmid = ""
+    result = await adapter.get_cluster_resources("vm")
+    rows = result.data if result.success and isinstance(result.data, list) else []
+    row = next((r for r in rows if isinstance(r, dict) and str(r.get("vmid")) == vmid), None)
+    if not isinstance(target, str) or not vmid or row is None:
+        return {"status": "unknown", "detail": "guest_location_not_verified"}
+    node = row.get("node")
+    if not isinstance(node, str) or not node:
+        # A listed guest that does not say where it is has an unreadable location, not
+        # a wrong one.
+        return {"status": "unknown", "detail": "guest_location_not_verified"}
+    if node == target:
+        return {}
+    if row.get("hastate") in {"migrate", "relocate"} or (
+        change.applied_at is not None and now - change.applied_at < _HA_SETTLE
+    ):
+        return {"status": "running", "detail": "migration_in_progress"}
+    return {"status": "failed", "detail": "guest_not_on_target_node"}
 
 
 async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> None:
@@ -176,6 +230,17 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
     creation = is_reviewed_creation(change)
     deletion = is_reviewed_deletion(change)
     guest_change = is_reviewed_guest_change(change)
+    from app.services.hypervisor_cluster_operations import (
+        NODE_POWER_FEATURES,
+        NODE_POWER_MANUAL,
+        NODE_POWER_WINDOW,
+    )
+
+    node_power = cluster_operation and change.feature in NODE_POWER_FEATURES
+    if node_power and previous.get("detail") in NODE_POWER_MANUAL.values():
+        # A shutdown no other node can report: nothing to ask, the operator verifies it.
+        change.provider_task_next_poll_at = None
+        return
     has_task = isinstance(upid, str) and node is not None and previous.get("node") == node
     if (
         not has_task
@@ -210,7 +275,12 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
         or target.Site.deleted_at is not None
         or not target.Site.is_active
         or target.Site.organization_id != change.organization_id
-        or target.Site.id != change.site_id
+        # The /gateway-proxmox-* routes stage cluster-scoped changes without a site,
+        # so they stay bound to the controller's organization; a change staged with a
+        # site still needs the controller in that site. Requiring the site for both
+        # left every task from those routes "unknown" for good, and the guest guard
+        # then refused every later change to that guest (lab VE 9.3, 2026-12-07).
+        or (change.site_id is not None and target.Site.id != change.site_id)
     ):
         observation["detail"] = "target_unavailable_or_scope_changed"
     else:
@@ -405,6 +475,29 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
                                     observation.update(
                                         await readback(adapter, validated_plan(change))
                                     )
+                                if change.feature in MIGRATION_FEATURES and observation[
+                                    "status"
+                                ] in {
+                                    "succeeded",
+                                    "warnings",
+                                }:
+                                    # The task ending is not the guest moving. Unverified until
+                                    # the guest is seen on the target node, so a location read
+                                    # that raises or runs out of time keeps the row observed
+                                    # (polled again) instead of leaving success in place.
+                                    had_warnings = observation["status"] == "warnings"
+                                    observation.update(
+                                        status="unknown", detail="guest_location_not_verified"
+                                    )
+                                    located = await _migration_readback(adapter, change, now)
+                                    if located:
+                                        observation.update(located)
+                                    elif had_warnings:
+                                        observation.update(
+                                            status="warnings", detail="provider_warnings"
+                                        )
+                                    else:
+                                        observation.update(status="succeeded", detail=None)
                     except Exception:
                         # Missing history, permissions, timeout and malformed provider data
                         # all mean unobserved, never failed or successful execution.
@@ -415,7 +508,8 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
                                 async with asyncio.timeout(2):
                                     await adapter.disconnect()
         if skip is not None:
-            if change.applied_at is None or now - change.applied_at <= timedelta(days=7):
+            watched = NODE_POWER_WINDOW if node_power else timedelta(days=7)
+            if change.applied_at is None or now - change.applied_at <= watched:
                 change.provider_task_next_poll_at = now + skip
                 return
             # Seven days without one observation: the expiry below applies,
@@ -424,6 +518,15 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
     if observation["status"] in _TERMINAL:
         observation["finished_at"] = now.isoformat()
         change.provider_task_next_poll_at = None
+    elif node_power and (change.applied_at is None or now - change.applied_at > NODE_POWER_WINDOW):
+        # Owner decision 2026-12-08: no answer within about 15 minutes leaves the row
+        # unknown, as before node power was observed; the operator resolves it.
+        observation.update(status="unknown", detail="node_power_requires_manual_verification")
+        change.provider_task_next_poll_at = None
+    elif node_power:
+        # A node going down or coming back answers nothing for a while (even the API,
+        # when it is the node FreeSDN talks to): look again shortly, whatever was seen.
+        change.provider_task_next_poll_at = now + timedelta(seconds=30)
     elif observation["status"] == "running":
         change.provider_task_next_poll_at = now + timedelta(seconds=30)
     elif change.applied_at is not None and now - change.applied_at > timedelta(days=7):

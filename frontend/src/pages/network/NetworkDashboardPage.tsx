@@ -9,6 +9,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useSiteStore } from '@/stores/siteStore';
 import { Link } from 'react-router-dom';
 import {
@@ -27,11 +28,14 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Progress } from '@/components/ui/progress';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { networkApi, NetworkSummary, NetworkTopology } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
+import { Skeleton } from '@/components/ui/skeleton';
+import { formatPercent } from '@/lib/number';
 
 // Quick navigation card
 interface QuickNavCardProps {
@@ -71,7 +75,7 @@ function QuickNavCard({ title, description, icon: Icon, iconColor, bgColor, href
 }
 
 // Device type breakdown
-function DeviceBreakdown({ devices }: { devices: Record<string, number> }) {
+function DeviceBreakdown({ devices, loading = false }: { devices: Record<string, number>; loading?: boolean }) {
   const { t } = useTranslation('network');
   const total = Object.values(devices).reduce((sum, count) => sum + count, 0);
 
@@ -80,7 +84,7 @@ function DeviceBreakdown({ devices }: { devices: Record<string, number> }) {
     access_point: { icon: Wifi, color: 'bg-purple-500', label: t('NetworkDashboardPage.deviceTypes.accessPoint') },
     gateway: { icon: Router, color: 'bg-emerald-500', label: t('NetworkDashboardPage.deviceTypes.gateway') },
     router: { icon: Router, color: 'bg-amber-500', label: t('NetworkDashboardPage.deviceTypes.router') },
-    other: { icon: Server, color: 'bg-slate-500', label: t('NetworkDashboardPage.deviceTypes.other') },
+    other: { icon: Server, color: 'bg-muted-foreground', label: t('NetworkDashboardPage.deviceTypes.other') },
   };
 
   return (
@@ -107,7 +111,13 @@ function DeviceBreakdown({ devices }: { devices: Record<string, number> }) {
             </div>
           );
         })}
-        {Object.keys(devices).length === 0 && (
+        {Object.keys(devices).length === 0 && loading && (
+          <div className="space-y-3" aria-busy="true">
+            <Skeleton className="h-8 w-full" />
+            <Skeleton className="h-8 w-full" />
+          </div>
+        )}
+        {Object.keys(devices).length === 0 && !loading && (
           <p className="text-sm text-muted-foreground text-center py-4">
             {t('NetworkDashboardPage.deviceBreakdown.empty')}
           </p>
@@ -137,15 +147,15 @@ function ClientBreakdown({ clients }: { clients: NetworkSummary['clients'] }) {
         <div className="space-y-6">
           <div className="flex items-center justify-center gap-8">
             <div className="text-center">
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-purple-100 dark:bg-purple-900/30">
-                <Wifi className="h-8 w-8 text-purple-500" />
+              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-purple-500/10" /* connection kind colour */>
+                <Wifi className="h-8 w-8 text-purple-500" /* connection kind colour */ />
               </div>
               <p className="mt-2 text-2xl font-bold">{clients.wireless}</p>
               <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.clientBreakdown.wireless')}</p>
             </div>
             <div className="text-center">
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/30">
-                <Cable className="h-8 w-8 text-blue-500" />
+              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-blue-500/10" /* connection kind colour */>
+                <Cable className="h-8 w-8 text-blue-500" /* connection kind colour */ />
               </div>
               <p className="mt-2 text-2xl font-bold">{clients.wired}</p>
               <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.clientBreakdown.wired')}</p>
@@ -155,11 +165,11 @@ function ClientBreakdown({ clients }: { clients: NetworkSummary['clients'] }) {
           <div className="space-y-2">
             <div className="flex h-3 overflow-hidden rounded-full bg-muted">
               <div 
-                className="bg-purple-500 transition-all" 
+                className="bg-purple-500 transition-all" /* connection kind colour */
                 style={{ width: `${wirelessPercent}%` }} 
               />
               <div 
-                className="bg-blue-500 transition-all" 
+                className="bg-blue-500 transition-all" /* connection kind colour */
                 style={{ width: `${wiredPercent}%` }} 
               />
             </div>
@@ -170,9 +180,9 @@ function ClientBreakdown({ clients }: { clients: NetworkSummary['clients'] }) {
           </div>
 
           {clients.blocked > 0 && (
-            <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-900 dark:bg-red-900/20">
-              <span className="text-sm text-red-600 dark:text-red-400">{t('NetworkDashboardPage.clientBreakdown.blockedClients')}</span>
-              <span className="font-bold text-red-600 dark:text-red-400">{clients.blocked}</span>
+            <div className="flex items-center justify-between rounded-lg border border-destructive/30 bg-destructive/10 p-3">
+              <span className="text-sm text-destructive">{t('NetworkDashboardPage.clientBreakdown.blockedClients')}</span>
+              <span className="font-bold text-destructive">{clients.blocked}</span>
             </div>
           )}
         </div>
@@ -189,10 +199,10 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
   const healthPercent = totalDevices > 0 ? Math.round((onlineDevices / totalDevices) * 100) : 0;
 
   const getHealthStatus = (percent: number) => {
-    if (percent >= 90) return { status: t('NetworkDashboardPage.health.excellent'), color: 'text-emerald-500', bgColor: 'bg-emerald-500' };
-    if (percent >= 70) return { status: t('NetworkDashboardPage.health.good'), color: 'text-green-500', bgColor: 'bg-green-500' };
-    if (percent >= 50) return { status: t('NetworkDashboardPage.health.fair'), color: 'text-amber-500', bgColor: 'bg-amber-500' };
-    return { status: t('NetworkDashboardPage.health.critical'), color: 'text-red-500', bgColor: 'bg-red-500' };
+    if (percent >= 90) return { status: t('NetworkDashboardPage.health.excellent'), color: 'text-success', bgColor: 'bg-success' };
+    if (percent >= 70) return { status: t('NetworkDashboardPage.health.good'), color: 'text-success', bgColor: 'bg-success' };
+    if (percent >= 50) return { status: t('NetworkDashboardPage.health.fair'), color: 'text-warning', bgColor: 'bg-warning' };
+    return { status: t('NetworkDashboardPage.health.critical'), color: 'text-destructive', bgColor: 'bg-destructive' };
   };
 
   const health = getHealthStatus(healthPercent);
@@ -227,21 +237,21 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className={cn('text-3xl font-bold', health.color)}>{healthPercent}%</span>
-              <span className="text-xs text-muted-foreground">{health.status}</span>
+              <span className={cn('text-3xl font-bold', health.color)}>{formatPercent(healthPercent)}</span>
+              <span className="text-xs text-muted-foreground">{statusText(t, health.status)}</span>
             </div>
           </div>
         </div>
         
         <div className="mt-4 grid grid-cols-2 gap-4 text-center">
-          <div className="rounded-lg bg-emerald-50 p-2 dark:bg-emerald-900/20">
-            <CheckCircle className="mx-auto h-5 w-5 text-emerald-500" />
-            <p className="mt-1 text-lg font-bold text-emerald-600 dark:text-emerald-400">{onlineDevices}</p>
+          <div className="rounded-lg bg-success/10 p-2">
+            <CheckCircle className="mx-auto h-5 w-5 text-success" />
+            <p className="mt-1 text-lg font-bold text-success">{onlineDevices}</p>
             <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.health.online')}</p>
           </div>
-          <div className="rounded-lg bg-red-50 p-2 dark:bg-red-900/20">
-            <XCircle className="mx-auto h-5 w-5 text-red-500" />
-            <p className="mt-1 text-lg font-bold text-red-600 dark:text-red-400">{summary.devices.offline}</p>
+          <div className="rounded-lg bg-destructive/10 p-2">
+            <XCircle className="mx-auto h-5 w-5 text-destructive" />
+            <p className="mt-1 text-lg font-bold text-destructive">{summary.devices.offline}</p>
             <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.health.offline')}</p>
           </div>
         </div>
@@ -251,7 +261,7 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
 }
 
 // Topology placeholder
-function TopologyPreview({ topology }: { topology?: NetworkTopology }) {
+function TopologyPreview({ topology, failed = false }: { topology?: NetworkTopology; failed?: boolean }) {
   const { t } = useTranslation('network');
   const nodeCount = topology?.nodes?.length || 0;
   const linkCount = topology?.links?.length || 0;
@@ -273,11 +283,13 @@ function TopologyPreview({ topology }: { topology?: NetworkTopology }) {
         </div>
       </CardHeader>
       <CardContent>
-        <div className="flex h-48 items-center justify-center rounded-lg border-2 border-dashed bg-muted">
+        <div className="flex h-48 items-center justify-center rounded-lg border-2 border-dashed bg-muted/30">
           <div className="text-center">
             <Network className="mx-auto h-12 w-12 text-muted-foreground" />
             <p className="mt-4 text-sm text-muted-foreground">
-              {nodeCount > 0 ? (
+              {failed ? (
+                t('common:StatsGrid.unavailable')
+              ) : nodeCount > 0 ? (
                 <>
                   <span className="font-medium text-foreground">{t('NetworkDashboardPage.topology.devicesCount', { count: nodeCount })}</span>{' '}
                   {t('NetworkDashboardPage.topology.connectedVia')}{' '}
@@ -312,7 +324,7 @@ export default function NetworkDashboardPage() {
   });
 
   // Fetch topology
-  const { data: topologyData, isLoading: topologyLoading, isError: isTopologyError } = useQuery({
+  const { data: topologyData, isLoading: topologyLoading, isError: isTopologyError, refetch: refetchTopology } = useQuery({
     queryKey: ['network-topology', { siteId: selectedSiteId }],
     queryFn: () => networkApi.topology.get(selectedSiteId ?? undefined),
   });
@@ -328,6 +340,10 @@ export default function NetworkDashboardPage() {
 
   const isLoading = summaryLoading || topologyLoading;
   const hasQueryError = isSummaryError || isTopologyError;
+  // The zeros above stand in for a summary that never came: with the read failed they would claim an empty network
+  // ("Network health 0% Critical"). Error-state sweep, 2026-12-19.
+  const summaryUnknown = isSummaryError && !summaryData;
+  const topologyUnknown = isTopologyError && !topologyData;
 
   return (
     <div className="space-y-6">
@@ -336,7 +352,7 @@ export default function NetworkDashboardPage() {
         icon={Network}
         title={t('NetworkDashboardPage.header.title')}
         subtitle={t('NetworkDashboardPage.header.subtitle')}
-        onRefresh={() => refetchSummary()}
+        onRefresh={() => { void refetchSummary(); void refetchTopology(); }}
         refreshing={isLoading}
       />
 
@@ -353,6 +369,7 @@ export default function NetworkDashboardPage() {
       <StatsGrid
         columns={4}
         isLoading={summaryLoading}
+        unavailable={summaryUnknown}
         stats={[
           {
             title: t('NetworkDashboardPage.stats.totalDevices'),
@@ -393,49 +410,53 @@ export default function NetworkDashboardPage() {
             title={t('NetworkDashboardPage.quickAccess.vlans.title')}
             description={t('NetworkDashboardPage.quickAccess.vlans.description')}
             icon={Layers}
-            iconColor="text-blue-600"
-            bgColor="bg-blue-100 dark:bg-blue-900/30"
+            iconColor="text-blue-600 dark:text-blue-400"
+            bgColor="bg-blue-500/10"
             href="/network/vlans"
-            count={summary.total_vlans}
+            count={summaryUnknown ? undefined : summary.total_vlans}
           />
           <QuickNavCard
             title={t('NetworkDashboardPage.quickAccess.wifi.title')}
             description={t('NetworkDashboardPage.quickAccess.wifi.description')}
             icon={Wifi}
-            iconColor="text-purple-600"
-            bgColor="bg-purple-100 dark:bg-purple-900/30"
+            iconColor="text-purple-600 dark:text-purple-400"
+            bgColor="bg-purple-500/10"
             href="/network/wifi"
-            count={summary.total_wifi_networks}
+            count={summaryUnknown ? undefined : summary.total_wifi_networks}
           />
           <QuickNavCard
             title={t('NetworkDashboardPage.quickAccess.clients.title')}
             description={t('NetworkDashboardPage.quickAccess.clients.description')}
             icon={Users}
-            iconColor="text-emerald-600"
-            bgColor="bg-emerald-100 dark:bg-emerald-900/30"
+            iconColor="text-emerald-600 dark:text-emerald-400"
+            bgColor="bg-emerald-500/10"
             href="/network/clients"
-            count={summary.clients.total}
+            count={summaryUnknown ? undefined : summary.clients.total}
           />
           <QuickNavCard
             title={t('NetworkDashboardPage.quickAccess.ports.title')}
             description={t('NetworkDashboardPage.quickAccess.ports.description')}
             icon={Cable}
-            iconColor="text-amber-600"
-            bgColor="bg-amber-100 dark:bg-amber-900/30"
+            iconColor="text-amber-600 dark:text-amber-400"
+            bgColor="bg-amber-500/10"
             href="/switches"
           />
         </div>
       </div>
 
       {/* Detailed Stats */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <NetworkHealth summary={summary} />
-        <DeviceBreakdown devices={summary.devices.by_type} />
-        <ClientBreakdown clients={summary.clients} />
-      </div>
+      {summaryUnknown ? (
+        <ErrorState onRetry={() => void refetchSummary()} variant="card" />
+      ) : (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <NetworkHealth summary={summary} />
+          <DeviceBreakdown devices={summary.devices.by_type} loading={summaryLoading} />
+          <ClientBreakdown clients={summary.clients} />
+        </div>
+      )}
 
       {/* Topology Preview */}
-      <TopologyPreview topology={topology} />
+      <TopologyPreview topology={topology} failed={topologyUnknown} />
     </div>
   );
 }

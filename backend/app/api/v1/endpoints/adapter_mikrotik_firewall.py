@@ -40,11 +40,11 @@ from app.schemas.gateway_vpn import (
 )
 from app.services.adapter_mikrotik_firewall import (
     OLD_PAGE_DETAIL,
-    PAUSED_DETAIL,
-    PAUSED_FEATURES,
+    OPENED_FIELD,
     RULE_FEATURES,
     GatewayMikrotikFirewallService,
     is_changed_fields_edit,
+    refuse_misplaced_opened,
     refuse_unsent_clears,
 )
 from app.services.adapter_staging import AdapterStagingService
@@ -168,15 +168,15 @@ async def stage_mikrotik_firewall_change(
             400,
             detail=("MikroTik firewall endpoint only accepts mikrotik.firewall.* features"),
         )
-    if feature in PAUSED_FEATURES:
-        raise HTTPException(400, detail=PAUSED_DETAIL)
     if (
         operation == "update"
         and feature in RULE_FEATURES
         and not is_changed_fields_edit(body.payload or {})
     ):
         raise HTTPException(400, detail=OLD_PAGE_DETAIL)
-    refuse_unsent_clears(feature, operation, body.payload or {})
+    refuse_misplaced_opened(feature, operation, body.payload or {})
+    edit = {k: v for k, v in (body.payload or {}).items() if k != OPENED_FIELD}
+    refuse_unsent_clears(feature, operation, edit)
     svc = GatewayMikrotikFirewallService(session)
     change = await svc.stage_change(
         feature=feature,

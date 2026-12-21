@@ -38,6 +38,8 @@ from app.core.dependencies import (
     is_unscoped_org_admin,
     require_permissions,
 )
+from app.core.site_access import reachable_site_ids, request_need_var
+from app.core.url_secrets import reply_text
 from app.db.session import get_session
 from app.services.fabric_connections import (
     ConnectionPermissionError,
@@ -71,6 +73,13 @@ async def get_fabric_catalog(
 
 class InvokeIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _site_need(op: Any) -> str:
+    """The grant level an operation needs at a site: a write for a staged write or a
+    live action, a read for one that changes nothing. Every invocation is a POST, so
+    the method does not tell (S3-1: a read grant lost the reads)."""
+    return "write" if getattr(op, "write", False) or getattr(op, "live_action", False) else "read"
 
 
 @router.post("/operations/{operation_id}/invoke")
@@ -125,20 +134,25 @@ async def invoke_operation(
             detail="organization admin required to invoke this operation",
         )
 
-    ctx = OperationContext(
-        organization_id=org,
-        params=dict(body.params or {}),
-        actor_id=current_user.id,
-        db=db,
-        trigger={},
-        logger=logging.getLogger("fabric.invoke"),
-        # thread the caller's per-user site grant so site-scoped
-        # handlers (e.g. VoIP originate / PBX reads) can't reach a sibling site.
-        accessible_site_ids=(
-            current_user.accessible_site_ids if current_user.is_site_limited else None
-        ),
-    )
-    result = await operation_executor.execute(op, ctx)
+    # The level of the operation's kind holds for its whole run: the site list, and
+    # the checks its handler makes (a camera snapshot asks for its site's grant: S3-1
+    # ).
+    need = request_need_var.set(_site_need(op))
+    try:
+        ctx = OperationContext(
+            organization_id=org,
+            params=dict(body.params or {}),
+            actor_id=current_user.id,
+            db=db,
+            trigger={},
+            logger=logging.getLogger("fabric.invoke"),
+            # thread the caller's per-user site grant so site-scoped
+            # handlers (e.g. VoIP originate / PBX reads) can't reach a sibling site.
+            accessible_site_ids=reachable_site_ids(current_user),
+        )
+        result = await operation_executor.execute(op, ctx)
+    finally:
+        request_need_var.reset(need)
     # Only persist on success — a write op stages an AdapterPendingChange that we
     # want durable, but a FAILED op must not leave a partial/garbage row behind.
     if result.success:
@@ -238,7 +252,7 @@ def _run_dict(r: Any, *, full: bool = True) -> dict[str, Any]:
         "trigger_payload": r.trigger_payload if full else "[redacted]",
         "success": r.success,
         "steps": (r.steps or []) if full else [],
-        "error": (r.error if full else None),
+        "error": (reply_text(r.error if full else None)),
         "duration_ms": r.duration_ms,
         "created_at": r.created_at.isoformat() if getattr(r, "created_at", None) else None,
     }
@@ -342,9 +356,13 @@ async def create_connection(
             cooldown_seconds=body.cooldown_seconds,
         )
     except ConnectionPermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=reply_text(str(exc))
+        ) from exc
     except (ConnectionValidationError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+        ) from exc
     await db.commit()
     await _sync_engine(conn)
     return _conn_dict(conn)
@@ -459,9 +477,13 @@ async def update_connection(
     try:
         conn = await svc.update(connection_id, org, current_user, **changes)
     except ConnectionPermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=reply_text(str(exc))
+        ) from exc
     except (ConnectionValidationError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+        ) from exc
     if conn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
     await db.commit()

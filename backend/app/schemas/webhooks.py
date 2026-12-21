@@ -89,6 +89,12 @@ class WebhookUpdate(BaseSchema):
     @field_validator("url")
     @classmethod
     def _url_shape(cls, v: str | None) -> str | None:
+        from app.services.webhooks import URL_HIDDEN
+
+        # How a reply shows a URL that cannot be opened: sent back unchanged, the
+        # service keeps the stored one (12-18 recheck: refused here as not http(s)).
+        if v == URL_HIDDEN:
+            return v
         return _validate_webhook_url(v)
 
     @field_validator("event_types")
@@ -111,6 +117,8 @@ class WebhookResponse(BaseSchema):
     id: UUID
     name: str
     description: str | None = None
+    # Scheme, host and port; the rest hidden (``shown_url``, SORT row 93). An update that
+    # sends this value back keeps the stored URL.
     url: str
     event_types: list[str] = Field(default_factory=list)
     # ``site_ids`` used to live here but the create/update service
@@ -130,6 +138,13 @@ class WebhookResponse(BaseSchema):
     last_failure: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _shown(cls, v: str | None) -> str:
+        from app.services.webhooks import shown_url
+
+        return shown_url(v)
 
 
 class WebhookListResponse(BaseSchema):

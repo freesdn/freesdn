@@ -27,7 +27,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
-    UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -94,6 +94,9 @@ class DriftResolution(StrEnum):
     MANUALLY_FIXED = "manually_fixed"
     ACCEPTED = "accepted"
     IGNORED = "ignored"
+    # The canonical resource the event was about is gone (a deleted VLAN, a removed
+    # DHCP scope or DNS record): nothing is left to fix or to accept.
+    OBSOLETE = "obsolete"
 
 
 class ImportStatus(StrEnum):
@@ -152,6 +155,27 @@ class AddressGroupType(StrEnum):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def default_authority_map() -> dict[str, str]:
+    """Who owns each resource type at a site until the operator says otherwise.
+
+    A plain function: SQLAlchemy wraps a column default in a callable that takes its
+    execution context, so code outside an INSERT must not call the column's default.
+    """
+    return {
+        "vlan_interface": ResourceAuthority.BRAIN,
+        "vlan_l2": ResourceAuthority.FREESDN,
+        "dhcp_scope": ResourceAuthority.BRAIN,
+        "dns_record": ResourceAuthority.BRAIN,
+        "address_group": ResourceAuthority.BRAIN,
+        "firewall_rule": ResourceAuthority.BRAIN,
+        "nat_rule": ResourceAuthority.BRAIN,
+        "vpn_tunnel": ResourceAuthority.BRAIN,
+        "port_profile": ResourceAuthority.LIMB,
+        "ssid": ResourceAuthority.LIMB,
+        "poe": ResourceAuthority.LIMB,
+    }
+
+
 class SiteRoleMap(Base, UUIDMixin, TimestampMixin):
     """
     Maps devices to roles at a site.
@@ -185,22 +209,7 @@ class SiteRoleMap(Base, UUIDMixin, TimestampMixin):
     )
 
     # Per-resource authority defaults  (see ResourceAuthority enum)
-    authority_map: Mapped[dict] = mapped_column(
-        JSONB,
-        default=lambda: {
-            "vlan_interface": ResourceAuthority.BRAIN,
-            "vlan_l2": ResourceAuthority.FREESDN,
-            "dhcp_scope": ResourceAuthority.BRAIN,
-            "dns_record": ResourceAuthority.BRAIN,
-            "address_group": ResourceAuthority.BRAIN,
-            "firewall_rule": ResourceAuthority.BRAIN,
-            "nat_rule": ResourceAuthority.BRAIN,
-            "vpn_tunnel": ResourceAuthority.BRAIN,
-            "port_profile": ResourceAuthority.LIMB,
-            "ssid": ResourceAuthority.LIMB,
-            "poe": ResourceAuthority.LIMB,
-        },
-    )
+    authority_map: Mapped[dict] = mapped_column(JSONB, default=default_authority_map)
 
     # Relationships
     assignments: Mapped[list[SiteRoleAssignment]] = relationship(
@@ -292,7 +301,16 @@ class CanonicalVLAN(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     __table_args__ = (
         Index("ix_gw_vlans_org", "organization_id"),
         Index("ix_gw_vlans_site", "site_id"),
-        UniqueConstraint("site_id", "vlan_id", name="uq_gw_vlan_per_site"),
+        # One live VLAN per tag and site. A deleted one (a delete is soft) held its
+        # tag for ever: the tag could not be made again, by the VLAN form or a
+        # template, and the insert was a 500 (fsdn-lab, 2026-12-09). Migration 044.
+        Index(
+            "uq_gw_vlan_per_site",
+            "site_id",
+            "vlan_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
         {"schema": "gateway"},
     )
 
@@ -600,6 +618,17 @@ class DistributionRecord(Base, UUIDMixin, TimestampMixin):
         PG_UUID(as_uuid=True),
         nullable=True,
     )
+
+    # The run's lifecycle event is owed (migration 069, SORT row 144): set with
+    # the end it announces, cleared by a publish that reached another process.
+    # Until then the lock cleanup publishes it again from this time on.
+    lifecycle_announce_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    # The end that event announces (migration 076): a rollback before the publish
+    # changes ``status``, and the event is still the end it was owed for.
+    lifecycle_announce_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
 class DistributionLock(Base):

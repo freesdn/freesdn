@@ -20,10 +20,11 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Activity, Loader2, Play, Search, CheckCircle2, XCircle, Ban } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -47,6 +48,7 @@ import { useToast } from '@/hooks/use-toast';
 import { agentsApi } from '@/lib/api/agents';
 import type { AgentTask } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
@@ -191,9 +193,9 @@ export function RunScanDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {scanTypeOptions.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {t}
+                  {scanTypeOptions.map((type) => (
+                    <SelectItem key={type} value={type}>
+                      {t(`RunScanDialog.scanTypes.${type}`, { defaultValue: type })}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -208,7 +210,7 @@ export function RunScanDialog({
               <Label htmlFor="scan-targets">
                 {t('RunScanDialog.form.targetsLabel')}
               </Label>
-              <Textarea
+              <Textarea spellCheck={false}
                 id="scan-targets"
                 placeholder="192.168.1.0/24&#10;10.0.0.0/24"
                 value={targetsText}
@@ -222,14 +224,13 @@ export function RunScanDialog({
             </div>
             <div>
               <Label htmlFor="scan-timeout">{t('RunScanDialog.form.timeoutLabel')}</Label>
-              <Input
+              <IntegerInput
                 id="scan-timeout"
-                type="number"
                 min={10}
                 max={1800}
                 value={timeoutSeconds}
-                onChange={(e) =>
-                  setTimeoutSeconds(parseInt(e.target.value, 10) || 300)
+                onValueChange={(n) =>
+                  setTimeoutSeconds(n)
                 }
               />
             </div>
@@ -351,7 +352,7 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-medium">
             {isCompleted ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <CheckCircle2 className="h-4 w-4 text-success" />
             ) : isFailed ? (
               <XCircle className="h-4 w-4 text-destructive" />
             ) : (
@@ -368,7 +369,7 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
             </span>
           </div>
           <Badge variant="outline" className="text-xs">
-            {task.status}
+            {statusText(t, task.status)}
           </Badge>
         </div>
 
@@ -378,7 +379,7 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
               isFailed
                 ? 'bg-destructive'
                 : isCompleted
-                ? 'bg-emerald-500'
+                ? 'bg-success'
                 : 'bg-sky-500'
             }`}
             style={{ width: `${isCompleted ? 100 : task.progress || 0}%` }}
@@ -397,13 +398,13 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
           {task.started_at ? (
             <>
               <dt className="text-muted-foreground">{t('RunScanDialog.progress.started')}</dt>
-              <dd>{new Date(task.started_at).toLocaleTimeString()}</dd>
+              <dd>{formatDateTime(new Date(task.started_at), 'time')}</dd>
             </>
           ) : null}
           {task.completed_at ? (
             <>
               <dt className="text-muted-foreground">{t('RunScanDialog.progress.completed')}</dt>
-              <dd>{new Date(task.completed_at).toLocaleTimeString()}</dd>
+              <dd>{formatDateTime(new Date(task.completed_at), 'time')}</dd>
             </>
           ) : null}
         </dl>

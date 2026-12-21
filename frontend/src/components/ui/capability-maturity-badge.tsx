@@ -57,6 +57,7 @@ export function CapabilityMaturityBadge({
   if (resolved.maturity === 'stable') {
     const badge = (
       <span
+        tabIndex={resolved.notes ? 0 : undefined}
         className={cn(
           base,
           'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
@@ -91,7 +92,7 @@ export function CapabilityMaturityBadge({
     <TooltipProvider delayDuration={150}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className={cn(base, 'cursor-help', color, className)}>
+          <span tabIndex={0} className={cn(base, 'cursor-help', color, className)}>
             <Icon className="h-3 w-3" aria-hidden="true" />
             {label}
           </span>

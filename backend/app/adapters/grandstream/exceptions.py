@@ -11,6 +11,7 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterOutcomeUnknownError,
     AdapterTimeoutError,
 )
 
@@ -51,6 +52,11 @@ class GrandstreamApiError(GrandstreamError):
     ):
         super().__init__(message, adapter_id=adapter_id)
         self.status_code = status_code
+
+
+class GrandstreamUnsettledWriteError(GrandstreamApiError, AdapterOutcomeUnknownError):
+    """A write the phone answered with a server error: it may have been made (SORT
+    E80)."""
 
 
 class GrandstreamProvisioningError(GrandstreamError):

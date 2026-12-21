@@ -266,7 +266,7 @@ export const WallCell = memo(function WallCell({
       <div
         className={cn(
           'relative w-full h-full bg-muted rounded-sm overflow-hidden group',
-          highlighted && 'ring-2 ring-red-500 animate-pulse',
+          highlighted && 'ring-2 ring-destructive animate-pulse',
         )}
         style={{ contain: 'layout style paint' }}
         onDoubleClick={handleDoubleClick}
@@ -281,19 +281,19 @@ export const WallCell = memo(function WallCell({
         </div>
         {showLabel && (
           <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent px-1.5 py-1">
-            <span className={cn('text-white font-medium truncate block', compact ? 'text-[9px]' : 'text-xs')}>
+            <span className={cn('text-white font-medium truncate block', compact ? 'text-[9px]' : 'text-xs')} title={camera.name}>
               {camera.name}
             </span>
           </div>
         )}
         {showStatus && (
           <div className="absolute top-1 left-1">
-            <Circle className="h-2 w-2 fill-red-500 text-red-500" />
+            <Circle className="h-2 w-2 fill-destructive text-destructive" />
           </div>
         )}
         {/* Remove button */}
-        <div className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button
+        <div className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+          <button aria-label={t('common:remove')}
             onClick={handleRemove}
             className="h-5 w-5 rounded bg-black/60 hover:bg-black/80 flex items-center justify-center text-white/80 hover:text-white"
           >
@@ -308,8 +308,8 @@ export const WallCell = memo(function WallCell({
   return (
     <div
       className={cn(
-        'relative w-full h-full bg-black rounded-sm overflow-hidden group',
-        highlighted && 'ring-2 ring-red-500 animate-pulse',
+        'relative w-full h-full on-dark bg-black rounded-sm overflow-hidden group',
+        highlighted && 'ring-2 ring-destructive animate-pulse',
         dragOver && 'ring-2 ring-primary',
       )}
       style={{ contain: 'layout style paint' }}
@@ -331,6 +331,7 @@ export const WallCell = memo(function WallCell({
           ) : replay.videoUrl ? (
             <video
               src={replay.videoUrl}
+              aria-label={camera.name}
               autoPlay
               controls
               className="w-full h-full object-contain"
@@ -341,11 +342,11 @@ export const WallCell = memo(function WallCell({
             </div>
           )}
           {/* Replay overlay bar */}
-          <div className="absolute top-0 left-0 right-0 bg-amber-600/90 px-2 py-0.5 flex items-center justify-between z-20">
+          <div className="absolute top-0 left-0 right-0 bg-warning/90 px-2 py-0.5 flex items-center justify-between z-20">
             <span className="text-[10px] text-white font-medium flex items-center gap-1">
               <Rewind className="h-3 w-3" /> {t('WallCell.replay.label')}
             </span>
-            <button
+            <button aria-label={t('common:cancel')}
               onClick={(e) => { e.stopPropagation(); onCancelReplay?.(index); }}
               className="text-white/80 hover:text-white"
             >
@@ -359,6 +360,7 @@ export const WallCell = memo(function WallCell({
         <MseLivePlayer
           key={`mse-${camera.id}-${streamQuality}`}
           cameraId={camera.id}
+          label={camera.name}
           quality={streamQuality}
           muted
           className="w-full h-full object-contain"
@@ -391,8 +393,8 @@ export const WallCell = memo(function WallCell({
               <div className="absolute inset-0 flex items-center justify-center bg-muted/50">
                 {reconnecting ? (
                   <div className="flex flex-col items-center gap-1">
-                    <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
-                    {!compact && <span className="text-[10px] text-amber-400 font-medium">{t('WallCell.status.reconnecting')}</span>}
+                    <Loader2 className="h-5 w-5 animate-spin text-warning" />
+                    {!compact && <span className="text-[10px] text-warning font-medium">{t('WallCell.status.reconnecting')}</span>}
                   </div>
                 ) : (
                   <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/40" />
@@ -427,7 +429,7 @@ export const WallCell = memo(function WallCell({
           {/* Loading indicator · subtle pulse on refresh */}
           {snapshotLoading && snapshotSrc && (
             <div className="absolute top-1 right-1">
-              <div className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-pulse" />
+              <div className="h-1.5 w-1.5 rounded-full bg-info animate-pulse" />
             </div>
           )}
         </>
@@ -437,7 +439,7 @@ export const WallCell = memo(function WallCell({
 
       {/* Event highlight badge */}
       {highlighted && !replay && (
-        <div className="absolute top-1 left-1/2 -translate-x-1/2 z-30 bg-red-600/90 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
+        <div className="absolute top-1 left-1/2 -translate-x-1/2 z-30 bg-destructive/90 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
           {EVENT_LABEL_KEYS[highlighted.type] ? t(`WallCell.eventLabels.${EVENT_LABEL_KEYS[highlighted.type]}`) : highlighted.type}
         </div>
       )}
@@ -447,15 +449,15 @@ export const WallCell = memo(function WallCell({
         <div className={cn(
           'absolute z-10 flex items-center gap-0.5 font-bold rounded',
           reconnecting
-            ? 'bg-amber-600/90 text-white'
+            ? 'bg-warning/90 text-white'
             : canvasError
-              ? 'bg-red-600/90 text-white'
-              : 'bg-blue-600/90 text-white',
+              ? 'bg-destructive/90 text-white'
+              : 'bg-info/90 text-white',
           compact ? 'top-1 left-1 text-[7px] px-1 py-0' : 'top-1 left-1 text-[9px] px-1.5 py-0.5',
         )}>
           <span className={cn(
             'h-1.5 w-1.5 rounded-full animate-pulse',
-            reconnecting ? 'bg-amber-200' : canvasError ? 'bg-red-200' : 'bg-white',
+            reconnecting ? 'bg-warning' : canvasError ? 'bg-destructive' : 'bg-white',
           )} />
           {reconnecting ? t('WallCell.status.retry') : canvasError ? t('WallCell.status.err') : t('WallCell.status.live')}{actualFps > 0 && !compact ? ` ${actualFps}fps` : ''}
         </div>
@@ -464,7 +466,7 @@ export const WallCell = memo(function WallCell({
       {/* Recording indicator */}
       {camera.is_recording && !replay && (
         <div className={cn(
-          'absolute top-1 z-10 flex items-center gap-0.5 bg-red-600/90 text-white font-bold rounded',
+          'absolute top-1 z-10 flex items-center gap-0.5 bg-destructive/90 text-white font-bold rounded',
           compact ? 'right-1 text-[7px] px-1 py-0' : 'right-1 text-[9px] px-1.5 py-0.5',
         )}>
           <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
@@ -475,7 +477,7 @@ export const WallCell = memo(function WallCell({
       {/* Status dot */}
       {showStatus && !camera.is_recording && !shouldShowLive && !replay && (
         <div className="absolute top-1 left-1 z-10">
-          <Circle className="h-2 w-2 fill-emerald-500 text-emerald-500" />
+          <Circle className="h-2 w-2 fill-success text-success" />
         </div>
       )}
 
@@ -483,7 +485,7 @@ export const WallCell = memo(function WallCell({
       {showLabel && !replay && (
         <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent z-10">
           <div className={cn('flex items-center justify-between', compact ? 'px-1 py-0.5' : 'px-2 py-1')}>
-            <span className={cn('text-white font-medium truncate', compact ? 'text-[9px] max-w-[70%]' : 'text-xs max-w-[75%]')}>
+            <span className={cn('text-white font-medium truncate', compact ? 'text-[9px] max-w-[70%]' : 'text-xs max-w-[75%]')} title={camera.name}>
               {camera.name}
             </span>
             {!compact && (
@@ -496,9 +498,12 @@ export const WallCell = memo(function WallCell({
         </div>
       )}
 
-      {/* Hover controls */}
+      {/* Hover controls. The layer sits over the name label, so the full name is its hover hint. */}
       {!replay && (
-        <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity z-20">
+        <div
+          className="absolute inset-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity z-20"
+          title={camera.name}
+        >
           <div className="absolute top-1 right-1 flex gap-1">
             {!focused && isOnline && (
               <button
@@ -507,7 +512,7 @@ export const WallCell = memo(function WallCell({
                   'rounded bg-black/60 hover:bg-black/80 flex items-center justify-center text-white/80 hover:text-white',
                   compact ? 'h-5 w-5' : 'h-6 w-6',
                 )}
-                title={t('WallCell.actions.enlarge')}
+                aria-label={t('WallCell.actions.enlarge')} title={t('WallCell.actions.enlarge')}
               >
                 <Maximize2 className={compact ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
               </button>
@@ -518,7 +523,7 @@ export const WallCell = memo(function WallCell({
                 'rounded bg-black/60 hover:bg-black/80 flex items-center justify-center text-white/80 hover:text-white',
                 compact ? 'h-5 w-5' : 'h-6 w-6',
               )}
-              title={t('WallCell.actions.remove')}
+              aria-label={t('WallCell.actions.remove')} title={t('WallCell.actions.remove')}
             >
               <X className={compact ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
             </button>
@@ -533,7 +538,7 @@ export const WallCell = memo(function WallCell({
           className="fixed z-50 bg-popover border border-border rounded-md shadow-lg py-1 min-w-[180px] text-sm"
           style={{ left: contextMenuPos.x, top: contextMenuPos.y }}
         >
-          <div className="px-2 py-1 text-xs font-medium text-muted-foreground truncate border-b border-border mb-1">
+          <div title={camera.name} className="px-2 py-1 text-xs font-medium text-muted-foreground truncate border-b border-border mb-1">
             {camera.name}
           </div>
           {onReplay && (

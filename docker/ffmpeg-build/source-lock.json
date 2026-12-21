@@ -6,5 +6,12 @@
   "public_key_sha256": "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5",
   "signature_sha256": "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
   "patch_sha256": "e2dce9ea258e10032ff2ca303fe93414f3e4c5bdf230c011d9c09ad36d11c02f",
-  "backports": []
+  "backports": [],
+  "local_patches": [
+    {
+      "file": "rtsp-same-origin-redirect.patch",
+      "sha256": "f680a61e4ae8b1ab20be71a140811cca6f4d7b33837562f8dce2872c993609b0",
+      "reason": "Refuse an RTSP redirect that changes the protocol, host or port; FFmpeg 9.1 follows it and only drops the stored credentials."
+    }
+  ]
 }

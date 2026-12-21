@@ -43,6 +43,8 @@ from app.adapters.proxmox.models import (
     ProxmoxFirewallRule,
     ProxmoxHAGroup,
     ProxmoxHAResource,
+    ProxmoxHARule,
+    ProxmoxHARuleNode,
     ProxmoxNetworkInterface,
     ProxmoxNodeInfo,
     ProxmoxNodeService,
@@ -65,6 +67,181 @@ from app.modules.hypervisor.sdn_schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# What Proxmox VE 9 answers GET /cluster/ha/groups with (HTTP 500): its HA groups became
+# HA rules (lab PVE 9.3.1, 2026-12-07).
+# A Proxmox user id is ``user@realm`` and a realm never holds ``!``, so
+# ``user@realm!name`` can only be an API token id (Proxmox's own patterns).
+_TOKEN_ID_RE = re.compile(r"^[^\s:/]+@[A-Za-z][A-Za-z0-9.\-_]+![A-Za-z][A-Za-z0-9.\-_]+$")
+_HA_GROUPS_MIGRATED = "ha groups have been migrated to rules"
+HA_GROUPS_REPLACED = "Proxmox VE 9 replaced HA groups with HA rules; see the HA rules"
+# What an older Proxmox VE answers GET /cluster/ha/rules with: HTTP 501, "Method 'GET
+# /cluster/ha/rules' not implemented" (its API router has no such path).
+HA_RULES_ABSENT = "This Proxmox VE has HA groups, not HA rules (rules came with VE 9)"
+CHANGED_SINCE_READ = (
+    "Proxmox refused this and wrote nothing: the configuration changed since FreeSDN "
+    "read it. Read it again and review the change again."
+)
+MISSING_PRIVILEGE = "Proxmox refused this: the user or API token FreeSDN uses lacks "
+
+
+def _ha_rule(raw: dict[str, Any]) -> ProxmoxHARule:
+    """One rule as Proxmox VE 9 lists it: ``resources`` "ct:200,vm:201", ``nodes``
+    "pve1:2,pve2:1" (a node without ``:`` has no priority), ``strict``/``disable`` 0|1."""
+    nodes = []
+    for item in str(raw.get("nodes") or "").split(","):
+        name, _, priority = item.strip().partition(":")
+        if name:
+            nodes.append(
+                ProxmoxHARuleNode(node=name, priority=int(priority) if priority.isdigit() else None)
+            )
+    return ProxmoxHARule(
+        rule=str(raw.get("rule", "")),
+        type=str(raw.get("type", "")),
+        resources=[r.strip() for r in str(raw.get("resources") or "").split(",") if r.strip()],
+        nodes=nodes,
+        affinity=str(raw.get("affinity") or ""),
+        strict=bool(int(raw.get("strict") or 0)),
+        disabled=bool(int(raw.get("disable") or 0)),
+        comment=str(raw.get("comment") or ""),
+    )
+
+
+PRUNE_KEEP_OPTIONS = (
+    "keep_last",
+    "keep_hourly",
+    "keep_daily",
+    "keep_weekly",
+    "keep_monthly",
+    "keep_yearly",
+)
+
+
+def prune_backups_option(**keeps: Any) -> str | None:
+    """The keep options as Proxmox's one ``prune-backups`` property, or None for none.
+
+    Proxmox takes them only inside that property (``keep-last=3,keep-daily=7``); sent as
+    parameters of their own they are refused ("Parameter verification failed", lab PVE
+    9.3.1, 2026-12-08), so every prune FreeSDN sent that way failed. With no option
+    Proxmox uses the storage's own retention. A keep value is a whole number of at least
+    1: Proxmox reads 0 as not set (lab: keep-last=0 alone kept every archive), so a 0
+    would quietly prune by the other options or not at all. Raises ValueError.
+    """
+    unknown = sorted(set(keeps) - set(PRUNE_KEEP_OPTIONS))
+    if unknown:
+        raise ValueError(f"unknown prune option: {', '.join(unknown)}")
+    parts: list[str] = []
+    for name in PRUNE_KEEP_OPTIONS:
+        value = keeps.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a whole number of at least 1")
+        parts.append(f"{name.replace('_', '-')}={value}")
+    return ",".join(parts) or None
+
+
+def _api_failure(exc: BaseException) -> AdapterResult:
+    """A refused call's result: the missing privilege when Proxmox named one.
+
+    Otherwise only the error's class name, as before (its text can carry internals). A
+    read the account may not make said only "ProxmoxApiError" (office PVE 9.3.1, whose
+    PVEAuditor role has no Sys.Syslog, 2026-12-07).
+    """
+    if getattr(exc, "digest_mismatch", False) is True:
+        return AdapterResult.fail(CHANGED_SINCE_READ)
+    privilege = getattr(exc, "missing_privilege", None)
+    if isinstance(privilege, str) and privilege:
+        acl_path = getattr(exc, "acl_path", None)
+        where = f" on {acl_path}" if isinstance(acl_path, str) and acl_path else ""
+        names = " or ".join(privilege.split("|"))
+        return AdapterResult.fail(
+            f"{MISSING_PRIVILEGE}{names}{where}. Grant it in Proxmox under Datacenter, Permissions."
+        )
+    return AdapterResult.fail(type(exc).__name__)
+
+
+def cloudinit_values(rows: Any) -> dict[str, Any]:
+    """A guest's cloud-init settings, one value each, from Proxmox's ``cloudinit`` read.
+
+    Proxmox answers with rows of ``key``, ``value`` (what the cloud-init drive holds),
+    ``pending`` (a changed value not yet on the drive) and ``delete`` (a removal not yet
+    on it). The value shown is the one the next drive will hold. Before 27.01 the rows
+    were dropped (the service kept only a dict), so the guest drawer never showed a
+    setting (lab cluster, VE 9.3.1).
+    """
+    if isinstance(rows, dict):
+        return rows
+    values: dict[str, Any] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not row.get("key") or row.get("delete"):
+            continue
+        values[str(row["key"])] = row["pending"] if "pending" in row else row.get("value")
+    return values
+
+
+def cloudinit_update_form(config: dict[str, Any]) -> dict[str, Any]:
+    """The settings to send, with each emptied one in Proxmox's ``delete`` list.
+
+    Sent as ``nameserver=``, Proxmox answers 200 and keeps the old value (lab cluster, VE
+    9.3.1), so a setting cleared in the guest drawer stayed while the page said saved. A
+    setting left out is kept; an empty one is removed.
+    """
+    form = {k: v for k, v in config.items() if k != "delete" and v != ""}
+    cleared = [k for k, v in config.items() if k != "delete" and v == ""]
+    given = config.get("delete")
+    if isinstance(given, str):
+        cleared += [k for k in re.split(r"[,;\s]+", given) if k]
+    if cleared:
+        form["delete"] = ",".join(dict.fromkeys(cleared))
+    return form
+
+
+def _ceph_osd_rows(data: Any) -> list[dict[str, Any]]:
+    """The OSDs in Proxmox's answer to ``ceph/osd``, one row each.
+
+    Proxmox answers with the CRUSH tree (``{"root": {...}, "flags": "..."}``: root, hosts,
+    then OSD leaves), not a list; the read kept only lists and showed no OSDs (lab VE 9.3,
+    Ceph 20.2, 2026-12-07). Each OSD keeps Proxmox's fields and gains the ones FreeSDN's
+    Ceph page reads: ``host``, ``up`` and byte counts.
+    """
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    rows: list[dict[str, Any]] = []
+
+    def walk(node: Any, host: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if node.get("type") == "host":
+            host = node.get("name", host)
+        if node.get("type") == "osd":
+            row = {k: v for k, v in node.items() if k != "children"}
+            row.setdefault("host", host)
+            row.setdefault("up", row.get("status") == "up")
+            total, used = row.get("total_space"), row.get("bytes_used")
+            if type(total) is int and type(used) is int:
+                row.setdefault("total_bytes", total)
+                row.setdefault("used_bytes", used)
+                row.setdefault("avail_bytes", max(total - used, 0))
+            rows.append(row)
+        for child in node.get("children") or []:
+            walk(child, host)
+
+    if isinstance(data, dict):
+        walk(data.get("root"), None)
+    return rows
+
+
+def _ceph_failure(exc: ProxmoxApiError, node: str) -> AdapterResult:
+    """A Ceph read that Proxmox refused.
+
+    A node without Ceph answers every Ceph read with HTTP 500 "binary not installed:
+    /usr/bin/ceph-mon"; say that instead of the exception's class name.
+    """
+    text = str(exc)
+    if "binary not installed" in text and "ceph" in text:
+        return AdapterResult.fail(f"Ceph is not installed on node {node}")
+    return _api_failure(exc)
 
 
 def _open_binary_for_read(file_path: str) -> BinaryIO:
@@ -213,6 +390,10 @@ class ProxmoxAdapter(BaseAdapter):
         # the gateway services) can short-circuit redundant ``connect()``
         # calls. Set inside ``connect()`` once authentication succeeds.
         self._connected: bool = False
+        # A token given as the login (its id as the user, its secret as the
+        # password) is token auth: a ticket login with a token id always fails.
+        if not (token_id or token_secret) and password and _TOKEN_ID_RE.match(username):
+            token_id, token_secret, username, password = username, password, "", ""
         self._config = ProxmoxClientConfig(
             host=host,
             port=port,
@@ -231,8 +412,8 @@ class ProxmoxAdapter(BaseAdapter):
         await self.connect()
         return self
 
-    async def __aexit__(self, *exc: object) -> None:
-        await self.disconnect()
+    # The exit is BaseAdapter's: a disconnect that fails is logged, and a migration's
+    # accepted task id is not lost to its client's close error.
 
     # ── BaseAdapter required methods ───────────────────────────────────────
 
@@ -409,7 +590,7 @@ class ProxmoxAdapter(BaseAdapter):
                 "Unexpected cluster status response", error_code="invalid_response"
             )
         except ProxmoxApiError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _api_failure(exc)
 
     async def get_cluster_resources(self, resource_type: str | None = None) -> AdapterResult:
         """Get unified cluster resource list (nodes, VMs, storage, etc.)."""
@@ -425,7 +606,7 @@ class ProxmoxAdapter(BaseAdapter):
                 )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_ha_status(self) -> AdapterResult:
         """Get HA cluster status."""
@@ -434,11 +615,11 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.CLUSTER_HA_STATUS)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_ha_configuration(self, kind: str) -> AdapterResult:
         """Raw HA configuration, retaining identities/defaults without empty fallbacks."""
-        if kind not in {"resources", "groups"}:
+        if kind not in {"resources", "groups", "rules"}:
             raise ValueError("Invalid HA configuration kind")
         self._ensure_connected()
         assert self._client is not None
@@ -450,8 +631,11 @@ class ProxmoxAdapter(BaseAdapter):
         except ProxmoxApiError:
             return AdapterResult.fail("HA configuration unavailable")
 
-    async def get_cluster_operation_state(self, *, include_groups: bool = False) -> AdapterResult:
-        """Read-only impact review. Group API errors after rule migration fail closed."""
+    async def get_cluster_operation_state(
+        self, *, include_groups: bool = False, include_rules: bool = False
+    ) -> AdapterResult:
+        """Read-only impact review. Group or rule API errors fail closed; a VE 9 cluster
+        asked for groups, or an older one asked for rules, says which it has."""
         self._ensure_connected()
         assert self._client is not None
         try:
@@ -467,7 +651,19 @@ class ProxmoxAdapter(BaseAdapter):
                 "resources": await self._client.get("/cluster/ha/resources"),
             }
             if include_groups:
-                data["groups"] = await self._client.get("/cluster/ha/groups")
+                try:
+                    data["groups"] = await self._client.get(C.CLUSTER_HA_GROUPS)
+                except ProxmoxApiError as e:
+                    if _HA_GROUPS_MIGRATED in str(e):
+                        return AdapterResult.fail(HA_GROUPS_REPLACED)
+                    raise
+            if include_rules:
+                try:
+                    data["rules"] = await self._client.get(C.CLUSTER_HA_RULES)
+                except ProxmoxApiError as e:
+                    if e.status_code == 501:
+                        return AdapterResult.fail(HA_RULES_ABSENT)
+                    raise
             return AdapterResult.ok(data)
         except (ProxmoxApiError, ValueError):
             return AdapterResult.fail("Cluster impact unavailable")
@@ -496,13 +692,18 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(resources)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_ha_groups(self) -> AdapterResult:
-        """Get HA groups."""
+        """Get HA groups (Proxmox VE 8 and older; PVE 9 replaced them with HA rules)."""
         self._ensure_connected()
         try:
-            data = await self._client.get(C.CLUSTER_HA_GROUPS)  # type: ignore[union-attr]
+            try:
+                data = await self._client.get(C.CLUSTER_HA_GROUPS)  # type: ignore[union-attr]
+            except ProxmoxApiError as e:
+                if _HA_GROUPS_MIGRATED in str(e):
+                    return AdapterResult.fail(HA_GROUPS_REPLACED)
+                raise
             if not isinstance(data, list):
                 return AdapterResult.ok([])
             groups = [
@@ -517,7 +718,23 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(groups)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
+
+    async def get_ha_rules(self) -> AdapterResult:
+        """Get HA rules (Proxmox VE 9; older releases have HA groups instead)."""
+        self._ensure_connected()
+        try:
+            try:
+                data = await self._client.get(C.CLUSTER_HA_RULES)  # type: ignore[union-attr]
+            except ProxmoxApiError as e:
+                if e.status_code == 501:
+                    return AdapterResult.fail(HA_RULES_ABSENT)
+                raise
+            if not isinstance(data, list):
+                return AdapterResult.fail("Unexpected response")
+            return AdapterResult.ok([_ha_rule(r) for r in data if isinstance(r, dict)])
+        except ProxmoxApiError as e:
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NODES
@@ -548,7 +765,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(nodes)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_status(self, node: str) -> AdapterResult:
         """Get detailed node status."""
@@ -574,7 +791,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(info)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def reboot_node(
         self, node: str, *, confirmed: bool = False, force: bool = False
@@ -605,7 +822,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def shutdown_node(
         self, node: str, *, confirmed: bool = False, force: bool = False
@@ -636,7 +853,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_services(self, node: str) -> AdapterResult:
         """Get node services."""
@@ -657,7 +874,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(services)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def node_service_action(
         self,
@@ -677,7 +894,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_syslog(
         self, node: str, limit: int = 50, start: int = 0, service: str | None = None
@@ -693,7 +910,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_disks(self, node: str) -> AdapterResult:
         """Get physical disks on a node."""
@@ -719,7 +936,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(disks)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_disk_smart(self, node: str, disk: str) -> AdapterResult:
         """Get SMART health data for a specific disk."""
@@ -731,7 +948,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_dns(self, node: str) -> AdapterResult:
         """Get node DNS configuration."""
@@ -740,7 +957,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.NODE_DNS.format(node=node))  # type: ignore[union-attr]
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_time(self, node: str) -> AdapterResult:
         """Get node time/timezone info."""
@@ -749,7 +966,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.NODE_TIME.format(node=node))  # type: ignore[union-attr]
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VIRTUAL MACHINES (QEMU)
@@ -765,7 +982,7 @@ class ProxmoxAdapter(BaseAdapter):
             vms = [self._parse_vm(v, node, "qemu") for v in data]
             return AdapterResult.ok(vms)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_all_vms(self) -> AdapterResult:
         """Get VMs across all nodes."""
@@ -782,7 +999,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(vms)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_vm_status(self, node: str, vmid: int) -> AdapterResult:
         """Get detailed VM status."""
@@ -795,7 +1012,7 @@ class ProxmoxAdapter(BaseAdapter):
                 return AdapterResult.fail("Unexpected response")
             return AdapterResult.ok(self._parse_vm(data, node, "qemu"))
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_vm_config(self, node: str, vmid: int, *, current: bool = False) -> AdapterResult:
         """Get VM configuration."""
@@ -807,7 +1024,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def update_vm_config(
         self, node: str, vmid: int, config: dict[str, Any], *, force: bool = False
@@ -820,7 +1037,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def start_vm(self, node: str, vmid: int, *, force: bool = False) -> AdapterResult:
         """Start a VM."""
@@ -878,7 +1095,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "newid": newid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def migrate_vm(
         self,
@@ -900,7 +1117,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "target": target})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def resize_vm_disk(
         self,
@@ -927,7 +1144,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def convert_to_template(
         self,
@@ -947,7 +1164,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_vm_vnc(self, node: str, vmid: int) -> AdapterResult:
         """Get VNC proxy ticket for console access."""
@@ -959,7 +1176,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_console_proxy(
         self,
@@ -991,7 +1208,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def create_vm(
         self,
@@ -1056,7 +1273,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "vmid": vmid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def create_container(
         self,
@@ -1082,6 +1299,7 @@ class ProxmoxAdapter(BaseAdapter):
         tags: str = "",
         nameserver: str = "",
         searchdomain: str = "",
+        nesting: bool = False,
         force: bool = False,
     ) -> AdapterResult:
         """Create a new LXC container."""
@@ -1117,12 +1335,14 @@ class ProxmoxAdapter(BaseAdapter):
                 payload["nameserver"] = nameserver
             if searchdomain:
                 payload["searchdomain"] = searchdomain
+            if nesting:
+                payload["features"] = "nesting=1"
             data = await self._client.post(  # type: ignore[union-attr]
                 C.NODE_LXC.format(node=node), data=payload, force=force
             )
             return AdapterResult.ok({"upid": data, "vmid": vmid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_vm(
         self,
@@ -1165,13 +1385,18 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "vmid": vmid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def assert_vmid_unused(self, vmid: int) -> AdapterResult:
         """Read the cluster's allocation index; an ACL-filtered guest list is insufficient."""
         self._ensure_connected()
         try:
             data = await self._client.get("/cluster/nextid", params={"vmid": vmid})  # type: ignore[union-attr]
+            # Proxmox sends the id as a string ("100", lab PVE 9.3.1), as for
+            # get_next_vmid: taking only an int refused every reviewed creation and
+            # left every reviewed deletion "not verified".
+            if isinstance(data, str) and data.isascii() and data.isdigit():
+                data = int(data)
             if type(data) is not int or data != vmid:
                 return AdapterResult.fail("Invalid VMID availability response")
             return AdapterResult.ok(data)
@@ -1183,11 +1408,15 @@ class ProxmoxAdapter(BaseAdapter):
         self._ensure_connected()
         try:
             data = await self._client.get("/cluster/nextid")  # type: ignore[union-attr]
+            # Proxmox sends the id as a string ("100", lab PVE 9.3.1); this read
+            # refused every answer until it took both.
+            if isinstance(data, str) and data.isascii() and data.isdigit():
+                data = int(data)
             if type(data) is not int or not 100 <= data <= 999999999:
                 return AdapterResult.fail("Invalid next VMID response")
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def create_ha_resource(
         self,
@@ -1223,7 +1452,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_ha_resource(self, sid: str, *, force: bool = False) -> AdapterResult:
         """Remove HA membership without purging rules. Never retry without this guard."""
@@ -1236,7 +1465,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def create_ha_group(
         self,
@@ -1265,7 +1494,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_ha_group(self, group: str, *, force: bool = False) -> AdapterResult:
         """Delete an HA group."""
@@ -1277,7 +1506,113 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
+
+    @staticmethod
+    def _ha_rule_body(
+        type: str,
+        resources: list[str],
+        nodes: list[dict[str, Any]],
+        affinity: str,
+    ) -> dict[str, Any]:
+        """The fields both a new and an edited Proxmox VE 9 HA rule carry. ``nodes`` are
+        ``{"node", "priority"}`` (priority ``None``: none), sent as "pve1:2,pve2"."""
+        payload: dict[str, Any] = {"type": type, "resources": ",".join(resources)}
+        if type == "node-affinity":
+            payload["nodes"] = ",".join(
+                n["node"] if n.get("priority") is None else f"{n['node']}:{n['priority']}"
+                for n in nodes
+            )
+        else:
+            payload["affinity"] = affinity
+        return payload
+
+    async def create_ha_rule(
+        self,
+        rule: str,
+        type: str,
+        resources: list[str],
+        nodes: list[dict[str, Any]],
+        *,
+        affinity: str = "positive",
+        strict: bool = False,
+        disabled: bool = False,
+        comment: str = "",
+        force: bool = False,
+    ) -> AdapterResult:
+        """Create a Proxmox VE 9 HA rule (node-affinity or resource-affinity).
+
+        A node-affinity rule's ``affinity`` is sent only when negative: positive is
+        Proxmox's default, and VE 9.3 is the first release documented with the field
+        for node-affinity rules.
+        """
+        self._ensure_connected()
+        try:
+            payload = {"rule": rule, **self._ha_rule_body(type, resources, nodes, affinity)}
+            if type == "node-affinity":
+                if affinity == "negative":
+                    payload["affinity"] = affinity
+                if strict:
+                    payload["strict"] = 1
+            if disabled:
+                payload["disable"] = 1
+            if comment:
+                payload["comment"] = comment
+            data = await self._client.post(  # type: ignore[union-attr]
+                C.CLUSTER_HA_RULES, data=payload, force=force
+            )
+            return AdapterResult.ok(data)
+        except ProxmoxApiError as e:
+            return _api_failure(e)
+
+    async def update_ha_rule(
+        self,
+        rule: str,
+        type: str,
+        resources: list[str],
+        nodes: list[dict[str, Any]],
+        *,
+        affinity: str = "positive",
+        strict: bool = False,
+        disabled: bool = False,
+        comment: str = "",
+        previous_affinity: str = "positive",
+        force: bool = False,
+    ) -> AdapterResult:
+        """Replace a Proxmox VE 9 HA rule's settings with these (its type stays).
+
+        Every setting is sent, an empty comment as a deletion. A node-affinity rule's
+        ``affinity`` is sent when it is or was negative (see ``create_ha_rule``).
+        """
+        self._ensure_connected()
+        try:
+            payload = self._ha_rule_body(type, resources, nodes, affinity)
+            if type == "node-affinity":
+                if "negative" in (affinity, previous_affinity):
+                    payload["affinity"] = affinity
+                payload["strict"] = 1 if strict else 0
+            payload["disable"] = 1 if disabled else 0
+            if comment:
+                payload["comment"] = comment
+            else:
+                payload["delete"] = "comment"
+            data = await self._client.put(  # type: ignore[union-attr]
+                f"{C.CLUSTER_HA_RULES}/{rule}", data=payload, force=force
+            )
+            return AdapterResult.ok(data)
+        except ProxmoxApiError as e:
+            return _api_failure(e)
+
+    async def delete_ha_rule(self, rule: str, *, force: bool = False) -> AdapterResult:
+        """Delete a Proxmox VE 9 HA rule (its resources stay HA-managed)."""
+        self._ensure_connected()
+        try:
+            data = await self._client.delete(  # type: ignore[union-attr]
+                f"{C.CLUSTER_HA_RULES}/{rule}", force=force
+            )
+            return AdapterResult.ok(data)
+        except ProxmoxApiError as e:
+            return _api_failure(e)
 
     async def get_guest_agent_info(self, node: str, vmid: int) -> AdapterResult:
         """Get QEMU guest agent network interfaces."""
@@ -1288,7 +1623,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # CONTAINERS (LXC)
@@ -1304,7 +1639,7 @@ class ProxmoxAdapter(BaseAdapter):
             cts = [self._parse_vm(c, node, "lxc") for c in data]
             return AdapterResult.ok(cts)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_container_status(self, node: str, vmid: int) -> AdapterResult:
         """Get detailed container status."""
@@ -1317,7 +1652,7 @@ class ProxmoxAdapter(BaseAdapter):
                 return AdapterResult.fail("Unexpected response")
             return AdapterResult.ok(self._parse_vm(data, node, "lxc"))
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_container_config(
         self, node: str, vmid: int, *, current: bool = False
@@ -1331,7 +1666,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def update_container_config(
         self,
@@ -1351,7 +1686,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def start_container(self, node: str, vmid: int, *, force: bool = False) -> AdapterResult:
         """Start a container."""
@@ -1405,7 +1740,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "newid": newid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def migrate_container(
         self,
@@ -1434,7 +1769,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "target": target})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def resize_container_disk(
         self,
@@ -1456,7 +1791,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # SNAPSHOTS
@@ -1485,7 +1820,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(snaps)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def create_snapshot(
         self,
@@ -1514,7 +1849,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def rollback_snapshot(
         self,
@@ -1539,7 +1874,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_snapshot(
         self,
@@ -1564,7 +1899,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # STORAGE
@@ -1598,7 +1933,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(pools)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_storage_content(
         self,
@@ -1625,7 +1960,7 @@ class ProxmoxAdapter(BaseAdapter):
                 )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_storage_operation_state(self, node: str, storage: str) -> AdapterResult:
         """Raw storage identity, permissions and inventory; never empty fallbacks."""
@@ -1740,7 +2075,11 @@ class ProxmoxAdapter(BaseAdapter):
             response = await self._client.post_multipart(
                 C.NODE_STORAGE_UPLOAD.format(node=node, storage=storage),
                 files={"filename": (filename, handle, "application/octet-stream")},
-                data={"content": content, "checksum": checksum, "checksum-algorithm": "sha256"},
+                # pveproxy reads these fields in exactly this order, before the file
+                # (PVE::APIServer::AnyEvent::file_upload_multipart). With ``checksum``
+                # first it swallowed that part and answered a bare 400: every verified
+                # upload to a real Proxmox was refused (lab PVE 9.3.1, 2026-12-08).
+                data={"content": content, "checksum-algorithm": "sha256", "checksum": checksum},
                 force=force,
             )
             if 400 <= response.status_code < 500:
@@ -1791,7 +2130,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NETWORK
@@ -1826,7 +2165,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(ifaces)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # TASKS
@@ -1859,7 +2198,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(tasks)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_task_status(self, node: str, upid: str) -> AdapterResult:
         """Get detailed task status."""
@@ -1886,7 +2225,7 @@ class ProxmoxAdapter(BaseAdapter):
                 )
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_task_log(
         self, node: str, upid: str, start: int = 0, limit: int = 50
@@ -1905,7 +2244,7 @@ class ProxmoxAdapter(BaseAdapter):
             logs = [ProxmoxTaskLog(n=int(l.get("n", 0)), t=l["t"]) for l in data]
             return AdapterResult.ok(logs)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_task_control_permissions(self, node: str) -> AdapterResult:
         """Read only the requested node's effective privilege map."""
@@ -1932,7 +2271,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # MONITORING (RRD)
@@ -1948,7 +2287,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return self._parse_rrd(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_vm_rrd(self, node: str, vmid: int, timeframe: str = "hour") -> AdapterResult:
         """Get VM RRD monitoring data."""
@@ -1960,7 +2299,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return self._parse_rrd(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_container_rrd(
         self, node: str, vmid: int, timeframe: str = "hour"
@@ -1974,7 +2313,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return self._parse_rrd(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # BACKUP
@@ -2014,7 +2353,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(jobs)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def run_backup(
         self,
@@ -2042,7 +2381,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_backup_job_configuration(self) -> AdapterResult:
         """Raw schedule configuration, including retention; malformed data is not empty."""
@@ -2139,7 +2478,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def update_backup_job(
         self, job_id: str, *, force: bool = False, **kwargs: Any
@@ -2171,7 +2510,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_backup_job(self, job_id: str, *, force: bool = False) -> AdapterResult:
         """Delete a backup job. ``force`` propagates to the read-only gate."""
@@ -2183,7 +2522,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def upload_to_storage(
         self,
@@ -2253,7 +2592,7 @@ class ProxmoxAdapter(BaseAdapter):
         except AdapterOutcomeUnknownError:
             raise
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
         except Exception as e:
             # don't leak error details that may contain URLs,
             # filesystem paths or credentials.
@@ -2263,7 +2602,7 @@ class ProxmoxAdapter(BaseAdapter):
                 storage,
                 filename,
             )
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # FIREWALL
@@ -2342,7 +2681,9 @@ class ProxmoxAdapter(BaseAdapter):
                 path = f"{base}/options" if action == "options" else f"{base}/rules/{pos}"
                 result = await self._client.put(path, data=data, force=force)
             return AdapterResult.ok(result)
-        except ProxmoxApiError:
+        except ProxmoxApiError as e:
+            if e.digest_mismatch or e.missing_privilege:
+                return _api_failure(e)
             return AdapterResult.fail("Firewall write rejected")
 
     async def get_firewall_rules(
@@ -2392,7 +2733,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(rules)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # Keep old method as alias for backwards compatibility
     async def get_node_firewall_rules(self, node: str) -> AdapterResult:
@@ -2453,7 +2794,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.post(path, data=payload, force=force)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_firewall_rule(
         self, pos: int, node: str | None = None, *, force: bool = False
@@ -2468,7 +2809,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.delete(path, force=force)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # GUEST FIREWALL (per VM/CT)
@@ -2487,7 +2828,7 @@ class ProxmoxAdapter(BaseAdapter):
                 else AdapterResult.fail("Malformed firewall rules")
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def create_guest_firewall_rule(
         self,
@@ -2510,7 +2851,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.post(url, data=rule, force=force)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_guest_firewall_rule(
         self,
@@ -2529,7 +2870,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.delete(url, force=force)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_guest_firewall_options(self, node: str, vm_type: str, vmid: int) -> AdapterResult:
         """Get firewall options for a VM/CT."""
@@ -2544,7 +2885,7 @@ class ProxmoxAdapter(BaseAdapter):
                 else AdapterResult.fail("Malformed firewall options")
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def update_guest_firewall_options(
         self,
@@ -2567,7 +2908,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.put(url, data=options, force=force)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_cluster_firewall_options(self) -> AdapterResult:
         """Get cluster-level firewall options."""
@@ -2580,7 +2921,7 @@ class ProxmoxAdapter(BaseAdapter):
                 else AdapterResult.fail("Malformed firewall options")
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def update_cluster_firewall_options(
         self,
@@ -2602,7 +2943,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # RESOURCE POOLS
@@ -2624,7 +2965,7 @@ class ProxmoxAdapter(BaseAdapter):
             ]
             return AdapterResult.ok(pools)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_pool_detail(self, poolid: str) -> AdapterResult:
         """Get pool details with members."""
@@ -2643,7 +2984,7 @@ class ProxmoxAdapter(BaseAdapter):
                 )
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # CEPH
@@ -2676,7 +3017,7 @@ class ProxmoxAdapter(BaseAdapter):
                 )
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_ceph_osd(self, node: str) -> AdapterResult:
         """Get Ceph OSD list."""
@@ -2685,9 +3026,9 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(  # type: ignore[union-attr]
                 C.NODE_CEPH_OSD.format(node=node)
             )
-            return AdapterResult.ok(data if isinstance(data, list) else [])
+            return AdapterResult.ok(_ceph_osd_rows(data))
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_ceph_pools(self, node: str) -> AdapterResult:
         """Get Ceph pool list."""
@@ -2698,7 +3039,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_ceph_mon(self, node: str) -> AdapterResult:
         """Get Ceph monitor list."""
@@ -2709,7 +3050,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_ceph_mds(self, node: str) -> AdapterResult:
         """Get Ceph MDS (metadata server) list."""
@@ -2720,7 +3061,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_ceph_fs(self, node: str) -> AdapterResult:
         """Get CephFS list."""
@@ -2731,7 +3072,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_ceph_crush_rules(self, node: str) -> AdapterResult:
         """Get Ceph CRUSH rules."""
@@ -2742,7 +3083,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _ceph_failure(e, node)
 
     async def get_node_sensors(self, node: str) -> AdapterResult:
         """Get sensor/temperature data from node status."""
@@ -2790,7 +3131,7 @@ class ProxmoxAdapter(BaseAdapter):
 
             return AdapterResult.ok(sensors)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
         except Exception:
             return AdapterResult.fail("Failed to read sensor data")
 
@@ -2805,7 +3146,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.CLUSTER_REPLICATION)  # type: ignore[union-attr]
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # APT / UPDATES
@@ -2820,7 +3161,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def refresh_node_apt(self, node: str, *, force: bool = False) -> AdapterResult:
         """Trigger APT database refresh on a node. Returns UPID.
@@ -2835,7 +3176,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_node_apt_versions(self, node: str) -> AdapterResult:
         """Get installed package versions on a node."""
@@ -2846,7 +3187,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # CERTIFICATES
@@ -2865,7 +3206,7 @@ class ProxmoxAdapter(BaseAdapter):
                 else AdapterResult.fail("Malformed certificate inventory")
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_certificate_operation_state(
         self, node: str, *, acme: bool = False
@@ -2883,7 +3224,7 @@ class ProxmoxAdapter(BaseAdapter):
                 {"certificates": certificates, "peer": peer, "status": status, "config": config}
             )
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def renew_node_acme_certificate(
         self,
@@ -2910,7 +3251,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def upload_custom_certificate(
         self,
@@ -2943,7 +3284,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def delete_custom_certificate(
         self,
@@ -2978,7 +3319,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # SUBSCRIPTION
@@ -2993,7 +3334,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # CROSS-CLUSTER MIGRATION
@@ -3031,7 +3372,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "vmid": vmid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def remote_migrate_container(
         self,
@@ -3068,7 +3409,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"upid": data, "vmid": vmid})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # SDN
@@ -3164,7 +3505,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def agent_exec_status(self, node: str, vmid: int, pid: int) -> AdapterResult:
         """Get status of a guest agent command execution."""
@@ -3176,7 +3517,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def agent_file_read(self, node: str, vmid: int, file: str) -> AdapterResult:
         """Read a file inside a VM via guest agent."""
@@ -3188,7 +3529,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def agent_file_write(
         self,
@@ -3226,7 +3567,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # PENDING CONFIG
@@ -3241,7 +3582,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_container_pending_config(self, node: str, vmid: int) -> AdapterResult:
         """Get pending configuration changes for a container."""
@@ -3252,7 +3593,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # CLUSTER (EXTENDED)
@@ -3265,7 +3606,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.CLUSTER_OPTIONS)  # type: ignore[union-attr]
             return AdapterResult.ok(data if isinstance(data, dict) else {})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_cluster_log(self, max_entries: int = 200) -> AdapterResult:
         """Get cluster log entries."""
@@ -3276,7 +3617,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_cluster_config_nodes(self) -> AdapterResult:
         """Get cluster config node list (corosync membership)."""
@@ -3285,7 +3626,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.CLUSTER_CONFIG_NODES)  # type: ignore[union-attr]
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_cluster_replication(self) -> AdapterResult:
         """Get storage replication status."""
@@ -3294,7 +3635,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(C.CLUSTER_REPLICATION)  # type: ignore[union-attr]
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_replication_log(self, replication_id: str) -> AdapterResult:
         """Get log for a specific replication job."""
@@ -3305,7 +3646,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     # ═══════════════════════════════════════════════════════════════════════
     # INTERNAL HELPERS
@@ -3334,7 +3675,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok({"action": action, "vmid": vmid, "upid": data})
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     @staticmethod
     def _parse_vm(raw: dict, node: str, vm_type: str) -> ProxmoxVM:
@@ -3367,19 +3708,29 @@ class ProxmoxAdapter(BaseAdapter):
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_storage_prune_backups(
-        self, node: str, storage: str, vmid: int | None = None
+        self, node: str, storage: str, vmid: int | None = None, **keeps: Any
     ) -> AdapterResult:
-        """Get prune preview for backup storage."""
+        """Proxmox's dry run of a prune: each archive marked keep, remove or protected.
+
+        With keep options (``keep_last`` ...) it shows what a prune with them would
+        delete; without, what the storage's own retention would.
+        """
         self._ensure_connected()
+        try:
+            option = prune_backups_option(**keeps)
+        except ValueError as exc:
+            return AdapterResult.fail(str(exc))
         try:
             path = C.STORAGE_PRUNE_BACKUPS.format(node=node, storage=storage)
             params: dict[str, Any] = {}
+            if option is not None:
+                params["prune-backups"] = option
             if vmid is not None:
                 params["vmid"] = vmid
             data = await self._client.get(path, params=params or None)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def prune_backups(
         self,
@@ -3399,24 +3750,26 @@ class ProxmoxAdapter(BaseAdapter):
 
         IRREVERSIBLE: deleted backup files cannot be recovered. ``force``
         propagates to the read-only gate; only the staging applier
-        passes ``force=True``.
+        passes ``force=True``. The keep options go as one ``prune-backups``
+        property (``prune_backups_option``); a bad value is refused before any call.
         """
         self._ensure_connected()
         try:
+            option = prune_backups_option(
+                keep_last=keep_last,
+                keep_hourly=keep_hourly,
+                keep_daily=keep_daily,
+                keep_weekly=keep_weekly,
+                keep_monthly=keep_monthly,
+                keep_yearly=keep_yearly,
+            )
+        except ValueError as exc:
+            return AdapterResult.fail(str(exc))
+        try:
             path = C.STORAGE_PRUNE_BACKUPS.format(node=node, storage=storage)
             params: dict[str, Any] = {}
-            if keep_last is not None:
-                params["keep-last"] = keep_last
-            if keep_hourly is not None:
-                params["keep-hourly"] = keep_hourly
-            if keep_daily is not None:
-                params["keep-daily"] = keep_daily
-            if keep_weekly is not None:
-                params["keep-weekly"] = keep_weekly
-            if keep_monthly is not None:
-                params["keep-monthly"] = keep_monthly
-            if keep_yearly is not None:
-                params["keep-yearly"] = keep_yearly
+            if option is not None:
+                params["prune-backups"] = option
             if vmid is not None:
                 params["vmid"] = vmid
             # public ``delete()`` instead of poking the
@@ -3430,7 +3783,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def restore_backup(
         self,
@@ -3468,7 +3821,7 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.post(path, data=payload, force=force)  # type: ignore[union-attr]
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def get_guest_cloudinit(self, node: str, vmid: int) -> AdapterResult:
         """Get CloudInit config for a QEMU VM."""
@@ -3477,9 +3830,9 @@ class ProxmoxAdapter(BaseAdapter):
             data = await self._client.get(  # type: ignore[union-attr]
                 C.QEMU_CLOUDINIT.format(node=node, vmid=vmid)
             )
-            return AdapterResult.ok(data)
+            return AdapterResult.ok(cloudinit_values(data))
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def update_guest_cloudinit(
         self,
@@ -3489,17 +3842,17 @@ class ProxmoxAdapter(BaseAdapter):
         *,
         force: bool = False,
     ) -> AdapterResult:
-        """Update CloudInit config for a QEMU VM."""
+        """Update CloudInit config for a QEMU VM: an empty value removes that setting."""
         self._ensure_connected()
         try:
             data = await self._client.put(  # type: ignore[union-attr]
                 C.QEMU_CONFIG.format(node=node, vmid=vmid),
-                data=config,
+                data=cloudinit_update_form(config),
                 force=force,
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     async def regenerate_cloudinit(
         self,
@@ -3508,16 +3861,21 @@ class ProxmoxAdapter(BaseAdapter):
         *,
         force: bool = False,
     ) -> AdapterResult:
-        """Regenerate CloudInit drive."""
+        """Regenerate the cloud-init drive.
+
+        Proxmox takes GET and PUT on ``.../cloudinit`` (``pvesh usage``: get, and set,
+        "Regenerate and change cloudinit config drive"). The POST sent before 27.01 was
+        refused, so the guest drawer's Regenerate always failed (lab cluster, VE 9.3.1).
+        """
         self._ensure_connected()
         try:
-            data = await self._client.post(  # type: ignore[union-attr]
+            data = await self._client.put(  # type: ignore[union-attr]
                 C.QEMU_CLOUDINIT.format(node=node, vmid=vmid),
                 force=force,
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__)
+            return _api_failure(e)
 
     @staticmethod
     def _parse_rrd(data: Any) -> AdapterResult:

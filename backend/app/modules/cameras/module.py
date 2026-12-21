@@ -119,6 +119,19 @@ async def _fabric_snapshot_handler(ctx: Any) -> Any:
     )
 
 
+def _nvr_read_by_a_task(nvr: Any) -> bool:
+    """Whether the periodic health poll reads this recorder: one that speaks Hikvision
+    ISAPI (``_isapi_nvrs`` in app/tasks/cameras.py: no type, or "hikvision") with a
+    stored login (``_poll_single_nvr_health`` skips one without). Any other recorder
+    is read only when an operator syncs it (R13)."""
+    kind = str(getattr(nvr, "device_type", None) or "hikvision").lower()
+    return (
+        kind == "hikvision"
+        and bool(getattr(nvr, "username", None))
+        and bool(getattr(nvr, "password_encrypted", None))
+    )
+
+
 class CamerasModule(BaseModule):
     """
     Cameras Module for FreeSDN.
@@ -137,7 +150,7 @@ class CamerasModule(BaseModule):
         """Return the module manifest."""
         return ModuleManifest(
             id="cameras",
-            name="Video Surveillance",
+            name="Video surveillance",
             version="1.0.0",
             description="IP camera management, live streaming, and recording playback",
             author="FreeSDN Team",
@@ -401,6 +414,15 @@ class CamerasModule(BaseModule):
                 external_id_prefix="nvr",
                 status_map={"online": "online", "offline": "offline", "error": "error"},
                 default_manufacturer="Hikvision",
+                # A recorder's last_seen is its last successful read (the health poll,
+                # a sync): a poll that fails leaves its status as it was, so the stale
+                # sweep marked its device offline and every import put online back
+                # (R3). An older read no longer reverses a newer state (B27).
+                status_dated_by_last_seen=True,
+                # A recorder no task reads (an ONVIF one, or one with no stored login)
+                # went offline 30 minutes after its last sync, as if a read had failed;
+                # it is unknown instead (R13).
+                status_read=_nvr_read_by_a_task,
             )
         ]
 

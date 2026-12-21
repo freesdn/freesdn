@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
+import { Loader2 } from 'lucide-react';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
+import { ProviderTaskDetailText } from '@/components/gateways/ProviderTaskDetailText';
+import { isRefusedReceipt, RefusedReceipt } from '../RefusedReceipt';
 import { hypervisorApi, type CreateVMRequest, type CreateContainerRequest } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { newHypervisorRequestId } from '@/lib/api/hypervisor';
 import { useUIStore } from '@/stores';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import { guestNameOk } from '../helpers';
 
 type Review = { kind: 'vm'; body: CreateVMRequest } | { kind: 'ct'; body: CreateContainerRequest };
 
@@ -41,11 +48,11 @@ export function CreateGuestDialog({ controllerId, kind, nodes, onClose }: {
   });
   function freeze() {
     const vmid = Number(draft.vmid), cores = Number(draft.cores), memory = Number(draft.memory);
-    if (!Number.isInteger(vmid) || vmid < 100 || vmid > 999999999 || !draft.node || !draft.name || !draft.storage || !Number.isInteger(cores) || cores < 1 || !Number.isInteger(memory) || memory < 16 || !/^\d+(\.\d+)?$/.test(draft.disk) || Number(draft.disk) <= 0 || (kind === 'ct' && !draft.image)) { setInvalid(true); return; }
+    if (!Number.isInteger(vmid) || vmid < 100 || vmid > 999999999 || !draft.node || !guestNameOk(draft.name.trim()) || !draft.storage || !Number.isInteger(cores) || cores < 1 || cores > (kind === 'ct' ? 128 : 512) || !Number.isInteger(memory) || memory < 16 || !/^\d+(\.\d+)?$/.test(draft.disk) || Number(draft.disk) <= 0 || (kind === 'ct' && !draft.image)) { setInvalid(true); return; }
     const common = { request_id: newHypervisorRequestId(), force: true as const, vmid, node: draft.node, cores, memory, storage: draft.storage, start_after_create: draft.start };
     setReview(target.kind === 'vm'
-      ? { kind: 'vm', body: { ...common, name: draft.name, disk_size: `${draft.disk}G`, iso: draft.image } }
-      : { kind: 'ct', body: { ...common, hostname: draft.name, rootfs_size: draft.disk, ostemplate: draft.image, password: draft.password } });
+      ? { kind: 'vm', body: { ...common, name: draft.name.trim(), disk_size: `${draft.disk}G`, iso: draft.image } }
+      : { kind: 'ct', body: { ...common, hostname: draft.name.trim(), rootfs_size: draft.disk, ostemplate: draft.image, password: draft.password } });
     setDraft((d) => ({ ...d, password: '' }));
     setInvalid(false);
   }
@@ -60,9 +67,9 @@ export function CreateGuestDialog({ controllerId, kind, nodes, onClose }: {
       <DialogHeader><DialogTitle>{t('CreateGuestDialog.title')}</DialogTitle><DialogDescription>{t('CreateGuestDialog.warning')}</DialogDescription></DialogHeader>
       <fieldset disabled={!!review || changed || readOnly || suggestion.isPending} className="grid grid-cols-2 gap-3">
         {fields.map(([key, label]) => <div key={key}><Label htmlFor={`create-${key}`}>{label}</Label><Input id={`create-${key}`} value={draft[key]} onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))} /></div>)}
-        <Button type="button" variant="outline" onClick={() => suggestion.mutate()}>{t('CreateGuestDialog.suggest')}</Button>
+        <Button type="button" variant="outline" disabled={suggestion.isPending} onClick={() => suggestion.mutate()}>{suggestion.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('CreateGuestDialog.suggest')}</Button>
         {target.kind === 'ct' && <div className="col-span-2"><Label htmlFor="create-password">{t('CreateGuestDialog.password')}</Label><Input id="create-password" type="password" autoComplete="new-password" value={draft.password} onChange={(e) => setDraft((d) => ({ ...d, password: e.target.value }))} /><p className="text-xs">{t('CreateGuestDialog.passwordHint')}</p></div>}
-        <Label className="col-span-2 flex gap-2"><input type="checkbox" checked={draft.start} onChange={(e) => setDraft((d) => ({ ...d, start: e.target.checked }))} />{t('HypervisorPage.createDialog.startAfterCreation')}</Label>
+        <Label className="col-span-2 flex items-center gap-2"><Checkbox checked={draft.start} onCheckedChange={(v) => setDraft((d) => ({ ...d, start: v === true }))} />{t('HypervisorPage.createDialog.startAfterCreation')}</Label>
       </fieldset>
       {review && <div className="rounded border p-3 text-sm"><p>{t('CreateGuestDialog.frozen')}</p><p>{target.kind.toUpperCase()} {review.body.vmid} · {review.body.node}</p><p className="font-mono break-all">{review.body.request_id}</p></div>}
       {invalid && <p role="alert">{t('CreateGuestDialog.invalid')}</p>}
@@ -70,11 +77,13 @@ export function CreateGuestDialog({ controllerId, kind, nodes, onClose }: {
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {suggestion.isError && <p role="alert">{t('CreateGuestDialog.suggestFailed')}</p>}
       {mutation.isError && <p role="alert">{t('HypervisorPage.toast.operationResponseLost')}</p>}
-      {mutation.data && <div role="status"><p>{t('CreateGuestDialog.receipt')}</p><p>{mutation.data.data.status} · {mutation.data.data.change_id} · {mutation.data.data.provider_task?.status}</p></div>}
+      {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
+      {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={target.controllerId} receipt={mutation.data.data} />}
+      {mutation.data && !isRefusedReceipt(mutation.data.data) && <div role="status"><p>{t('CreateGuestDialog.receipt')}</p><p>{statusText(t, mutation.data.data.status)} · <span className="font-mono">{mutation.data.data.change_id}</span>{mutation.data.data.provider_task ? <> · {statusText(t, mutation.data.data.provider_task.status)}</> : null}</p><ProviderTaskDetailText detail={mutation.data.data.provider_task?.detail} className="text-sm" /></div>}
       <DialogFooter>
         <Button variant="outline" disabled={mutation.isPending || suggestion.isPending} onClick={onClose}>{t('HypervisorPage.actions.close')}</Button>
         {!review ? <Button disabled={changed || readOnly || suggestion.isPending} onClick={freeze}>{t('CreateGuestDialog.review')}</Button>
-          : <Button disabled={changed || readOnly || mutation.isPending || !!mutation.data} onClick={() => mutation.mutate()}>{t('CreateGuestDialog.submit')}</Button>}
+          : <Button disabled={changed || readOnly || mutation.isPending || !!mutation.data} onClick={() => mutation.mutate()}>{mutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('CreateGuestDialog.submit')}</Button>}
       </DialogFooter>
     </DialogContent>
   </Dialog>;

@@ -7,6 +7,8 @@ password to a host of the record's choosing."""
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -48,26 +50,36 @@ async def _admin() -> CurrentUser:
 
 
 @pytest.fixture
-def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The RTSP URLs HLS start and codec detection hand to ffmpeg/ffprobe."""
+def opened(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """The RTSP URLs HLS start and codec detection open. go2rtc opens them (with the
+    login where it may have it); FFmpeg and ffprobe read go2rtc's copy, which carries
+    no login (test_camera_login_not_on_ffmpeg_command_line.py)."""
     urls: list[str] = []
+    readers: list[str] = []
+
+    async def _register(name: str, rtsp_url: str) -> None:
+        urls.append(rtsp_url)
 
     async def _hls(operation: str, **params: Any) -> dict[str, Any]:
-        urls.append(params["rtsp_url"])
+        readers.append(params["rtsp_url"])
         return {"session_id": "s", "playlist_url": "/p"}
 
     async def _probe(self: Any, rtsp_url: str) -> dict[str, Any]:
-        urls.append(rtsp_url)
+        readers.append(rtsp_url)
         return {"codec": "h264", "needs_transcode": False}
 
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(api, "take_device_turn", AsyncMock())
+    monkeypatch.setattr(api, "_ensure_go2rtc_stream", _register)
     monkeypatch.setattr(api, "_shared_hls_request", _hls)
     monkeypatch.setattr(camera_service.TranscodeService, "detect_codec", _probe)
     monkeypatch.setattr(
         api, "_resolve_credentials", AsyncMock(return_value=(CHECKED, 80, "admin", SECRET))
     )
-    return urls
+    yield urls
+    assert readers and all(
+        re.fullmatch(r"rtsp://go2rtc:8554/freesdn_hls_[0-9a-f]{32}", url) for url in readers
+    ), readers
 
 
 async def _open_both(camera: SimpleNamespace) -> None:
@@ -79,10 +91,26 @@ async def _open_both(camera: SimpleNamespace) -> None:
     await api.get_codec_info(camera.id, user, service, MagicMock())
 
 
-async def test_a_stored_url_on_another_host_gets_no_login(opened: list[str]) -> None:
-    stored = "rtsp://attacker.example:8554/live"
-    await _open_both(_camera(stored, ip_address="cam.example"))
-    assert opened == [stored, stored]
+OTHER = "10.20.30.66"  # what another host's name resolves to (12-17: it is pinned too)
+
+
+def _other_hosts_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stored URL on another host is opened on the address its name was checked as
+    (12-17 evening security review: go2rtc used to resolve the name again)."""
+    import socket
+
+    def _getaddrinfo(host: str, port: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (OTHER, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
+
+
+async def test_a_stored_url_on_another_host_gets_no_login(
+    opened: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _other_hosts_resolve(monkeypatch)
+    await _open_both(_camera("rtsp://attacker.example:8554/live", ip_address="cam.example"))
+    assert opened == [f"rtsp://{OTHER}:8554/live"] * 2
     assert not any(SECRET in url for url in opened)
 
 
@@ -119,8 +147,12 @@ async def test_the_nvr_login_goes_only_to_the_nvrs_own_host(
         "rtsp://cam.example.attacker.example/live",
     ],
 )
-async def test_lookalike_hosts_get_no_login(opened: list[str], stored: str) -> None:
+async def test_lookalike_hosts_get_no_login(
+    opened: list[str], stored: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _other_hosts_resolve(monkeypatch)
     await _open_both(_camera(stored, ip_address="cam.example"))
+    assert opened and all(OTHER in url for url in opened)
     assert not any(SECRET in url for url in opened)
 
 

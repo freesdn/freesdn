@@ -7,22 +7,18 @@
  * without depending on the parent SwitchesPage file. The leading underscore
  * keeps it sorted at the top of the directory listing and signals "internal".
  */
+import { formatSpan } from '@/lib/duration';
+import { relativeTime } from '@/lib/relativeTime';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { formatDecimal } from '@/lib/number';
 
 export const formatUptime = (seconds?: number) => {
   if (seconds == null) return '-';
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return formatSpan(seconds);
 };
 
 export const formatBytes = (bytes: number) => {
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+  return formatByteSize(bytes, { fixed: true });
 };
 
 export const formatSpeed = (speed?: number) => {
@@ -36,21 +32,11 @@ export const formatSpeed = (speed?: number) => {
 export const formatActivity = (bytesPerSec?: number) => {
   if (bytesPerSec == null) return '-';
   if (bytesPerSec < 1024) return `${bytesPerSec.toFixed(0)} B/s`;
-  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
-  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  if (bytesPerSec < 1024 * 1024) return `${formatDecimal((bytesPerSec / 1024), 1)} KB/s`;
+  return `${formatDecimal((bytesPerSec / (1024 * 1024)), 1)} MB/s`;
 };
 
-export const formatTimeAgo = (iso?: string) => {
-  if (!iso) return '-';
-  const diff = Date.now() - new Date(iso).getTime();
-  if (diff < 0) return 'just now';
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-};
+export const formatTimeAgo = (iso?: string) => relativeTime(iso) ?? '-';
 
 export const getUtilizationColor = (pct: number): string => {
   if (!Number.isFinite(pct) || pct <= 0) return 'bg-emerald-500';

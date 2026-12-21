@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.dependencies import CurrentUser
+from app.core.url_secrets import reply_text
 from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig
 from app.modules.ai.providers.base import LLMResponse, ToolCall
 from app.modules.ai.tools import TOOL_REGISTRY, get_anthropic_tool_definitions, get_tool_definitions
@@ -578,7 +579,7 @@ async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> di
         return await tool.handler(user=user, db=db, **tc.arguments)  # type: ignore[no-any-return]
     except Exception as e:
         logger.warning("Tool %s failed: %s", tc.name, e, exc_info=True)
-        return {"error": str(e)}
+        return {"error": reply_text(str(e))}
 
 
 # =============================================================================

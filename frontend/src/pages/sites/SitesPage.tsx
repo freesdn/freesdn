@@ -8,7 +8,7 @@
  */
 
 import { useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
@@ -74,7 +74,11 @@ import { sitesApi, api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { formatDateTime } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 /* ============================================================
    Types
@@ -116,7 +120,7 @@ function formatRelative(
   if (hrs < 24) return t('SitesPage.time.hoursAgo', { count: hrs });
   const days = Math.floor(hrs / 24);
   if (days < 30) return t('SitesPage.time.daysAgo', { count: days });
-  return d.toLocaleDateString();
+  return formatDateTime(d, 'date');
 }
 
 /* ============================================================
@@ -235,6 +239,7 @@ function SiteFormDialog({
                 </FormLabel>
                 <FormControl>
                   <Input
+                    aria-required="true"
                     placeholder={t('SitesPage.placeholders.name')}
                     maxLength={255}
                     {...field}
@@ -259,6 +264,7 @@ function SiteFormDialog({
                   </FormLabel>
                   <FormControl>
                     <Input
+                      aria-required="true"
                       placeholder={t('SitesPage.placeholders.slug')}
                       maxLength={100}
                       {...field}
@@ -369,7 +375,7 @@ export default function SitesPage() {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useState<string | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedSites, setSelectedSites] = useState<Site[]>([]);
 
   const isSuperAdmin = user?.is_superuser ?? false;
@@ -483,15 +489,7 @@ export default function SitesPage() {
         .join(','),
     );
     const csv = [headers.map(esc).join(','), ...lines].join('\n');
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sites-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`sites-${localDate()}.csv`, csv);
   };
 
   // ---- Bulk delete (confirm + per-row mutation + summary toast) -----------
@@ -558,9 +556,9 @@ export default function SitesPage() {
         header: t('SitesPage.columns.site'),
         accessorFn: (s) => s.name,
         cell: (s) => (
-          <button
+          <Link to={`/sites/${s.id}`}
             className="flex items-center gap-3 text-left min-w-0"
-            onClick={() => navigate(`/sites/${s.id}`)}
+
           >
             <div
               className={cn(
@@ -573,14 +571,14 @@ export default function SitesPage() {
               />
             </div>
             <div className="min-w-0">
-              <div className="font-medium hover:text-primary hover:underline truncate">
+              <div title={s.name} className="font-medium hover:text-primary hover:underline truncate">
                 {s.name}
               </div>
-              <div className="truncate text-xs text-muted-foreground">
+              <div title={[s.city, s.country].filter(Boolean).join(', ') || s.slug} className="truncate text-xs text-muted-foreground">
                 {[s.city, s.country].filter(Boolean).join(', ') || s.slug}
               </div>
             </div>
-          </button>
+          </Link>
         ),
       },
       {
@@ -657,12 +655,12 @@ export default function SitesPage() {
           <TooltipProvider>
             <Tooltip>
               <TooltipTrigger asChild>
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
+                <span tabIndex={0} className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
                   <Clock className="h-3 w-3" />
                   {formatRelative(s.updated_at, t)}
                 </span>
               </TooltipTrigger>
-              <TooltipContent>{new Date(s.updated_at).toLocaleString()}</TooltipContent>
+              <TooltipContent>{formatDateTime(new Date(s.updated_at))}</TooltipContent>
             </Tooltip>
           </TooltipProvider>
         ),
@@ -714,7 +712,7 @@ export default function SitesPage() {
           description={t('SitesPage.header.description')}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('SitesPage.errors.loadFailed')}
+          message={getApiErrorMessage(error, t('SitesPage.errors.loadFailed'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -789,6 +787,7 @@ export default function SitesPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={sites.length}
           onChange={setSearchQuery}
           placeholder={t('SitesPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -798,7 +797,7 @@ export default function SitesPage() {
             value={selectedOrgId ?? '__all__'}
             onValueChange={(v) => setSelectedOrgId(v === '__all__' ? undefined : v)}
           >
-            <SelectTrigger className="w-full sm:w-[200px]">
+            <SelectTrigger aria-label={t('common:filterLabels.organization')} className="w-full sm:w-[200px]">
               <SelectValue placeholder={t('SitesPage.toolbar.allOrganizations')} />
             </SelectTrigger>
             <SelectContent>
@@ -812,7 +811,7 @@ export default function SitesPage() {
           </Select>
         )}
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('SitesPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -830,22 +829,22 @@ export default function SitesPage() {
 
       {/* Table */}
       <DataTable
-        data={sites}
+        data={sites} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable
         onSelectionChange={setSelectedSites}
         selectedRows={selectedSites}
         searchable={false}
-        itemName="sites"
+        itemName={t('SitesPage.tableItemName')}
         getRowId={(s) => s.id}
         onRowClick={(s) => navigate(`/sites/${s.id}`)}
+        rowHref={(s) => `/sites/${s.id}`}
       />
 
       {/* Bulk actions */}
       <BulkActionsBar
         selectedCount={selectedSites.length}
-        itemName="site"
         onClear={() => setSelectedSites([])}
         actions={[
           {

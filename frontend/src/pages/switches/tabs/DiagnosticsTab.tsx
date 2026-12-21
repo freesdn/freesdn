@@ -19,8 +19,11 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { switchesApi } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { DiagnosticResult } from '@/components/diagnostics/DiagnosticResult';
 
 const isValidDiagTarget = (v: string): boolean => {
   if (!v.trim()) return false;
@@ -59,12 +62,11 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
           <CardContent className="space-y-3">
             <div className="space-y-2">
               <Label className="text-xs">{t('DiagnosticsTab.cableTest.portNumber')}</Label>
-              <Input
-                type="number"
+              <IntegerInput aria-label={t('DiagnosticsTab.cableTest.portNumber')}
                 min={1}
                 max={totalPorts || 48}
                 value={diagPort}
-                onChange={(e) => setDiagPort(Number(e.target.value))}
+                onValueChange={(n) => setDiagPort(n)}
               />
             </div>
             <Button
@@ -99,7 +101,7 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
           <CardContent className="space-y-3">
             <div className="space-y-2">
               <Label className="text-xs">{t('DiagnosticsTab.targetLabel')}</Label>
-              <Input
+              <Input aria-label={t('DiagnosticsTab.targetLabel')}
                 placeholder={t('DiagnosticsTab.ping.placeholder')}
                 value={pingTarget}
                 onChange={(e) => setPingTarget(e.target.value)}
@@ -117,8 +119,8 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
                   const r = await switchesApi.runPing(selectedSwitchId, pingTarget);
                   setDiagResult(r.data as unknown as Record<string, unknown>);
                   toast({ title: t('DiagnosticsTab.ping.toastComplete') });
-                } catch {
-                  toast({ title: t('DiagnosticsTab.ping.toastFailed'), variant: 'destructive' });
+                } catch (err) {
+                  toast({ title: t('DiagnosticsTab.ping.toastFailed'), description: getApiErrorMessage(err, '') || undefined, variant: 'destructive' });
                 }
                 setDiagLoading(false);
               }}
@@ -137,7 +139,7 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
           <CardContent className="space-y-3">
             <div className="space-y-2">
               <Label className="text-xs">{t('DiagnosticsTab.targetLabel')}</Label>
-              <Input
+              <Input aria-label={t('DiagnosticsTab.targetLabel')}
                 placeholder={t('DiagnosticsTab.traceroute.placeholder')}
                 value={tracerouteTarget}
                 onChange={(e) => setTracerouteTarget(e.target.value)}
@@ -155,8 +157,8 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
                   const r = await switchesApi.runTraceroute(selectedSwitchId, tracerouteTarget);
                   setDiagResult(r.data as unknown as Record<string, unknown>);
                   toast({ title: t('DiagnosticsTab.traceroute.toastComplete') });
-                } catch {
-                  toast({ title: t('DiagnosticsTab.traceroute.toastFailed'), variant: 'destructive' });
+                } catch (err) {
+                  toast({ title: t('DiagnosticsTab.traceroute.toastFailed'), description: getApiErrorMessage(err, '') || undefined, variant: 'destructive' });
                 }
                 setDiagLoading(false);
               }}
@@ -174,9 +176,7 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
             <CardTitle className="text-sm font-medium">{t('DiagnosticsTab.results.title')}</CardTitle>
           </CardHeader>
           <CardContent>
-            <pre className="bg-muted rounded-lg p-4 text-xs font-mono overflow-x-auto max-h-[400px] overflow-y-auto whitespace-pre-wrap">
-              {JSON.stringify(diagResult, null, 2)}
-            </pre>
+            <DiagnosticResult value={diagResult} />
           </CardContent>
         </Card>
       )}

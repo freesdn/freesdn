@@ -31,7 +31,7 @@ describe('marketplace catalog feedback', () => {
   ])('shows the backend refusal: %s', async (message) => {
     vi.mocked(api.post).mockRejectedValue({ response: { status: 409, data: { error: { message } } } });
     renderWithProviders(<MarketplacePage />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Sync Registry' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sync registry' }));
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
 
@@ -39,7 +39,7 @@ describe('marketplace catalog feedback', () => {
     const message = 'Registry unavailable; retained the accepted catalog without changes.';
     vi.mocked(api.post).mockResolvedValue({ data: { message } });
     renderWithProviders(<MarketplacePage />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Sync Registry' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sync registry' }));
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
 });

@@ -139,6 +139,30 @@ def test_a_busy_device_is_skipped_and_the_probe_lease_given_back(valkey) -> None
     assert breaker.check(bkey).probe
 
 
+def test_a_turn_that_may_wait_outlasts_a_short_hold(valkey) -> None:
+    """A poll whose schedule lines up with a brief holder waits it out instead of
+    skipping on every cycle (the camera health poll and the alert ingest)."""
+    _, slots = valkey
+    held = slots.try_acquire("host:192.0.2.1", "camera alert ingest", ttl=30)
+    assert held is not None
+
+    async def poll(wait: float):
+        async def let_go():
+            await asyncio.sleep(0.3)
+            await asyncio.to_thread(slots.release, held)
+
+        releaser = asyncio.create_task(let_go())
+        async with device_poll(
+            slot_key="host:192.0.2.1", breaker=None, breaker_key=None, holder="health", wait=wait
+        ) as turn:
+            await releaser
+            return turn
+
+    turn = _run(poll(5.0))
+    assert not turn.skipped
+    assert slots.try_acquire("host:192.0.2.1", "next", ttl=30) is not None, "slot freed"
+
+
 def test_a_skipped_turn_records_nothing(valkey) -> None:
     client, slots = valkey
     breaker = _breaker(client, failure_threshold=1)

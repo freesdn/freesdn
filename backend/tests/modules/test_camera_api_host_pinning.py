@@ -74,7 +74,7 @@ def test_no_camera_endpoint_builds_an_adapter_from_a_stored_host() -> None:
         "_create_camera_adapter",
     }
     offenders = []
-    for rel in ("app/modules/cameras/api.py", "app/api/v1/endpoints/actions.py"):
+    for rel in ("app/modules/cameras/api.py",):
         tree = ast.parse((_BACKEND / rel).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -274,3 +274,12 @@ async def test_ptz_moves_and_preset_saves_go_to_the_checked_address(
     with pytest.raises(CameraError):
         await service.control_ptz(camera_id="cam-1", action="left")  # type: ignore[arg-type]
     assert len(hosts) == 2
+
+
+@pytest.fixture(autouse=True)
+def _read_only_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read-only mode refuses live device actions too (owner, 2026-12-12), and the
+    code default is on: these tests are about what happens once it is off."""
+    import app.core.runtime_flags as runtime_flags
+
+    monkeypatch.setattr(runtime_flags, "is_adapter_read_only", lambda: False)

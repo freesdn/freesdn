@@ -43,7 +43,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from app.adapters.base import AdapterResult
 from app.core.site_access import assert_site_access_for_request
+from app.core.url_secrets import reply_text
 from app.models.core import Controller, Site
 from app.services.adapter_base import GatewayServiceBase
 
@@ -54,6 +56,25 @@ class FreePBXServiceBase(GatewayServiceBase):
     """Shared plumbing for FreePBX live-read + staged-write services."""
 
     SUPPORTED_CONTROLLER_TYPE = _FREEPBX_CONTROLLER_TYPE
+
+    @staticmethod
+    def _one(result: Any, what: str) -> Any:
+        """The row a detail read found: 404 only when the PBX has no such row.
+
+        A read that failed (the PBX unreachable, a page that needs the web login) is a
+        502 with the adapter's reason, as the list beside it answers; it used to be a
+        404 "not found", and a missing extension or trunk answered 200 with no data.
+        """
+        if isinstance(result, AdapterResult):
+            if not result.success:
+                code = 404 if result.error_code == "NOT_FOUND" else 502
+                raise HTTPException(
+                    code, detail=reply_text(result.error) or f"{what} could not be read"
+                )
+            result = result.data
+        if not result:
+            raise HTTPException(404, detail=f"{what} not found")
+        return result
 
     # ── PBX resolution (voip.pbx, tenant + site-grant scoped) ───────────
 
@@ -202,6 +223,14 @@ class FreePBXServiceBase(GatewayServiceBase):
         """Lazily create a ``core.controllers`` row whose id == the PBX id
         so ``adapter_pending_changes.controller_id`` (FK → controllers)
         resolves. Idempotent; mirrors the firewall-gateway auto-pair.
+
+        Unlike a gateway's, this row carries no login (the PBX's own row
+        does, and every PBX client is built from it), so it is created with
+        ``sync_enabled=False``: the controller health check, discovery and
+        sync skip it. Polled, it logged in to the PBX with no credentials
+        every few minutes, marked the PBX unreachable and raised a
+        controller-unreachable event (lab, 2026-12-08; migration 042 fixes
+        the rows made before).
         """
         existing = await self.db.get(Controller, pbx.id)
         if existing is not None and existing.deleted_at is None:
@@ -217,6 +246,7 @@ class FreePBXServiceBase(GatewayServiceBase):
             use_ssl=True,
             verify_ssl=not bool(getattr(pbx, "tls_verify_disabled_acknowledged", False)),
             status="unknown",
+            sync_enabled=False,
             config={"paired_from": "voip.pbx"},
         )
         self.db.add(ctrl)
@@ -251,8 +281,12 @@ class FreePBXServiceBase(GatewayServiceBase):
         Resolves + tenant-checks the PBX, lazily auto-pairs the controllers
         row for the staging FK, then persists the pending change. The live
         write happens later via ``AdapterStagingService.apply_change`` under
-        the dual-gate.
+        the dual-gate. A (feature, operation) pair the service's applier has no
+        entry for is refused first, before the PBX is looked up.
         """
+        payload, target_id = self.prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
         pbx = await self._load_pbx(controller_id, organization_id)
         await self._auto_pair_controller_for_pbx(pbx)
         return await self.staging.stage_change(

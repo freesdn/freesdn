@@ -30,7 +30,7 @@ Four writes that told the operator "done" without the device agreeing.
    It is wrong for the operator pressing Restart, where the restart IS the
    whole action and nothing was committed behind it. Inheriting the swallow
    meant ubus answering "Access denied" -- the common case, since OpenWrt
-   24.10+ needs an explicit ``rc.exec`` ACL grant -- produced HTTP 200
+   24.10+ needs an explicit ``rc init`` ACL grant -- produced HTTP 200
    "Restarted dnsmasq" while nothing restarted.
 
 3. PTZ PRESETS WERE SAVED TO FREESDN, RECALLED FROM THE CAMERA
@@ -216,7 +216,7 @@ def _openwrt(result) -> OpenWRTAdapter:
 async def test_a_refused_restart_is_reported_as_a_failure() -> None:
     """
     The regression. ubus "Access denied" -- the common case on 24.10+ without
-    an rc.exec ACL grant -- came back as 200 "Restarted dnsmasq".
+    an rc init ACL grant -- came back as 200 "Restarted dnsmasq".
     """
     adapter = _openwrt({"reload_skipped": True, "service": "dnsmasq", "reason": "Access denied"})
     result = await adapter.restart_service("dnsmasq")
@@ -373,3 +373,26 @@ def test_adapter_result_failure_does_not_raise() -> None:
     failed = AdapterResult.fail("nope")
     assert failed.success is False
     assert AdapterResult.ok({}).success is True
+
+
+async def test_a_web_session_reload_is_not_reported_as_done() -> None:
+    """a connection signed in with a web
+    session has no reload, ``apply_config`` returns None, and the adapter still said
+    "FreePBX config applied"; the service then cleared the PBX's Apply Config flag."""
+    from unittest.mock import AsyncMock
+
+    adapter = _adapter_with_ami(SUCCESS)
+    adapter._rest = SimpleNamespace(  # type: ignore[assignment]
+        api_available=True, apply_config=AsyncMock(return_value=None)
+    )
+    reload_module = AsyncMock(return_value=SUCCESS)
+    adapter._ami.reload_module = reload_module  # type: ignore[attr-defined]
+
+    result = await adapter.reload_pbx_config(force=True)
+
+    assert result.success is False
+    assert result.error_code == "NOT_SUPPORTED"
+    reload_module.assert_not_awaited()
+
+    adapter._rest.apply_config = AsyncMock(return_value={"status": True})  # type: ignore[attr-defined]
+    assert (await adapter.reload_pbx_config(force=True)).success is True

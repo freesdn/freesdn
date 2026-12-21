@@ -40,8 +40,10 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.opnsense.client import NotInEffectError
+from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_redaction import redact_secrets
+from app.services.adapter_opnsense_firewall import search_rows
 
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada services use.
@@ -70,6 +72,11 @@ _APPLY: dict[tuple[str, str], str] = {
     ("opnsense.vpn.ipsec.apply", "create"): "apply_ipsec_changes",
 }
 
+# WireGuard and OpenVPN, which the site-to-site tunnel engine writes too: a change
+# here waits while a tunnel's write to the box has no settled outcome (G10-20). The
+# apply checks it before the change is claimed too (A5).
+TUNNEL_SERVICE_FEATURES = ("opnsense.vpn.wireguard.", "opnsense.vpn.openvpn.")
+
 # Features whose applier passes only the payload (creates of objects
 # whose UUID is server-assigned).
 _PAYLOAD_ONLY_CREATE = frozenset(
@@ -93,6 +100,9 @@ _WIREGUARD_FIELDS: dict[str, frozenset[str]] = {
             "serveraddress",
             "serverport",
             "keepalive",
+            # The instance(s) the peer belongs to (volatile on 26.7; saving it
+            # also fills the server's ``peers``, seen on the lab box).
+            "servers",
         }
     ),
     "opnsense.vpn.wireguard.server": frozenset(
@@ -155,6 +165,9 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense VPN config (WG/OVPN/IPsec)."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ─ WireGuard ────────────────────────────────────────
 
@@ -171,7 +184,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
         # row. Strip them before they cross the API boundary.
         return {
             "controller_id": controller_id,
-            "items": redact_secrets(servers),
+            "items": search_rows(servers),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -188,7 +201,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
         # material. Redact before returning to ``firewall:read``.
         return {
             "controller_id": controller_id,
-            "items": redact_secrets(peers),
+            "items": search_rows(peers),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -207,7 +220,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
         # ``key``/``auth_user_pass`` — strip before they reach the API.
         return {
             "controller_id": controller_id,
-            "items": redact_secrets(instances),
+            "items": search_rows(instances),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -223,7 +236,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
             await client.close()
         return {
             "controller_id": controller_id,
-            "sessions": redact_secrets(sessions),
+            "sessions": search_rows(sessions),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -241,7 +254,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
         # IPsec rows can carry ``psk`` / pre-shared keys.
         return {
             "controller_id": controller_id,
-            "items": redact_secrets(tunnels),
+            "items": search_rows(tunnels),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -254,11 +267,21 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
             await client.close()
         return {
             "controller_id": controller_id,
-            "sad": redact_secrets(sad),
+            "sad": search_rows(sad),
             "fetched_at": datetime.now(UTC),
         }
 
     # ── Apply path ───────────────────────────────────────────────────
+
+    async def _held_by_a_tunnel(self, ctrl: Any) -> str | None:
+        """Why a WireGuard or OpenVPN change to ``ctrl``'s box waits: a tunnel's write
+        there may have reached it and has no settled outcome (G10-20); None when nothing
+        holds the box."""
+        from app.services.vpn_orchestration import VPNOrchestrationService, side_identity
+
+        return await VPNOrchestrationService(self.db).held_for_a_vpn_write(
+            ctrl.id, side_identity(ctrl)
+        )
 
     def build_applier(self, change: Any) -> Any:
         """Return an awaitable that pushes ``change`` to the controller.
@@ -295,6 +318,15 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                         ),
                     )
 
+                if c.feature.startswith(TUNNEL_SERVICE_FEATURES):
+                    # The service a tunnel's unsettled write may have left saved on this
+                    # box: applying it, or a change that applies it, waits (G10-20).
+                    # The apply asked before the claim; this asks again for a hold
+                    # that began meanwhile.
+                    reason = await self._held_by_a_tunnel(ctrl)
+                    if reason is not None:
+                        raise HTTPException(409, detail=reason)
+
                 # Dispatch by feature/operation. Each call gets force=True
                 # so the read-only gate lets the write through — the
                 # operator already passed force=true at the apply
@@ -325,6 +357,17 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                                 "nothing was written"
                             ),
                         )
+                if c.operation == "create" and c.feature == "opnsense.vpn.wireguard.server":
+                    # OPNsense refuses an instance without its key pair; the
+                    # gateway route makes one at apply time, and so does this.
+                    from app.adapters.opnsense.adapter import wireguard_server_with_keys
+
+                    body, public_key = wireguard_server_with_keys(payload)
+                    made = await method(body, force=True)
+                    if isinstance(made, dict):
+                        made = {k: v for k, v in made.items() if k != "privkey"}
+                        made["public_key"] = public_key
+                    return made
                 if c.operation == "create" and c.feature in _PAYLOAD_ONLY_CREATE:
                     return await method(payload, force=True)
                 if c.operation == "update" and c.feature in _TARGET_AND_PAYLOAD_UPDATE:
@@ -345,6 +388,9 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                     400,
                     detail=(f"unhandled feature/operation: {c.feature!r}/{c.operation!r}"),
                 )
+            except NotInEffectError as exc:
+                # WireGuard is switched off: nothing was written, say why.
+                raise HTTPException(409, detail=reply_text(str(exc))) from exc
             finally:
                 await client.close()  # Item 14
 

@@ -10,6 +10,7 @@
     "columns": {
       "driver": "驱动",
       "version": "版本",
+      "maturity": "成熟度",
       "deviceTypes": "设备类型",
       "capabilities": "功能"
     },

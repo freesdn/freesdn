@@ -14,6 +14,7 @@ import { ErrorState } from '@/components/ui/empty-state';
 import { hypervisorApi } from '@/lib/api';
 import { SdnDependencies } from './SdnDependencies';
 import { SdnAttachments } from './SdnAttachments';
+import { formatDateTime } from '@/lib/formatLocale';
 
 export function SdnTab({ controllerId }: { controllerId: string }) {
   // Remount local node selection and results when the operator changes cluster.
@@ -41,7 +42,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
   const showPreview = requestedNode !== '' && node === requestedNode;
   return <div className="space-y-4">
     <div className="flex items-center justify-between gap-2">
-      <h3 className="flex items-center gap-2 font-semibold"><Network className="h-5 w-5" />{t('SdnInspection.title')}</h3>
+      <h2 className="flex items-center gap-2 font-semibold"><Network className="h-5 w-5" />{t('SdnInspection.title')}</h2>
       <Button variant="outline" disabled={!controllerId || snapshot.isFetching} onClick={() => void snapshot.refetch()}>
         <RefreshCw className="mr-2 h-4 w-4" />{t('SdnInspection.refresh')}
       </Button>
@@ -52,11 +53,11 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
       <p>{t('SdnInspection.recovery')}</p>
     </div>
     {snapshot.isPending && controllerId && <Skeleton className="h-32" />}
-    {(snapshot.isError || (data && data.controller_id !== controllerId)) && <ErrorState message={t('SdnInspection.failed')} />}
+    {(snapshot.isError || (data && data.controller_id !== controllerId)) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void snapshot.refetch()} />}
     {!snapshot.isError && data?.controller_id === controllerId && <>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge variant="outline">{t(`SdnInspection.pending.${data.pending_state}`)}</Badge>
-        <span>{t('SdnInspection.observed', { time: new Date(data.finished_at).toLocaleString() })}</span>
+        <span>{t('SdnInspection.observed', { time: formatDateTime(new Date(data.finished_at)) })}</span>
         {snapshot.isFetching && <span>{t('SdnInspection.refreshing')}</span>}
       </div>
       <p className="text-sm text-muted-foreground">{t('SdnInspection.permissions', {
@@ -66,7 +67,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
       })}</p>
       <p className="text-sm text-muted-foreground">{t('SdnInspection.unobserved', { resources: (data.unobserved_resources ?? []).join(', ') })}</p>
       {data.resources.map(resource => <section key={resource.resource} aria-label={t(`SdnInspection.resources.${resource.resource}`)} className="space-y-2">
-        <h4 className="font-medium">{t(`SdnInspection.resources.${resource.resource}`)}</h4>
+        <h3 className="font-medium">{t(`SdnInspection.resources.${resource.resource}`)}</h3>
         <div className="grid gap-3 xl:grid-cols-3">
           {(['configured', 'running', 'pending'] as const).map(view => {
             const observation = resource[view];
@@ -79,7 +80,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
                   {observation.items.map((row, index) => <pre key={index} className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{JSON.stringify(row, null, 2)}</pre>)}
                   {observation.omitted_fields > 0 && <p className="text-muted-foreground">{t('SdnInspection.omitted', { count: observation.omitted_fields })}</p>}
                 </>}
-                <p className="text-xs text-muted-foreground">{new Date(observation.observed_at).toLocaleString()}</p>
+                <p className="text-xs text-muted-foreground">{formatDateTime(new Date(observation.observed_at))}</p>
               </CardContent>
             </Card>;
           })}
@@ -94,20 +95,20 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
         <p className="text-sm text-muted-foreground">{t('SdnInspection.diffBoundary')}</p>
         <Label htmlFor="sdn-preview-node">{t('SdnInspection.node')}</Label>
         <div className="flex gap-2">
-          <Input id="sdn-preview-node" value={node} onChange={event => { setNode(event.target.value); setRequestedNode(''); }} placeholder="pve1" maxLength={63} />
+          <Input verbatim id="sdn-preview-node" value={node} onChange={event => { setNode(event.target.value); setRequestedNode(''); }} placeholder="pve1" maxLength={63} />
           <Button variant="outline" disabled={!controllerId || !validNode || preview.isFetching} onClick={() => {
             if (requestedNode === node) void preview.refetch(); else setRequestedNode(node);
           }}>{t('SdnInspection.preview')}</Button>
         </div>
         {showPreview && preview.isFetching && <p>{t('SdnInspection.refreshing')}</p>}
-        {showPreview && (preview.isError || (dryRun && (dryRun.controller_id !== controllerId || dryRun.node !== requestedNode))) && <ErrorState message={t('SdnInspection.failed')} />}
+        {showPreview && (preview.isError || (dryRun && (dryRun.controller_id !== controllerId || dryRun.node !== requestedNode))) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void preview.refetch()} />}
         {showPreview && !preview.isError && dryRun?.controller_id === controllerId && dryRun.node === requestedNode && <div className="space-y-2" role="status">
           <p>{requestedNode}: {t(`SdnInspection.status.${dryRun.status}`)}</p>
           {dryRun.status === 'available' && (['interfaces', 'frr'] as const).map(kind => {
             const diff = dryRun[kind];
-            return diff && <p key={kind}>{t(`SdnInspection.${kind}`)}: {t(diff.changed ? 'SdnInspection.changed' : 'SdnInspection.unchanged')} ({t('SdnInspection.lines', { added: diff.added_lines, removed: diff.removed_lines })})</p>;
+            return diff && <p key={kind}>{t(`SdnInspection.${kind}`)}: {t(diff.changed ? 'SdnInspection.changed' : 'SdnInspection.unchanged')} ({t('SdnInspection.lines', { added: t('common:Counted.addedLines', { count: diff.added_lines }), removed: t('common:Counted.removedLines', { count: diff.removed_lines }) })})</p>;
           })}
-          <p className="text-xs text-muted-foreground">{t('SdnInspection.observed', { time: new Date(dryRun.observed_at).toLocaleString() })}</p>
+          <p className="text-xs text-muted-foreground">{t('SdnInspection.observed', { time: formatDateTime(new Date(dryRun.observed_at)) })}</p>
         </div>}
       </CardContent>
     </Card>

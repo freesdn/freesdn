@@ -141,6 +141,12 @@ MUTATING_PREFIXES = (
     "connect_ipsec",
     "disconnect_ipsec",
     "firmware_update",
+    # Added 2026-12-10: the hypervisor's guest commands, guest file writes and
+    # cross-cluster migrations reached Proxmox straight from the request, unseen
+    # here because no prefix above starts their names.
+    "remote_migrate",
+    "agent_exec",
+    "agent_file_write",
 )
 
 #: Names that match a mutating prefix but change nothing on a device. Each needs
@@ -155,6 +161,7 @@ NON_MUTATING_NAMES: dict[str, str] = {
     # The controller health probe (66b65e83) checks whether the Omada session
     # it kept is still logged in (GET loginStatus); it changes nothing.
     "resume_session": "Omada adapter: checks a kept session is still logged in",
+    "agent_exec_status": "Proxmox: reads a finished guest command's output",
 }
 
 #: The pinned legacy inventory: {endpoint module: {direct-write adapter methods}}
@@ -204,7 +211,8 @@ for _module, _names in _FOUND_BY_WIDER_CLASSIFIER_2026_11.items():
 #: explicit-intent flag:
 #:
 #:   * The Omada-family handlers (``access_points.py`` reboot/forget/firmware,
-#:     ``devices.py`` reboot/forget/firmware, ``actions.py`` reboot) each carry a
+#:     ``devices.py`` reboot/forget/firmware, and ``actions.py`` reboot, retired in
+#:     27.01) each carry a
 #:     plain ``if not confirm: raise HTTPException(400)`` -- NOT conditioned on
 #:     read-only -- plus ``require_permissions("network:write")`` and a site-grant
 #:     check.
@@ -632,6 +640,11 @@ def test_every_device_operation_is_classified_as_mutating() -> None:
 #: the same way legitimately (they run only inside apply_change) and are outside
 #: SCAN_ROOTS.
 KNOWN_DYNAMIC_DISPATCH: dict[str, int] = {
+    # _UniFiSessionAtTurn.__getattr__: the stand-in a UniFi write route holds until its
+    # turn forwards attribute reads to the pooled session once ``within`` entered it.
+    # It chooses no method: each route still calls its adapter method by name, which
+    # the main ratchet above sees.
+    "controllers.py": 1,
     # bulk device actions (reboot / forget / ...) chosen by the request body
     "devices.py": 1,
     # _read_live_aggregate and _read_trust_inventory: both dispatch READS
@@ -723,9 +736,12 @@ KNOWN_SERVICE_DIRECT_WRITES: dict[str, set[str]] = {
     },
     "services/adapter_freepbx_trunks.py": {"create_trunk", "update_trunk", "delete_trunk"},
     "services/adapter_omada_switch_ports.py": {"update_switch_port"},
+    # The firewall commit reconfigures aliases before loading the rules.
+    "services/adapter_opnsense_firewall.py": {"apply_alias_changes"},
     "services/adapter_pfsense_firewall.py": {"apply_firewall_changes"},
     "services/adapter_truenas_storage.py": {
         "create_dataset",
+        "create_pool",
         "create_snapshot",
         "delete_snapshot",
         "start_scrub",
@@ -751,6 +767,10 @@ KNOWN_SERVICE_DIRECT_WRITES: dict[str, set[str]] = {
         "delete_ha_resource",
         "create_ha_group",
         "delete_ha_group",
+        # Proxmox VE 9 HA rules, applied by apply_cluster_operation like the above.
+        "create_ha_rule",
+        "update_ha_rule",
+        "delete_ha_rule",
     },
     "services/hypervisor_deletion.py": {"delete_vm"},
     "services/hypervisor_firewall_operations.py": {"apply_firewall_operation"},
@@ -1044,7 +1064,16 @@ def test_group_member_bodies_only_run_in_a_group() -> None:
         and n.value.id == "member"
     ]
     assert not outside, outside
-    assert runners <= {"apply_group_now", "_apply_member"}, runners
+    assert runners <= {"apply_group_now", "_apply_member", "_compensate_member"}, runners
+    # An undo is a member of its own, run like any other.
+    undo = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "_compensate_member"
+    )
+    assert any(
+        isinstance(n, ast.Call) and _call_name(n.func) == "_apply_member" for n in ast.walk(undo)
+    ), "_compensate_member must apply the undo through _apply_member"
     member = next(
         n
         for n in ast.walk(tree)

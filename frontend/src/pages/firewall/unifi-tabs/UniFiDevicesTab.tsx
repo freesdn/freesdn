@@ -15,7 +15,9 @@ import { Loader2, Power, RefreshCw, RotateCcw, Zap } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -38,6 +40,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiDevice {
@@ -111,7 +114,7 @@ export function UniFiDevicesTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchDevices(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const stageMut = useMutation({
@@ -176,7 +179,7 @@ export function UniFiDevicesTab({
             {t('UniFiDevicesTab.subtitle.body')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -197,7 +200,7 @@ export function UniFiDevicesTab({
             {t('UniFiDevicesTab.stageByMac.label')}
           </Label>
           <div className="flex items-center gap-2">
-            <Input
+            <CheckedInput check="mac" aria-label={t('UniFiDevicesTab.stageByMac.label')}
               placeholder="aa:bb:cc:dd:ee:ff"
               value={manualMac}
               onChange={(e) => setManualMac(e.target.value)}
@@ -213,7 +216,7 @@ export function UniFiDevicesTab({
                   label: manualMac,
                 })
               }
-              disabled={!manualMac.trim()}
+              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
             >
               <RotateCcw className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.restart')}
             </Button>
@@ -228,7 +231,7 @@ export function UniFiDevicesTab({
                   disabled: true,
                 })
               }
-              disabled={!manualMac.trim()}
+              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
             >
               <Power className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.disable')}
             </Button>
@@ -236,19 +239,18 @@ export function UniFiDevicesTab({
           <div className="flex items-end gap-2 pt-2 border-t border-border">
             <div className="flex-1 space-y-1">
               <Label className="text-xs">{t('UniFiDevicesTab.fields.port')}</Label>
-              <Input
-                type="number"
+              <IntegerInput aria-label={t('UniFiDevicesTab.fields.port')}
                 min={1}
                 max={48}
                 value={poePortIdx}
-                onChange={(e) => setPoePortIdx(parseInt(e.target.value, 10) || 1)}
+                onValueChange={(n) => setPoePortIdx(n)}
                 className="text-sm"
               />
             </div>
             <div className="flex-1 space-y-1">
               <Label className="text-xs">{t('UniFiDevicesTab.fields.poeMode')}</Label>
               <Select value={poeMode} onValueChange={setPoeMode}>
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label={t('UniFiDevicesTab.fields.poeMode')} className="text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -272,7 +274,7 @@ export function UniFiDevicesTab({
                   mode: poeMode,
                 })
               }
-              disabled={!manualMac.trim()}
+              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
             >
               <Zap className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.stagePoe')}
             </Button>
@@ -282,7 +284,7 @@ export function UniFiDevicesTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiDevicesTab.errors.loadFailed')}{' '}
-            {(query.error as Error)?.message || t('UniFiDevicesTab.errors.unknown')}
+            {getApiErrorMessage(query.error, t('UniFiDevicesTab.errors.unknown'))}
           </div>
         )}
 

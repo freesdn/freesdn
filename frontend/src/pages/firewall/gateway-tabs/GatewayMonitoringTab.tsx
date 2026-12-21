@@ -19,11 +19,26 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatsGrid, type StatItem } from '@/components/ui/stats-grid';
 import { gatewayApi } from '@/lib/api';
-import { liveReadQueryOptions } from '@/lib/api/liveRead';
+import { liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
+import { formatLocale } from '@/lib/formatLocale';
+import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
+import { flagOn } from '@/lib/vendorFlag';
+import { humanizeValue, keyLabel } from '@/lib/statusText';
 
 export interface GatewayMonitoringTabProps {
   gatewayId: string;
   isActive: boolean;
+}
+
+/**
+ * One gateway measurement: OPNsense sends text with its unit ("9.4 ms", "0.0 %", "~" for none), the pfSense adapter
+ * a number in a named field (delay_ms, loss_pct). The card read only the text, so pfSense gateways showed no figures.
+ * Numbers read as the Overview tab's WAN health card writes them ("16.2 ms", "0.4%").
+ */
+function gatewayMeasure(text: unknown, value: unknown, unit: string): string | null {
+  if (typeof text === 'string' && text && text !== '~') return text;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return `${formatDecimal(value, 1)}${unit}`;
+  return null;
 }
 
 export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringTabProps) {
@@ -34,21 +49,21 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
     queryKey: ['gateways', gatewayId, 'temperature'],
     queryFn: () => gatewayApi.getTemperature(gatewayId),
     enabled: !!gatewayId && isActive,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const { data: diskUsageData } = useQuery({
     queryKey: ['gateways', gatewayId, 'disk-usage'],
     queryFn: () => gatewayApi.getDiskUsage(gatewayId),
     enabled: !!gatewayId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const { data: trafficData } = useQuery({
     queryKey: ['gateways', gatewayId, 'traffic'],
     queryFn: () => gatewayApi.getTrafficStats(gatewayId),
     enabled: !!gatewayId && isActive,
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
 
   const { data: pfInfoData } = useQuery({
@@ -84,31 +99,44 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
   const { data: healthCheckData } = useQuery({
     queryKey: ['gateways', gatewayId, 'health-check'],
     queryFn: () => gatewayApi.getHealthCheck(gatewayId),
+    ...liveReadQueryOptions(),
     enabled: !!gatewayId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
-  // Build the monitoring stats dynamically from whichever queries returned data.
+  // Build the monitoring stats from whichever reads answered a number. A card for an answer in another shape
+  // (OPNsense passes its own API's answer through) would show "-" or a made-up 0, so it is left out instead.
+  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
   const monitoringStats: StatItem[] = [];
-  if (temperatureData?.data?.temperature) {
-    const temp = temperatureData.data.temperature.current || temperatureData.data.temperature.value || 0;
+  const temperature = temperatureData?.data?.temperature;
+  const temp = num(temperature?.current) ?? num(temperature?.value);
+  if (temp !== undefined) {
     monitoringStats.push({
       title: t('GatewayMonitoringTab.stats.temperature'),
-      value: `${temp || '-'}°C`,
+      value: formatMeasure(temp, '°C'),
       icon: Activity,
-      variant: (temperatureData.data.temperature.current || 0) > 75 ? 'destructive' : 'primary',
+      variant: temp > 75 ? 'destructive' : 'primary',
+      // OPNsense answers the hottest sensor as `current`, with every sensor listed.
+      description: Array.isArray(temperature?.sensors) && temperature.sensors.length > 1
+        ? t('GatewayMonitoringTab.stats.hottestSensor', { count: temperature.sensors.length })
+        : undefined,
     });
   }
-  if (diskUsageData?.data?.disk_usage) {
+  const diskUsage = diskUsageData?.data?.disk_usage;
+  const diskPercent = num(diskUsage?.used_percent);
+  if (diskPercent !== undefined) {
     monitoringStats.push({
       title: t('GatewayMonitoringTab.stats.diskUsage'),
-      value: diskUsageData.data.disk_usage.used_percent ? `${diskUsageData.data.disk_usage.used_percent}%` : '-',
+      value: `${formatPercent(diskPercent)}`,
       icon: HardDrive,
       variant: 'primary',
-      description: diskUsageData.data.disk_usage.total ? `${diskUsageData.data.disk_usage.total}` : undefined,
+      description: typeof diskUsage?.used === 'string' && typeof diskUsage?.total === 'string'
+        ? t('GatewayMonitoringTab.stats.diskUsedOf', { used: diskUsage.used, total: diskUsage.total })
+        : diskUsage?.total ? `${diskUsage.total}` : undefined,
     });
   }
-  if (healthCheckData?.data) {
+  // healthy is a boolean on every real answer; anything else (an empty body) says nothing, so no card.
+  if (typeof healthCheckData?.data?.healthy === 'boolean') {
     monitoringStats.push({
       title: t('GatewayMonitoringTab.stats.health'),
       value: healthCheckData.data.healthy ? t('GatewayMonitoringTab.stats.healthy') : t('GatewayMonitoringTab.stats.degraded'),
@@ -116,12 +144,16 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
       variant: healthCheckData.data.healthy ? 'success' : 'destructive',
     });
   }
-  if (pfInfoData?.data?.pf_info) {
+  const pfStates = num(pfInfoData?.data?.pf_info?.states) ?? num(pfInfoData?.data?.pf_info?.entries);
+  if (pfStates !== undefined) {
     monitoringStats.push({
       title: t('GatewayMonitoringTab.stats.pfStates'),
-      value: pfInfoData.data.pf_info.states || pfInfoData.data.pf_info.entries || '-',
+      value: pfStates,
       icon: Shield,
       variant: 'primary',
+      description: num(pfInfoData?.data?.pf_info?.limit) !== undefined
+        ? t('GatewayMonitoringTab.stats.pfLimit', { limit: num(pfInfoData?.data?.pf_info?.limit)!.toLocaleString(formatLocale()) })
+        : undefined,
     });
   }
 
@@ -159,8 +191,8 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                             {records.map((rec: any, idx: number) => (
                               <tr key={idx} className="border-b last:border-0">
                                 <td className="px-4 py-2 font-mono text-xs">{rec.rname || rec.address || '-'}</td>
-                                <td className="px-4 py-2 text-right font-mono text-xs text-green-600">{rec.rate_in || rec.rate_bits_in || '-'}</td>
-                                <td className="px-4 py-2 text-right font-mono text-xs text-blue-600">{rec.rate_out || rec.rate_bits_out || '-'}</td>
+                                <td className="px-4 py-2 text-right font-mono text-xs text-success">{rec.rate_in || rec.rate_bits_in || '-'}</td>
+                                <td className="px-4 py-2 text-right font-mono text-xs text-info">{rec.rate_out || rec.rate_bits_out || '-'}</td>
                                 <td className="px-4 py-2 text-right font-mono text-xs">{rec.cumulative || '-'}</td>
                               </tr>
                             ))}
@@ -190,7 +222,7 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                 <dl className="space-y-2 text-sm">
                   {Object.entries(health).filter(([k]) => k !== 'gateways').map(([k, v]) => (
                     <div key={k} className="flex justify-between">
-                      <dt className="text-muted-foreground capitalize">{k.replace(/_/g, ' ')}</dt>
+                      <dt className="text-muted-foreground">{t(`GatewayMonitoringTab.healthCheck.fields.${k}`, { defaultValue: keyLabel(k) })}</dt>
                       {/* Was JSON.stringify for objects (raw JSON, and "null" for null). */}
                       <dd className="font-medium text-right">{formatValue(v)}</dd>
                     </div>
@@ -207,21 +239,41 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                     {gatewayItems.map((g: any, i: number) => {
                       const isOnline = g.status === 'none' || g.status_translated === 'Online' || g.status === 'online';
+                      // pfSense's adapter sends a state code (online, loss, delay, offline...) and its raw text; OPNsense
+                      // translates its own. The names are the Overview tab's, so one gateway reads the same on both tabs.
+                      // A degraded gateway still passes traffic, so it is not shown as down.
+                      const degraded = ['loss', 'delay', 'pending'].includes(String(g.status));
+                      // A known state code reads in the UI's language, as on the Overview tab. OPNsense's
+                      // status_translated is in the box's own language (English on most), so it is only the fallback
+                      // for a code FreeSDN does not know, before pfSense's raw text.
+                      const known = ['online', 'offline', 'none', 'pending', 'loss', 'delay'].includes(String(g.status));
+                      const stateText = (known ? t(`GatewayOverviewTab.wanHealth.states.${g.status}`) : '')
+                        || g.status_translated
+                        || (g.status_text || g.status ? humanizeValue(String(g.status_text || g.status)) : '')
+                        || t('GatewayMonitoringTab.common.unknown');
                       return (
                         <div key={i} className="p-3 rounded-lg border space-y-1.5">
                           <div className="flex items-center justify-between">
                             <span className="font-medium text-sm">{g.name || t('GatewayMonitoringTab.gatewayHealth.gatewayN', { n: i + 1 })}</span>
-                            <Badge variant={isOnline ? 'default' : 'destructive'}>
-                              {g.status_translated || g.status || t('GatewayMonitoringTab.common.unknown')}
+                            <Badge variant={isOnline ? 'default' : degraded ? 'secondary' : 'destructive'}>
+                              {stateText}
                             </Badge>
                           </div>
                           {g.address && g.address !== '~' && <p className="text-xs text-muted-foreground">{t('GatewayMonitoringTab.gatewayHealth.ip')}: <span className="font-mono">{g.address}</span></p>}
-                          {g.monitor && g.monitor !== '~' && <p className="text-xs text-muted-foreground">{t('GatewayMonitoringTab.gatewayHealth.monitor')}: <span className="font-mono">{g.monitor}</span></p>}
+                          {(() => {
+                            const monitor = g.monitor ?? g.monitor_ip;
+                            return monitor && monitor !== '~' && <p className="text-xs text-muted-foreground">{t('GatewayMonitoringTab.gatewayHealth.monitor')}: <span className="font-mono">{monitor}</span></p>;
+                          })()}
                           <div className="flex gap-3 text-xs">
-                            {g.delay && g.delay !== '~' && <span className="text-muted-foreground">{t('GatewayMonitoringTab.gatewayHealth.latency')}: <span className="font-mono">{g.delay}</span></span>}
-                            {g.loss && g.loss !== '~' && <span className="text-muted-foreground">{t('GatewayMonitoringTab.gatewayHealth.loss')}: <span className="font-mono">{g.loss}</span></span>}
-                            {g.stddev && g.stddev !== '~' && <span className="text-muted-foreground">{t('GatewayMonitoringTab.gatewayHealth.stddev')}: <span className="font-mono">{g.stddev}</span></span>}
+                            {([
+                              ['latency', gatewayMeasure(g.delay, g.delay_ms, ' ms')],
+                              ['loss', gatewayMeasure(g.loss, g.loss_pct, '%')],
+                              ['stddev', gatewayMeasure(g.stddev, g.stddev_ms, ' ms')],
+                            ] as const).map(([key, value]) => value && (
+                              <span key={key} className="text-muted-foreground">{t(`GatewayMonitoringTab.gatewayHealth.${key}`)}: <span className="font-mono">{value}</span></span>
+                            ))}
                           </div>
+                          {g.default_gateway === true && <Badge variant="outline" className="text-xs">{t('GatewayOverviewTab.wanHealth.default')}</Badge>}
                         </div>
                       );
                     })}
@@ -242,7 +294,7 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
         {monitLoading ? (
           <GatewayLiveReadNotice loading />
         ) : monitError || !monitData ? (
-          <GatewayLiveReadNotice onRetry={() => { void retryMonit(); }} />
+          <GatewayLiveReadNotice read="monit" onRetry={() => { void retryMonit(); }} />
         ) : (() => {
           const m = monitData?.data?.monit || {};
 
@@ -271,13 +323,13 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
               </dl>
               {services.length > 0 && (
                 <div>
-                  <h4 className="text-sm font-medium mb-2">{t('GatewayMonitoringTab.monit.monitoredServices')}</h4>
+                  <h3 className="text-sm font-medium mb-2">{t('GatewayMonitoringTab.monit.monitoredServices')}</h3>
                   <div className="overflow-auto max-h-[200px] rounded border">
                     <table className="w-full text-xs">
                       <thead className="bg-muted sticky top-0"><tr><th className="px-3 py-2 text-left">{t('GatewayMonitoringTab.monit.table.name')}</th><th className="px-3 py-2 text-left">{t('GatewayMonitoringTab.monit.table.type')}</th><th className="px-3 py-2 text-left">{t('GatewayMonitoringTab.monit.table.address')}</th><th className="px-3 py-2 text-left">{t('GatewayMonitoringTab.monit.table.enabled')}</th></tr></thead>
                       <tbody>
                         {services.map((s: any, i: number) => (
-                          <tr key={i} className="border-t"><td className="px-3 py-1.5 font-medium">{s.name}</td><td className="px-3 py-1.5">{s.type}</td><td className="px-3 py-1.5 font-mono">{s.address || s.path || '-'}</td><td className="px-3 py-1.5"><Badge variant={s.enabled === true ? 'default' : 'secondary'}>{s.enabled === true ? t('GatewayMonitoringTab.common.yes') : t('GatewayMonitoringTab.common.no')}</Badge></td></tr>
+                          <tr key={i} className="border-t"><td className="px-3 py-1.5 font-medium">{s.name}</td><td className="px-3 py-1.5">{s.type}</td><td className="px-3 py-1.5 font-mono">{s.address || s.path || '-'}</td><td className="px-3 py-1.5"><Badge variant={flagOn(s.enabled) ? 'default' : 'secondary'}>{flagOn(s.enabled) ? t('GatewayMonitoringTab.common.yes') : t('GatewayMonitoringTab.common.no')}</Badge></td></tr>
                         ))}
                       </tbody>
                     </table>
@@ -298,12 +350,12 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
         {telegrafLoading ? (
           <GatewayLiveReadNotice loading />
         ) : telegrafError || !telegrafData ? (
-          <GatewayLiveReadNotice onRetry={() => { void retryTelegraf(); }} />
+          <GatewayLiveReadNotice read="telegraf" onRetry={() => { void retryTelegraf(); }} />
         ) : (() => {
           const tg = telegrafData?.data?.telegraf || {};
           const settings = tg;
 
-          const tEnabled = settings.enabled === '1' || settings.enabled === true;
+          const tEnabled = flagOn(settings.enabled);
           return (
             <CardContent noOffset>
               <dl className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
@@ -354,12 +406,12 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
         {netflowLoading ? (
           <GatewayLiveReadNotice loading />
         ) : netflowError || !netflowData ? (
-          <GatewayLiveReadNotice onRetry={() => { void retryNetflow(); }} />
+          <GatewayLiveReadNotice read="netflow" onRetry={() => { void retryNetflow(); }} />
         ) : (() => {
           const nf = netflowData?.data?.netflow || {};
           const settings = nf;
 
-          const nfEnabled = settings.enabled === true;
+          const nfEnabled = flagOn(settings.enabled);
           return (
             <CardContent noOffset>
               <dl className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">

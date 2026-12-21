@@ -298,6 +298,88 @@ async def test_the_alert_ingest_reads_the_recorder_with_no_transaction_open(reco
     assert len(stored) == 1
 
 
+async def test_a_camera_with_no_nvr_has_its_alerts_read_and_its_motion_stored_once(
+    site, monkeypatch
+):
+    """A camera added on its own: its alert stream is read with no transaction open,
+    the heartbeat is dropped, and one motion is one row however often the camera
+    repeats it, also across reads (lab camera .21's shapes, 2026-12-09)."""
+    from app.modules.cameras.models import Camera, CameraEvent
+    from app.tasks import cameras
+
+    cam_id = uuid4()
+    async with CelerySessionLocal() as db:
+        db.add(
+            Camera(
+                id=cam_id,
+                organization_id=site.org,
+                site_id=site.site,
+                name="lone",
+                ip_address="10.99.0.6",
+                device_type="hikvision",
+                username="admin",
+                password_encrypted=encrypt_credential("synthetic"),
+            )
+        )
+        await db.commit()
+
+    tracked = _Tracked()
+    seen: list[bool] = []
+    reads = iter(
+        [
+            ["2026-12-09T17:00:00+00:00", "2026-12-09T17:00:01+00:00"],
+            ["2026-12-09T17:00:31+00:00"],
+        ]
+    )
+
+    class Camera_:
+        def __init__(self, **kw):
+            assert kw["host"] == "10.99.0.6"
+
+        async def connect(self):
+            seen.append(tracked.any_open())
+            return True
+
+        async def disconnect(self):
+            return None
+
+        async def get_event_state(self):
+            seen.append(tracked.any_open())
+            heartbeat = {"channel_id": 1, "event_type": "videoloss", "event_state": "inactive"}
+            motion = [
+                {"channel_id": 1, "event_type": "VMD", "event_state": "active", "date_time": t}
+                for t in next(reads)
+            ]
+            return {"events": [heartbeat, *motion]}
+
+    monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", Camera_)
+    monkeypatch.setattr(cameras, "AsyncSessionLocal", tracked.factory())
+
+    async def no_dispatch(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(cameras, "_dispatch_alerts", no_dispatch)
+
+    first = await cameras._ingest_standalone_camera_alerts(cam_id)
+    again = await cameras._ingest_standalone_camera_alerts(cam_id)
+    assert (first, again) == (
+        {"camera_id": str(cam_id), "ingested": 1},
+        {"camera_id": str(cam_id), "ingested": 0},
+    )
+    assert seen and not any(seen), "no transaction may be open while the camera answers"
+    async with CelerySessionLocal() as db:
+        stored = (
+            (await db.execute(select(CameraEvent).where(CameraEvent.camera_id == cam_id)))
+            .scalars()
+            .all()
+        )
+    # one occurrence, from its first post to the last one seen (the second read)
+    assert [
+        (e.event_type, e.metadata_json["raw_event_type"], e.metadata_json["last_seen"])
+        for e in stored
+    ] == [("motion", "VMD", "2026-12-09T17:00:31+00:00")]
+
+
 # ── phone health ───────────────────────────────────────────────────────
 
 

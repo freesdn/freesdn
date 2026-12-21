@@ -102,15 +102,16 @@
     "security": {
       "modes": {
         "open": "开放（无安全）",
-        "wpa2Personal": "WPA2 Personal",
-        "wpa3Personal": "WPA3 Personal",
-        "wpa2Enterprise": "WPA2 Enterprise",
-        "wpa3Enterprise": "WPA3 Enterprise",
+        "wpa2Personal": "WPA2 个人版",
+        "wpa3Personal": "WPA3 个人版",
+        "wpa2Enterprise": "WPA2 企业版",
+        "wpa3Enterprise": "WPA3 企业版",
         "wpaWpa2Mixed": "WPA/WPA2 混合",
         "wpa2Wpa3Mixed": "WPA2/WPA3 混合",
         "wpa2Wpa3Transition": "WPA2/WPA3 过渡",
         "wpaWpa2MixedLegacy": "WPA/WPA2 混合（旧版）"
-      }
+      },
+      "openShort": "开放"
     },
     "features": {
       "clientIsolation": "客户端隔离",
@@ -201,7 +202,8 @@
         "capBandwidth": "限制每个客户端的带宽",
         "downloadLimit": "下载限制 (Mbps)",
         "uploadLimit": "上传限制 (Mbps)"
-      }
+      },
+      "controllerFieldsReadOnly": "此 SSID 位于控制器上。FreeSDN 暂时无法在控制器上设置客户端隔离、频段引导、快速漫游或速率限制；请在控制器本身上更改。"
     },
     "deleteDialog": {
       "title": "删除 WiFi 网络？",
@@ -213,7 +215,13 @@
       "controllerUnconfirmed": "控制器未确认删除",
       "deleteUnconfirmed": "{{name}} 已从 FreeSDN 中移除，但其控制器未确认删除，该 SSID 可能仍在广播。请检查控制器。原因：{{warning}}",
       "deleteKept": "由于控制器未确认删除，FreeSDN 保留了 {{name}}。原因：{{warning}}",
-      "noReason": "未提供原因"
+      "noReason": "未提供原因",
+      "savedUnconfirmedTitle": "仅保存在 FreeSDN 中",
+      "savedUnconfirmed": "{{name}} 已保存在 FreeSDN 中，但其控制器未确认此更改，因此控制器上的配置可能不一致。请检查控制器。原因：{{warning}}",
+      "savedOutcomeUnknown": "{{name}} 已保存在 FreeSDN 中，但控制器的应答丢失了，因此控制器上可能有也可能没有该更改。请先检查控制器再重试：再次保存会生成第二个条目。原因：{{warning}}",
+      "toggleOutcomeUnknownTitle": "控制器的应答已丢失",
+      "toggleOnOutcomeUnknown": "控制器可能已启用 {{name}}，也可能没有：其应答已丢失，因此 FreeSDN 未更改其记录。再次切换前请先检查控制器。原因：{{warning}}",
+      "toggleOffOutcomeUnknown": "控制器可能已停用 {{name}}，也可能没有：其应答已丢失，因此 FreeSDN 未更改其记录。再次切换前请先检查控制器。原因：{{warning}}"
     },
     "confirm": {
       "bulkDelete": {
@@ -223,7 +231,9 @@
         "action_one": "删除网络",
         "action_other": "删除网络"
       }
-    }
+    },
+    "ppskEditOnController": "PPSK 网络需在控制器上修改；FreeSDN 暂不支持编辑。",
+    "ppskEditShort": "需在控制器上更改"
   },
   "NetworkClientsPage": {
     "header": {
@@ -485,14 +495,14 @@
       "dhcpEnd": "DHCP 结束",
       "dhcpEndPlaceholder": "例如：192.168.1.200",
       "cancel": "取消",
-      "saving": "保存中...",
-      "creating": "创建中...",
+      "saving": "保存中…",
+      "creating": "创建中…",
       "saveChanges": "保存更改",
       "createSubmit": "创建 VLAN"
     },
     "alignment": {
       "scoreTitle": "VLAN 对齐评分",
-      "scoreSummary": "{{controllers}} 个控制器上共 {{vlans}} 个 VLAN",
+      "scoreSummary": "{{controllers}}上共 {{vlans}}",
       "matrixTitle": "VLAN x 控制器矩阵",
       "matrixDescription": "显示哪些 VLAN 存在于哪些控制器上",
       "syncAll": "全部同步",
@@ -508,8 +518,8 @@
     },
     "deleteDialog": {
       "title": "删除 VLAN？",
-      "description": "删除 FreeSDN 中 VLAN {{vlanId}}（{{name}}）的记录吗？该 VLAN 会保留在其控制器上；如不再需要，请在控制器上删除。",
-      "deleting": "删除中..."
+      "description": "确定要删除 VLAN {{vlanId}}（{{name}}）吗？此操作无法撤销，可能会影响使用该 VLAN 的设备。",
+      "deleting": "删除中…"
     },
     "errors": {
       "loadFailed": "无法加载 VLAN"
@@ -520,19 +530,22 @@
       "operationFailed": "操作失败",
       "distributeSuccess": "VLAN 分发成功。",
       "distributeFailed": "VLAN 分发失败：{{error}}",
-      "distributePartial": "已在 {{succeeded}} 个控制器上创建；{{failed}} 个拒绝：{{error}}",
+      "distributePartial": "已在 {{count}} 个控制器上创建；{{failed}} 个拒绝：{{error}}",
       "bulkDeleteTitle": "批量删除",
       "bulkDeleteMessage": "为安全起见，请逐个删除 VLAN。",
       "controllerUnconfirmed": "控制器未确认删除",
       "deleteUnconfirmed": "VLAN {{name}} 已从 FreeSDN 中移除，但其控制器未确认删除，它可能仍存在于控制器上。请检查控制器。原因：{{warning}}",
       "deleteKept": "由于控制器未确认删除，FreeSDN 保留了 VLAN {{name}}。原因：{{warning}}",
-      "noReason": "未提供原因"
+      "noReason": "未提供原因",
+      "savedUnconfirmedTitle": "仅保存在 FreeSDN 中",
+      "savedUnconfirmed": "VLAN {{name}} 已保存在 FreeSDN 中，但其控制器未确认此更改，因此控制器上的配置可能不一致。请检查控制器。原因：{{warning}}",
+      "savedOutcomeUnknown": "{{name}} 已保存在 FreeSDN 中，但控制器的应答丢失了，因此控制器上可能有也可能没有该更改。请先检查控制器再重试：再次保存会生成第二个条目。原因：{{warning}}"
     },
     "confirm": {
       "bulkDelete": {
         "title_one": "删除 {{count}} 个 VLAN？",
         "title_other": "删除 {{count}} 个 VLAN？",
-        "body": "FreeSDN 会删除这些 VLAN 的记录。这些 VLAN 会保留在各自的控制器上；如不再需要，请在控制器上删除。",
+        "body": "每个 VLAN 都会立即从其控制器中删除（不经过暂存），使用它的端口和设备将失去该 VLAN。即使控制器拒绝删除，FreeSDN 也会删除其记录，此时该 VLAN 会保留在该控制器上。",
         "action_one": "删除 VLAN",
         "action_other": "删除 VLAN"
       },
@@ -540,6 +553,34 @@
         "title": "将缺失的 VLAN 复制到其他控制器？",
         "body": "FreeSDN 会立即在缺少该 VLAN 的控制器上创建每个缺失的 VLAN，内容复制自已有该 VLAN 的控制器。设置不同的 VLAN 保持不变。Omada 以外的控制器只会收到 VLAN ID 和名称，不包括子网、网关或 DHCP 设置。",
         "action": "复制 VLAN"
+      }
+    },
+    "manage": {
+      "action": "在控制器上管理",
+      "title": "在控制器上管理 VLAN {{vlanId}}",
+      "description": "选择此记录对应的控制器 VLAN。现在不会向控制器发送任何内容；记录的下一次编辑才会发送。",
+      "notCreated": "FreeSDN 没有在控制器上创建此 VLAN 的记录，因此更改仅保存在 FreeSDN 中。要将编辑发送到控制器，请选择它对应的控制器 VLAN。",
+      "loading": "正在读取控制器…",
+      "managed": "此 VLAN 的编辑已发送到 {{controller}}。",
+      "chooseLegend": "{{controller}} 上标签为 {{vlanId}} 的 VLAN",
+      "option": "{{name}}（ID {{id}}）",
+      "unnamed": "未命名",
+      "confirm": "管理此 VLAN",
+      "confirming": "正在保存…",
+      "close": "关闭",
+      "retry": "重新读取",
+      "busy": "控制器正忙。请稍后重试。",
+      "successTitle": "已管理 VLAN",
+      "success": "VLAN {{vlanId}} 的编辑现在发送到 {{controller}}。",
+      "thisController": "控制器",
+      "reasons": {
+        "no_controller": "此站点没有为 FreeSDN 列出 VLAN 的控制器。",
+        "controller_unreachable": "FreeSDN 无法连接到控制器。",
+        "type_not_managed": "FreeSDN 不会向此类控制器发送 VLAN 编辑。",
+        "type_not_listing": "此类控制器不会列出其 VLAN。",
+        "list_unreadable": "无法读取控制器的 VLAN 列表。",
+        "controller_listed_none": "控制器未列出任何 VLAN。如果它有 VLAN，则表示无法读取其列表。",
+        "no_matching_vlan": "控制器上没有标签为 {{vlanId}} 的 VLAN。"
       }
     }
   }

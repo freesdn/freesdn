@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.channel_secrets import is_sealed, open_value
 from app.core.fabric.builtin_ops import _notify_handler
 from app.core.fabric.execution import OperationContext
 from app.services import notification_helpers as helpers
@@ -120,7 +121,11 @@ async def test_retries_use_exact_attempt_id_even_with_identical_subjects(monkeyp
     assert [
         (call.kwargs["delivery_id"], call.kwargs["recipient"]) for call in retry.call_args_list
     ] == list(zip(ids, recipients, strict=True))
-    db.execute.assert_not_awaited()
+    # The only statements are each failure's retry record, an update keyed by its own
+    # delivery id: nothing is looked up by subject.
+    written = [call.args[0] for call in db.execute.await_args_list]
+    assert all(s.is_update and "subject" not in str(s.whereclause) for s in written)
+    assert sorted(str(s.compile().params["id_1"]) for s in written) == sorted(ids)
 
 
 @pytest.mark.asyncio
@@ -294,3 +299,156 @@ async def test_fabric_notify_that_attempts_nothing_is_not_success(monkeypatch, c
     )
     assert response.success is False
     assert response.error_code == "NOTIFY_NO_TARGET"
+
+
+async def test_each_recipient_reports_what_became_of_it(monkeypatch):
+    """a dispatch answered a failure without raising (an in-app
+    row it could not write, a send without a tracking row, a retry the queue did not
+    take) and its caller took the notification as made. Each recipient reports its
+    outcome; one a caller settled before is not sent again."""
+    service, db, retry = service_fixture(monkeypatch)
+    users = [str(uuid4()), str(uuid4()), str(uuid4())]  # the third settled before
+    service.create_in_app.side_effect = [RuntimeError("no row"), None]
+
+    def _failed(delivery_id, error=None):
+        outcome = result(False, DeliveryStatus.FAILED)
+        outcome.error, outcome.delivery_id = error, delivery_id
+        return outcome
+
+    sends = {
+        "sent@example.invalid": result(),
+        "untracked@example.invalid": _failed(None),
+        "queued@example.invalid": _failed("d-queued"),
+        "dropped@example.invalid": _failed("d-dropped"),
+        "refused@example.invalid": _failed("d-refused", "invalid recipient address"),
+    }
+    service.send.side_effect = lambda **kw: sends[kw["recipient"]]
+    retry.side_effect = lambda **kw: kw["delivery_id"] == "d-queued"
+    monkeypatch.setattr(
+        "app.tasks.notification_retry.is_transient_error",
+        lambda error: error != "invalid recipient address",
+    )
+
+    async def _recorded(_db, *, delivery_id, **_kwargs):
+        # The dropped one's retry record could not be written (gate 11, High
+        # 7): not queued, and not handed.
+        return delivery_id == "d-queued"
+
+    monkeypatch.setattr("app.tasks.notification_retry.record_retry_intent", _recorded)
+    told: dict[str, str] = {}
+
+    await helpers.dispatch_notifications(
+        db,
+        {"in_app": {"user_ids": users}, "email": {"to": [*sends, "settled@example.invalid"]}},
+        "subject",
+        "body",
+        uuid4(),
+        skip={
+            helpers.recipient_key("email", "settled@example.invalid"),
+            helpers.recipient_key("in_app", users[2]),
+        },
+        outcomes=told,
+    )
+
+    key = helpers.recipient_key
+    assert told == {
+        key("in_app", users[0]): "failed",
+        key("in_app", users[1]): "made",
+        key("email", "sent@example.invalid"): "made",
+        key("email", "untracked@example.invalid"): "failed",
+        key("email", "queued@example.invalid"): "handed",
+        key("email", "dropped@example.invalid"): "failed",
+        key("email", "refused@example.invalid"): "refused",
+    }
+    assert "settled@example.invalid" not in [
+        c.kwargs["recipient"] for c in service.send.call_args_list
+    ]
+    assert service.create_in_app.await_count == 2, "the settled user is not sent again"
+
+
+async def test_a_retry_the_queue_did_not_take_is_handed_once_recorded(monkeypatch):
+    """G11-1: a retry lived only in the broker. It is
+    recorded with its delivery first (due time and what it sends), so one the queue did
+    not take is still handed: the sweep sends it. A permanent failure records none."""
+    from types import SimpleNamespace
+
+    service, db, retry = service_fixture(monkeypatch)
+    retry.return_value = False  # the queue takes nothing
+    db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+    dropped, refused = uuid4(), uuid4()
+
+    def _failed(delivery_id, error):
+        outcome = result(False, DeliveryStatus.FAILED)
+        outcome.error, outcome.delivery_id = error, delivery_id
+        return outcome
+
+    sends = {
+        "dropped@example.invalid": _failed(dropped, "timeout"),
+        "refused@example.invalid": _failed(refused, "invalid recipient address"),
+    }
+    service.send.side_effect = lambda **kw: sends[kw["recipient"]]
+    monkeypatch.setattr(
+        "app.tasks.notification_retry.is_transient_error",
+        lambda error: error != "invalid recipient address",
+    )
+    told: dict[str, str] = {}
+
+    await helpers.dispatch_notifications(
+        db, {"email": {"to": list(sends)}}, "subject", "body", uuid4(), outcomes=told
+    )
+
+    key = helpers.recipient_key
+    assert told == {
+        key("email", "dropped@example.invalid"): "handed",
+        key("email", "refused@example.invalid"): "refused",
+    }
+    (statement,) = [call.args[0] for call in db.execute.await_args_list]
+    values = statement.compile().params
+    assert open_value(values["retry_payload"]["recipient"]) == "dropped@example.invalid"
+    assert is_sealed(values["retry_payload"]["recipient"]), "kept sealed (R24)"
+    assert values["retry_payload"]["body"] == "body"
+    assert values["retry_due_at"] is not None
+
+
+async def test_a_retry_not_recorded_is_not_handed(monkeypatch):
+    """when the retry record could not be written the
+    retry was still queued and counted handed; a broker that lost it left nothing for
+    the sweep. It stays outstanding and is not queued."""
+    from types import SimpleNamespace
+
+    service, db, retry = service_fixture(monkeypatch)
+    outcome = result(False, DeliveryStatus.FAILED)
+    outcome.error, outcome.delivery_id = "timeout", uuid4()
+    service.send.return_value = outcome
+    monkeypatch.setattr(
+        "app.tasks.notification_retry.record_retry_intent", AsyncMock(return_value=False)
+    )
+    db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+    told: dict[str, str] = {}
+    await helpers.dispatch_notifications(
+        db, {"email": {"to": "late@example.invalid"}}, "t", "b", uuid4(), outcomes=told
+    )
+    assert told == {helpers.recipient_key("email", "late@example.invalid"): "failed"}
+    retry.assert_not_called()
+
+
+async def test_a_retry_not_recorded_is_still_queued_for_a_caller_that_sends_no_more(
+    monkeypatch,
+):
+    """a fired alert's or an SLA breach's dispatch
+    collects no outcomes and has no resend of its own: when the retry record could not
+    be written, the queued retry is its only further attempt."""
+    from types import SimpleNamespace
+
+    service, db, retry = service_fixture(monkeypatch)
+    outcome = result(False, DeliveryStatus.FAILED)
+    outcome.error, outcome.delivery_id = "timeout", uuid4()
+    service.send.return_value = outcome
+    monkeypatch.setattr(
+        "app.tasks.notification_retry.record_retry_intent", AsyncMock(return_value=False)
+    )
+    db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+    await helpers.dispatch_notifications(
+        db, {"email": {"to": "late@example.invalid"}}, "t", "b", uuid4()
+    )
+    retry.assert_called_once()

@@ -3,6 +3,7 @@
 import * as React from 'react';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 
+import { useDialogBehaviour } from '@/hooks/useDialogBehaviour';
 import { cn } from '../../lib/utils';
 import { buttonVariants } from './button';
 
@@ -30,7 +31,10 @@ AlertDialogOverlay.displayName = AlertDialogPrimitive.Overlay.displayName;
 const AlertDialogContent = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className, ...props }, ref) => (
+>(({ className, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
+  // Opened from a row menu: focus goes back to the menu button, not the page body.
+  const behaviour = useDialogBehaviour({ onOpenAutoFocus, onCloseAutoFocus }, { keepTyped: false });
+  return (
   <AlertDialogPortal>
     <AlertDialogOverlay />
     <AlertDialogPrimitive.Content
@@ -45,9 +49,11 @@ const AlertDialogContent = React.forwardRef<
         className
       )}
       {...props}
+      {...behaviour}
     />
   </AlertDialogPortal>
-));
+  );
+});
 AlertDialogContent.displayName = AlertDialogPrimitive.Content.displayName;
 
 const AlertDialogHeader = ({

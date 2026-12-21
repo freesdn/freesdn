@@ -175,14 +175,29 @@ services:
       PRIMARY_PORT: 5432
       REPL_USER: ${POSTGRES_REPL_USER:-repl}
       REPL_PASSWORD: ${POSTGRES_REPL_PASSWORD}
+      # The primary's max_connections (docker-compose.yml): a hot standby refuses
+      # fewer.
+      POSTGRES_MAX_CONNECTIONS: ${POSTGRES_MAX_CONNECTIONS:-400}
+      # The health check's limits (docker/postgres/standby-health.sh), and whether this
+      # standby was promoted on purpose (the manual failover; then it is checked as a
+      # primary).
+      STANDBY_MAX_SILENCE_SECONDS: ${POSTGRES_STANDBY_MAX_SILENCE_SECONDS:-90}
+      STANDBY_MAX_REPLAY_LAG_BYTES: ${POSTGRES_STANDBY_MAX_REPLAY_LAG_BYTES:-268435456}
+      STANDBY_PROMOTED: ${POSTGRES_STANDBY_PROMOTED:-false}
     volumes:
       - postgres_standby_data:/var/lib/postgresql
       - ./docker/postgres/standby-entrypoint.sh:/standby-entrypoint.sh:ro
+      - ./docker/postgres/standby-health.sh:/standby-health.sh:ro
+      # The primary's tuning file: its copied configuration includes it, and a
+      # max_connections set there must hold on the standby too.
+      - ./docker/postgres/custom.conf:/etc/postgresql/conf.d/custom.conf:ro
     entrypoint: ["/standby-entrypoint.sh"]
     ports:
       - "127.0.0.1:${POSTGRES_STANDBY_HOST_PORT:-15434}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      # In recovery and streaming from the primary, not only answering: pg_isready
+      # answered for a standby that had lost its primary.
+      test: ["CMD", "bash", "/standby-health.sh"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -279,6 +294,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # Like the first API: stopped before the pooler (docker-compose.yml).
+      pgbouncer:
+        condition: service_healthy
+        required: false
     ports:
       - "127.0.0.1:${API_2_HOST_PORT:-18001}:8000"
 
@@ -307,6 +326,14 @@ services:
       timeout: 5s
       retries: 5
     networks: [default]
+
+  # The metrics profile's Prometheus scraped only `api`, so with ha-lb sending half
+  # the requests to api-2 its request metrics and its `up` were missing. The extra
+  # job is named for api-2 and relabelled to job=freesdn-api: one job for both
+  # replicas, so the API alert (up{job="freesdn-api"} == 0) covers api-2 too.
+  prometheus:
+    volumes:
+      - ./docker/prometheus/scrape.d/ha-api-2.yml:/etc/prometheus/scrape.d/ha-api-2.yml:ro
 
 volumes:
   postgres_standby_data:

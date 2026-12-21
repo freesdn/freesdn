@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, overload
 from urllib.parse import unquote, unquote_plus
 
 #: Names that carry a credential whatever the classifier says.
@@ -274,3 +274,56 @@ def mask_url_credentials_in(
             for item in payload
         )
     return payload
+
+
+#: What a reply shows instead of an error text that may hold a credential.
+REPLY_TEXT_HIDDEN = "The error text is hidden: it may contain a credential."
+#: The longest error text a reply shows; a device can answer with a whole page.
+REPLY_TEXT_MAX = 1000
+
+
+def _reply_string(text: str) -> str:
+    from app.core.redaction import _key_is_sensitive
+
+    if may_hold_credential(text, _key_is_sensitive):
+        return REPLY_TEXT_HIDDEN
+    return text if len(text) <= REPLY_TEXT_MAX else text[: REPLY_TEXT_MAX - 3] + "..."
+
+
+@overload
+def reply_text(value: str | BaseException) -> str: ...
+
+
+@overload
+def reply_text[T](value: T) -> T: ...
+
+
+def reply_text(value: Any) -> Any:
+    """An error's text as an API reply may show it: hidden whole when it may hold a
+    credential (a device's or a library's answer can quote a URL with a login, or a
+    credential-named parameter), else kept, at most :data:`REPLY_TEXT_MAX` characters.
+    An exception counts as its text. A dict or list (a structured detail) keeps its
+    shape, each string in it judged the same way; anything else is returned as it
+    is. Logs keep the full text."""
+    from app.core.redaction import _key_is_sensitive
+
+    if isinstance(value, str):
+        return _reply_string(value)
+    if isinstance(value, BaseException):
+        return _reply_string(str(value))
+    if isinstance(value, (dict, list, tuple)):
+        hidden = mask_url_credentials_in(value, lambda _text: REPLY_TEXT_HIDDEN, _key_is_sensitive)
+        return _capped(hidden)
+    return value
+
+
+def _capped(value: Any, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= REPLY_TEXT_MAX else value[: REPLY_TEXT_MAX - 3] + "..."
+    if depth >= 32:
+        return value
+    if isinstance(value, dict):
+        return {key: _capped(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_capped(item, depth + 1) for item in value)
+    return value

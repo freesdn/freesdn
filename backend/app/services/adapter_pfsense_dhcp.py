@@ -15,9 +15,16 @@ live reads, staged writes, shared apply dispatcher.
 
 Supported features::
 
-    pfsense.dhcp.static_mapping   create | delete   (target_id = mapping id)
+    pfsense.dhcp.static_mapping   create | delete   (delete: target_id = the
+                                                     mapping's MAC, payload
+                                                     {"interface": "lan"})
     pfsense.dhcp.server           update            (target_id = interface,
                                                      e.g. 'lan')
+
+REST API v2 ids are list positions that shift, so a static mapping is
+deleted by its MAC (and optionally its DHCP server interface), never by a
+number: see ``adapter_pfsense_keys``. The key is checked when the delete is
+staged and again when it is applied.
 
 The applier passes ``force=True`` to the pfSense client so the write
 actually reaches the firewall — every write outside the applier is
@@ -39,6 +46,7 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_pfsense_keys import static_mapping_key
 
 # (feature, operation) → bound client method name.
 #
@@ -56,6 +64,9 @@ class GatewayPfsenseDhcpService(GatewayServiceBase):
     """Live reads + staged writes for pfSense DHCP config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -95,6 +106,31 @@ class GatewayPfsenseDhcpService(GatewayServiceBase):
             "fetched_at": datetime.now(UTC),
         }
 
+    # ── Stage path ───────────────────────────────────────────────────
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """A static-mapping delete is stored as its stable key.
+
+        A delete that names no MAC (or names a list position) is refused when
+        it is staged, not when it is applied. The stored row carries the
+        normalized MAC as ``target_id`` and only ``{"interface": ...}`` as its
+        payload.
+        """
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if feature == "pfsense.dhcp.static_mapping" and operation == "delete":
+            mac, interface = static_mapping_key(target_id, payload)
+            return ({"interface": interface} if interface else {}), mac
+        return payload, target_id
+
     # ── Apply path ───────────────────────────────────────────────────
 
     def build_applier(self, change: Any) -> Any:
@@ -131,24 +167,11 @@ class GatewayPfsenseDhcpService(GatewayServiceBase):
                 if c.operation == "create":
                     return await method(payload, force=True)
                 if c.operation == "delete":
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                "delete on pfsense.dhcp.static_mapping "
-                                "requires target_id (mapping id)"
-                            ),
-                        )
-                    try:
-                        mapping_id = int(target_id)
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                "pfsense.dhcp.static_mapping target_id must be a numeric mapping id"
-                            ),
-                        ) from exc
-                    return await method(mapping_id, force=True)
+                    # Re-validated from the stored row. The client resolves
+                    # the mapping's current position from this MAC (and
+                    # interface) right before it deletes.
+                    mac, interface = static_mapping_key(target_id, payload)
+                    return await method(mac, interface=interface, force=True)
             if c.feature == "pfsense.dhcp.server":
                 if c.operation == "update":
                     if not target_id:

@@ -7,6 +7,7 @@
  * firmware, sync history, and connection settings.
  */
 
+import { hostPort, hostUrl } from '@/lib/hostUrl';
 import { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -48,11 +49,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTranslation } from 'react-i18next';
 import { controllersApi, type TestConnectionResult, type ControllerMetadata } from '@/lib/api';
 import { cn, formatRelativeTime, formatUptime, formatWatts } from '@/lib/utils';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { CopyButton } from '@/components/ui/copy-button';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
+import { statusText, statusTone, STATUS_TONE_TEXT, STATUS_TONE_DOT } from '@/lib/statusText';
+import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { formatPercent } from '@/lib/number';
+import { typeLabel } from '@/components/ui/type-badge';
 
 // ─── Constants ────────────────────────────────────────────
 
@@ -70,30 +78,26 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle; labelKey: string; className: string }> = {
-  connected: { icon: CheckCircle, labelKey: 'status.connected', className: 'bg-emerald-500/10 text-emerald-500' },
+  connected: { icon: CheckCircle, labelKey: 'status.connected', className: 'bg-success/10 text-success' },
   disconnected: { icon: XCircle, labelKey: 'status.disconnected', className: 'bg-muted-foreground/10 text-muted-foreground' },
-  error: { icon: AlertCircle, labelKey: 'status.error', className: 'bg-red-500/10 text-red-500' },
-  syncing: { icon: RefreshCw, labelKey: 'status.syncing', className: 'bg-blue-500/10 text-blue-500' },
+  error: { icon: AlertCircle, labelKey: 'status.error', className: 'bg-destructive/10 text-destructive' },
+  syncing: { icon: RefreshCw, labelKey: 'status.syncing', className: 'bg-info/10 text-info' },
   // The backend reports `unreachable` when the controller stops answering; it
   // was missing here and fell through to an amber "Unknown".
-  unreachable: { icon: WifiOff, labelKey: 'status.unreachable', className: 'bg-red-500/10 text-red-500' },
-  unknown: { icon: Clock, labelKey: 'status.unknown', className: 'bg-amber-500/10 text-amber-500' },
+  unreachable: { icon: WifiOff, labelKey: 'status.unreachable', className: 'bg-destructive/10 text-destructive' },
+  unknown: { icon: Clock, labelKey: 'status.unknown', className: 'bg-warning/10 text-warning' },
 };
-
-/** `host:port`, or just `host` when no port is known (never `host:undefined`). */
-function hostWithPort(host: string, port: number | null | undefined): string {
-  return port ? `${host}:${port}` : host;
-}
 
 // ─── Helper components ────────────────────────────────────
 
 function InfoRow({ label, value, copyable = false }: { label: string; value: React.ReactNode; copyable?: boolean }) {
   const { t } = useTranslation('controllers');
   return (
-    <div className="flex items-start justify-between py-1.5">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <div className="flex items-center gap-2">
-        <span className="text-sm font-medium text-right max-w-[280px] truncate">{value}</span>
+    // The value shrinks and wraps (as in ControllerDetailsSheet): at 390 px a controller id ran 16 px past the edge.
+    <div className="flex items-start justify-between gap-4 py-1.5">
+      <span className="text-sm text-muted-foreground shrink-0">{label}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 text-sm font-medium text-right break-all sm:max-w-[280px]">{value}</span>
         {copyable && typeof value === 'string' && (
           <CopyButton
             value={value}
@@ -156,6 +160,8 @@ interface Controller {
 }
 
 export default function ControllerDetailPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('controllers');
   const { id, tab } = useParams<{ id: string; tab: string }>();
   const navigate = useNavigate();
@@ -171,7 +177,7 @@ export default function ControllerDetailPage() {
   useState(() => { setTestResult(null); setShowErrorHistory(false); });
 
   // Fetch controller
-  const { data: controllerRes, isLoading, isError } = useQuery({
+  const { data: controllerRes, isLoading, isError, error: controllerLoadError, refetch: refetchController } = useQuery({
     queryKey: ['controller', controllerId],
     queryFn: () => controllersApi.getById(controllerId!),
     enabled: !!controllerId,
@@ -219,7 +225,11 @@ export default function ControllerDetailPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (cId: string) => controllersApi.delete(cId),
-    onSuccess: () => navigate('/controllers'),
+    onSuccess: () => {
+      // The list it returns to is cached for 5 minutes; without this it still showed the deleted controller.
+      queryClient.invalidateQueries({ queryKey: ['controllers'] });
+      navigate('/controllers');
+    },
     onError: () => {
       toast({ title: t('ControllerDetailPage.toast.deleteFailed.title'), description: t('ControllerDetailPage.toast.deleteFailed.description'), variant: 'destructive' });
     },
@@ -239,21 +249,26 @@ export default function ControllerDetailPage() {
     );
   }
 
+  // Only a 404 means it does not exist; any other failure is a load error with a retry.
+  if (isError && !controller && !isNotFoundError(controllerLoadError)) {
+    return <ErrorState error={controllerLoadError} onRetry={() => void refetchController()} />;
+  }
+
   if (isError || !controller) {
     return (
       <div className="p-6 flex flex-col items-center justify-center h-[60vh] space-y-4">
         <AlertCircle className="h-12 w-12 text-destructive" />
         <h2 className="text-lg font-semibold">{t('ControllerDetailPage.error.notFound')}</h2>
-        <Button variant="outline" onClick={() => navigate('/controllers')}>
+        <Button asChild variant="outline"><Link to="/controllers">
           <ArrowLeft className="mr-2 h-4 w-4" /> {t('ControllerDetailPage.error.backToControllers')}
-        </Button>
+        </Link></Button>
       </div>
     );
   }
 
   const statusConfig = STATUS_CONFIG[controller.status] || STATUS_CONFIG.unknown;
   const StatusIcon = statusConfig.icon;
-  const controllerUrl = `http${controller.use_ssl ? 's' : ''}://${hostWithPort(controller.host, controller.port)}`;
+  const controllerUrl = hostUrl(controller.use_ssl ? 'https' : 'http', controller.host, controller.port) ?? '';
   const runtime = meta?.runtime_status || {};
   const dc = meta?.device_counts;
   const poe = meta?.poe_budget;
@@ -266,7 +281,7 @@ export default function ControllerDetailPage() {
       <PageHeader
         icon={Server}
         title={controller.name}
-        description={`${TYPE_LABELS[controller.controller_type] || controller.controller_type} · ${hostWithPort(controller.host, controller.port)}${runtime.version ? ` · v${runtime.version}` : ''}`}
+        description={`${TYPE_LABELS[controller.controller_type] || controller.controller_type} · ${hostPort(controller.host, controller.port)}${runtime.version ? ` · v${runtime.version}` : ''}`}
         breadcrumbs={
           <Link to="/controllers" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -304,7 +319,12 @@ export default function ControllerDetailPage() {
               {t('ControllerDetailPage.actions.testConnection')}
             </Button>
             <Button variant="outline" size="icon" asChild>
-              <a href={controllerUrl} target="_blank" rel="noopener noreferrer">
+              <a
+                href={controllerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${t('ControllerDetailPage.actions.openWebUi')} ${t('common:opensInNewTab')}`}
+              >
                 <ExternalLink className="h-4 w-4" />
               </a>
             </Button>
@@ -316,13 +336,13 @@ export default function ControllerDetailPage() {
       {testResult && (
         <div className={cn(
           'rounded-lg border p-4 text-sm',
-          testResult.success ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-destructive/10 border-destructive/20',
+          testResult.success ? 'bg-success/10 border-success/20' : 'bg-destructive/10 border-destructive/20',
         )}>
           <div className="flex items-center gap-2 font-medium">
             {testResult.success ? (
               <>
-                <CheckCircle className="h-4 w-4 text-emerald-500" />
-                <span className="text-emerald-700 dark:text-emerald-400">{t('ControllerDetailPage.test.successful')}</span>
+                <CheckCircle className="h-4 w-4 text-success" />
+                <span className="text-success">{t('ControllerDetailPage.test.successful')}</span>
               </>
             ) : (
               <>
@@ -359,7 +379,7 @@ export default function ControllerDetailPage() {
                 <span className="text-2xl font-bold">{dc?.total ?? controller.device_count ?? 0}</span>
                 {dc && (
                   <span className="text-sm text-muted-foreground">
-                    <span className="text-emerald-500">{dc.online}</span> / <span className={dc.offline > 0 ? 'text-red-500' : ''}>{dc.offline}</span>
+                    <span className="text-success">{dc.online}</span> / <span className={dc.offline > 0 ? 'text-destructive' : ''}>{dc.offline}</span>
                   </span>
                 )}
               </div>
@@ -396,7 +416,7 @@ export default function ControllerDetailPage() {
             <CardDescription className="flex items-center gap-2"><Shield className="h-4 w-4" /> {t('ControllerDetailPage.stats.firmware')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {metaLoading ? <Skeleton className="h-8 w-20" /> : fw ? (
+            {metaLoading ? <Skeleton className="h-8 w-20" /> : fw && fw.total_devices > 0 ? (
               <div className="flex items-baseline gap-2">
                 <span className="text-2xl font-bold">{fw.up_to_date}/{fw.total_devices}</span>
                 <span className="text-sm text-muted-foreground">{t('ControllerDetailPage.stats.upToDate')}</span>
@@ -429,12 +449,12 @@ export default function ControllerDetailPage() {
                 {(runtime.cpu_util != null || runtime.mem_util != null) ? (
                   <>
                     <UtilBar label={t('ControllerDetailPage.health.cpu')} icon={Cpu} value={runtime.cpu_util}
-                      color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-red-500' : 'bg-emerald-500'} />
+                      color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-destructive' : 'bg-success'} />
                     <UtilBar label={t('ControllerDetailPage.health.memory')} icon={MemoryStick} value={runtime.mem_util}
-                      color={runtime.mem_util && runtime.mem_util > 80 ? 'bg-red-500' : 'bg-blue-500'} />
+                      color={runtime.mem_util && runtime.mem_util > 80 ? 'bg-destructive' : 'bg-info'} />
                     {runtime.disk_util != null && (
                       <UtilBar label={t('ControllerDetailPage.health.disk')} icon={HardDrive} value={runtime.disk_util}
-                        color={runtime.disk_util > 90 ? 'bg-red-500' : 'bg-amber-500'} />
+                        color={runtime.disk_util > 90 ? 'bg-destructive' : 'bg-info'} />
                     )}
                     {runtime.uptime != null && (
                       <div className="flex items-center justify-between text-sm pt-2 border-t">
@@ -468,11 +488,11 @@ export default function ControllerDetailPage() {
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.total')}</div>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
-                        <div className="text-2xl font-bold text-emerald-500">{dc.online}</div>
+                        <div className="text-2xl font-bold text-success">{dc.online}</div>
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.online')}</div>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
-                        <div className={cn('text-2xl font-bold', dc.offline > 0 ? 'text-red-500' : 'text-muted-foreground')}>{dc.offline}</div>
+                        <div className={cn('text-2xl font-bold', dc.offline > 0 ? 'text-destructive' : 'text-muted-foreground')}>{dc.offline}</div>
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.offline')}</div>
                       </div>
                     </div>
@@ -505,7 +525,7 @@ export default function ControllerDetailPage() {
                       className={cn(
                         'h-full rounded-full transition-all',
                         poe.total_budget_watts > 0 && (poe.total_consumed_watts / poe.total_budget_watts) > 0.85
-                          ? 'bg-red-500' : 'bg-emerald-500'
+                          ? 'bg-destructive' : 'bg-success'
                       )}
                       style={{ width: `${poe.total_budget_watts > 0 ? Math.min(100, (poe.total_consumed_watts / poe.total_budget_watts) * 100) : 0}%` }}
                     />
@@ -528,21 +548,21 @@ export default function ControllerDetailPage() {
                 <InfoRow label={t('ControllerDetailPage.sync.autoSync')} value={
                   <span className="flex items-center gap-1">
                     {controller.sync_enabled
-                      ? <><ToggleRight className="h-4 w-4 text-emerald-500" /> {t('ControllerDetailPage.sync.enabled')}</>
+                      ? <><ToggleRight className="h-4 w-4 text-success" /> {t('ControllerDetailPage.sync.enabled')}</>
                       : <><ToggleLeft className="h-4 w-4 text-muted-foreground" /> {t('ControllerDetailPage.sync.disabled')}</>}
                   </span>
                 } />
                 <InfoRow
                   label={t('ControllerDetailPage.sync.interval')}
-                  value={controller.sync_interval_seconds ? `${controller.sync_interval_seconds}s` : '-'}
+                  value={controller.sync_interval_seconds ? formatUnit(controller.sync_interval_seconds, 'second') : '-'}
                 />
                 <InfoRow label={t('ControllerDetailPage.sync.lastSync')} value={
-                  <span title={controller.last_sync ? new Date(controller.last_sync).toLocaleString() : undefined}>
+                  <span title={controller.last_sync ? formatDateTime(new Date(controller.last_sync)) : undefined}>
                     {formatRelativeTime(controller.last_sync)}
                   </span>
                 } />
                 {sync?.last_sync_duration_seconds != null && (
-                  <InfoRow label={t('ControllerDetailPage.sync.duration')} value={`${sync.last_sync_duration_seconds.toFixed(1)}s`} />
+                  <InfoRow label={t('ControllerDetailPage.sync.duration')} value={formatUnit(sync.last_sync_duration_seconds, 'second', 1)} />
                 )}
                 {controller.last_error && (
                   <div className="mt-2 rounded-md bg-destructive/10 p-2.5 text-xs text-destructive">
@@ -552,6 +572,7 @@ export default function ControllerDetailPage() {
                 {sync && sync.error_history.length > 0 && (
                   <div className="mt-2">
                     <button
+                      aria-expanded={showErrorHistory}
                       className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
                       onClick={() => setShowErrorHistory(!showErrorHistory)}
                     >
@@ -607,33 +628,33 @@ export default function ControllerDetailPage() {
                   {meta.devices.map(d => (
                     <div
                       key={d.id}
-                      className="grid grid-cols-12 gap-2 px-4 py-2.5 text-sm items-center hover:bg-muted/30 cursor-pointer transition-colors"
-                      onClick={() => navigate(`/devices/${d.id}`)}
+                      className={cn('grid grid-cols-12 gap-2 px-4 py-2.5 text-sm items-center hover:bg-muted/30 cursor-pointer transition-colors', PRESSABLE_FOCUS)}
+                      {...opensPage(`/devices/${d.id}`, navigate)}
                     >
                       <div className="col-span-3 flex items-center gap-2 min-w-0">
                         {d.type === 'switch' && <Router className="h-4 w-4 text-muted-foreground shrink-0" />}
                         {d.type === 'access_point' && <Wifi className="h-4 w-4 text-muted-foreground shrink-0" />}
                         {(d.type === 'router' || d.type === 'gateway') && <Server className="h-4 w-4 text-muted-foreground shrink-0" />}
                         <div className="min-w-0">
-                          <div className="font-medium truncate">{d.name}</div>
+                          <div title={d.name} className="font-medium truncate">{d.name}</div>
                           <div className="text-xs text-muted-foreground font-mono">{d.mac}</div>
                         </div>
                       </div>
                       <div className="col-span-1">
-                        <Badge variant="outline" className="text-xs capitalize">{d.type?.replace('_', ' ')}</Badge>
+                        <Badge variant="outline" className="text-xs">{d.type ? typeLabel(d.type) : null}</Badge>
                       </div>
-                      <div className="col-span-2 text-xs text-muted-foreground truncate">{d.model}</div>
+                      <div title={d.model ?? undefined} className="col-span-2 text-xs text-muted-foreground truncate">{d.model}</div>
                       <div className="col-span-2 text-xs font-mono">{d.ip || '-'}</div>
-                      <div className="col-span-1 text-xs">{d.cpu_usage != null ? `${d.cpu_usage}%` : '-'}</div>
-                      <div className="col-span-1 text-xs">{d.memory_usage != null ? `${d.memory_usage}%` : '-'}</div>
+                      <div className="col-span-1 text-xs">{d.cpu_usage != null ? `${formatPercent(d.cpu_usage)}` : '-'}</div>
+                      <div className="col-span-1 text-xs">{d.memory_usage != null ? `${formatPercent(d.memory_usage)}` : '-'}</div>
                       <div className="col-span-1 text-xs">{d.uptime ? formatUptime(d.uptime) : '-'}</div>
                       <div className="col-span-1 flex justify-end">
                         <div className={cn(
                           'flex items-center gap-1.5 text-xs',
-                          d.status === 'online' ? 'text-emerald-500' : 'text-red-500',
+                          STATUS_TONE_TEXT[statusTone(d.status)],
                         )}>
-                          <div className={cn('h-2 w-2 rounded-full', d.status === 'online' ? 'bg-emerald-500' : 'bg-red-500')} />
-                          {d.status === 'online' ? t('ControllerDetailPage.devices.online') : t('ControllerDetailPage.devices.offline')}
+                          <div className={cn('h-2 w-2 rounded-full', STATUS_TONE_DOT[statusTone(d.status)])} />
+                          {statusText(t, d.status)}
                         </div>
                       </div>
                     </div>
@@ -674,11 +695,11 @@ export default function ControllerDetailPage() {
               ) : fw && fw.devices.length > 0 ? (
                 <>
                   <div className="flex gap-4 mb-4">
-                    <Badge variant="outline" className="text-emerald-500 border-emerald-500/30 gap-1">
+                    <Badge variant="outline" className="text-success border-success/30 gap-1">
                       <CheckCircle className="h-3 w-3" /> {t('ControllerDetailPage.firmware.upToDateCount', { count: fw.up_to_date })}
                     </Badge>
                     {fw.needs_upgrade > 0 && (
-                      <Badge variant="outline" className="text-amber-500 border-amber-500/30 gap-1">
+                      <Badge variant="outline" className="text-warning border-warning/30 gap-1">
                         <AlertCircle className="h-3 w-3" /> {fw.needs_upgrade === 1
                           ? t('ControllerDetailPage.firmware.needsUpgradeOne', { count: fw.needs_upgrade })
                           : t('ControllerDetailPage.firmware.needsUpgradeOther', { count: fw.needs_upgrade })}
@@ -703,9 +724,9 @@ export default function ControllerDetailPage() {
                         <div className="col-span-3 text-xs font-mono">{d.latest || <span className="text-muted-foreground">-</span>}</div>
                         <div className="col-span-1 flex justify-end">
                           {d.needs_upgrade ? (
-                            <Badge variant="outline" className="text-xs text-amber-500 border-amber-500/30">{t('ControllerDetailPage.firmware.badge.upgrade')}</Badge>
+                            <Badge variant="outline" className="text-xs text-warning border-warning/30">{t('ControllerDetailPage.firmware.badge.upgrade')}</Badge>
                           ) : (
-                            <Badge variant="outline" className="text-xs text-emerald-500 border-emerald-500/30">{t('ControllerDetailPage.firmware.badge.current')}</Badge>
+                            <Badge variant="outline" className="text-xs text-success border-success/30">{t('ControllerDetailPage.firmware.badge.current')}</Badge>
                           )}
                         </div>
                       </div>
@@ -744,8 +765,8 @@ export default function ControllerDetailPage() {
                 <InfoRow label={t('ControllerDetailPage.metadata.controllerId')} value={controller.id} copyable />
                 <InfoRow label={t('ControllerDetailPage.metadata.type')} value={TYPE_LABELS[controller.controller_type] || controller.controller_type} />
                 <InfoRow label={t('ControllerDetailPage.metadata.active')} value={controller.is_active ? t('ControllerDetailPage.common.yes') : t('ControllerDetailPage.common.no')} />
-                <InfoRow label={t('ControllerDetailPage.metadata.created')} value={controller.created_at ? new Date(controller.created_at).toLocaleString() : '—'} />
-                <InfoRow label={t('ControllerDetailPage.metadata.updated')} value={controller.updated_at ? new Date(controller.updated_at).toLocaleString() : '—'} />
+                <InfoRow label={t('ControllerDetailPage.metadata.created')} value={controller.created_at ? formatDateTime(new Date(controller.created_at)) : '-'} />
+                <InfoRow label={t('ControllerDetailPage.metadata.updated')} value={controller.updated_at ? formatDateTime(new Date(controller.updated_at)) : '-'} />
               </CardContent>
             </Card>
 

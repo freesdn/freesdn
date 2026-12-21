@@ -10,9 +10,10 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { hostUrl } from '@/lib/hostUrl';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
@@ -21,10 +22,14 @@ import {
   Users, ExternalLink, AlertTriangle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { NoResultsState } from '@/components/ui/empty-state';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter,
@@ -38,6 +43,7 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { voipApi } from '@/lib/api';
+import { pbxListQuery } from './voipQueries';
 import { cn } from '@/lib/utils';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
@@ -49,13 +55,18 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useAdapterMaturity } from '@/hooks/useAdapterMaturity';
 import { MaturityBadge } from '@/components/ui/maturity-badge';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { PBXTypeBadge, formatTimeAgo } from './components';
 import { Download } from 'lucide-react';
 import type { PBXSystem } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { summariseBulkDelete } from '@/lib/bulk-result';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { Checkbox } from '@/components/ui/checkbox';
+import { localDate } from '@/lib/localInput';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // Only vendors with a real, shipping adapter are selectable — we don't list a
 // PBX type we can't actually talk to. FreePBX is the live-validated adapter;
 // Asterisk / FreeSWITCH / 3CX have no backend adapter yet, so they are NOT
@@ -76,6 +87,8 @@ function PBXStatusBadge({ status }: { status?: string }) {
 }
 
 export default function PBXPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -86,7 +99,7 @@ export default function PBXPage() {
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [testResult, setTestResult] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selected, setSelected] = useState<PBXSystem[]>([]);
 
   const [form, setForm] = useState({
@@ -107,15 +120,14 @@ export default function PBXPage() {
   // ── Queries ──
 
   const { data: pbxRes, isLoading, isError, refetch } = useQuery({
-    queryKey: ['voip-pbx', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getPBXSystems(selectedSiteId ? { site_id: selectedSiteId } : undefined),
-    refetchInterval: 30_000,
+    ...pbxListQuery(selectedSiteId),
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const allSystems: PBXSystem[] = pbxRes?.data?.items ?? pbxRes?.data ?? [];
   const systems = allSystems.filter((s) => {
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
       const hay = `${s.name} ${s.ip_address} ${s.pbx_type} ${s.description ?? ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
@@ -154,8 +166,10 @@ export default function PBXPage() {
   const syncMutation = useMutation({
     mutationFn: (id: string) => voipApi.syncPBX(id),
     onSuccess: () => {
+      // 202: the sync is queued and runs in the background.
+      toast({ title: t('PBXPage.toasts.syncStarted'), description: t('PBXPage.toasts.syncStartedDesc') });
+      // Only the PBX's status changes now; the synced lists refresh when the sync finishes (refreshAfterPbxSync).
       queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
-      queryClient.invalidateQueries({ queryKey: ['voip-extensions'] });
     },
     onError: (err: any) => {
       toast({ title: t('PBXPage.toasts.error.title'), description: getApiErrorMessage(err, t('PBXPage.toasts.error.syncFailed')), variant: 'destructive' });
@@ -224,7 +238,7 @@ export default function PBXPage() {
             <Server className="h-4 w-4 text-muted-foreground" />
           </div>
           <div>
-            <p className="font-medium text-primary hover:underline cursor-pointer" onClick={() => navigate(`/voip/pbx/${row.id}`)}>{row.name}</p>
+            <Link to={`/voip/pbx/${row.id}`} className="block font-medium text-primary hover:underline">{row.name}</Link>
             <p className="text-xs text-muted-foreground">{row.description || row.ip_address}</p>
           </div>
         </div>
@@ -267,7 +281,7 @@ export default function PBXPage() {
       cell: (row) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('PBXPage.rowActions.menuFor', { name: row.name })}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('PBXPage.rowActions.menuFor', { name: row.name })} title={t('PBXPage.rowActions.menuFor', { name: row.name })}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -275,14 +289,14 @@ export default function PBXPage() {
             <DropdownMenuItem onClick={() => navigate(`/voip/pbx/${row.id}`)}>
               <Server className="h-4 w-4 mr-2" /> {t('PBXPage.rowActions.viewDashboard')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => syncMutation.mutate(row.id)}>
+            <DropdownMenuItem disabled={syncMutation.isPending} onClick={() => syncMutation.mutate(row.id)}>
               <RefreshCw className="h-4 w-4 mr-2" /> {t('PBXPage.rowActions.syncNow')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => navigate(`/voip/extensions?pbx=${row.id}`)}>
               <Users className="h-4 w-4 mr-2" /> {t('PBXPage.rowActions.viewExtensions')}
             </DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => window.open(`https://${row.ip_address}:${row.api_port}`, '_blank', 'noopener,noreferrer')}>
+              onClick={() => { const url = hostUrl('https', row.ip_address, row.api_port); if (url) window.open(url, '_blank', 'noopener,noreferrer'); }}>
               <ExternalLink className="h-4 w-4 mr-2" /> {t('PBXPage.rowActions.openWebUI')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -320,15 +334,7 @@ export default function PBXPage() {
       p.name, p.pbx_type, p.ip_address, p.api_port, p.sip_port, p.is_active, p.extension_count ?? 0, p.description,
     ].map(escape).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `pbx-systems-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`pbx-systems-${localDate()}.csv`, csv);
   }
 
   // ── Bulk delete · confirm + per-row delete with a summary toast ──
@@ -359,6 +365,9 @@ export default function PBXPage() {
 
   const onlineCount = allSystems.filter((s) => s.is_active).length;
   const totalExt = allSystems.reduce((s, p) => s + (p.extension_count ?? 0), 0);
+  // A failed first read has no systems to count: say so rather than 0.
+  const systemsUnknown = isError && !pbxRes;
+  const pbxCount = (n: number): number | string => (systemsUnknown ? '-' : n);
 
   return (
     <div className="space-y-6">
@@ -366,7 +375,7 @@ export default function PBXPage() {
         icon={Server}
         title={t('PBXPage.header.title')}
         titleBadge={<CapabilityMaturityBadge capabilityId="voip_freepbx_write" />}
-        description={t('PBXPage.header.description', { count: allSystems.length, online: onlineCount })}
+        description={t('PBXPage.header.description', isLoading || systemsUnknown ? { count: '-' as unknown as number, online: '-' } : { count: allSystems.length, online: onlineCount })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[{ label: t('PBXPage.actions.export'), icon: Download, onClick: exportPbxCsv, disabled: allSystems.length === 0 }]}
@@ -388,30 +397,30 @@ export default function PBXPage() {
         stats={[
           {
             title: t('PBXPage.stats.totalPBX.title'),
-            value: allSystems.length,
+            value: pbxCount(allSystems.length),
             icon: Server,
             variant: 'primary',
             description: t('PBXPage.stats.totalPBX.description'),
           },
           {
             title: t('PBXPage.stats.online.title'),
-            value: onlineCount,
+            value: pbxCount(onlineCount),
             icon: CheckCircle,
             variant: 'success',
-            description: allSystems.length > 0
+            description: systemsUnknown ? undefined : allSystems.length > 0
               ? t('PBXPage.stats.online.reachable', { percent: Math.round((onlineCount / allSystems.length) * 100) })
               : t('PBXPage.stats.online.noPBX'),
           },
           {
             title: t('PBXPage.stats.offlineError.title'),
-            value: allSystems.length - onlineCount,
+            value: pbxCount(allSystems.length - onlineCount),
             icon: XCircle,
             variant: 'destructive',
             description: t('PBXPage.stats.offlineError.description'),
           },
           {
             title: t('PBXPage.stats.totalExtensions.title'),
-            value: totalExt,
+            value: pbxCount(totalExt),
             icon: Users,
             variant: 'info',
             description: t('PBXPage.stats.totalExtensions.description'),
@@ -422,12 +431,13 @@ export default function PBXPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={systems.length}
           onChange={setSearchQuery}
           placeholder={t('PBXPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('PBXPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -451,7 +461,7 @@ export default function PBXPage() {
       </PageToolbar>
 
       <DataTable
-        data={systems}
+        data={systems} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -461,6 +471,12 @@ export default function PBXPage() {
         getRowId={(row) => row.id}
         getRowLabel={(row) => row.name}
         emptyState={
+          searchQuery || statusFilter !== 'all' ? (
+            <NoResultsState
+              searchQuery={searchQuery || undefined}
+              onClear={() => { setSearchQuery(''); setStatusFilter('all'); }}
+            />
+          ) : (
           <div className="flex flex-col items-center gap-3 py-12">
             <Server className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('PBXPage.empty.title')}</p>
@@ -468,6 +484,7 @@ export default function PBXPage() {
               <Plus className="h-4 w-4 mr-2" /> {t('PBXPage.empty.addFirst')}
             </Button>
           </div>
+          )
         }
       />
 
@@ -504,6 +521,7 @@ export default function PBXPage() {
               {t('PBXPage.dialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmit(); }}>
 
           <div className="grid gap-4 py-2">
             <div className="grid gap-2">
@@ -512,7 +530,7 @@ export default function PBXPage() {
                 <MaturityBadge info={maturityFor(form.pbx_type)} />
               </div>
               <Select value={form.pbx_type} onValueChange={handleTypeChange}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('PBXPage.dialog.fields.pbxType')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {PBX_TYPE_OPTIONS.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>
@@ -527,27 +545,27 @@ export default function PBXPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label>{t('PBXPage.dialog.fields.displayName')}</Label>
-              <Input placeholder={t('PBXPage.dialog.placeholders.displayName')} value={form.name}
+              <Label>{t('PBXPage.dialog.fields.displayName')}<RequiredMark /></Label>
+              <Input required aria-label={t('PBXPage.dialog.fields.displayName')} placeholder={t('PBXPage.dialog.placeholders.displayName')} value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
 
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label>{t('PBXPage.dialog.fields.ipAddress')}</Label>
-                <Input placeholder="192.168.1.100" value={form.ip_address}
+                <Label>{t('PBXPage.dialog.fields.ipAddress')}<RequiredMark /></Label>
+                <CheckedInput required check="address" aria-label={t('PBXPage.dialog.fields.ipAddress')} placeholder="192.168.1.100" value={form.ip_address}
                   onChange={(e) => setForm({ ...form, ip_address: e.target.value })} />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div className="grid gap-2">
                   <Label>{t('PBXPage.dialog.fields.apiPort')}</Label>
-                  <Input type="number" value={form.api_port}
-                    onChange={(e) => setForm({ ...form, api_port: parseInt(e.target.value) || 443 })} />
+                  <IntegerInput aria-label={t('PBXPage.dialog.fields.apiPort')} min={1} max={65535} value={form.api_port}
+                    onValueChange={(n) => setForm({ ...form, api_port: n })} />
                 </div>
                 <div className="grid gap-2">
                   <Label>{t('PBXPage.dialog.fields.sipPort')}</Label>
-                  <Input type="number" value={form.sip_port}
-                    onChange={(e) => setForm({ ...form, sip_port: parseInt(e.target.value) || 5060 })} />
+                  <IntegerInput aria-label={t('PBXPage.dialog.fields.sipPort')} min={1} max={65535} value={form.sip_port}
+                    onValueChange={(n) => setForm({ ...form, sip_port: n })} />
                 </div>
               </div>
             </div>
@@ -555,19 +573,19 @@ export default function PBXPage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('PBXPage.dialog.fields.username')}</Label>
-                <Input placeholder={t('PBXPage.dialog.placeholders.username')} value={form.api_username}
+                <Input aria-label={t('PBXPage.dialog.fields.username')} placeholder={t('PBXPage.dialog.placeholders.username')} value={form.api_username}
                   onChange={(e) => setForm({ ...form, api_username: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PBXPage.dialog.fields.password')}</Label>
-                <Input type="password" placeholder="••••••••" value={form.api_password}
+                <Input aria-label={t('PBXPage.dialog.fields.password')} type="password" autoComplete="new-password" placeholder="••••••••" value={form.api_password}
                   onChange={(e) => setForm({ ...form, api_password: e.target.value })} />
               </div>
             </div>
 
             <div className="grid gap-2">
               <Label>{t('PBXPage.dialog.fields.apiKey')}</Label>
-              <Input placeholder={t('PBXPage.dialog.placeholders.apiKey')} value={form.api_key}
+              <Input aria-label={t('PBXPage.dialog.fields.apiKey')} type="password" autoComplete="new-password" placeholder={t('PBXPage.dialog.placeholders.apiKey')} value={form.api_key}
                 onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
             </div>
 
@@ -583,12 +601,12 @@ export default function PBXPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="grid gap-2">
                   <Label>{t('PBXPage.dialog.fields.clientId')}</Label>
-                  <Input placeholder={t('PBXPage.dialog.placeholders.clientId')} value={form.api_client_id}
+                  <Input aria-label={t('PBXPage.dialog.fields.clientId')} placeholder={t('PBXPage.dialog.placeholders.clientId')} value={form.api_client_id}
                     onChange={(e) => setForm({ ...form, api_client_id: e.target.value })} />
                 </div>
                 <div className="grid gap-2">
                   <Label>{t('PBXPage.dialog.fields.clientSecret')}</Label>
-                  <Input type="password" placeholder="••••••••" value={form.api_client_secret}
+                  <Input aria-label={t('PBXPage.dialog.fields.clientSecret')} type="password" autoComplete="new-password" placeholder="••••••••" value={form.api_client_secret}
                     onChange={(e) => setForm({ ...form, api_client_secret: e.target.value })} />
                 </div>
               </div>
@@ -596,12 +614,11 @@ export default function PBXPage() {
 
             {/* TLS verification opt-out */}
             <div className="flex items-start gap-2 rounded-lg border border-border p-3">
-              <input
-                type="checkbox"
+              <Checkbox
                 id="tls-ack"
                 className="mt-1"
                 checked={form.tls_verify_disabled_acknowledged}
-                onChange={(e) => setForm({ ...form, tls_verify_disabled_acknowledged: e.target.checked })}
+                onCheckedChange={(v) => setForm({ ...form, tls_verify_disabled_acknowledged: v === true })}
               />
               <label htmlFor="tls-ack" className="text-sm">
                 <span className="font-medium">{t('PBXPage.dialog.tls.label')}</span>
@@ -614,7 +631,7 @@ export default function PBXPage() {
 
             <div className="grid gap-2">
               <Label>{t('PBXPage.dialog.fields.description')}</Label>
-              <Input placeholder={t('PBXPage.dialog.placeholders.description')} value={form.description}
+              <Input aria-label={t('PBXPage.dialog.fields.description')} placeholder={t('PBXPage.dialog.placeholders.description')} value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })} />
             </div>
 
@@ -639,21 +656,22 @@ export default function PBXPage() {
           </div>
 
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={handleTest}
-              disabled={!form.ip_address.trim() || testMutation.isPending}>
+            <Button type="button" variant="outline" onClick={handleTest}
+              disabled={!form.ip_address.trim() || netProblem('address', form.ip_address) || testMutation.isPending}>
               {testMutation.isPending
                 ? <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
                 : <Link2 className="h-4 w-4 mr-2" />}
               {t('PBXPage.dialog.testConnection')}
             </Button>
-            <Button onClick={handleSubmit}
-              disabled={!form.name.trim() || !form.ip_address.trim() || createMutation.isPending}>
+            <Button type="submit"
+              disabled={!form.name.trim() || !form.ip_address.trim() || netProblem('address', form.ip_address) || createMutation.isPending}>
               {createMutation.isPending
                 ? <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
                 : <Plus className="h-4 w-4 mr-2" />}
               {t('PBXPage.actions.addPBX')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

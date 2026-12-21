@@ -13,19 +13,13 @@
       "up": "在线",
       "down": "离线"
     },
-    "time": {
-      "never": "从不",
-      "justNow": "刚刚",
-      "minutesAgo": "{{n}} 分钟前",
-      "hoursAgo": "{{n}} 小时前",
-      "daysAgo": "{{n}} 天前"
-    },
     "status": {
       "pending": "待处理",
       "executing": "执行中",
       "completed": "已完成",
       "failed": "失败",
-      "rolledBack": "已回滚"
+      "rolledBack": "已回滚",
+      "kept": "已保留"
     },
     "toast": {
       "error": "错误",
@@ -54,7 +48,22 @@
       "retractDistributionFailed": "撤回分发失败",
       "triggerDriftCheckFailed": "触发漂移检查失败",
       "retryDistributionFailed": "重试分发失败",
-      "rollbackDistributionFailed": "回滚分发失败"
+      "rollbackDistributionFailed": "回滚分发失败",
+      "rollbackStarted": "回滚已开始",
+      "rollbackFailed": "无法开始回滚",
+      "distributionDone": "分发已完成",
+      "distributionStepFailed": "有一个步骤失败。“分发”选项卡列出了每个步骤。",
+      "driftCheckNone": "漂移检查已完成：没有新的漂移",
+      "driftCheckFound_one": "漂移检查已完成：{{count}} 个新的漂移事件",
+      "driftCheckFound_other": "漂移检查已完成：{{count}} 个新的漂移事件",
+      "distributionPartial": {
+        "title": "分发未完成",
+        "description": "{{distributed}} 台肢节设备已接收 VLAN 并保留；{{failed}} 台未接收：{{reasons}}",
+        "noneTook": "没有肢节设备接收 VLAN（{{failed}} 台失败）：{{reasons}}",
+        "noReason": "未提供原因",
+        "retry": "重试失败的设备",
+        "unresolved_other": "有 {{count}} 次写入的应答已丢失，相应设备可能已有该 VLAN：请先检查这些设备并丢弃其待处理更改，然后再重试。"
+      }
     },
     "tabs": {
       "dashboard": "仪表板",
@@ -115,7 +124,7 @@
       "deleteAction": "删除 VLAN"
     },
     "vlans": {
-      "searchPlaceholder": "搜索 VLAN...",
+      "searchPlaceholder": "搜索 VLAN…",
       "createVlan": "创建 VLAN"
     },
     "distColumns": {
@@ -128,11 +137,22 @@
     },
     "distActions": {
       "retry": "重试",
-      "rollback": "回滚"
+      "rollback": "回滚",
+      "rollbackTitle": "回滚此次分发？",
+      "rollbackBody": "FreeSDN 只从设备上移除此次分发创建的内容，原本已存在的内容保留。移除操作会作为一条新记录写入此日志。"
     },
     "distribution": {
       "stepDetails": "步骤详情 · {{action}} {{resource}}",
-      "loadingSteps": "正在加载步骤详情…"
+      "loadingSteps": "正在加载步骤详情…",
+      "created": "由此次分发创建。",
+      "alreadyExisted": "已存在，保持原样。",
+      "undoes": "撤销：{{action}}",
+      "rollsBack": "移除此分发创建的内容：",
+      "retries": "重试移除：",
+      "keptTitle": "保留未动",
+      "keptDescription": "回滚未移除以下内容，原因见各项说明。",
+      "notLoaded": "已保存到网关但未加载：在网关重新加载之前不会生效。",
+      "carriedNote": "来自本次重试所针对的运行：{{note}}"
     },
     "driftColumns": {
       "severity": "严重程度",
@@ -235,33 +255,116 @@
       "site": "站点",
       "selectSite": "选择站点",
       "vlanId": "VLAN ID",
-      "vlanIdPlaceholder": "例如 30",
+      "vlanIdPlaceholder": "例如：30",
       "name": "名称",
-      "namePlaceholder": "例如 访客 WiFi",
+      "namePlaceholder": "例如：访客 WiFi",
       "subnet": "子网",
-      "subnetPlaceholder": "例如 10.30.0.0/24",
+      "subnetPlaceholder": "例如：10.30.0.0/24",
       "gatewayIp": "网关 IP",
-      "gatewayIpPlaceholder": "例如 10.30.0.1",
+      "gatewayIpPlaceholder": "例如：10.30.0.1",
       "purpose": "用途",
       "enableDhcp": "启用 DHCP",
       "dhcpRangeStart": "DHCP 范围起始",
-      "dhcpRangeStartPlaceholder": "例如 10.30.0.100",
+      "dhcpRangeStartPlaceholder": "例如：10.30.0.100",
       "dhcpRangeEnd": "DHCP 范围结束",
-      "dhcpRangeEndPlaceholder": "例如 10.30.0.254"
+      "dhcpRangeEndPlaceholder": "例如：10.30.0.254"
     },
     "createTemplateDialog": {
       "title": "创建 VLAN 模板",
       "description": "模板可应用于任何站点，以快速创建规范 VLAN。",
       "submitLabel": "创建模板",
       "name": "名称",
-      "namePlaceholder": "例如 标准访客 VLAN",
+      "namePlaceholder": "例如：标准访客 VLAN",
       "descriptionLabel": "描述",
       "descriptionPlaceholder": "可选描述",
       "vlanId": "VLAN ID",
       "subnetTemplate": "子网模板",
-      "subnetTemplatePlaceholder": "例如 10.{site}.30.0/24",
+      "subnetTemplatePlaceholder": "例如：10.{site}.30.0/24",
       "purpose": "用途",
       "enableDhcp": "启用 DHCP"
+    },
+    "enums": {
+      "purpose": {
+        "general": "通用",
+        "management": "管理",
+        "guest": "访客",
+        "iot": "物联网",
+        "voip": "VoIP",
+        "cameras": "摄像头",
+        "servers": "服务器",
+        "dmz": "DMZ"
+      },
+      "managementState": {
+        "managed": "已托管",
+        "adopted": "已接管",
+        "monitored": "仅监控",
+        "ignored": "已忽略"
+      },
+      "severity": {
+        "critical": "严重",
+        "warning": "警告",
+        "info": "信息"
+      },
+      "driftType": {
+        "resource_missing": "资源缺失",
+        "resource_modified": "资源被修改",
+        "resource_added": "资源被新增",
+        "suppression_violated": "违反抑制规则",
+        "tag_removed": "标签被移除"
+      },
+      "resolution": {
+        "pending": "待处理",
+        "auto_fixed": "已自动修复",
+        "manually_fixed": "已手动修复",
+        "accepted": "已接受",
+        "ignored": "已忽略"
+      },
+      "action": {
+        "create": "创建",
+        "update": "更新",
+        "delete": "删除",
+        "suppress": "抑制",
+        "verify_reachable": "检查设备是否响应",
+        "verify_all": "验证所有设备",
+        "create_vlan_interface": "创建 VLAN 接口",
+        "create_dhcp_scope": "创建 DHCP 作用域",
+        "create_alias": "创建别名",
+        "create_vlan": "创建 VLAN",
+        "suppress_dhcp": "在此关闭 DHCP",
+        "delete_vlan_interface": "移除 VLAN 接口",
+        "delete_dhcp_scope": "移除 DHCP 作用域",
+        "delete_alias": "移除别名",
+        "delete_vlan": "移除 VLAN",
+        "manual_review": "需要人工检查"
+      },
+      "direction": {
+        "in": "入站",
+        "out": "出站"
+      },
+      "ruleAction": {
+        "pass": "放行",
+        "block": "阻止",
+        "reject": "拒绝"
+      },
+      "natType": {
+        "dnat": "目标 NAT",
+        "snat": "源 NAT"
+      },
+      "leaseStatus": {
+        "active": "有效",
+        "expired": "已过期"
+      }
+    },
+    "itemNames": {
+      "vlans": "VLAN",
+      "distributions": "分发任务",
+      "driftEvents": "漂移事件",
+      "templates": "模板",
+      "firewallRules": "防火墙规则",
+      "natRules": "NAT 规则",
+      "vpnTunnels": "VPN 隧道",
+      "interfaces": "接口",
+      "dhcpLeases": "DHCP 租约"
     }
   },
   "ImportWizardPage": {
@@ -305,8 +408,8 @@
       "title": "开始导入现有配置",
       "description": "导入现有网关配置。向导将发现设备，让你分配大脑/肢体角色，扫描 VLAN 并创建规范资源。",
       "selectSite": "选择站点",
-      "sitePlaceholder": "选择一个站点...",
-      "discovering": "正在发现...",
+      "sitePlaceholder": "选择一个站点…",
+      "discovering": "正在发现…",
       "startImport": "开始导入",
       "startError": "无法开始导入。请检查此站点的网关连接。"
     },
@@ -324,12 +427,12 @@
       "roleBrain": "大脑",
       "roleLimb": "肢体",
       "brainRequired": "你必须至少将一台设备指定为大脑。",
-      "scanning": "正在扫描...",
+      "scanning": "正在扫描…",
       "scanDevices": "扫描设备"
     },
     "scanning": {
       "title": "正在扫描设备",
-      "description": "正在从大脑设备拉取 VLAN、接口、DHCP 池和 DNS 记录..."
+      "description": "正在从大脑设备拉取 VLAN、接口、DHCP 池和 DNS 记录…"
     },
     "reconcile": {
       "conflictsTitle": "检测到冲突（{{count}}）",
@@ -345,12 +448,12 @@
       "decisionAdoptLimb": "采用肢体",
       "decisionKeepBoth": "两者都保留",
       "decisionIgnore": "忽略",
-      "applying": "正在应用...",
+      "applying": "正在应用…",
       "applyVerify": "应用并验证"
     },
     "applying": {
       "title": "正在应用配置",
-      "description": "正在创建规范 VLAN 并分发给肢体设备..."
+      "description": "正在创建规范 VLAN 并分发给肢体设备…"
     },
     "complete": {
       "verifiedTitle": "导入已验证",
@@ -375,7 +478,7 @@
       "title": "取消导入？",
       "description": "这将取消当前的导入会话。尚未应用的更改将不会保存。此操作无法撤消。",
       "continue": "继续导入",
-      "cancelling": "正在取消..."
+      "cancelling": "正在取消…"
     }
   },
   "GatewayBulkPage": {
@@ -479,7 +582,7 @@
   },
   "GatewayFirewallPage": {
     "header": {
-      "title": "防火墙深度",
+      "title": "网关防火墙",
       "description": "查看控制器端防火墙配置数据块（DMZ、UPnP、攻击防御、ALG、IDS/IPS）。所有编辑均已暂存--请通过待应用更改显式应用。"
     },
     "target": {
@@ -520,7 +623,9 @@
     "controller": {
       "label": "控制器",
       "placeholder": "选择控制器",
-      "empty": "此站点未配置控制器。"
+      "empty": "此站点没有 Omada 控制器。这些网关页面仅支持 Omada 控制器。",
+      "loading": "正在加载控制器…",
+      "loadFailed": "无法加载控制器。"
     },
     "site": {
       "label": "站点",
@@ -810,7 +915,7 @@
   },
   "GatewaySwitchAdvancedPage": {
     "header": {
-      "title": "交换机高级设置",
+      "title": "高级交换",
       "description": "查看各交换机的 sFlow、镜像会话和 MSTP。所有更改均为暂存状态，请通过待应用更改显式应用。"
     },
     "target": {

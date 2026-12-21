@@ -123,7 +123,7 @@ async def test_gateway_id_resolves_to_controller_facade() -> None:
     svc.db.execute = AsyncMock(
         side_effect=[
             _scalar_result(None),  # core.controllers miss
-            _scalar_result(gw),    # firewall.gateway_connections hit
+            _scalar_result(gw),  # firewall.gateway_connections hit
         ]
     )
 
@@ -228,9 +228,7 @@ async def test_opnsense_credentials_map_to_username_password_slots() -> None:
         host="10.20.30.40",
         port=443,
         verify_ssl=True,
-        credentials=encrypt_dict(
-            {"api_key": "AAA-key", "api_secret": "BBB-secret"}
-        ),
+        credentials=encrypt_dict({"api_key": "AAA-key", "api_secret": "BBB-secret"}),
         sync_enabled=True,
         sync_interval_seconds=300,
         settings={},
@@ -360,9 +358,7 @@ async def test_facade_is_transient_not_added_to_session() -> None:
         sync_interval_seconds=300,
         settings={},
     )
-    svc.db.execute = AsyncMock(
-        side_effect=[_scalar_result(None), _scalar_result(gw)]
-    )
+    svc.db.execute = AsyncMock(side_effect=[_scalar_result(None), _scalar_result(gw)])
     # ``add`` should NEVER be invoked on the session for the facade.
     svc.db.add = MagicMock()
     await svc._resolve_controller_or_gateway(gw_id, org_id)
@@ -396,9 +392,7 @@ async def test_mikrotik_port_80_disables_use_ssl_by_default() -> None:
         sync_interval_seconds=300,
         settings={},
     )
-    svc.db.execute = AsyncMock(
-        side_effect=[_scalar_result(None), _scalar_result(gw)]
-    )
+    svc.db.execute = AsyncMock(side_effect=[_scalar_result(None), _scalar_result(gw)])
     got = await svc._resolve_controller_or_gateway(gw.id, org_id)
     assert got.use_ssl is False
 
@@ -424,9 +418,7 @@ async def test_explicit_use_ssl_setting_wins_over_heuristic() -> None:
         sync_interval_seconds=300,
         settings={"use_ssl": True},  # explicit override
     )
-    svc.db.execute = AsyncMock(
-        side_effect=[_scalar_result(None), _scalar_result(gw)]
-    )
+    svc.db.execute = AsyncMock(side_effect=[_scalar_result(None), _scalar_result(gw)])
     got = await svc._resolve_controller_or_gateway(gw.id, org_id)
     assert got.use_ssl is True
 
@@ -452,9 +444,7 @@ async def test_opnsense_defaults_to_use_ssl_true() -> None:
         sync_interval_seconds=300,
         settings={},
     )
-    svc.db.execute = AsyncMock(
-        side_effect=[_scalar_result(None), _scalar_result(gw)]
-    )
+    svc.db.execute = AsyncMock(side_effect=[_scalar_result(None), _scalar_result(gw)])
     got = await svc._resolve_controller_or_gateway(gw.id, org_id)
     assert got.use_ssl is True
 
@@ -466,7 +456,10 @@ def test_vendor_to_controller_type_mapping_is_complete() -> None:
     """The four GatewayVendor values are mikrotik, opnsense, pfsense,
     openwrt — every one must resolve to a vendor-adapter id the
     registry knows about."""
-    from app.services.adapter_base import _GATEWAY_VENDOR_TO_CONTROLLER_TYPE
+    from app.modules.firewall.paired_controller import (
+        GATEWAY_VENDOR_TO_CONTROLLER_TYPE as _GATEWAY_VENDOR_TO_CONTROLLER_TYPE,
+    )
+
     for vendor in ("mikrotik", "opnsense", "pfsense", "openwrt"):
         assert vendor in _GATEWAY_VENDOR_TO_CONTROLLER_TYPE, (
             f"vendor {vendor!r} missing from polymorphic-resolver mapping"
@@ -507,7 +500,9 @@ async def test_stage_change_auto_pairs_controller_for_gateway_id() -> None:
     gw = GatewayConnection(
         id=gw_id,
         org_id=org_id,
-        site_id=None,
+        # A controller belongs to a site: a gateway without one is refused
+        # (test_a_gateway_without_a_site_is_not_paired_and_says_why).
+        site_id=uuid4(),
         name="x",
         vendor="mikrotik",
         host="10.0.0.7",
@@ -519,9 +514,7 @@ async def test_stage_change_auto_pairs_controller_for_gateway_id() -> None:
         settings={},
     )
     # _resolve sees: controller miss, gateway hit
-    svc.db.execute = AsyncMock(
-        side_effect=[_scalar_result(None), _scalar_result(gw)]
-    )
+    svc.db.execute = AsyncMock(side_effect=[_scalar_result(None), _scalar_result(gw)])
     # _auto_pair sees: controller miss (db.get None), gateway hit
     # (db.get returns gw)
     svc.db.get = AsyncMock(side_effect=[None, gw])
@@ -569,9 +562,7 @@ async def test_stage_change_still_works_for_real_controller_id() -> None:
         config={},
     )
     svc.db.execute = AsyncMock(return_value=_scalar_result(ctrl))
-    svc.staging = SimpleNamespace(
-        stage_change=AsyncMock(return_value="staged-row")
-    )
+    svc.staging = SimpleNamespace(stage_change=AsyncMock(return_value="staged-row"))
 
     out = await svc.stage_change(
         feature="mikrotik.system.identity",
@@ -583,3 +574,65 @@ async def test_stage_change_still_works_for_real_controller_id() -> None:
     )
     assert out == "staged-row"
     svc.staging.stage_change.assert_awaited_once()
+
+
+# ─── pairing a gateway with its controller row (staged changes) ──────
+# A controller belongs to a site (core.controllers.site_id is NOT NULL). Pairing a
+# gateway without one failed on the INSERT and was answered 409 "gateway pair-up
+# raced and was rolled back; retry", which no retry could fix: every staged change
+# on the lab CHR, an org-level gateway, was refused that way (2026-12-09).
+
+
+def _gateway(site_id: Any) -> GatewayConnection:
+    return GatewayConnection(
+        id=uuid4(),
+        org_id=uuid4(),
+        site_id=site_id,
+        name="chr",
+        vendor="mikrotik",
+        host="192.0.2.14",
+        port=80,
+        verify_ssl=False,
+        credentials=encrypt_dict({"username": "u", "password": "p"}),
+        sync_enabled=False,
+        sync_interval_seconds=300,
+        settings={},
+    )
+
+
+def _pairing_service(gw: GatewayConnection) -> GatewayServiceBase:
+    svc = _make_service()
+
+    async def _get(model: Any, key: Any) -> Any:
+        return None if model is Controller else gw
+
+    svc.db.get = AsyncMock(side_effect=_get)
+    svc.db.add = MagicMock()
+    svc.db.flush = AsyncMock()
+    return svc
+
+
+async def test_a_gateway_without_a_site_is_not_paired_and_says_why() -> None:
+    from app.services.adapter_base import GATEWAY_WITHOUT_SITE
+
+    gw = _gateway(site_id=None)
+    svc = _pairing_service(gw)
+
+    with pytest.raises(HTTPException) as refused:
+        await svc._auto_pair_controller_for_gateway(gw.id, gw.org_id)
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == GATEWAY_WITHOUT_SITE
+    assert "retry" not in refused.value.detail
+    svc.db.add.assert_not_called()
+
+
+async def test_a_gateway_with_a_site_is_paired_under_its_own_id() -> None:
+    site_id = uuid4()
+    gw = _gateway(site_id=site_id)
+    svc = _pairing_service(gw)
+
+    paired = await svc._auto_pair_controller_for_gateway(gw.id, gw.org_id)
+
+    assert (paired.id, paired.site_id) == (gw.id, site_id)
+    svc.db.add.assert_called_once_with(paired)

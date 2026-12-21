@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from typing import Any, cast
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -19,6 +20,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import CurrentUser, require_roles
+from app.core.dependencies import ROLE_HIERARCHY, is_unscoped_superuser
+from app.core.url_secrets import reply_text
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.db import get_session
 from app.models.api_keys import APIKey, verify_api_key
@@ -37,6 +40,7 @@ from app.schemas.sso import (
     SSOTestConnectionResponse,
 )
 from app.services.sso import (
+    PRESENTATION_COLUMNS,
     SSOAuthError,
     SSOCallbackError,
     SSOConfigError,
@@ -77,8 +81,8 @@ def _require_saml_certificate(protocol: Any, saml_certificate: str | None) -> No
 
 
 # Role hierarchy from most-privileged (index 0) to least. Used to bound a
-# provider's JIT ``default_role`` to roles at or below the creating admin's
-# own tier.
+# provider's JIT ``default_role`` and ``role_mapping`` to roles below the
+# configuring admin's own (S8; an admin may not mint a peer, as for accounts).
 _ROLE_TIER: dict[str, int] = {
     UserRole.SUPER_ADMIN.value: 0,
     UserRole.ORG_ADMIN.value: 1,
@@ -123,14 +127,16 @@ def _validate_default_role(default_role: Any, current_user: User | CurrentUser) 
         )
     caller_role = str(getattr(current_user, "role", "") or "")
     caller_tier = _ROLE_TIER.get(caller_role)
-    # An admin may only set a default_role at or below their own tier. If the
-    # caller's role is unrecognised, fall back to the most-restrictive tier.
+    # An admin may only set a default_role below their own tier: provisioning a
+    # peer would mint an account the admin could not create directly (S8, as
+    # validate_role_assignment for accounts). If the caller's role is
+    # unrecognised, fall back to the most-restrictive tier.
     if caller_tier is None:
         caller_tier = max(_ROLE_TIER.values())
-    if _ROLE_TIER[role_str] < caller_tier:
+    if _ROLE_TIER[role_str] <= caller_tier:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            detail="default_role exceeds your privilege tier.",
+            detail="default_role must be below your own role.",
         )
 
 
@@ -171,10 +177,139 @@ def _validate_role_mapping(role_mapping: Any, current_user: User | CurrentUser) 
                 status.HTTP_400_BAD_REQUEST,
                 detail="role_mapping may not grant super_admin via SSO.",
             )
-        if _ROLE_TIER[role_str] < caller_tier:
+        if _ROLE_TIER[role_str] <= caller_tier:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
-                detail=f"role_mapping grants '{role_str}', which exceeds your privilege tier.",
+                detail=f"role_mapping grants '{role_str}', which is not below your own role.",
+            )
+
+
+def _role_name(role: Any) -> str:
+    return str(getattr(role, "value", role) or "")
+
+
+async def _assert_may_change_trust(
+    db: AsyncSession, provider_id: UUID, body: SSOProviderUpdate, current_user: Any
+) -> None:
+    """Refuse a change to what an SSO provider trusts unless the caller's role is above
+    that of every account bound to it (S8).
+
+    A sign-in through a provider is matched to its account by the provider and the
+    identity's subject, and keeps that account's role. An organization administrator
+    who changed the issuer, discovery URL, client, certificate or directory of a
+    provider a super administrator or a peer signs in with could answer as that
+    subject from an identity provider they run, and sign in as them. As for a change
+    to another account (gate S2), a change beyond the provider's presentation needs a
+    caller above every other account bound to it; an unscoped super administrator
+    always may. An account whose role is unknown counts as the highest.
+    """
+    changed = set(body.model_dump(exclude_unset=True)) - PRESENTATION_COLUMNS
+    if not changed or is_unscoped_superuser(current_user):
+        return
+    caller_level = ROLE_HIERARCHY.get(_role_name(getattr(current_user, "role", None)), 0)
+    roles = (
+        (
+            await db.execute(
+                select(User.role).where(
+                    User.sso_provider_id == provider_id,
+                    User.id != current_user.id,
+                    User.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if caller_level and all(ROLE_HIERARCHY.get(_role_name(r), 1000) < caller_level for r in roles):
+        return
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        detail=(
+            "Only a super administrator can change how this provider signs accounts in: "
+            "an account at or above your role signs in with it"
+        ),
+    )
+
+
+# Gate S4 for SSO: a stored secret goes only to the address it was given for. The
+# client secret goes to the issuer's token endpoint and the bind password to the
+# directory; a SAML signing key is the service's own and is never sent.
+_SECRET_ADDRESSES: dict[str, tuple[str, ...]] = {
+    "oidc_client_secret": ("oidc_issuer", "oidc_discovery_url"),
+    "ldap_bind_password": ("ldap_url", "ldap_use_tls"),
+}
+
+
+def _address_key(value: Any) -> str:
+    """An address as compared for a move: the scheme and host without case, the rest
+    as written. The whole URL was lowercased, so an issuer under ``/Realm`` took a
+    discovery URL under ``/realm``, which can be another resource, as its own (12-18
+    review, Medium). A host's trailing dot is kept: with a DNS search suffix,
+    ``directory`` and ``directory.`` can be two directories (Medium)."""
+    text = str(value if value is not None else "").strip().rstrip("/")
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return text
+    if not parts.scheme or not parts.netloc:
+        # A bare directory host (``dir.example.test:389``, which sign-in gives its
+        # scheme): its case is not the address (12-18 recheck, Low).
+        return text if "/" in text else text.lower()
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    login = parts.netloc.rpartition("@")[0]
+    where = f"{login}@{host}" if login else host
+    if port is not None:
+        where = f"{where}:{port}"
+    # Only a slash that ends the whole address is let go (above): one before a query
+    # is the path's own (/discovery/?tenant=A is not /discovery?tenant=A; 12-18 recheck).
+    rest = parts.path
+    rest += f"?{parts.query}" if parts.query else ""
+    rest += f"#{parts.fragment}" if parts.fragment else ""
+    return f"{parts.scheme.lower()}://{where}{rest}"
+
+
+def _same_address(new: Any, old: Any) -> bool:
+    return _address_key(new) == _address_key(old)
+
+
+def _stored_address(existing: Any, field: str) -> list[Any]:
+    """What a provider's ``field`` names now: the stored value and, for a discovery URL
+    left empty, the one its issuer implies (the one sign-in and the test use). Sending
+    that derived URL back was refused as a move (12-17 evening logic review, Medium)."""
+    stored = getattr(existing, field, None)
+    issuer = getattr(existing, "oidc_issuer", None)
+    if field == "oidc_discovery_url" and not stored and issuer:
+        return [stored, f"{str(issuer).rstrip('/')}/.well-known/openid-configuration"]
+    return [stored]
+
+
+def _hold_secrets_to_their_address(existing: Any, body: SSOProviderUpdate) -> None:
+    """Refuse a change of where a provider sends its stored secret unless the same
+    request brings the secret again.
+
+    An administrator who cannot read the client secret or the bind password could
+    point the issuer or the directory at a server of their own, and the next sign-in
+    or test would send the secret there. The edit form sends the unchanged issuer and
+    directory on every save; those are not a move."""
+    sent = body.model_dump(exclude_unset=True)
+    for secret, addresses in _SECRET_ADDRESSES.items():
+        moved = [
+            field
+            for field in addresses
+            if field in sent
+            and not any(_same_address(sent[field], old) for old in _stored_address(existing, field))
+        ]
+        if moved and getattr(existing, secret, None) and not sent.get(secret):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Changing this provider's {', '.join(moved)} needs its {secret} "
+                    "again in the same request; a stored secret is never sent to a new "
+                    "address."
+                ),
             )
 
 
@@ -192,15 +327,33 @@ async def list_public_providers(
     organization_slug: str | None = Query(None),
     db: AsyncSession = Depends(get_session),
 ) -> list[SSOProviderPublic]:
-    """Return minimal SSO provider info for rendering login-page buttons."""
+    """Return minimal SSO provider info for rendering login-page buttons.
+
+    Without ``organization_slug`` this answers for the installation's only
+    organization, the appliance's normal shape: the login page sends no slug (it
+    cannot know the organization before sign-in), so requiring one left every
+    configured provider off the login page and SSO unusable from the UI. With more
+    than one active organization a slug is still required, so an anonymous caller
+    cannot list another tenant's providers.
+    """
     svc = SSOService(db)
-    # require an organization slug for public provider
-    # discovery. Without it, the endpoint would return every active tenant's
-    # SSO provider metadata to an anonymous caller (cross-tenant enumeration).
-    if not organization_slug:
-        return []
     organization_id = None
-    if organization_slug:
+    if not organization_slug:
+        sole = (
+            (
+                await db.execute(
+                    select(Organization.id)
+                    .where(Organization.deleted_at.is_(None), Organization.is_active.is_(True))
+                    .limit(2)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(sole) != 1:
+            return []
+        organization_id = sole[0]
+    else:
         org_result = await db.execute(
             select(Organization.id).where(
                 Organization.slug == organization_slug,
@@ -246,7 +399,7 @@ async def oidc_authorize(
         await db.commit()
         return result
     except SSOConfigError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
 
 
 @router.post(
@@ -287,9 +440,9 @@ async def oidc_callback(
             result.authenticated = True
         return result
     except SSOCallbackError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
     except SSOAuthError as e:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e))
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(str(e)))
     except SSOConfigError as e:
         logger.error("SSO configuration error: %s", e, exc_info=True)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "SSO configuration error")
@@ -322,7 +475,7 @@ async def saml_login(
         await db.commit()
         return result
     except SSOConfigError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
 
 
 @router.post(
@@ -364,16 +517,19 @@ async def saml_callback(
     except SSONotSupportedError as e:
         # SAML acceptance path is disabled until a reference-
         # validating verifier replaces the XSW-vulnerable validate_sign()+re-parse.
-        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, str(e))
+        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, reply_text(str(e)))
     except SSOCallbackError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
     except SSOAuthError as e:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e))
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(str(e)))
 
 
 # =============================================================================
 # LDAP Flow
 # =============================================================================
+
+
+_LDAP_BAD_LOGIN = "Invalid LDAP credentials"
 
 
 @router.post(
@@ -383,10 +539,33 @@ async def saml_callback(
 )
 async def ldap_authenticate(
     body: LDAPAuthRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_session),
 ) -> SSOCallbackResponse:
     """Authenticate with username/password against an LDAP directory."""
+    # A directory password is as easy to guess here as a local one at /auth/login, so
+    # the same two limits apply: five attempts a
+    # minute per address, refused while the counter store is down, and twenty failed
+    # attempts in five minutes per submitted name, answered with the wrong-password 401
+    # so the limit says nothing about the account.
+    from app.api.v1.endpoints.auth import (
+        check_auth_rate_limit,
+        check_auth_user_rate_limit,
+        record_auth_user_failure,
+        reset_auth_user_rate_limit,
+    )
+
+    await check_auth_rate_limit(
+        request.client.host if request.client else "unknown",
+        path=request.url.path,
+        fail_closed=True,
+    )
+    # Its own bucket: directory failures never count against a local account's name.
+    name_key = f"ldap:{body.username}"
+    if await check_auth_user_rate_limit(name_key):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, _LDAP_BAD_LOGIN)
+
     svc = SSOService(db)
     provider = await svc.get_provider_by_slug(body.provider_slug)
     if not provider or provider.protocol != SSOProtocol.LDAP:
@@ -397,6 +576,7 @@ async def ldap_authenticate(
     try:
         result = await svc.ldap_authenticate(provider, body.username, body.password)
         await db.commit()
+        await reset_auth_user_rate_limit(name_key)
         # if local MFA is required, do NOT set auth cookies —
         # the client must complete the TOTP challenge via /auth/login/mfa.
         if result.require_mfa:
@@ -416,9 +596,10 @@ async def ldap_authenticate(
             result.authenticated = True
         return result
     except SSOAuthError as e:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e))
+        await record_auth_user_failure(name_key)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(str(e)))
     except SSOConfigError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
 
 
 # =============================================================================
@@ -606,6 +787,8 @@ async def update_provider(
     """Update an existing SSO provider."""
     svc = SSOService(db)
     existing = await _locked_provider_mutation(db, request, current_user, provider_id)
+    await _assert_may_change_trust(db, existing.id, body, current_user)
+    _hold_secrets_to_their_address(existing, body)
     # enforce signing-certificate requirement at update time.
     # Protocol may come from the patch body or remain unchanged on existing.
     effective_protocol = getattr(body, "protocol", None) or existing.protocol
@@ -647,7 +830,7 @@ async def delete_provider(
     try:
         deleted = await svc.delete_provider(provider_id)
     except SSOProviderInUseError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc))) from exc
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SSO provider not found")
     await db.commit()

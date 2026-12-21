@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
 
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -34,7 +35,7 @@ function formatRelative(
   if (hrs < 24) return t('relative.hoursAgo', { n: hrs });
   const days = Math.floor(diff / 86_400_000);
   if (days < 30) return t('relative.daysAgo', { n: days });
-  return new Date(time).toLocaleDateString();
+  return formatDateTime(new Date(time), 'date');
 }
 
 interface LastUpdatedProps {
@@ -75,7 +76,7 @@ export function LastUpdated({
         hideOnMobile && 'hidden sm:inline-flex',
         className,
       )}
-      title={timestamp && !Number.isNaN(new Date(timestamp).getTime()) ? new Date(timestamp).toLocaleString() : undefined}
+      title={timestamp && !Number.isNaN(new Date(timestamp).getTime()) ? formatDateTime(new Date(timestamp)) : undefined}
     >
       {showIcon && <Clock className="h-3 w-3" />}
       {resolvedPrefix} {formatRelative(timestamp, t)}

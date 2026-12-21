@@ -131,7 +131,7 @@ def test_the_operator_writes_are_registered():
         ("storage.dataset", "create"),
         ("storage.snapshot", "create"),
         ("storage.snapshot", "delete"),
-        ("storage.scrub", "start"),
+        ("storage.scrub", "create"),
     ):
         assert key in _APPLY, f"{key} is not routed"
 
@@ -146,7 +146,7 @@ def test_the_blob_upload_still_routes():
         ("storage.dataset", "create", "create_dataset"),
         ("storage.snapshot", "create", "create_snapshot"),
         ("storage.snapshot", "delete", "delete_snapshot"),
-        ("storage.scrub", "start", "start_scrub"),
+        ("storage.scrub", "create", "start_scrub"),
     ],
 )
 def test_every_routed_method_exists_on_the_adapter(feature, operation, method):
@@ -334,11 +334,11 @@ async def test_scrub_start_sends_a_pool_not_a_dataset():
     would refuse it, so it is refused here where the operator can still fix it.
     """
     adapter = _RecordingAdapter()
-    await _apply_management(adapter, _change("storage.scrub", "start"), {"pool": "tank"})
+    await _apply_management(adapter, _change("storage.scrub", "create"), {"pool": "tank"})
     assert adapter.calls[0][1]["pool_name"] == "tank"
 
     with pytest.raises(HTTPException):
-        await _apply_management(adapter, _change("storage.scrub", "start"), {"pool": "tank/data"})
+        await _apply_management(adapter, _change("storage.scrub", "create"), {"pool": "tank/data"})
 
 
 async def test_an_unroutable_feature_is_refused():
@@ -354,7 +354,7 @@ async def test_an_unroutable_feature_is_refused():
         ("storage.snapshot", "create", _SNAPSHOT_PAYLOAD, "create_snapshot"),
         ("truenas.storage.snapshot", "create", _SNAPSHOT_PAYLOAD, "create_snapshot"),
         ("storage.dataset", "create", {"name": "tank/backups"}, "create_dataset"),
-        ("truenas.storage.scrub", "start", {"pool": "tank"}, "start_scrub"),
+        ("truenas.storage.scrub", "create", {"pool": "tank"}, "start_scrub"),
     ],
 )
 async def test_a_management_change_never_looks_for_a_blob(feature, operation, payload, expect):
@@ -545,7 +545,8 @@ def test_an_unknown_operation_is_refused_with_the_supported_list(feature, operat
         ("storage.dataset", "create"),
         ("storage.snapshot", "create"),
         ("storage.snapshot", "delete"),
-        ("storage.scrub", "start"),
+        ("storage.scrub", "create"),
+        ("storage.scrub", "start"),  # the Storage page's name, staged as create
         ("storage.store_blob", "create"),
         ("truenas.storage.store_blob", "create"),
     ],

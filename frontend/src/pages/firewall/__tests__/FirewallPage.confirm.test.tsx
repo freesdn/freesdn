@@ -58,7 +58,7 @@ const gateway = {
   sync_interval_seconds: 900,
   sync_status: 'success',
   is_online: true,
-  capabilities: [],
+ 
   settings: {},
   created_at: '2026-11-01T00:00:00Z',
   updated_at: '2026-11-01T00:00:00Z',

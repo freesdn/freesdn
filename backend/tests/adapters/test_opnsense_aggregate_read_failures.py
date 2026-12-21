@@ -81,6 +81,12 @@ for family, suffix in {
         "current": 1,
     }
 
+# Parts a read stands without (a mesh VPN's live status): read once the required
+# parts succeeded, so a required failure never requests them.
+OPTIONAL = {
+    fixture["method"]: list(fixture.get("optional", {})) for fixture in WIRE_CONTRACTS.values()
+}
+
 MARKER = "owned-synthetic-aggregate-provider-private-diagnostic"
 
 
@@ -118,7 +124,7 @@ async def test_successful_components_keep_existing_parser_behavior(wire, method)
     adapter, state = wire
     result = await getattr(adapter, method)()
     assert result.success is True
-    assert sorted(state["requests"]) == sorted(PATHS[method])
+    assert sorted(state["requests"]) == sorted(PATHS[method] + OPTIONAL.get(method, []))
 
 
 @pytest.mark.parametrize("method", PATHS)

@@ -23,6 +23,7 @@ from app.modules.gateway.models import (
     NetworkRole,
     SiteRoleAssignment,
     SiteRoleMap,
+    default_authority_map,
 )
 
 logger = logging.getLogger(__name__)
@@ -214,7 +215,7 @@ class RoleMapService:
             role_map = SiteRoleMap(
                 organization_id=org_id,
                 site_id=site_id,
-                authority_map=authority_map or SiteRoleMap.authority_map.default.arg(),
+                authority_map=authority_map or default_authority_map(),
             )
             self.db.add(role_map)
             await self.db.flush()
@@ -235,8 +236,16 @@ class RoleMapService:
             self.db.add(assign)
 
         await self.db.flush()
-        await self.db.refresh(role_map)
-        return role_map
+        # Read it back with its assignments loaded: the route serializes them outside
+        # the session's async context (a lazy load there fails), and a replaced map's
+        # collection still holds the rows the bulk delete removed.
+        result = await self.db.execute(
+            select(SiteRoleMap)
+            .options(selectinload(SiteRoleMap.assignments))
+            .where(SiteRoleMap.id == role_map.id)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one()
 
     async def remove_role_map(
         self,

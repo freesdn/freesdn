@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.redaction import redact_secrets
+from app.core.url_secrets import reply_text
 from app.db.session import get_session
 from app.services.adapter_base import GatewayServiceBase
 
@@ -67,6 +68,14 @@ _RAW_PATH_BLOCKLIST = (
     # maintenance sub-paths (backup, export, import, restore, reboot, …)
     # can be reached via the raw escape hatch.
     "/maintenance/",
+    # 6.x keeps its stored backups under autoBackup/ (export, delete, restore), sends
+    # a backup made on request from files/backup, and moves a controller or its
+    # devices with cmd/migrate and files/.../migrate: each carries the whole
+    # configuration, secrets included, and its download is audited on its own route.
+    "/autobackup",
+    "/files/backup",
+    "/cmd/migrate",
+    "/migrate/",
     "/setting/system/sslcert",
     "/setting/system/admin",
 )
@@ -238,7 +247,7 @@ async def raw_call(
         )
     except ValueError as exc:
         # Bad method (or other client-side rejection)
-        raise HTTPException(400, detail=str(exc)) from exc
+        raise HTTPException(400, detail=reply_text(str(exc))) from exc
     except Exception as exc:
         import logging
 
@@ -249,7 +258,7 @@ async def raw_call(
         # exception's str() — surface only the type to the operator.
         raise HTTPException(
             502,
-            detail=(f"controller rejected the call ({type(exc).__name__})"),
+            detail=(reply_text(f"controller rejected the call ({type(exc).__name__})")),
         ) from exc
 
     return {"method": method_upper, "path": canonical_path, "response": redact_secrets(response)}

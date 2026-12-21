@@ -9,6 +9,7 @@
 
 import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -67,7 +68,11 @@ import { networkApi, type NetworkClient } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 // ───────────────────────────────────────────────────────────────────
 // Helpers
@@ -130,10 +135,7 @@ function SignalStrength({ strength }: { strength?: number | null }) {
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+  return formatByteSize(bytes);
 }
 
 function formatTimeAgo(t: TFunction, timestamp?: string): string {
@@ -162,6 +164,8 @@ function ClientDetailsSheet({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('network');
   if (!client) return null;
   return (
@@ -179,9 +183,9 @@ function ClientDetailsSheet({
 
         <div className="mt-6 space-y-6">
           <div className="space-y-4">
-            <h4 className="text-sm font-medium text-muted-foreground">
+            <h3 className="text-sm font-medium text-muted-foreground">
               {t('NetworkClientsPage.sheet.connectionInfo')}
-            </h4>
+            </h3>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <p className="text-xs text-muted-foreground">
@@ -198,7 +202,7 @@ function ClientDetailsSheet({
                           : 'unknown'
                   }
                 >
-                  {client.blocked ? t('NetworkClientsPage.status.blocked') : client.status}
+                  {client.blocked ? t('NetworkClientsPage.status.blocked') : statusText(t, client.status)}
                 </StatusBadge>
               </div>
               <div>
@@ -239,9 +243,9 @@ function ClientDetailsSheet({
           </div>
 
           <div className="space-y-4">
-            <h4 className="text-sm font-medium text-muted-foreground">
+            <h3 className="text-sm font-medium text-muted-foreground">
               {t('NetworkClientsPage.sheet.deviceInfo')}
-            </h4>
+            </h3>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <p className="text-xs text-muted-foreground">
@@ -265,9 +269,9 @@ function ClientDetailsSheet({
           </div>
 
           <div className="space-y-4">
-            <h4 className="text-sm font-medium text-muted-foreground">
+            <h3 className="text-sm font-medium text-muted-foreground">
               {t('NetworkClientsPage.sheet.trafficStatistics')}
-            </h4>
+            </h3>
             <div className="grid grid-cols-2 gap-4">
               <Card>
                 <CardContent noOffset>
@@ -308,14 +312,16 @@ function ClientDetailsSheet({
 // ───────────────────────────────────────────────────────────────────
 
 export default function NetworkClientsPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('network');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [connectionFilter, setConnectionFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [connectionFilter, setConnectionFilter] = useRememberedState<string>('connectionFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedClient, setSelectedClient] = useState<NetworkClient | undefined>();
   const [blockingClient, setBlockingClient] = useState<NetworkClient | undefined>();
   const [selected, setSelected] = useState<NetworkClient[]>([]);
@@ -369,7 +375,7 @@ export default function NetworkClientsPage() {
     setSearchQuery('');
     setConnectionFilter('all');
     setStatusFilter('all');
-  }, []);
+  }, [setConnectionFilter, setStatusFilter]);
 
   const hasActiveFilters =
     searchQuery !== '' || connectionFilter !== 'all' || statusFilter !== 'all';
@@ -419,15 +425,7 @@ export default function NetworkClientsPage() {
           .join(','),
       ),
     ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `network-clients-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`network-clients-${localDate()}.csv`, csv);
   }, [clients]);
 
   const columns: DataTableColumn<NetworkClient>[] = [
@@ -447,7 +445,7 @@ export default function NetworkClientsPage() {
               {client.display_name || client.hostname || client.mac_address}
             </button>
             {client.ip_address && (
-              <div className="text-xs text-muted-foreground truncate">{client.ip_address}</div>
+              <div title={client.ip_address} className="text-xs text-muted-foreground truncate">{client.ip_address}</div>
             )}
           </div>
         </div>
@@ -468,7 +466,7 @@ export default function NetworkClientsPage() {
                   : 'unknown'
           }
         >
-          {client.blocked ? t('NetworkClientsPage.status.blocked') : client.status}
+          {client.blocked ? t('NetworkClientsPage.status.blocked') : statusText(t, client.status)}
         </StatusBadge>
       ),
     },
@@ -538,7 +536,7 @@ export default function NetworkClientsPage() {
         <div className="flex items-center justify-end">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8">
+              <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -633,12 +631,13 @@ export default function NetworkClientsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={clients.length}
           onChange={setSearchQuery}
           placeholder={t('NetworkClientsPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={connectionFilter} onValueChange={setConnectionFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.connection')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('NetworkClientsPage.filters.allConnections')} />
           </SelectTrigger>
           <SelectContent>
@@ -650,7 +649,7 @@ export default function NetworkClientsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('NetworkClientsPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -667,7 +666,7 @@ export default function NetworkClientsPage() {
       </PageToolbar>
 
       <DataTable
-        data={clients}
+        data={clients} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable

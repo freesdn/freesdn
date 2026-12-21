@@ -119,5 +119,14 @@ describe('PageHeader', () => {
     expect(heading.querySelector('span.truncate')).toHaveAttribute('title', title);
     expect(heading.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
-});
 
+  it('keeps room for the title when there are many actions', () => {
+    // Five actions took the whole row and squeezed a PBX title to "FreePBX…"; the actions now wrap instead.
+    const { container } = render(
+      <PageHeader title="FreePBX Voice" onRefresh={() => {}} secondaryActions={[{ label: 'A' }, { label: 'B' }]} />,
+    );
+    const [titleColumn, actions] = Array.from(container.firstElementChild!.children);
+    expect(titleColumn).toHaveClass('sm:flex-1', 'sm:min-w-64');
+    expect(actions).toHaveClass('flex-wrap', 'sm:shrink');
+  });
+});

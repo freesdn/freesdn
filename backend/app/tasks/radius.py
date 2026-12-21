@@ -8,12 +8,14 @@ FreeSDN - RADIUS / 802.1X Celery Tasks
 Background tasks for RADIUS integration:
 - sync_dot1x_events:  Pull 802.1X auth events from all controllers
                        that have at least one Dot1xPortConfig.
-- check_radius_health: TCP-probe every RadiusServerProfile and update
-                       its ``is_healthy`` / ``last_health_check`` fields.
+- check_radius_health: ask every RadiusServerProfile for its status
+                       (Status-Server over UDP) and update its
+                       ``is_healthy`` / ``last_health_check`` fields.
 """
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,6 +24,13 @@ from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.tasks.base import FreeSDNTask
 
 logger = logging.getLogger(__name__)
+
+# The health check starts a probe only when the probe's whole timeout still
+# ends within this many seconds of the task's start, well inside its 120 s soft
+# limit, so what it measured is committed. The profiles it did not reach are
+# the oldest-checked ones next cycle, so every profile gets its turn.
+_HEALTH_CHECK_BUDGET_SECONDS = 90.0
+_clock = time.monotonic  # the tests replace it, not the event loop's clock
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -51,6 +60,16 @@ def _controllers_with_pushed_configs() -> Any:
     )
 
 
+async def _sync_one(session: Any, ctrl_id: Any) -> dict[str, Any]:
+    """Sync one controller's 802.1X events in its own savepoint: a controller whose rows
+    fail to write is rolled back alone, and the next ones and the commit still run
+    (OM-2)."""
+    from app.services.radius import RadiusProfileService
+
+    async with session.begin_nested():
+        return await RadiusProfileService(session).sync_auth_events(ctrl_id)
+
+
 @celery_app.task(
     bind=True,
     base=FreeSDNTask,
@@ -66,8 +85,6 @@ def sync_dot1x_events(self) -> dict[str, Any]:
 
     async def _run() -> dict[str, Any]:
         from sqlalchemy import select
-
-        from app.services.radius import RadiusProfileService
 
         synced_total = 0
         errors = 0
@@ -116,8 +133,7 @@ def sync_dot1x_events(self) -> dict[str, Any]:
                             )
                             continue
                         try:
-                            svc = RadiusProfileService(session)
-                            outcome = await svc.sync_auth_events(ctrl_id)
+                            outcome = await _sync_one(session, ctrl_id)
                             synced_total += outcome.get("synced", 0)
                             if not outcome.get("success"):
                                 errors += 1
@@ -161,27 +177,31 @@ def sync_dot1x_events(self) -> dict[str, Any]:
 )
 def check_radius_health(self) -> dict[str, Any]:
     """
-    TCP-probe every active RadiusServerProfile and update its health
-    status.  Designed to run on a 2-minute schedule.
+    Ask every active RadiusServerProfile for its status (Status-Server over
+    UDP, RFC 5997) and update its health. Designed to run on a 2-minute schedule.
     """
+
+    started = _clock()
 
     async def _run() -> dict[str, Any]:
         from sqlalchemy import select
 
         from app.models.radius import RadiusServerProfile
         from app.services.radius import RadiusProfileService
+        from app.services.radius_probe import probe_timeout
 
         checked = 0
         healthy = 0
         errors = 0
         skipped = 0
+        deferred = 0
 
         async with AsyncSessionLocal() as session:
             try:
                 result = await session.execute(
-                    select(RadiusServerProfile).where(
-                        RadiusServerProfile.deleted_at.is_(None),
-                    )
+                    select(RadiusServerProfile)
+                    .where(RadiusServerProfile.deleted_at.is_(None))
+                    .order_by(RadiusServerProfile.last_health_check.asc().nulls_first())
                 )
                 profiles = result.scalars().all()
 
@@ -189,7 +209,11 @@ def check_radius_health(self) -> dict[str, Any]:
                 from app.core.device_slot import host_slot_key
 
                 svc = RadiusProfileService(session)
-                for profile in profiles:
+                for position, profile in enumerate(profiles):
+                    finish = _clock() - started + probe_timeout(profile)
+                    if finish > _HEALTH_CHECK_BUDGET_SECONDS:
+                        deferred = len(profiles) - position
+                        break
                     # A RADIUS server is often a managed box (a firewall's
                     # FreeRADIUS): the probe takes its turn like every poller,
                     # and a server another poller has is checked next cycle.
@@ -217,10 +241,12 @@ def check_radius_health(self) -> dict[str, Any]:
 
                 await session.commit()
                 logger.info(
-                    "check_radius_health complete: %d checked, %d healthy, %d errors",
+                    "check_radius_health complete: %d checked, %d healthy, %d errors, "
+                    "%d left for the next cycle",
                     checked,
                     healthy,
                     errors,
+                    deferred,
                 )
             except Exception as exc:
                 logger.error("check_radius_health task failed: %s", exc)
@@ -232,6 +258,7 @@ def check_radius_health(self) -> dict[str, Any]:
             "healthy": healthy,
             "errors": errors,
             "skipped": skipped,
+            "deferred": deferred,
             "timestamp": datetime.now(UTC).isoformat(),
         }
 

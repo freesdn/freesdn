@@ -28,6 +28,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { ConfigVersion } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
 
 export interface ConfigDiffData {
   has_changes: boolean;
@@ -107,7 +108,7 @@ export function ConfigHistoryTab({
                         <TableCell><Badge variant="outline">{v.change_type}</Badge></TableCell>
                         <TableCell>{v.initiated_by}</TableCell>
                         <TableCell className="text-xs">{v.device_firmware || '-'}</TableCell>
-                        <TableCell className="text-xs">{new Date(v.created_at).toLocaleString()}</TableCell>
+                        <TableCell className="text-xs">{formatDateTime(new Date(v.created_at))}</TableCell>
                         <TableCell>
                           {prev && (
                             <Button
@@ -162,9 +163,9 @@ export function ConfigHistoryTab({
                       <div
                         key={i}
                         className={
-                          line.startsWith('+') ? 'text-green-600 bg-green-50 dark:bg-green-950/30 dark:text-green-400' :
-                          line.startsWith('-') ? 'text-red-600 bg-red-50 dark:bg-red-950/30 dark:text-red-400' :
-                          line.startsWith('@@') ? 'text-blue-600 bg-blue-50 dark:bg-blue-950/30 dark:text-blue-400 font-semibold' :
+                          line.startsWith('+') ? 'text-success bg-success/10' :
+                          line.startsWith('-') ? 'text-destructive bg-destructive/10' :
+                          line.startsWith('@@') ? 'text-info bg-info/10 font-semibold' :
                           ''
                         }
                       >

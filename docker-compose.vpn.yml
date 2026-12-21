@@ -91,6 +91,8 @@ x-vpn-control-volumes: &vpn-control-volumes
 
 x-vpn-sidecar-env: &vpn-sidecar-env
   VPN_MODE: sidecar
+  # go2rtc shares this namespace too (below): reach it on the shared loopback.
+  GO2RTC_URL: http://127.0.0.1:1984
   # legacy flags the current code path still reads; resolved_vpn_mode also
   # reconciles these. Kept until vpn_integration reads VPN_MODE directly.
   FREESDN_OPENVPN_SIDECAR: "true"
@@ -134,6 +136,17 @@ services:
         condition: service_healthy
     environment: *vpn-sidecar-env
     volumes: *vpn-control-volumes
+
+  # go2rtc (profile `cameras`) opens every camera stream FreeSDN shows or FFmpeg
+  # reads (live MP4/MSE, HLS, codec detection), so it must reach cameras behind a
+  # tunnel just like the api did when FFmpeg opened them itself. It listens on
+  # 1984/8554/8555 inside this namespace; the api and workers reach it on the
+  # shared loopback (GO2RTC_URL above). Inert without the `cameras` profile.
+  go2rtc:
+    network_mode: "service:vpn"
+    depends_on:
+      vpn:
+        condition: service_healthy
 
   edge:
     environment:

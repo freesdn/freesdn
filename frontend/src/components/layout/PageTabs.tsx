@@ -19,7 +19,7 @@
  */
 
 import { useNavigate, useParams } from 'react-router-dom';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Tabs, TabsList, TabsTrigger, TabsContent, TabCount } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 
 export interface PageTab {
@@ -84,19 +84,21 @@ export function PageTabs({
             {tab.badge !== undefined ? (
               <span className="ml-1.5 inline-flex items-center">{tab.badge}</span>
             ) : tab.count !== undefined ? (
-              <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-                {tab.count}
-              </span>
+              <TabCount>{tab.count}</TabCount>
             ) : null}
           </TabsTrigger>
         ))}
       </TabsList>
 
-      {tabs.map((tab) => (
-        <TabsContent key={tab.value} value={tab.value}>
-          {tab.content}
-        </TabsContent>
-      ))}
+      {/* A hidden tab has no trigger, so its panel would name a missing one: it gets a panel only while it is
+          open (reached by URL), and then without the dangling label. */}
+      {tabs
+        .filter((tab) => !tab.hidden || tab.value === activeTab)
+        .map((tab) => (
+          <TabsContent key={tab.value} value={tab.value} {...(tab.hidden ? { 'aria-labelledby': undefined } : {})}>
+            {tab.content}
+          </TabsContent>
+        ))}
     </Tabs>
   );
 }

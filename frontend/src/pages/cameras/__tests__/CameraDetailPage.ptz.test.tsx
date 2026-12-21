@@ -12,6 +12,7 @@ import { cleanup, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
+import { useUIStore } from '@/stores';
 import { renderWithProviders } from '@/test-utils';
 import CameraDetailPage from '../CameraDetailPage';
 
@@ -79,7 +80,7 @@ describe('Camera detail PTZ tab', () => {
       isAuthenticated: true,
     });
     renderPtzTab();
-    const pad = await screen.findByRole('group', { name: 'PTZ Control' });
+    const pad = await screen.findByRole('group', { name: 'PTZ control' });
     expect(pad.className).toMatch(/(^|\s)grid-cols-3(\s|$)/);
     expect(pad.className).not.toMatch(/grid-cols-1|grid-cols-2/);
     expect(screen.getByRole('button', { name: 'Pan up' })).toBeEnabled();
@@ -94,5 +95,24 @@ describe('Camera detail PTZ tab', () => {
     for (const name of ['Pan up', 'Pan left', 'Pan right', 'Pan down', 'Zoom in', 'Zoom out', 'Stop']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
+  });
+});
+
+describe('Camera detail PTZ tab in read-only mode', () => {
+  afterEach(() => useUIStore.setState({ readOnlyMode: false }));
+
+  it('blocks moves and presets but keeps Stop usable, and says why', async () => {
+    useAuthStore.setState({
+      user: user('operator', ['cameras.view', 'cameras.ptz']),
+      isAuthenticated: true,
+    });
+    useUIStore.setState({ readOnlyMode: true });
+    renderPtzTab();
+    expect(await screen.findByText(/Read-only mode is on: moving the camera/)).toBeTruthy();
+    for (const name of ['Pan up', 'Pan left', 'Pan right', 'Pan down', 'Zoom in', 'Zoom out']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: /Gate/ })).toBeDisabled();
   });
 });

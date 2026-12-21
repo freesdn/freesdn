@@ -8,12 +8,18 @@
  * data, loading flags, and add/edit/delete callbacks via props.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { hostPort } from '@/lib/hostUrl';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, Pencil, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { isAutomaticGatewayRow, isReadOnlyGatewayRow } from './gatewayRuleId';
+import { useGatewayTableEmpty } from './useGatewayNotSupported';
+import { flagOn } from '@/lib/vendorFlag';
+import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { rowWriteId } from './gatewayRowForms';
 
 export interface GatewayNatTabProps {
   natRules: any[];
@@ -22,10 +28,13 @@ export interface GatewayNatTabProps {
   portFwdLoading: boolean;
   oneToOneNatData: any;
   oneToOneNatLoading: boolean;
-  onAddSourceNat: () => void;
+  /** Left out for a vendor without source NAT writes (pfSense). */
+  onAddSourceNat?: () => void;
+  /** Set only for a vendor whose source NAT rules FreeSDN can change (OPNsense). */
+  onEditNatRule?: (item: any) => void;
   onAddPortForward: () => void;
   onEditPortForward: (item: any) => void;
-  onDeleteNatRule: (item: any, vid: string) => void;
+  onDeleteNatRule?: (item: any, vid: string) => void;
   onDeletePortForward: (item: any, vid: string) => void;
 }
 
@@ -37,12 +46,14 @@ export function GatewayNatTab({
   oneToOneNatData,
   oneToOneNatLoading,
   onAddSourceNat,
+  onEditNatRule,
   onAddPortForward,
   onEditPortForward,
   onDeleteNatRule,
   onDeletePortForward,
 }: GatewayNatTabProps) {
   const { t } = useTranslation('firewall');
+  const tableEmpty = useGatewayTableEmpty();
 
   const natColumns: DataTableColumn<any>[] = [
     { id: 'type', header: t('GatewayNatTab.columns.type'), accessorFn: (r: any) => r.type || r.chain || 'nat' },
@@ -50,11 +61,14 @@ export function GatewayNatTab({
     { id: 'source', header: t('GatewayNatTab.columns.source'), accessorFn: (r: any) => r.source || r.src_address || 'any' },
     { id: 'destination', header: t('GatewayNatTab.columns.destination'), accessorFn: (r: any) => r.destination || r.dst_address || 'any' },
     { id: 'target', header: t('GatewayNatTab.columns.target'), accessorFn: (r: any) => r.target || r.to_addresses || r.to_ports || '-' },
-    { id: 'description', header: t('GatewayNatTab.columns.description'), accessorFn: (r: any) => r.description || r.comment || '-' },
+    { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayNatTab.columns.description'), accessorFn: (r: any) => r.description || r.comment || '-' },
     { id: 'actions', header: '', cell: (r: any) => {
-      const vid = r.uuid || r.id;
+      const vid = isReadOnlyGatewayRow(r) ? null : rowWriteId(r);
       return vid ? (
-        <Button variant="ghost" size="sm" onClick={() => onDeleteNatRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+        <div className="flex justify-end">
+          {onEditNatRule && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditNatRule(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          {onDeleteNatRule && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteNatRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+        </div>
       ) : null;
     }},
   ];
@@ -64,18 +78,31 @@ export function GatewayNatTab({
     { id: 'protocol', header: t('GatewayNatTab.columns.protocol'), accessorFn: (r: any) => r.protocol || 'any' },
     { id: 'src', header: t('GatewayNatTab.columns.source'), accessorFn: (r: any) => r.source || r.src_address || 'any' },
     { id: 'dst_port', header: t('GatewayNatTab.columns.destPort'), accessorFn: (r: any) => r.dst_port || r.destination_port || '-' },
-    { id: 'target', header: t('GatewayNatTab.columns.target'), accessorFn: (r: any) => `${r.target_ip || r.target || '-'}:${r.target_port || ''}` },
-    { id: 'description', header: t('GatewayNatTab.columns.description'), accessorFn: (r: any) => r.description || '-' },
+    // pfSense sends the target port as `local_port`.
+    { id: 'target', header: t('GatewayNatTab.columns.target'), accessorFn: (r: any) => {
+      const ip = r.target_ip || r.target;
+      const port = r.target_port || r.local_port;
+      return ip ? hostPort(ip, port || null) : '-';
+    } },
+    { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayNatTab.columns.description'), accessorFn: (r: any) => r.description || '-' },
     { id: 'enabled', header: t('GatewayNatTab.columns.enabled'), cell: (r: any) => {
-      const enabled = r.enabled !== false && r.disabled !== true;
-      return enabled ? <CheckCircle className="h-4 w-4 text-green-600" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      const enabled = flagOn(r.enabled, true) && !flagOn(r.disabled);
+      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
+      // OPNsense's anti-lockout port forwards (lockout_0..): it makes them itself and its API cannot change them.
+      if (isReadOnlyGatewayRow(r)) {
+        return (
+          <Badge variant="secondary" className="text-xs whitespace-nowrap" title={t('GatewayNatTab.automaticHint')}>
+            {isAutomaticGatewayRow(r) ? t('GatewayNatTab.automatic') : t('GatewayNatTab.readOnly')}
+          </Badge>
+        );
+      }
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={() => onEditPortForward(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button variant="ghost" size="sm" onClick={() => onDeletePortForward(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPortForward(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePortForward(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -90,12 +117,14 @@ export function GatewayNatTab({
               <CardTitle>{t('GatewayNatTab.natRules.title')}</CardTitle>
               <CardDescription>{t('GatewayNatTab.natRules.description')}</CardDescription>
             </div>
-            <Button size="sm" variant="outline" onClick={onAddSourceNat}>
-              <Plus className="h-4 w-4 mr-1" /> {t('GatewayNatTab.actions.sourceNat')}
-            </Button>
+            {onAddSourceNat && (
+              <Button size="sm" variant="outline" onClick={onAddSourceNat}>
+                <Plus className="h-4 w-4 mr-1" /> {t('GatewayNatTab.actions.sourceNat')}
+              </Button>
+            )}
           </div>
         </CardHeader>
-        <DataTable data={natRules} columns={natColumns} isLoading={natLoading} searchable embedded />
+        <DataTable data={natRules} emptyState={tableEmpty('nat-rules')} columns={natColumns} isLoading={natLoading} searchable embedded />
       </Card>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
@@ -109,7 +138,7 @@ export function GatewayNatTab({
             </Button>
           </div>
         </CardHeader>
-        <DataTable data={portForwards} columns={portFwdColumns} isLoading={portFwdLoading} searchable embedded />
+        <DataTable data={portForwards} emptyState={tableEmpty('port-forwards')} columns={portFwdColumns} isLoading={portFwdLoading} searchable embedded />
       </Card>
 
       {/* ─── 1:1 NAT (Binat) Rules ──────────────────────────── */}
@@ -124,10 +153,10 @@ export function GatewayNatTab({
           const rules = oneToOneNatData?.data?.onetoone_nat_rules || [];
           return (
             <DataTable
-              data={rules}
+              data={rules} emptyState={tableEmpty('onetoone-nat')}
               isLoading={oneToOneNatLoading}
               columns={[
-                { header: t('GatewayNatTab.columns.enabled'), accessorKey: 'enabled', cell: ({ row }: any) => <Badge variant={String(row.original.enabled) === '1' ? 'default' : 'secondary'}>{String(row.original.enabled) === '1' ? t('GatewayNatTab.values.yes') : t('GatewayNatTab.values.no')}</Badge> },
+                { header: t('GatewayNatTab.columns.enabled'), accessorKey: 'enabled', cell: (r: any) => <Badge variant={flagOn(r.enabled) ? 'default' : 'secondary'}>{flagOn(r.enabled) ? t('GatewayNatTab.values.yes') : t('GatewayNatTab.values.no')}</Badge> },
                 { header: t('GatewayNatTab.columns.interface'), accessorKey: 'interface' },
                 { header: t('GatewayNatTab.columns.type'), accessorKey: 'type' },
                 { header: t('GatewayNatTab.columns.externalIp'), accessorKey: 'external' },

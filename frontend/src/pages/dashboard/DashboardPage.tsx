@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { alertTypeText, statusText } from '@/lib/statusText';
 import { buildNetworkHealth, buildTrafficChartData, formatMebibytes } from './dashboardMetrics';
 import type { TFunction } from 'i18next';
 import {
@@ -88,7 +89,7 @@ import {
   PortStatusWidget,
   SiteHealthWidget,
 } from './extra-widgets';
-import { enterpriseApi } from '@/lib/api';
+import { alertRulesApi, enterpriseApi } from '@/lib/api';
 import {
   StatCard,
   GreetingCard,
@@ -110,7 +111,7 @@ import { useToast } from '@/hooks/use-toast';
  * Map AnalyticsAlert records from the API into the Alert shape
  * expected by the AlertsWidget component.
  */
-function mapAnalyticsAlerts(apiAlerts: AnalyticsAlert[]): Alert[] {
+function mapAnalyticsAlerts(apiAlerts: AnalyticsAlert[], t: TFunction): Alert[] {
   return apiAlerts.map((a) => ({
     id: a.id,
     severity: (['critical', 'warning', 'info', 'success'].includes(a.severity)
@@ -119,8 +120,23 @@ function mapAnalyticsAlerts(apiAlerts: AnalyticsAlert[]): Alert[] {
     title: a.title,
     message: a.message ?? '',
     timestamp: a.triggered_at,
-    source: a.alert_type,
+    source: a.alert_type ? alertTypeText(t, a.alert_type) : undefined,
     acknowledged: a.status === 'acknowledged' || a.status === 'resolved',
+  }));
+}
+
+/** A firing alert-rule alert (GET /alert-rules/alerts) in the AlertsWidget shape. */
+interface RuleAlert { id: string; severity: string; title: string; message?: string; fired_at: string; status: string }
+
+function mapRuleAlerts(items: RuleAlert[], t: TFunction): Alert[] {
+  return items.map((a) => ({
+    id: `rule-${a.id}`,
+    severity: (a.severity === 'critical' ? 'critical' : a.severity === 'warning' ? 'warning' : 'info') as Alert['severity'],
+    title: a.title,
+    message: a.message ?? '',
+    timestamp: a.fired_at,
+    source: t('common:AlertsWidget.ruleSource'),
+    acknowledged: a.status === 'acknowledged',
   }));
 }
 
@@ -137,8 +153,8 @@ function mapRecentAlertsToEvents(
     type: 'alert' as const,
     title: a.title,
     description: t('DashboardPage.activity.severityStatus', {
-      severity: a.severity,
-      status: a.status,
+      severity: statusText(t, a.severity),
+      status: statusText(t, a.status),
     }),
     timestamp: a.triggered_at,
     severity: (['warning', 'error', 'info', 'success'].includes(a.severity)
@@ -198,7 +214,7 @@ function TrafficSnapshot({ download, upload }: { download: number; upload: numbe
     { key: 'upload', label: t('DashboardPage.traffic.upload'), value: upload, icon: ArrowUpFromLine, tone: 'text-info bg-info/10' },
   ];
   return (
-    <div className="flex min-h-[200px] flex-col justify-center gap-6">
+    <div className="flex min-h-[200px] flex-1 flex-col justify-center gap-6">
       <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {items.map(({ key, label, value, icon: Icon, tone }) => (
           <div key={key} className="flex items-center gap-4 rounded-lg border border-border/60 p-4">
@@ -222,6 +238,9 @@ function TrafficSnapshot({ download, upload }: { download: number; upload: numbe
 export default function DashboardPage() {
   const { t } = useTranslation('dashboard');
   const { t: tCommon } = useTranslation('common');
+  // The registry's English label is the fallback; the card title and picker read the translated one.
+  const widgetLabel = (w: { id: string; label: string }) =>
+    t(`DashboardPage.widgetCatalog.${w.id}.label`, { defaultValue: w.label });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -269,6 +288,17 @@ export default function DashboardPage() {
     refetchInterval: 30000,
   });
 
+  // Firing alert-rule alerts live apart from analytics alerts (alert_rules.Alert): the card read only the latter and
+  // said "All clear" on the lab with 6 rules firing (SORT E89, 2026-12-19).
+  const { data: ruleAlertsData, isLoading: ruleAlertsLoading, isError: ruleAlertsError } = useQuery({
+    queryKey: ['dashboard-rule-alerts', { siteId: selectedSiteId }],
+    queryFn: async () => {
+      const res = await alertRulesApi.listAlerts({ status: 'firing', limit: 10, site_id: selectedSiteId ?? undefined });
+      return res.data;
+    },
+    refetchInterval: 30000,
+  });
+
   // ── System health & info ─────────────────────────────────────────
   const { data: healthData, isError: healthError } = useQuery({
     queryKey: ['system-health'],
@@ -289,7 +319,7 @@ export default function DashboardPage() {
   });
 
   // ── Camera list ──────────────────────────────────────────────────
-  const { data: camerasData, isError: camerasError } = useQuery({
+  const { data: camerasData, isLoading: camerasLoading, isError: camerasError } = useQuery({
     queryKey: ['dashboard-cameras', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await camerasApi.getAll({ limit: 4, site_id: selectedSiteId ?? undefined });
@@ -297,6 +327,20 @@ export default function DashboardPage() {
     },
     refetchInterval: 60000,
   });
+
+  // The preview above holds at most 4 cameras, so the stat card counts come
+  // from the list `total`s (a one-row query for the online count), never
+  // from the preview sample.
+  const { data: onlineData } = useQuery({
+    queryKey: ['dashboard-cameras-online', { siteId: selectedSiteId }],
+    queryFn: async () => {
+      const res = await camerasApi.getAll({ limit: 1, status: 'online', site_id: selectedSiteId ?? undefined });
+      return res.data;
+    },
+    refetchInterval: 60000,
+  });
+  const cameraTotal = listTotal(camerasData);
+  const onlineTotal = listTotal(onlineData);
 
   // ── Sites list (for global view site health grid) ────────────────
   const { data: allSitesData, isError: sitesError } = useQuery({
@@ -337,16 +381,23 @@ export default function DashboardPage() {
 
   // Alerts mapped from API
   const alerts: Alert[] = useMemo(
-    () => (alertsData ? mapAnalyticsAlerts(Array.isArray(alertsData) ? alertsData : []) : []),
-    [alertsData],
+    () => {
+      const ruleItems = Array.isArray(ruleAlertsData?.alerts) ? (ruleAlertsData.alerts as unknown as RuleAlert[]) : [];
+      const analytics = alertsData ? mapAnalyticsAlerts(Array.isArray(alertsData) ? alertsData : [], t) : [];
+      // Newest first across both sources.
+      return [...mapRuleAlerts(ruleItems, t), ...analytics].sort(
+        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+      );
+    },
+    [alertsData, ruleAlertsData, t],
   );
 
   // Traffic chart data derived from enterprise analytics
   const trafficData = useMemo(() => buildTrafficChartData(analytics, t), [analytics, t]);
   const trafficSeries = useMemo(
     () => [
-      { key: 'download', label: t('DashboardPage.traffic.downloadMiB'), color: '#10b981' },
-      { key: 'upload', label: t('DashboardPage.traffic.uploadMiB'), color: '#3b82f6' },
+      { key: 'download', label: t('DashboardPage.traffic.downloadMiB'), color: 'hsl(var(--success))' },
+      { key: 'upload', label: t('DashboardPage.traffic.uploadMiB'), color: 'hsl(var(--primary))' },
     ],
     [t],
   );
@@ -433,7 +484,7 @@ export default function DashboardPage() {
     } else {
       toast({
         title: tCommon('CommandPalette.sync.partial.title'),
-        description: tCommon('CommandPalette.sync.partial.description', { succeeded, failed }),
+        description: tCommon('CommandPalette.sync.partial.description', { count: succeeded, failed }),
         variant: 'destructive',
       });
     }
@@ -464,9 +515,10 @@ export default function DashboardPage() {
       ) : trafficData.length > 1 ? (
         <UsageChart data={trafficData} series={trafficSeries} height={280} />
       ) : (
-        <div className="flex flex-col items-center justify-center h-[280px] text-muted-foreground">
+        <div className="flex flex-col items-center justify-center h-[280px] text-muted-foreground" role={analyticsError ? 'alert' : undefined}>
           <BarChart3 className="h-12 w-12 opacity-30" />
-          <p className="mt-4 text-sm">{t('DashboardPage.traffic.noData')}</p>
+          {/* A failed read is not an empty one: the server never said there was no traffic. */}
+          <p className="mt-4 text-sm">{t(analyticsError ? 'DashboardPage.traffic.loadFailed' : 'DashboardPage.traffic.noData')}</p>
         </div>
       ),
     'device-status': () =>
@@ -496,6 +548,8 @@ export default function DashboardPage() {
     'camera-preview': () => (
       <CameraPreviewWidget
         cameras={cameras}
+        isLoading={camerasLoading}
+        isError={camerasError}
         onViewCamera={(id) => navigate(`/cameras/${id}`)}
         onViewAll={() => navigate('/cameras')}
       />
@@ -509,10 +563,10 @@ export default function DashboardPage() {
       />
     ),
     'alerts': () =>
-      alertsLoading ? (
+      alertsLoading || ruleAlertsLoading ? (
         <Skeleton className="h-[120px] w-full rounded-lg" />
       ) : (
-        <AlertsWidget alerts={alerts} onViewAll={() => navigate('/alerts')} />
+        <AlertsWidget alerts={alerts} unreadable={alertsError || ruleAlertsError} onViewAll={() => navigate('/alerts')} />
       ),
     'activity': () =>
       summaryLoading ? (
@@ -539,7 +593,7 @@ export default function DashboardPage() {
     'port-status': () => <PortStatusWidget analytics={analytics} />,
     'site-health': () => <SiteHealthWidget sites={orgHealth?.sites} />,
   }), [
-    analyticsLoading, isLoading, alertsLoading, summaryLoading,
+    analyticsLoading, isLoading, alertsLoading, alertsError, ruleAlertsLoading, ruleAlertsError, summaryLoading, camerasLoading, analyticsError, camerasError,
     trafficData, trafficSeries, summary, networkHealth, cameras,
     alerts, events, healthData, services, resources, sysInfo,
     analytics, orgHealth, navigate, t, handleSyncAll,
@@ -599,7 +653,7 @@ export default function DashboardPage() {
                       return (
                         <div key={cat}>
                           <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                            {cat}
+                            {t(`DashboardPage.widgetCategories.${cat}`, { defaultValue: cat })}
                           </DropdownMenuLabel>
                           {items.map((w) => {
                             const Icon = w.icon;
@@ -613,9 +667,9 @@ export default function DashboardPage() {
                                   <Icon className="h-4 w-4" />
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <div className="text-sm font-medium">{w.label}</div>
+                                  <div className="text-sm font-medium">{widgetLabel(w)}</div>
                                   <div className="text-xs text-muted-foreground line-clamp-2">
-                                    {w.description}
+                                    {t(`DashboardPage.widgetCatalog.${w.id}.description`, { defaultValue: w.description })}
                                   </div>
                                 </div>
                               </DropdownMenuItem>
@@ -671,7 +725,9 @@ export default function DashboardPage() {
       <div
         className={cn(
           'grid gap-4 sm:grid-cols-2 lg:grid-cols-4',
-          isGlobal && 'xl:grid-cols-5',
+          // The greeting gets a wider share so its heading and date do not wrap
+          // word by word at 1440 px; the stat cards stay readable at ~200 px.
+          isGlobal && 'xl:grid-cols-[1.5fr_repeat(4,minmax(0,1fr))]',
         )}
       >
         {/* Greeting always visible · doesn't wait on data, gives the page identity */}
@@ -711,9 +767,9 @@ export default function DashboardPage() {
             />
             <StatCard
               title={t('DashboardPage.stats.cameras.title')}
-              value={cameras.length}
+              value={cameraTotal ?? cameras.length}
               subtitle={t('DashboardPage.stats.cameras.subtitle', {
-                count: cameras.filter((c) => c.status === 'recording').length,
+                count: onlineTotal ?? cameras.filter((c) => c.status === 'online').length,
               })}
               icon={Camera}
               color="cyan"
@@ -753,11 +809,11 @@ export default function DashboardPage() {
                         : 'critical';
                 const dotColor =
                   status === 'healthy'
-                    ? 'bg-green-500'
+                    ? 'bg-success'
                     : status === 'degraded'
-                      ? 'bg-yellow-500'
+                      ? 'bg-warning'
                       : status === 'critical'
-                        ? 'bg-red-500'
+                        ? 'bg-destructive'
                         : 'bg-muted-foreground';
 
                 return (
@@ -770,8 +826,13 @@ export default function DashboardPage() {
                   >
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        <span className={cn('w-2.5 h-2.5 rounded-full', dotColor)} />
-                        <span className="text-sm font-semibold truncate">
+                        {/* The dot's colour is the site's health; say it for screen readers and on hover. */}
+                        <span
+                          className={cn('w-2.5 h-2.5 rounded-full', dotColor)}
+                          title={t(`statusValues.${status}`, { ns: 'common' })}
+                        />
+                        <span className="sr-only">{t(`statusValues.${status}`, { ns: 'common' })}</span>
+                        <span title={site.name} className="text-sm font-semibold truncate">
                           {site.name}
                         </span>
                       </div>
@@ -779,7 +840,7 @@ export default function DashboardPage() {
                     </div>
                     <div className="space-y-1 text-[12px] text-muted-foreground">
                       <div>
-                        {t('DashboardPage.siteHealth.devicesOnline', {
+                        {t('DashboardPage.siteHealth.devicesOnline', { count: site.device_count,
                           online: site.online_device_count,
                           total: site.device_count,
                         })}
@@ -817,7 +878,7 @@ export default function DashboardPage() {
                   <DashboardWidgetCard
                     key={w.id}
                     id={w.id}
-                    title={w.label}
+                    title={widgetLabel(w)}
                     icon={w.icon}
                     colSpanClass={colSpanClass[w.colSpan]}
                     editing={isCustomizing}
@@ -847,6 +908,12 @@ export default function DashboardPage() {
       )}
     </div>
   );
+}
+
+/** `total` of a paginated list response, or undefined for a plain array / no data. */
+function listTotal(data: unknown): number | undefined {
+  const total = (data as { total?: unknown } | null | undefined)?.total;
+  return typeof total === 'number' ? total : undefined;
 }
 
 // ── Helper: build camera preview list ───────────────────────────────

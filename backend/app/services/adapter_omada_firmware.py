@@ -28,11 +28,23 @@ from app.models.core import Site
 from app.services.adapter_base import GatewayServiceBase, _decrypt  # noqa: F401
 from app.services.adapter_redaction import redact_list, redact_secrets
 
+# (feature, operation) -> the Omada client method the applier calls.
+_APPLY: dict[tuple[str, str], str] = {
+    ("firmware.upgrade", "create"): "upgrade_device_firmware",
+    ("firmware.upgrade.batch", "create"): "upgrade_devices_firmware_batch",
+    ("firmware.schedule", "create"): "create_firmware_upgrade_schedule",
+    ("firmware.schedule", "update"): "update_firmware_upgrade_schedule",
+    ("firmware.schedule", "delete"): "delete_firmware_upgrade_schedule",
+}
+
 
 class GatewayFirmwareService(GatewayServiceBase):
     """Read live firmware state from the controller; stage every upgrade."""
 
     SUPPORTED_CONTROLLER_TYPE = "omada"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ``_get_controller``, ``_get_client``, ``_resolve_omada_site_id``
     # all inherit from GatewayServiceBase. The base does a single-query
@@ -128,6 +140,10 @@ class GatewayFirmwareService(GatewayServiceBase):
         notes: str | None = None,
         actor_id: UUID | None = None,
     ) -> Any:
+        # The shared stage-time check (this override skipped it: any feature staged).
+        payload, target_id = self.prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
         ctrl = await self._get_controller(controller_id, organization_id)
         omada_site_id = None
         if site_id is not None:
@@ -162,14 +178,7 @@ class GatewayFirmwareService(GatewayServiceBase):
             payload = c.payload or {}
             target_id = c.target_id
 
-            method_map: dict[tuple[str, str], str] = {
-                ("firmware.upgrade", "create"): "upgrade_device_firmware",
-                ("firmware.upgrade.batch", "create"): "upgrade_devices_firmware_batch",
-                ("firmware.schedule", "create"): "create_firmware_upgrade_schedule",
-                ("firmware.schedule", "update"): "update_firmware_upgrade_schedule",
-                ("firmware.schedule", "delete"): "delete_firmware_upgrade_schedule",
-            }
-            method_name = method_map.get((c.feature, c.operation))
+            method_name = _APPLY.get((c.feature, c.operation))
             if method_name is None:
                 raise HTTPException(
                     400,

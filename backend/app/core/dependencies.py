@@ -1126,6 +1126,7 @@ async def get_current_user_optional(
 
 
 async def get_current_user(
+    request: Request,
     current_user: CurrentUser | None = Depends(get_current_user_optional),
 ) -> CurrentUser:
     """
@@ -1139,10 +1140,53 @@ async def get_current_user(
     # require_permissions), so deep resolvers (_resolve_site_context,
     # _resolve_controller_or_gateway) can enforce the per-user site grant
     # regardless of which auth dependency the endpoint declares. Request-local.
-    from app.core.site_access import current_user_var
+    from app.core.site_access import current_user_var, request_need_var
 
     current_user_var.set(current_user)
+    # A site a request that changes something reaches must be one the caller's grant
+    # lets it change (S3: a read grant let its holder change what it could see).
+    request_need_var.set(request_need(request))
     return current_user
+
+
+def request_need(request: Any) -> str:
+    """The grant level a request needs at a site it reaches: its method's, a read grant
+    for a route that says it changes nothing (``changes_nothing``), an admin grant for
+    one that removes a device or client from its controller (``removes_a_record``)."""
+    from app.core.site_access import level_for_method
+
+    if getattr(request.state, "freesdn_changes_nothing", False):
+        return "read"
+    if getattr(request.state, "freesdn_removes_a_record", False):
+        return "admin"
+    return level_for_method(request.method)
+
+
+async def changes_nothing(request: Request) -> None:
+    """For a route that takes a POST and changes nothing (a query, a connection test, a
+    preflight, a validation, an export of what the caller may read): a site it reaches
+    needs only a read grant (S3). Marked on the request, so the user's dependency,
+    whether it runs before this one or after, records the request as one that changes
+    nothing; it depends on no user dependency of its own (the route's own decides how
+    the caller is authenticated)."""
+    from app.core.site_access import request_need_var
+
+    request.state.freesdn_changes_nothing = True
+    request_need_var.set("read")
+
+
+async def removes_a_record(request: Request) -> None:
+    """For a route that removes a record: a device, a controller, a camera or an NVR
+    (its DELETE), or a device or a client from its controller (a POST forget or
+    unadopt). A site it reaches needs an admin grant, as ``device:delete`` does (a
+    ``write`` grant removes none of these; 26.11.3). Removing a setting on a device stays
+    a write and needs no mark, and so does a credential's DELETE
+    (``test_credential_site_write_caps``). A write grant forgot an access point through a POST.
+    Marked on the request as :func:`changes_nothing` is."""
+    from app.core.site_access import request_need_var
+
+    request.state.freesdn_removes_a_record = True
+    request_need_var.set("admin")
 
 
 async def get_current_active_user(
@@ -1220,6 +1264,26 @@ def require_permissions(*permissions: str) -> Callable[..., Coroutine[Any, Any, 
         return current_user
 
     return check_permissions
+
+
+def require_unsaved_probe(*permissions: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
+    """``require_permissions``, then ``assert_can_probe_unsaved``, as one dependency.
+
+    A route that tests an address no saved record names refuses a caller whose site
+    grants only read. FastAPI solves dependencies before it validates the body, and a
+    probe body's host validator resolves the name: a refusal made in the handler came
+    after that lookup (S3-6). The handler keeps its own check for
+    direct callers.
+    """
+    checker = require_permissions(*permissions)
+
+    async def check_probe(current_user: CurrentUser = Depends(checker)) -> CurrentUser:
+        from app.core.site_access import assert_can_probe_unsaved
+
+        assert_can_probe_unsaved(current_user)
+        return current_user
+
+    return check_probe
 
 
 def require_any_permission(*permissions: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:

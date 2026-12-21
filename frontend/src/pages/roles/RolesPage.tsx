@@ -33,6 +33,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Progress } from '@/components/ui/progress';
 import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -93,6 +94,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { useToast } from '@/hooks/use-toast';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -282,11 +285,11 @@ function PermissionMatrix({ roles }: { roles: Role[] }) {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="sticky left-0 bg-background z-10 min-w-[180px]">{t('RolesPage.matrix.permissionHeader')}</TableHead>
+              <TableHead className="sticky left-0 bg-surface z-10 min-w-[180px]">{t('RolesPage.matrix.permissionHeader')}</TableHead>
               {sortedRoles.map((role) => (
                 <TableHead key={role.id} className="text-center min-w-[90px]">
                   <div className="flex flex-col items-center gap-1">
-                    <span className="text-xs font-medium truncate max-w-[80px]">{role.name}</span>
+                    <span title={role.name} className="text-xs font-medium truncate max-w-[80px]">{role.name}</span>
                     <span className="text-[10px] text-muted-foreground">L{role.level}</span>
                   </div>
                 </TableHead>
@@ -303,7 +306,7 @@ function PermissionMatrix({ roles }: { roles: Role[] }) {
                 </TableRow>
                 {perms.map((perm) => (
                   <TableRow key={perm.value}>
-                    <TableCell className="sticky left-0 bg-background z-10">
+                    <TableCell className="sticky left-0 bg-surface z-10">
                       <div>
                         <span className="text-sm">{t(`RolesPage.${perm.labelKey}`)}</span>
                         <p className="text-[10px] text-muted-foreground">{perm.value}</p>
@@ -347,7 +350,7 @@ export default function RolesPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [typeFilter, setTypeFilter] = useRememberedState<TypeFilter>('typeFilter', 'all');
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Role | null>(null);
@@ -467,17 +470,17 @@ export default function RolesPage() {
         const Icon = lvl.icon;
         return (
           <button
-            className="flex items-center gap-3 text-left min-w-0"
+            className="flex items-center gap-3 text-left min-w-0 max-w-sm xl:max-w-md"
             onClick={() => setViewingRole(role)}
           >
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted flex-shrink-0">
               <Icon className={cn('h-4 w-4', lvl.tone)} />
             </div>
             <div className="min-w-0">
-              <div className="font-medium hover:text-primary hover:underline truncate">
+              <div title={role.name} className="font-medium hover:text-primary hover:underline truncate">
                 {role.name}
               </div>
-              <div className="text-xs text-muted-foreground truncate">
+              <div className="text-xs text-muted-foreground truncate" title={role.description || role.slug}>
                 {role.description || role.slug}
               </div>
             </div>
@@ -492,7 +495,7 @@ export default function RolesPage() {
       cell: (role) => {
         const variant: StatusVariant = role.is_system ? 'neutral' : 'success';
         return (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 whitespace-nowrap">
             <StatusBadge variant={variant} hideIcon>
               {role.is_system ? t('RolesPage.type.system') : t('RolesPage.type.custom')}
             </StatusBadge>
@@ -510,7 +513,7 @@ export default function RolesPage() {
       cell: (role) => {
         const lvl = getRoleLevelConfig(role.level);
         return (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
             <span className="font-mono text-sm tabular-nums">{role.level}</span>
             <span className={cn('text-xs', lvl.tone)}>{t(`RolesPage.${lvl.labelKey}`)}</span>
           </div>
@@ -525,7 +528,7 @@ export default function RolesPage() {
         const granted = getGrantedPermissionCount(role.permissions);
         const pct = Math.round((granted / TOTAL_PERMISSIONS) * 100);
         return (
-          <div className="flex items-center gap-2 min-w-[160px]">
+          <div className="flex items-center gap-2 min-w-[120px]">
             <Progress value={pct} className="h-1.5 flex-1" />
             <span className="text-xs text-muted-foreground tabular-nums w-14 text-right">
               {granted}/{TOTAL_PERMISSIONS}
@@ -539,7 +542,7 @@ export default function RolesPage() {
       header: t('RolesPage.columns.users'),
       accessorKey: 'user_count',
       cell: (role) => (
-        <span className="flex items-center gap-1.5 text-sm tabular-nums">
+        <span className="flex items-center gap-1.5 text-sm tabular-nums whitespace-nowrap">
           <Users className="h-3.5 w-3.5 text-muted-foreground" />
           {role.user_count}
         </span>
@@ -595,7 +598,7 @@ export default function RolesPage() {
           description={t('RolesPage.header.description')}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('RolesPage.errors.loadFailed')}
+          message={getApiErrorMessage(error, t('RolesPage.errors.loadFailed'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -670,12 +673,13 @@ export default function RolesPage() {
                 <PageToolbar>
             <SearchBar
               value={search}
+              resultCount={filteredRoles.length}
               onChange={setSearch}
               placeholder={t('RolesPage.toolbar.searchPlaceholder')}
               className="w-full sm:w-auto"
             />
             <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as TypeFilter)}>
-              <SelectTrigger className="w-full sm:w-[160px]">
+              <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[160px]">
                 <SelectValue placeholder={t('RolesPage.toolbar.allTypes')} />
               </SelectTrigger>
               <SelectContent>
@@ -693,7 +697,7 @@ export default function RolesPage() {
 
           {/* Table */}
           <DataTable
-            data={filteredRoles}
+            data={filteredRoles} searchQuery={search}
             columns={columns}
             isLoading={isLoading}
             selectable
@@ -894,6 +898,9 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
           <DialogDescription>
             {role ? t('RolesPage.roleDialog.editDescription') : t('RolesPage.roleDialog.createDescription')}
           </DialogDescription>
+          <p className="rounded-md border border-info/30 bg-info/10 px-3 py-2 text-sm text-foreground">
+            {t('RolesPage.roleDialog.customRoleNote')}
+          </p>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden">
           <ScrollArea className="flex-1 pr-4">
@@ -933,13 +940,12 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="level">{t('RolesPage.roleDialog.levelLabel')}</Label>
-                    <Input
+                    <IntegerInput
                       id="level"
-                      type="number"
                       min={1}
                       max={100}
                       value={formData.level}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, level: parseInt(e.target.value) || 50 }))}
+                      onValueChange={(n) => setFormData((prev) => ({ ...prev, level: n }))}
                     />
                     <p className="text-xs text-muted-foreground">{t('RolesPage.roleDialog.levelHelp')}</p>
                   </div>
@@ -948,6 +954,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                     <div className="flex items-center gap-2 mt-2">
                       <Switch
                         id="is_default"
+                        aria-describedby="is_default-note"
                         checked={formData.is_default}
                         onCheckedChange={(checked) => setFormData((prev) => ({ ...prev, is_default: checked }))}
                       />
@@ -955,6 +962,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                         {t('RolesPage.roleDialog.defaultRoleLabel')}
                       </Label>
                     </div>
+                    <p id="is_default-note" className="text-xs text-muted-foreground">{t('RolesPage.roleDialog.defaultRoleNote')}</p>
                   </div>
                 </div>
               </div>
@@ -980,10 +988,10 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                     return (
                       <div key={category} className="border rounded-lg overflow-hidden">
                         <div
-                          className="flex items-center justify-between px-4 py-3 bg-muted/30 cursor-pointer hover:bg-muted/50 transition-colors"
-                          onClick={() => toggleCategory(permissions)}
+                          className={cn('flex items-center justify-between px-4 py-3 bg-muted/30 cursor-pointer hover:bg-muted/50 transition-colors', PRESSABLE_FOCUS)}
+                          onClick={() => toggleCategory(permissions)} {...pressable(() => toggleCategory(permissions))}
                         >
-                          <h4 className="text-sm font-medium">{t(`RolesPage.${CATEGORY_LABEL_KEYS[category]}`)}</h4>
+                          <h3 className="text-sm font-medium">{t(`RolesPage.${CATEGORY_LABEL_KEYS[category]}`)}</h3>
                           <div className="flex items-center gap-2">
                             <span className="text-xs text-muted-foreground">
                               {selectedCount}/{permissions.length}
@@ -1010,9 +1018,13 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                               key={perm.value}
                               className={cn(
                                 'flex items-center gap-2 p-2 rounded cursor-pointer transition-colors',
-                                formData.permissions.includes(perm.value) ? 'bg-primary/5' : 'hover:bg-muted/50'
+                                formData.permissions.includes(perm.value) ? 'bg-primary/5' : 'hover:bg-muted/50',
+                                PRESSABLE_FOCUS,
                               )}
                               onClick={(e) => { e.stopPropagation(); togglePermission(perm.value); }}
+                              role="checkbox"
+                              aria-checked={formData.permissions.includes(perm.value)}
+                              {...pressable(() => togglePermission(perm.value), { role: null })}
                             >
                               <div
                                 className={cn(
@@ -1122,7 +1134,7 @@ function ViewRoleDialog({ open, onOpenChange, role, onEdit }: ViewRoleDialogProp
             </div>
 
             <div className="space-y-3">
-              <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">{t('RolesPage.viewDialog.permissionBreakdown')}</h4>
+              <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">{t('RolesPage.viewDialog.permissionBreakdown')}</h3>
               {categoryCounts.map(({ category, granted, total }) => {
                 const perms = PERMISSION_CATEGORIES[category] || [];
                 const permSet = new Set(role.permissions);
@@ -1178,7 +1190,7 @@ function ViewRoleDialog({ open, onOpenChange, role, onEdit }: ViewRoleDialogProp
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">{t('RolesPage.viewDialog.roleId')}</span>
-                <code className="text-xs bg-muted px-2 py-0.5 rounded font-mono truncate max-w-[200px]">{role.id}</code>
+                <code title={role.id} className="text-xs bg-muted px-2 py-0.5 rounded font-mono truncate max-w-[200px]">{role.id}</code>
               </div>
             </div>
           </div>

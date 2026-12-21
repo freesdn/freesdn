@@ -13,9 +13,11 @@ an error rather than an empty clip.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 import socket
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -46,7 +48,12 @@ async def test_ffmpeg_accepts_every_watermark_export_option(monkeypatch):
     async def recorded(*_args: Any) -> str:
         return f"rtsp://127.0.0.1:{port}/Streaming/tracks/101"
 
+    @contextlib.asynccontextmanager
+    async def closed_port(rtsp_url: str, **_kwargs: Any) -> AsyncIterator[str]:
+        yield rtsp_url  # no go2rtc here: FFmpeg dials the closed port itself
+
     monkeypatch.setattr(hik.asyncio, "create_subprocess_exec", keep_stderr)
+    monkeypatch.setattr(hik, "_through_go2rtc", closed_port)
     export = hik.HikvisionAdapter.__new__(hik.HikvisionAdapter)
     monkeypatch.setattr(export, "_recorded_rtsp_for_range", recorded, raising=False)
 

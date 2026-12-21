@@ -52,9 +52,20 @@ _SINGLETON_FEATURES = frozenset(
 )
 _SUPPORTED_FEATURES = _CONNECTION_BOUND_FEATURES | _SINGLETON_FEATURES
 
+# (feature, operation) -> what the applier acts on. The Fabric executor stages every
+# overlay op as a create (``_execute_overlay_write``); nothing else stages ``overlay.*``.
+_APPLY: dict[tuple[str, str], str] = {
+    **{(feature, "create"): "connection" for feature in _CONNECTION_BOUND_FEATURES},
+    **{(feature, "create"): "daemon" for feature in _SINGLETON_FEATURES},
+}
+
 
 class OverlayVPNApplierService(GatewayServiceBase):
     """Apply service for staged ``overlay.*`` daemon VPN writes (no controller)."""
+
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def _get_record(self, target_id: Any, organization_id: Any) -> Any:
         """Org-scoped fetch of the staged change's VPN connection record (404 on

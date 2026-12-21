@@ -17,13 +17,15 @@
       "managedDevices": "dispositivos gestionados",
       "upToDate": "Actualizados",
       "updatesAvailable": "Actualizaciones disponibles",
-      "devicesNeedUpdating": "dispositivos requieren actualizacion",
+      "devicesNeedUpdating": "dispositivos requieren actualización",
       "criticalUpdates": "Actualizaciones criticas",
-      "securityUpdatesPending": "actualizaciones de seguridad pendientes"
+      "securityUpdatesPending": "actualizaciones de seguridad pendientes",
+      "upToDatePercent": "{{percent}} % de los dispositivos gestionados"
     },
     "banner": {
-      "upgradeInProgress": "Actualizacion de firmware en curso",
-      "devicesCompleted": "{{completed}} de {{total}} dispositivos completados"
+      "upgradeInProgress": "Actualización de firmware en curso",
+      "devicesCompleted": "{{completed}} de {{total}} dispositivos completados",
+      "devicesCompleted_one": "{{completed}} de {{total}} dispositivo completado"
     },
     "tabs": {
       "devices": "Dispositivos",
@@ -32,7 +34,7 @@
       "schedules": "Programaciones"
     },
     "filters": {
-      "searchPlaceholder": "Buscar dispositivos...",
+      "searchPlaceholder": "Buscar dispositivos…",
       "vendor": "Fabricante",
       "allVendors": "Todos los fabricantes",
       "type": "Tipo",
@@ -56,7 +58,7 @@
     },
     "viewMode": {
       "table": "Tabla",
-      "byVersion": "Por version"
+      "byVersion": "Por versión"
     },
     "bulk": {
       "selected": "{{count}} seleccionados",
@@ -81,47 +83,49 @@
     "table": {
       "device": "Dispositivo",
       "type": "Tipo",
-      "currentVersion": "Version actual",
-      "latestVersion": "Ultima version",
+      "currentVersion": "Versión actual",
+      "latestVersion": "Última versión",
       "status": "Estado",
-      "lastChecked": "Ultima comprobacion",
+      "lastChecked": "Última comprobación",
       "actions": "Acciones"
     },
     "status": {
       "upToDate": "Actualizado",
       "critical": "Critica",
-      "updateAvailable": "Actualizacion disponible"
+      "updateAvailable": "Actualización disponible"
     },
     "grouped": {
       "deviceCount": "{{count}} dispositivos",
-      "criticalUpdateNeeded": "Se requiere actualizacion critica",
+      "deviceCount_one": "{{count}} dispositivo",
+      "criticalUpdateNeeded": "Se requiere actualización critica",
       "updateTo": "Actualizar a {{version}}",
-      "latest": "la mas reciente",
+      "latest": "la más reciente",
       "upgradeAll": "Actualizar todos ({{count}})"
     },
     "repository": {
-      "loading": "Cargando repositorio de firmware...",
+      "loading": "Cargando repositorio de firmware…",
       "emptyTitle": "Sin firmware en el repositorio",
       "emptyDescription": "Sube archivos de firmware para empezar.",
       "security": "Seguridad",
-      "latest": "Mas reciente",
+      "latest": "Más reciente",
       "recommended": "Recomendada",
       "cached": "En cache",
       "released": "Publicada:",
       "size": "Tamano:",
       "installed": "Instalada:",
-      "installedCount": "{{upToDate}} / {{total}} dispositivos",
-      "releaseNotes": "Notas de la version"
+      "installedCount": "{{upToDate}} / {{count}} dispositivos",
+      "installedCount_one": "{{upToDate}} / {{count}} dispositivo",
+      "releaseNotes": "Notas de la versión"
     },
     "jobs": {
       "status": "Estado",
-      "version": "Version",
+      "version": "Versión",
       "devices": "Dispositivos",
       "progress": "Progreso",
       "started": "Iniciado",
       "initiatedBy": "Iniciado por",
       "failedCount": "({{count}} fallidos)",
-      "empty": "Aun no hay trabajos de actualizacion"
+      "empty": "Aún no hay trabajos de actualización"
     },
     "rollout": {
       "title": "Progreso del despliegue por fases",
@@ -129,43 +133,46 @@
       "inProgress": "En curso ({{count}})",
       "failed": "Fallidos ({{count}})",
       "pending": "Pendientes",
-      "perDeviceHint": "Los detalles por dispositivo estan disponibles cuando el trabajo esta en curso o completado. Haz clic en el trabajo para actualizar.",
+      "perDeviceHint": "Los detalles por dispositivo están disponibles cuando el trabajo esta en curso o completado. Haz clic en el trabajo para actualizar.",
       "startedAt": "Iniciado: {{time}}",
       "completedAt": "Completado: {{time}}",
       "backupBeforeUpgrade": "Copia de seguridad antes de actualizar",
-      "autoRollbackEnabled": "Reversion automatica habilitada"
+      "autoRollbackEnabled": "Reversión automática habilitada"
     },
     "schedules": {
-      "create": "Crear programacion",
-      "loading": "Cargando programaciones...",
+      "create": "Crear programación",
+      "loading": "Cargando programaciones…",
       "emptyTitle": "Sin programaciones",
-      "emptyDescription": "Crea una programacion para automatizar las actualizaciones de firmware.",
+      "emptyDescription": "No hay programaciones. Las programaciones de firmware aún no pueden ejecutarse.",
       "target": "Objetivo:",
       "allTypes": "Todos los tipos",
-      "schedule": "Programacion:",
+      "schedule": "Programación:",
       "frequencyAt": "{{frequency}} a las {{time}}",
       "totalRuns": "Ejecuciones totales:",
-      "lastRun": "Ultima ejecucion:",
-      "nextRun": "Proxima ejecucion: {{time}}"
+      "lastRun": "Última ejecución:",
+      "nextRun": "Proxima ejecución: {{time}}",
+      "unavailableTitle": "Las programaciones de firmware aún no pueden ejecutarse",
+      "unavailableDescription": "No hay ningún controlador de despliegue verificado conectado, así que una actualización programada fallaría antes de llegar a un dispositivo. Usa el flujo de firmware por etapas del controlador del dispositivo. Las programaciones existentes aún se pueden ver, desactivar y eliminar."
     },
     "upgradeDialog": {
       "title": "Actualizar firmware",
-      "description": "Configura la actualizacion de firmware para {{count}} dispositivo(s)",
+      "description_one": "Configura la actualización de firmware para {{count}} dispositivo",
+      "description_other": "Configura la actualización de firmware para {{count}} dispositivos",
       "targetFirmware": "Firmware objetivo",
-      "selectFirmwarePlaceholder": "Selecciona una version de firmware",
+      "selectFirmwarePlaceholder": "Selecciona una versión de firmware",
       "criticalSuffix": "(Critica)",
-      "scheduleOptional": "Programacion (opcional)",
+      "scheduleOptional": "Programación (opcional)",
       "leaveEmptyHint": "Dejar vacio para iniciar de inmediato",
       "backupBefore": "Copia de seguridad antes de actualizar",
       "backupBeforeHint": "Crear una copia de seguridad de la configuración antes de actualizar",
       "rollbackOnFailure": "Revertir si falla",
-      "rollbackOnFailureHint": "Restaurar la version anterior si falla la actualizacion",
-      "scheduleUpgrade": "Programar actualizacion",
-      "startUpgrade": "Iniciar actualizacion"
+      "rollbackOnFailureHint": "Restaurar la versión anterior si falla la actualización",
+      "scheduleUpgrade": "Programar actualización",
+      "startUpgrade": "Iniciar actualización"
     },
     "releaseNotesDialog": {
       "released": "Publicada {{date}}",
-      "noNotes": "No hay notas de la version disponibles."
+      "noNotes": "No hay notas de la versión disponibles."
     },
     "uploadDialog": {
       "title": "Subir firmware",
@@ -175,23 +182,23 @@
       "vendorPlaceholder": "p. ej., Hikvision",
       "model": "Modelo",
       "modelPlaceholder": "p. ej., DS-2CD2143G0",
-      "version": "Version",
+      "version": "Versión",
       "versionPlaceholder": "p. ej., 5.7.3",
-      "releaseType": "Tipo de version",
+      "releaseType": "Tipo de versión",
       "releaseTypes": {
         "stable": "Estable",
         "beta": "Beta",
-        "rc": "Candidata a version"
+        "rc": "Candidata a versión"
       }
     },
     "scheduleDialog": {
-      "title": "Crear programacion de actualizacion",
-      "description": "Configura actualizaciones automaticas de firmware",
-      "name": "Nombre de la programacion",
+      "title": "Crear programación de actualización",
+      "description": "Configura actualizaciones automáticas de firmware",
+      "name": "Nombre de la programación",
       "namePlaceholder": "p. ej., Actualizaciones semanales de AP",
-      "descriptionLabel": "Descripcion",
-      "descriptionPlaceholder": "Descripcion opcional",
-      "scheduleType": "Tipo de programacion",
+      "descriptionLabel": "Descripción",
+      "descriptionPlaceholder": "Descripción opcional",
+      "scheduleType": "Tipo de programación",
       "frequency": {
         "weekly": "Semanal",
         "monthly": "Mensual",
@@ -199,8 +206,8 @@
       },
       "dayOfWeek": "Dia de la semana",
       "time": "Hora",
-      "autoLatest": "Actualizar automaticamente a la mas reciente",
-      "autoLatestHint": "Usar automaticamente la ultima version estable"
+      "autoLatest": "Actualizar automáticamente a la más reciente",
+      "autoLatestHint": "Usar automáticamente la última versión estable"
     },
     "days": {
       "monday": "Lunes",
@@ -212,17 +219,17 @@
       "sunday": "Domingo"
     },
     "batch": {
-      "title": "Actualizacion de firmware",
-      "description": "Actualizando los dispositivos seleccionados a la version de firmware objetivo",
+      "title": "Actualización de firmware",
+      "description": "Actualizando los dispositivos seleccionados a la versión de firmware objetivo",
       "jobCreated": "Trabajo creado",
       "failedToStart": "No se pudo iniciar",
       "cancelled": "Cancelado"
     },
     "toasts": {
-      "operationFailed": "La operacion fallo",
-      "validationError": "Error de validacion",
-      "selectFirmware": "Selecciona una version de firmware",
-      "upgradeFailed": "La actualizacion fallo",
+      "operationFailed": "La operación fallo",
+      "validationError": "Error de validación",
+      "selectFirmware": "Selecciona una versión de firmware",
+      "upgradeFailed": "La actualización fallo",
       "unknownError": "Error desconocido"
     },
     "catalogExecutionUnavailable": "Este catálogo almacena imágenes de firmware e historial de trabajos. La implementación desde el catálogo, la copia de seguridad automática y la reversión no están disponibles. Para las actualizaciones compatibles, utiliza el flujo de firmware con cambios preparados del controlador. Las finalizaciones históricas del catálogo no se verificaron en el hardware.",

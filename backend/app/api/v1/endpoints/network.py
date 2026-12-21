@@ -15,15 +15,16 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.base import already_existed
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.dependencies import (
@@ -34,6 +35,7 @@ from app.core.dependencies import (
 from app.core.security_utils import escape_like
 from app.core.site_access import assert_can_access_site
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import Controller, Site
 from app.models.devices import (
@@ -112,6 +114,9 @@ class VlanOut(BaseModel):
     # happy-path values).
     controller_synced: bool = True
     controller_warning: str | None = None
+    #: A stable name for the warning's case, for a client to act on rather than the
+    #: English text: ``not_created_by_freesdn`` (the step "manage this VLAN" applies).
+    controller_warning_code: str | None = None
 
 
 class VlanCreate(BaseModel):
@@ -248,6 +253,9 @@ _WIFI_SECURITY = {
     "wpa2_wpa3_personal",
     "wpa2_enterprise",
     "wpa3_enterprise",
+    # Omada's private keys per client (SORT row 60): read from the controller, sent back
+    # unchanged by the edit form, and never written to a controller (refused below).
+    "ppsk",
 }
 _WIFI_BAND = {"2.4ghz", "5ghz", "6ghz", "both", "all"}
 
@@ -493,6 +501,7 @@ async def _get_adapter_for_controller(ctrl: Controller) -> dict[str, Any]:
     # A page's live read waits briefly for the controller's turn, or is answered
     # with its last response (app/services/device_live_read.py).
     from app.core.device_slot import controller_slot_key
+    from app.services.adapter_factory import unifi_settings
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(ctrl))
@@ -515,6 +524,7 @@ async def _get_adapter_for_controller(ctrl: Controller) -> dict[str, Any]:
         verify_ssl=ctrl.verify_ssl,
         mode=ctrl.connection_mode or "local",
         **cloud_kwargs,
+        **unifi_settings(ctrl),
     )
 
 
@@ -736,6 +746,8 @@ async def distribute_vlan(
 
     members: list[GroupMember] = []
     layer3: dict[str, bool] = {}
+    # The controller's own id of each VLAN Distribute creates (``_listed_vlan_id``).
+    listed_ids: dict[str, str | None] = {}
     for ctrl in targets:
         key = str(ctrl.id)
         adapter: Any = None
@@ -771,16 +783,19 @@ async def distribute_vlan(
                 async with adapter:
                     pass
             except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                return f"the controller did not answer ({type(exc).__name__})"
+                return reply_text(f"the controller did not answer ({type(exc).__name__})")
             return None
 
         async def _create(
-            adapter: Any = adapter, with_l3: bool = with_l3, body: Any = l3_body
+            adapter: Any = adapter, with_l3: bool = with_l3, body: Any = l3_body, key: str = key
         ) -> Any:
             async with adapter:
                 if with_l3:
-                    return await adapter.create_vlan(body)
-                return await adapter.create_vlan(source.vlan_id, source.name)
+                    created = await adapter.create_vlan(body)
+                else:
+                    created = await adapter.create_vlan(source.vlan_id, source.name)
+                listed_ids[key] = await _listed_vlan_id(adapter, source.vlan_id, created)
+                return created
 
         member = GroupMember(
             key=key,
@@ -820,7 +835,7 @@ async def distribute_vlan(
                     controller_id=str(ctrl.id),
                     controller_name=ctrl.name,
                     success=False,
-                    message=str(exc.detail),
+                    message=reply_text(str(exc.detail)),
                 )
                 for ctrl in targets
             ],
@@ -831,6 +846,8 @@ async def distribute_vlan(
     by_key = {m.key: m for m in outcome.members}
     stopped = any(m.status != "applied" for m in outcome.members)
     results: list[VlanDistributeResult] = []
+    #: The records made here whose VLAN the controller had not had (D4).
+    made: list[tuple[Controller, Network]] = []
     for ctrl in targets:
         member_outcome = by_key.get(str(ctrl.id))
         if member_outcome is None or member_outcome.status != "applied":
@@ -851,7 +868,10 @@ async def distribute_vlan(
         ext_id = None
         val = getattr(adapter_result, "data", None)
         if isinstance(val, dict):
-            ext_id = val.get("id")
+            # OPNsense answers its uuid, not an id: keep it, so a delete
+            # addresses that VLAN rather than any VLAN with the tag.
+            ext_id = val.get("id") or _device_uuid(adapter_result)
+        ext_id = ext_id or listed_ids.get(str(ctrl.id))
 
         new_net = Network(
             controller_id=ctrl.id,
@@ -873,6 +893,8 @@ async def distribute_vlan(
         vlan_records.mark(new_net, vlan_records.NOT_CREATED if existed else vlan_records.CREATED)
         session.add(new_net)
         await session.flush()
+        if not existed:
+            made.append((ctrl, new_net))
 
         message = (
             (getattr(adapter_result, "message", None) or "VLAN created")
@@ -897,6 +919,13 @@ async def distribute_vlan(
             )
         )
 
+    # A "manage this VLAN" step that confirmed another record for a VLAN made here
+    # keeps it: one record changes it (D4). Controllers in one order, so two
+    # distributions never wait on each other.
+    for made_ctrl, made_net in sorted(made, key=lambda pair: str(pair[0].id)):
+        await vlan_records.lock_controller(session, made_ctrl.id)
+        if await _vlan_writer_elsewhere(session, made_net, made_ctrl, made_net.external_id):
+            vlan_records.mark(made_net, vlan_records.NOT_CREATED)
     await session.commit()
 
     return VlanDistributeResponse(
@@ -940,6 +969,93 @@ async def get_vlan(
     )
 
 
+async def _hold_the_site(session: AsyncSession, site_id: Any) -> None:
+    """Lock the site's row until the request commits (FOR NO KEY UPDATE): two creates at
+    one site sent at once (a double submit) are taken one after the other, and the
+    second reads the record the first saved. Rows that only refer to the site (their
+    foreign key check) are not held up."""
+    await session.execute(
+        select(Site.id)
+        .where(Site.id == site_id, Site.deleted_at.is_(None))
+        .with_for_update(key_share=True)
+    )
+
+
+async def _refuse_a_second_vlan(session: AsyncSession, site_id: Any, vlan_id: int) -> None:
+    """A VLAN create at a site that already has a VLAN record of its tag is refused (409)
+    before anything is saved or sent. It saved a second record and sent the VLAN to the
+    controller again: a retry after a lost controller answer (the 502 outcome_unknown)
+    made one (F22)."""
+    await _hold_the_site(session, site_id)
+    existing = (
+        (
+            await session.execute(
+                select(Network)
+                .where(
+                    Network.site_id == site_id,
+                    Network.vlan_id == vlan_id,
+                    Network.deleted_at.is_(None),
+                )
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if existing is not None:
+        named = f" ({existing.name})" if existing.name else ""
+        raise HTTPException(
+            409,
+            detail=(
+                f"This site already has VLAN {vlan_id}{named}; nothing was saved or sent "
+                "to a controller. Edit that VLAN instead."
+            ),
+        )
+
+
+async def _refuse_a_second_ssid(
+    session: AsyncSession, site_id: Any, ssid: str, *, renaming: Any = None
+) -> None:
+    """An SSID create at a site that already has an SSID record of its name is refused
+    (409) before anything is saved or sent, as a VLAN of a tag is (F22). So is a rename
+    to such a name (``renaming``: the id of the SSID renamed, which does not count): it
+    saved, and sent the controller a second SSID of that name (R9)."""
+    await _hold_the_site(session, site_id)
+    others = [] if renaming is None else [WifiNetwork.id != renaming]
+    existing = (
+        (
+            await session.execute(
+                select(WifiNetwork)
+                .where(
+                    WifiNetwork.site_id == site_id,
+                    WifiNetwork.ssid == ssid,
+                    WifiNetwork.deleted_at.is_(None),
+                    *others,
+                )
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if existing is not None and renaming is not None:
+        raise HTTPException(
+            409,
+            detail=(
+                f'This site already has an SSID named "{ssid}"; nothing was changed or '
+                "sent to a controller. Choose another name."
+            ),
+        )
+    if existing is not None:
+        raise HTTPException(
+            409,
+            detail=(
+                f'This site already has an SSID named "{ssid}"; nothing was saved or sent '
+                "to a controller. Edit that SSID instead."
+            ),
+        )
+
+
 @router.post("/vlans", response_model=VlanOut, status_code=201)
 async def create_vlan(
     data: VlanCreate,
@@ -957,6 +1073,7 @@ async def create_vlan(
         if not site_check.scalar_one_or_none():
             raise HTTPException(403, detail="Site does not belong to your organization")
         _verify_site_grant(_user, data.site_id, detail="Site does not belong to your organization")
+        await _refuse_a_second_vlan(session, data.site_id, data.vlan_id)
     net = Network(
         name=data.name,
         vlan_id=data.vlan_id,
@@ -981,10 +1098,15 @@ async def create_vlan(
         # read-only or did not answer): a later edit or delete of this record
         # must not reach a VLAN of the same tag the controller already has.
         vlan_records.mark(net, vlan_records.NOT_CREATED)
-    if net.network_metadata:
+    if net.network_metadata and sync.get("controller_warning_code") != OUTCOME_UNKNOWN_CODE:
         # Whether the controller took it (vlan_records) decides where this
-        # record's later edits and delete go.
+        # record's later edits and delete go. With the answer lost the outcome
+        # helper commits it, and a commit that fails there is still answered as an
+        # unknown outcome; committed here first, its failure escaped as a database
+        # error (SORT F71).
         await session.commit()
+    # Saved, and marked as not made by FreeSDN: the controller may have made it.
+    await _answer_outcome_unknown(session, sync)
 
     return VlanOut(
         id=str(net.id),
@@ -1029,6 +1151,7 @@ async def update_vlan(
 
     # Push update to controller; surface any failure in the response.
     sync = await _push_vlan_to_controller(session, net, action="update", actor_id=_user.id)
+    await _answer_outcome_unknown(session, sync)
 
     return VlanOut(
         id=str(net.id),
@@ -1069,16 +1192,18 @@ async def delete_vlan(
         raise HTTPException(404, detail="VLAN not found")
     _verify_site_grant(_user, net.site_id, detail="VLAN not found")
 
-    # 26.12.0: a VLAN page delete removes only FreeSDN's record. It reached
-    # the controller by the VLAN's tag (or by an id an older version saved from
-    # an "already exists" answer), which can be another VLAN than the one
-    # FreeSDN created; deletes bound to the device's own id come in 27.01. The
-    # page shows the warning (controller_synced false).
-    body = {
-        "success": True,
-        "controller_synced": False,
-        "controller_warning": DELETE_PAUSED,
-    }
+    # Delete on the controller first; a refusal keeps the record and says why.
+    # A record with no proof that the controller's VLAN is its own
+    # (vlan_records) is removed only in FreeSDN.
+    deleted, body = await _delete_on_controller(
+        lambda: _push_vlan_to_controller(
+            session, net, action="delete", actor_id=_user.id, raise_refusal=True
+        ),
+        "VLAN",
+        local_only,
+    )
+    if not deleted:
+        return body
 
     from datetime import datetime
 
@@ -1091,11 +1216,19 @@ class ControllerRefusedError(Exception):
     """A controller write that did not happen, with the HTTP status that says why."""
 
     def __init__(
-        self, status_code: int, reason: str, *, raised: bool = False, record_only: bool = False
+        self,
+        status_code: int,
+        reason: str,
+        *,
+        raised: bool = False,
+        record_only: bool = False,
+        code: str | None = None,
     ) -> None:
         super().__init__(reason)
         self.status_code = status_code
         self.reason = reason
+        #: A stable name for the case (``controller_warning_code``), or None.
+        self.code = code
         #: The write raised (rather than the controller answering "no").
         self.raised = raised
         #: Nothing was sent to the controller, and a delete removes only
@@ -1130,10 +1263,19 @@ async def _site_controller(session: AsyncSession, site_id: Any, what: str) -> Co
 
 def _refusal_of(exc: Exception, action: str, what: str) -> ControllerRefusedError:
     """The refusal a controller write that raised stands for."""
-    from app.adapters.exceptions import AdapterNotFoundError
+    from app.adapters.exceptions import AdapterNotFoundError, leaves_outcome_unknown
 
     if isinstance(exc, ControllerRefusedError):
         return exc
+    if leaves_outcome_unknown(exc):
+        # Not a refusal: the controller may have made it (12-18 recheck of row 109).
+        return ControllerRefusedError(
+            502,
+            f"the controller's answer to the {what} {action} was lost, so it may have "
+            "made it: check the controller before trying again",
+            raised=True,
+            code=OUTCOME_UNKNOWN_CODE,
+        )
     if isinstance(exc, HTTPException):
         # Read-only mode (403), device busy (503): refused before the controller
         # was contacted, and the detail says so.
@@ -1162,20 +1304,33 @@ NOT_CREATED_EDIT = (
     "FreeSDN has no record of creating this VLAN on the controller, so the change was "
     "not sent there"
 )
-DELETE_PAUSED = (
-    "Removed from FreeSDN only: this release does not delete VLANs on their controller "
-    "from the VLAN page; remove it on the controller if it is no longer wanted"
-)
+#: ``controller_warning_code`` of NOT_CREATED_EDIT and NOT_CREATED_DELETE.
+NOT_CREATED_CODE = "not_created_by_freesdn"
+#: ``controller_warning_code`` of a write whose answer was lost: it may have been made.
+OUTCOME_UNKNOWN_CODE = "outcome_unknown"
 NOT_CREATED_DELETE = (
     "FreeSDN has no record of creating this VLAN on the controller, so only FreeSDN's "
     "record was removed; the controller was not changed"
 )
 
 
-def _was_there_before(result: Any) -> bool:
-    """The controller answered that it already had the VLAN: nothing was created."""
+def _device_uuid(result: Any) -> str | None:
+    """The uuid a device gave the VLAN it just created (OPNsense), if any.
+
+    Kept as the record's ``external_id``, a later delete addresses that VLAN
+    rather than whichever VLAN carries the tag by then.
+    """
     data = getattr(result, "data", None)
-    if isinstance(data, dict) and data.get("existing") is True:
+    uuid = data.get("uuid") if isinstance(data, dict) else None
+    return uuid if isinstance(uuid, str) and uuid else None
+
+
+def _was_there_before(result: Any) -> bool:
+    """The controller answered that it already had the VLAN: nothing was created.
+
+    The gateway adapters' flag (``already_existed``); controllers (Omada) say it
+    only in words."""
+    if already_existed(result):
         return True
     return "already exists" in str(getattr(result, "message", "") or "")
 
@@ -1189,7 +1344,51 @@ def _sync_envelope(refused: ControllerRefusedError | None) -> dict[str, Any]:
     if refused is None:
         return {"controller_synced": True, "controller_warning": None}
     warning = f"Local DB updated but {refused.reason}" if refused.raised else refused.reason
-    return {"controller_synced": False, "controller_warning": warning}
+    envelope: dict[str, Any] = {"controller_synced": False, "controller_warning": warning}
+    if refused.code:
+        envelope["controller_warning_code"] = refused.code
+    return envelope
+
+
+async def _answer_outcome_unknown(session: AsyncSession, sync: dict[str, Any]) -> None:
+    """Raise the 502 (type outcome_unknown) of a create or update whose answer was lost.
+
+        FreeSDN's record is saved before the push, and the controller may have made the
+        change too. Answered 201 or 200 with a warning, it read as done (12-18);
+        it is answered as every write whose outcome is unknown, its reason saying that
+        FreeSDN's record was saved.
+
+        What the push wrote to the record is committed first: the request's session rolls
+        back on the 502, and that undid the controller the push had tied a record without
+        one to, so its next edit could go to another controller with the first one's id
+    .
+
+        A commit that fails is rolled back and the answer is still this 502: the database
+        error escaped instead, a generic failure an operator could take as "not made" and
+        repeat."""
+    if sync.get("controller_warning_code") != OUTCOME_UNKNOWN_CODE:
+        return
+    from app.adapters.exceptions import mark_outcome_unknown
+
+    detail = str(sync["controller_warning"])
+    try:
+        await session.commit()
+    except Exception:  # noqa: BLE001 - the write's outcome is the answer either way
+        logger.warning(
+            "A controller write's answer was lost and its record could not be saved",
+            exc_info=True,
+        )
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001 - the session is discarded with the request
+            logger.debug("Rollback after a failed commit failed", exc_info=True)
+        detail += (
+            "; FreeSDN could not save which controller holds the record either, so "
+            "check that controller before editing it again"
+        )
+    answer = HTTPException(502, detail=detail)
+    mark_outcome_unknown(answer)
+    raise answer
 
 
 async def _delete_on_controller(
@@ -1217,26 +1416,44 @@ async def _delete_on_controller(
         await push()
     except ControllerRefusedError as refused:
         if refused.record_only:
-            return True, {
+            body: dict[str, Any] = {
                 "success": True,
                 "controller_synced": False,
                 "controller_warning": refused.reason,
             }
+            if refused.code:
+                body["controller_warning_code"] = refused.code
+            return True, reply_text(body)
         if refused.status_code == 404:
             return True, {
                 "success": True,
                 "controller_synced": True,
                 "controller_warning": f"The controller no longer had this {what}.",
             }
+        if refused.code == OUTCOME_UNKNOWN_CODE:
+            return False, {
+                "success": False,
+                "record_kept": True,
+                "controller_synced": False,
+                "controller_warning": reply_text(refused.reason),
+                "controller_warning_code": OUTCOME_UNKNOWN_CODE,
+                "reason": (
+                    f"The controller may have deleted this {what}, but its answer was "
+                    "lost, so FreeSDN kept its record. Check the controller; to remove "
+                    "only FreeSDN's record, delete again with local_only=true."
+                ),
+            }
         return False, {
             "success": False,
             "record_kept": True,
             "controller_synced": False,
-            "controller_warning": refused.reason,
+            "controller_warning": reply_text(refused.reason),
             "reason": (
-                f"The controller did not delete this {what}, so FreeSDN kept it: "
-                f"{refused.reason}. To remove only FreeSDN's record, delete again "
-                "with local_only=true."
+                reply_text(
+                    f"The controller did not delete this {what}, so FreeSDN kept it: "
+                    f"{refused.reason}. To remove only FreeSDN's record, delete again "
+                    "with local_only=true."
+                )
             ),
         }
     return True, {"success": True, "controller_synced": True, "controller_warning": None}
@@ -1248,6 +1465,45 @@ def _overrides(adapter: Any, name: str) -> bool:
 
     method = getattr(type(adapter), name, None)
     return method is not None and method is not getattr(BaseAdapter, name, None)
+
+
+def _listed_tag(row: dict[str, Any]) -> int | None:
+    """A VLAN list row's tag, read as the controller sync reads it."""
+    try:
+        return int(row.get("vlan_id") or row.get("vlan") or row.get("vid"))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _listed_vlan_id(adapter: Any, tag: Any, created: Any) -> str | None:
+    """The id the controller's own VLAN list gives a VLAN FreeSDN just created.
+
+    A controller sync imports VLANs by that id (``controller_sync``: ``id``, else
+    ``networkId``), but a create kept only an OPNsense ``uuid`` (the page) or a
+    dict answer's ``id`` (Distribute; UniFi answers a list): an Omada or UniFi
+    VLAN made in FreeSDN came back as a second record on the next sync. Read on
+    the open adapter, right after the create. None when nothing was created, the
+    type lists no VLANs (only Omada's and UniFi's do), the list cannot be read,
+    or it holds no VLAN or more than one with ``tag`` (no proof which is ours).
+    """
+    if not getattr(created, "success", False) or _was_there_before(created):
+        return None
+    if not _overrides(adapter, "get_vlans"):
+        return None
+    try:
+        wanted = int(tag)
+        listed = await adapter.get_vlans()
+    except Exception as exc:  # noqa: BLE001 - the create stands; only the id is missing
+        logger.warning("VLAN %s created; the controller's id for it was not read: %s", tag, exc)
+        return None
+    if hasattr(listed, "success") and hasattr(listed, "data"):
+        listed = listed.data if listed.success else None
+    rows = [r for r in (listed if isinstance(listed, list) else []) if isinstance(r, dict)]
+    found = [r for r in rows if _listed_tag(r) == wanted]
+    if len(found) != 1:
+        return None
+    key = str(found[0].get("id") or found[0].get("networkId") or "")
+    return key or None
 
 
 async def _push_vlan_to_controller(
@@ -1295,17 +1551,22 @@ async def _push_vlan_to_controller(
             # (vlan_records): nothing is sent, and the delete route removes
             # only the record.
             if action == "delete":
-                raise ControllerRefusedError(409, NOT_CREATED_DELETE, record_only=True)
-            raise ControllerRefusedError(409, NOT_CREATED_EDIT)
+                raise ControllerRefusedError(
+                    409, NOT_CREATED_DELETE, record_only=True, code=NOT_CREATED_CODE
+                )
+            raise ControllerRefusedError(409, NOT_CREATED_EDIT, code=NOT_CREATED_CODE)
 
         adapter = await _get_adapter_for_controller(ctrl)
+        listed_id: dict[str, str | None] = {}
 
         async def _write_vlan() -> Any:
             async with adapter:
                 if action == "create":
-                    return await adapter.create_vlan(
+                    created = await adapter.create_vlan(
                         net.vlan_id, net.name, description=net.description
                     )
+                    listed_id["id"] = await _listed_vlan_id(adapter, net.vlan_id, created)
+                    return created
                 if action == "update":
                     return await adapter.update_vlan(
                         net.external_id or str(net.vlan_id),
@@ -1341,6 +1602,14 @@ async def _push_vlan_to_controller(
         if action == "create" and refused is None:
             existed = _was_there_before(result)
             vlan_records.mark(net, vlan_records.NOT_CREATED if existed else vlan_records.CREATED)
+            if not existed and not net.external_id:
+                net.external_id = _device_uuid(result) or listed_id.get("id")
+            if not existed:
+                # A "manage this VLAN" step that confirmed another record for this VLAN
+                # while it was being made keeps it: one record changes it (D4).
+                await vlan_records.lock_controller(session, ctrl.id)
+                if await _vlan_writer_elsewhere(session, net, ctrl, net.external_id):
+                    vlan_records.mark(net, vlan_records.NOT_CREATED)
     except Exception as e:
         logger.warning("Could not push VLAN %s to controller: %s", action, e)
         refused = _refusal_of(e, action, "VLAN")
@@ -1349,6 +1618,312 @@ async def _push_vlan_to_controller(
         if raise_refusal:
             raise refused
     return _sync_envelope(refused)
+
+
+# =====================================================================
+# The step "manage this VLAN" (D4)
+# =====================================================================
+
+
+class ControllerVlanRow(BaseModel):
+    id: str
+    name: str | None = None
+    vlan_id: int
+
+
+class VlanManagePreview(BaseModel):
+    """What the step "manage this VLAN" would take over."""
+
+    id: str
+    vlan_id: int
+    #: Whether an edit of this record is sent to its controller already.
+    managed: bool
+    controller_id: str | None = None
+    controller_name: str | None = None
+    #: The controller's ``reach_revision`` when its list was read: the confirmation
+    #: repeats it, and a controller pointed elsewhere since is refused.
+    controller_revision: int | None = None
+    #: The controller's VLANs with this record's tag, as it lists them now.
+    controller_vlans: list[ControllerVlanRow] = Field(default_factory=list)
+    #: Why none can be taken over, when that is so (English).
+    reason: str | None = None
+    #: The same, as a stable name for a client to act on: no_controller,
+    #: controller_unreachable, type_not_managed, type_not_listing, list_unreadable,
+    #: controller_listed_none or no_matching_vlan.
+    reason_code: str | None = None
+
+
+class VlanManageRequest(BaseModel):
+    #: The controller the preview showed: another one is never taken instead.
+    controller_id: str = Field(..., min_length=1, max_length=64)
+    #: The preview's ``controller_revision``.
+    controller_revision: int
+    controller_vlan_id: str = Field(..., min_length=1, max_length=255)
+
+
+async def _vlan_writer_elsewhere(
+    session: AsyncSession, net: Network, ctrl: Controller, external_id: str | None
+) -> bool:
+    """Whether another live record's edits already go to ``ctrl``'s VLAN
+    ``external_id``, as ``_push_vlan_to_controller`` sends them: by that id, or by the
+    tag when it has none (a record FreeSDN created whose id was not read back); with
+    this controller, or with none when this is its site's one controller."""
+    live_here = (
+        await session.execute(
+            select(func.count())
+            .select_from(Controller)
+            .where(Controller.site_id == ctrl.site_id, Controller.deleted_at.is_(None))
+        )
+    ).scalar_one()
+    owned = Network.controller_id == ctrl.id
+    if live_here == 1:
+        owned = or_(owned, and_(Network.controller_id.is_(None), Network.site_id == ctrl.site_id))
+    by_tag = and_(
+        or_(Network.external_id.is_(None), Network.external_id == ""),
+        Network.vlan_id == net.vlan_id,
+    )
+    addressed = or_(Network.external_id == external_id, by_tag) if external_id else by_tag
+    others = (
+        await session.execute(
+            select(Network).where(
+                Network.id != net.id, Network.deleted_at.is_(None), owned, addressed
+            )
+        )
+    ).scalars()
+    return any(vlan_records.reaches_controller(other) for other in others)
+
+
+def _open_again(what: str) -> HTTPException:
+    return HTTPException(409, detail=f"{what} since the step was opened; open it again")
+
+
+async def _vlan_for_manage(session: AsyncSession, vlan_id: str, user: Any) -> Network:
+    result = await session.execute(
+        select(Network).where(
+            Network.id == vlan_id,
+            Network.deleted_at.is_(None),
+            Network.site_id.in_(_org_site_filter(_org_id(user))),
+        )
+    )
+    net = result.scalar_one_or_none()
+    if not net:
+        raise HTTPException(404, detail="VLAN not found")
+    _verify_site_grant(user, net.site_id, detail="VLAN not found")
+    return net
+
+
+async def _manage_controller(session: AsyncSession, net: Network) -> Controller | None:
+    """The controller the record's edits would go to, as ``_push_vlan_to_controller``
+    finds it."""
+    if net.controller_id is None:
+        if not net.site_id:
+            return None
+        try:
+            return await _site_controller(session, net.site_id, "VLAN")
+        except ControllerRefusedError as exc:
+            raise HTTPException(exc.status_code, detail=reply_text(exc.reason)) from None
+    result = await session.execute(
+        select(Controller).where(
+            Controller.id == net.controller_id, Controller.deleted_at.is_(None)
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+class _NoneToManage(NamedTuple):
+    code: str
+    reason: str
+
+
+async def _controller_vlans_with_tag(
+    ctrl: Controller, tag: int
+) -> tuple[list[ControllerVlanRow], _NoneToManage | None]:
+    """The controller's VLANs with ``tag``, by the id a sync imports them by, or why
+    they cannot be listed."""
+    try:
+        adapter = await _get_adapter_for_controller(ctrl)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the step says it could not reach it
+        logger.warning("No adapter for controller %s in the manage step: %s", ctrl.id, exc)
+        return [], _NoneToManage(
+            "controller_unreachable", "FreeSDN could not open this controller; check its settings"
+        )
+    if not all(_overrides(adapter, name) for name in ("update_vlan", "delete_vlan")):
+        # UniFi changes networks another way: a managed record's edits would still fail.
+        return [], _NoneToManage(
+            "type_not_managed", "FreeSDN does not send VLAN edits to this controller type"
+        )
+    if not _overrides(adapter, "get_vlans"):
+        return [], _NoneToManage(
+            "type_not_listing",
+            "This controller type does not list its VLANs, so FreeSDN cannot show "
+            "which one it would take over",
+        )
+    try:
+        async with adapter:
+            listed = await adapter.get_vlans()
+    except Exception as exc:  # noqa: BLE001 - the step says it could not read
+        logger.warning("VLAN list of controller %s not read for the manage step: %s", ctrl.id, exc)
+        listed = None
+    if hasattr(listed, "success") and hasattr(listed, "data"):
+        listed = listed.data if listed.success else None
+    if not isinstance(listed, list):
+        return [], _NoneToManage(
+            "list_unreadable", "The controller's VLAN list could not be read; try again"
+        )
+    if not listed:
+        # Omada answers a failed read with an empty list.
+        return [], _NoneToManage(
+            "controller_listed_none",
+            "The controller listed no VLANs; if it has some, its list could not be read",
+        )
+    found: list[ControllerVlanRow] = []
+    for row in listed:
+        if not isinstance(row, dict) or _listed_tag(row) != tag:
+            continue
+        key = str(row.get("id") or row.get("networkId") or "")
+        if key:
+            name = row.get("name")
+            found.append(ControllerVlanRow(id=key, name=str(name) if name else None, vlan_id=tag))
+    if not found:
+        return [], _NoneToManage("no_matching_vlan", f"The controller has no VLAN {tag}")
+    return found, None
+
+
+@router.get("/vlans/{vlan_id}/manage", response_model=VlanManagePreview)
+async def preview_manage_vlan(
+    vlan_id: str,
+    session: AsyncSession = Depends(get_session),
+    _user: CurrentUser = Depends(require_permissions("config:write")),
+) -> VlanManagePreview:
+    """What the step "manage this VLAN" would take over.
+
+    A record FreeSDN has no proof of creating on its controller (``vlan_records``)
+    changes only in FreeSDN. This lists the controller's VLANs with the record's tag,
+    as the controller lists them now, for someone to confirm which one it stands for.
+    """
+    net = await _vlan_for_manage(session, vlan_id, _user)
+    preview = VlanManagePreview(
+        id=str(net.id), vlan_id=net.vlan_id, managed=vlan_records.reaches_controller(net)
+    )
+    ctrl = await _manage_controller(session, net)
+    if ctrl is None:
+        preview.reason_code = "no_controller"
+        preview.reason = "No controller manages this VLAN's site"
+        return preview
+    preview.controller_id = str(ctrl.id)
+    preview.controller_name = ctrl.name
+    preview.controller_revision = ctrl.reach_revision
+    preview.controller_vlans, none = await _controller_vlans_with_tag(ctrl, net.vlan_id)
+    if none is not None:
+        preview.reason_code, preview.reason = none.code, none.reason
+    return preview
+
+
+@router.post("/vlans/{vlan_id}/manage", response_model=VlanOut)
+async def manage_vlan(
+    vlan_id: str,
+    data: VlanManageRequest,
+    session: AsyncSession = Depends(get_session),
+    _user: CurrentUser = Depends(require_permissions("config:write")),
+) -> VlanOut:
+    """Let FreeSDN change the controller's VLAN this record stands for.
+
+    ``controller_id`` is the controller the preview showed and ``controller_vlan_id`` one
+    of the ids it listed. The controller's list
+    is read again: the VLAN must still be there with the record's tag. Another record
+    that already changes that VLAN keeps it (409). Nothing is sent to the controller;
+    the record's next edit is.
+    """
+    net = await _vlan_for_manage(session, vlan_id, _user)
+    ctrl = await _manage_controller(session, net)
+    if ctrl is None:
+        raise HTTPException(409, detail="No controller manages this VLAN's site")
+    if str(ctrl.id) != data.controller_id:
+        raise _open_again("The VLAN's controller changed")
+    if ctrl.reach_revision != data.controller_revision:
+        raise _open_again("The controller's settings changed")
+    tag, site_id, revision = net.vlan_id, net.site_id, ctrl.reach_revision
+    from app.core.device_slot import acquire_write_turn, controller_slot_key
+
+    turn = await acquire_write_turn(controller_slot_key(ctrl), "vlan manage step")
+    try:
+        found, none = await _controller_vlans_with_tag(ctrl, tag)
+    finally:
+        await turn.release()
+    if not any(row.id == data.controller_vlan_id for row in found):
+        raise HTTPException(
+            409,
+            detail=(none.reason if none else None)
+            or f"The controller has no VLAN {tag} with that id now; open the step again",
+        )
+    # A sync's import takes this lock too: from here to the commit, no other record
+    # is given this VLAN. The record and its controller are read again under it.
+    # The controller's row (shared) and then the record's are held to the commit: a
+    # save of the controller's address or a delete of the record waits (one order,
+    # as a controller delete takes them).
+    await vlan_records.lock_controller(session, ctrl.id)
+    fresh = (
+        await session.execute(
+            select(Controller)
+            .where(Controller.id == ctrl.id, Controller.deleted_at.is_(None))
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if fresh is None or fresh.reach_revision != revision:
+        raise _open_again("The controller's settings changed")
+    net = (
+        await session.execute(
+            select(Network)
+            .where(Network.id == net.id, Network.deleted_at.is_(None))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if net is None or net.vlan_id != tag or net.site_id != site_id:
+        raise _open_again("The VLAN record changed")
+    if net.controller_id not in (None, ctrl.id):
+        raise _open_again("The VLAN's controller changed")
+    if net.controller_id is None:
+        try:
+            again = await _site_controller(session, site_id, "VLAN")
+        except ControllerRefusedError:
+            again = None
+        if again is None or again.id != fresh.id:
+            raise _open_again("The VLAN's controller changed")
+    if await _vlan_writer_elsewhere(session, net, fresh, data.controller_vlan_id):
+        raise HTTPException(
+            409,
+            detail=(
+                "Another FreeSDN record already changes this VLAN on the controller; edit that one"
+            ),
+        )
+    net.controller_id = ctrl.id
+    net.external_id = data.controller_vlan_id
+    vlan_records.manage(net)
+    await session.commit()
+    await session.refresh(net)
+    logger.info(
+        "VLAN record %s now manages controller %s VLAN %s (by user %s)",
+        net.id,
+        ctrl.id,
+        net.vlan_id,
+        _user.id,
+    )
+    return VlanOut(
+        id=str(net.id),
+        vlan_id=net.vlan_id,
+        name=net.name,
+        description=net.description,
+        site_id=str(net.site_id) if net.site_id else None,
+        dhcp_enabled=net.dhcp_enabled,
+        dhcp_start=net.dhcp_start,
+        dhcp_end=net.dhcp_end,
+        gateway=net.gateway,
+        subnet_mask=net.subnet_mask,
+    )
 
 
 # =====================================================================
@@ -1421,6 +1996,7 @@ async def create_wifi(
     if not site_check.scalar_one_or_none():
         raise HTTPException(403, detail="Site does not belong to your organization")
     _verify_site_grant(_user, data.site_id, detail="Site does not belong to your organization")
+    await _refuse_a_second_ssid(session, data.site_id, data.ssid)
     wifi = WifiNetwork(
         ssid=data.ssid,
         security=data.security,
@@ -1436,6 +2012,19 @@ async def create_wifi(
         rate_limit_up=data.rate_limit_up,
         rate_limit_down=data.rate_limit_down,
     )
+    if await _wifi_goes_to_a_controller(session, wifi):
+        # Refused before the row is saved: a create the controller cannot be sent
+        # answered with a saved row and a sync warning.
+        _refuse_unsendable_wifi(wifi.security, needs_key=not data.password)
+        if not wifi.enabled:
+            raise HTTPException(
+                422,
+                detail=(
+                    "A new SSID cannot be made turned off on the controller from FreeSDN "
+                    "(the controller turns SSIDs on and off per access point); nothing "
+                    "was changed. Make it on, then turn it off on the controller."
+                ),
+            )
     session.add(wifi)
     await session.commit()
     await session.refresh(wifi)
@@ -1444,6 +2033,7 @@ async def create_wifi(
     sync = await _push_wifi_to_controller(
         session, wifi, action="create", password=data.password, actor_id=_user.id
     )
+    await _answer_outcome_unknown(session, sync)
     out = _wifi_to_out(wifi)
     out.controller_synced = sync["controller_synced"]
     out.controller_warning = sync["controller_warning"]
@@ -1472,6 +2062,43 @@ async def update_wifi(
 
     update_data = data.model_dump(exclude_unset=True)
     password = update_data.pop("password", None)
+    # The edit form sends every field on each save; only a changed one is a change.
+    changed = {field for field, value in update_data.items() if getattr(wifi, field) != value}
+    new_ssid = update_data.get("ssid")
+    if "ssid" in changed and new_ssid and wifi.site_id is not None:
+        # A rename to a name the site already has is refused before anything is saved,
+        # as a create of it is (R9; F22 covered creates).
+        await _refuse_a_second_ssid(session, wifi.site_id, new_ssid, renaming=wifi.id)
+    # Before anything is saved: a site with several controllers answers its 409 here,
+    # for a rename too, not after the save.
+    goes_to_a_controller = await _wifi_goes_to_a_controller(session, wifi)
+    unsent = sorted(changed & set(_WIFI_FIELDS_NOT_SENT))
+    if unsent and goes_to_a_controller:
+        # Saved here and never sent, these answered controller_synced: true while the
+        # controller kept its own settings (D2 review, 2026-12-12). Refused before
+        # anything is saved, as every service refuses what it cannot apply.
+        raise HTTPException(
+            422,
+            detail=(
+                f"{', '.join(unsent)} cannot be set on the controller from FreeSDN yet; "
+                "nothing was changed. Change them on the controller itself."
+            ),
+        )
+    if goes_to_a_controller:
+        # The SSID's security as it will be saved, changed or not: every update sends it,
+        # so one FreeSDN cannot send is refused before anything is saved. A change to a
+        # personal security from one without a key needs a key with it.
+        security = update_data.get("security", wifi.security)
+        _refuse_unsendable_wifi(
+            security,
+            needs_key="security" in changed
+            and wifi.security not in _OMADA_KEY_VERSIONS
+            and not password,
+        )
+        if "enabled" in changed:
+            # The controller turns an SSID on or off per access point, not in the SSID's
+            # settings (6.3): saved here, it showed off while the SSID kept broadcasting.
+            raise HTTPException(422, detail=_SSID_ON_OFF_REASON)
     for field, value in update_data.items():
         setattr(wifi, field, value)
 
@@ -1481,6 +2108,7 @@ async def update_wifi(
     sync = await _push_wifi_to_controller(
         session, wifi, action="update", password=password, actor_id=_user.id
     )
+    await _answer_outcome_unknown(session, sync)
     out = _wifi_to_out(wifi)
     out.controller_synced = sync["controller_synced"]
     out.controller_warning = sync["controller_warning"]
@@ -1590,13 +2218,23 @@ async def toggle_wifi(
                     )
                     logger.warning("SSID toggle not synced to controller: %s", ctrl_warning)
         except Exception as e:
+            from app.adapters.exceptions import leaves_outcome_unknown
+
+            if leaves_outcome_unknown(e):
+                # The SSID may be switched on the controller, and FreeSDN's record is not
+                # changed: answered as unknown (502, type outcome_unknown), never as a
+                # toggle that failed (12-18 recheck of row 109).
+                raise
             ctrl_synced = False
             ctrl_warning = f"Local DB updated but controller toggle failed: {e}"
             logger.warning("Could not toggle SSID on controller: %s", e)
 
-    wifi.enabled = data.enabled
-    await session.commit()
-    await session.refresh(wifi)
+    # Saved only when the controller took it (or there is none): a refused toggle was
+    # saved anyway, so FreeSDN showed the SSID off while it kept broadcasting.
+    if ctrl_synced:
+        wifi.enabled = data.enabled
+        await session.commit()
+        await session.refresh(wifi)
 
     out = _wifi_to_out(wifi)
     out.controller_synced = ctrl_synced
@@ -1630,6 +2268,39 @@ def _wifi_to_out(w: WifiNetwork) -> WifiNetworkOut:
         mac_filter_enabled=bool(meta.get("mac_filter_enabled", False)),
         portal_enabled=bool(meta.get("portal_enabled", False)),
     )
+
+
+# WiFi fields an update cannot send to the controller (no key for them in the SSID
+# update yet). ``enabled`` is sent, with the key the toggle route sends.
+_WIFI_FIELDS_NOT_SENT = (
+    "client_isolation",
+    "band_steering",
+    "fast_roaming",
+    "rate_limit_enabled",
+    "rate_limit_up",
+    "rate_limit_down",
+)
+
+
+async def _wifi_goes_to_a_controller(session: AsyncSession, wifi: WifiNetwork) -> bool:
+    """Whether ``_push_wifi_to_controller`` would send an update of ``wifi`` anywhere.
+
+    A site with several controllers raises the push's own refusal (409), so the PATCH
+    answers why nothing can be sent before it saves anything.
+    """
+    if wifi.controller_id:
+        found = await session.execute(
+            select(Controller.id).where(
+                Controller.id == wifi.controller_id, Controller.deleted_at.is_(None)
+            )
+        )
+        return found.first() is not None
+    if not wifi.site_id:
+        return False
+    try:
+        return await _site_controller(session, wifi.site_id, "SSID") is not None
+    except ControllerRefusedError as refused:
+        raise HTTPException(refused.status_code, detail=reply_text(refused.reason)) from refused
 
 
 async def _push_wifi_to_controller(
@@ -1676,10 +2347,7 @@ async def _push_wifi_to_controller(
                     if wifi.vlan_id:
                         config["vlanEnable"] = True
                         config["vlanId"] = wifi.vlan_id
-                    if password:
-                        config["pskSetting"] = {
-                            "securityKey": password,
-                        }
+                    config.update(_omada_key_settings(wifi.security, password))
                     if wlan_group_id:
                         config["wlan_group_id"] = wlan_group_id
                     created = await adapter.create_ssid(config)
@@ -1692,8 +2360,7 @@ async def _push_wifi_to_controller(
                     config = {}
                     if wifi.ssid:
                         config["name"] = wifi.ssid
-                    if password:
-                        config["pskSetting"] = {"securityKey": password}
+                    config.update(_omada_key_settings(wifi.security, password))
                     config["broadcast"] = not wifi.hidden
                     config["security"] = _map_security_to_omada(wifi.security)
                     config["band"] = _map_band_to_omada(wifi.band)
@@ -1713,6 +2380,10 @@ async def _push_wifi_to_controller(
                         config["vlanId"] = wifi.vlan_id
                     else:
                         config["vlanEnable"] = False
+                    # ``enabled`` is not sent: the controller turns an SSID on or off
+                    # per access point (6.3), so update_wifi refuses a change of it
+                    # before saving (it was saved and never sent, D2 review), and a
+                    # stale one must not make every rename fail.
                     if wlan_group_id:
                         config["wlan_group_id"] = wlan_group_id
                     return await adapter.update_ssid(wifi.external_id or "", config)
@@ -1740,6 +2411,7 @@ async def _push_wifi_to_controller(
                 "vlan_id": wifi.vlan_id,
                 "hidden": wifi.hidden,
                 "password": password,
+                **({"enabled": bool(wifi.enabled)} if action == "update" else {}),
             },
             perform=_write_wifi,
             # The WiFi routes have never taken a force flag; unchanged.
@@ -1777,6 +2449,79 @@ def _map_security_to_omada(security: str) -> int:
         "wpa3_enterprise": 4,
     }
     return _map.get(security, 3)
+
+
+#: An Omada personal SSID's key version (``pskSetting.versionPsk``), as the 6.3 web UI
+#: names them for a 2.4/5 GHz SSID (lab 6.3.0.111, 2026-12-15): 1 WPA-PSK, 2 WPA2-PSK,
+#: 3 WPA/WPA2-PSK, 4 WPA2-PSK/WPA3-SAE (it needs PMF on: the client turns PMF off into
+#: "capable"). The reader (``OmadaAdapter._OMADA_PSK_VERSION_MAP``) names them the same.
+#: Without a version the controller's default (WPA2) applies.
+_OMADA_KEY_VERSIONS = {
+    "wpa_personal": 1,
+    "wpa2_personal": 2,
+    "wpa_wpa2_personal": 3,
+    "wpa2_wpa3_personal": 4,
+}
+
+#: Security FreeSDN cannot send to an Omada SSID as asked, with why: refused before
+#: anything is saved, never made as something weaker (WPA3 went out as WPA2 before).
+_OMADA_UNSENDABLE_SECURITY = {
+    "wpa3_personal": (
+        "WPA3-only (SAE) is offered by the controller only for an SSID with a 6 GHz band, "
+        "and its form there is not recorded"
+    ),
+    "wpa2_enterprise": (
+        "an enterprise SSID needs a RADIUS profile on the controller, which FreeSDN does not send"
+    ),
+    "wpa3_enterprise": (
+        "an enterprise SSID needs a RADIUS profile on the controller, which FreeSDN does not send"
+    ),
+    "ppsk": (
+        "a PPSK SSID keeps a key for each client on the controller, which FreeSDN does not send"
+    ),
+}
+
+
+def _unsendable_security_reason(security: str) -> str:
+    return (
+        f"{security} cannot be set on the controller from FreeSDN: "
+        f"{_OMADA_UNSENDABLE_SECURITY[security]}. Nothing was changed; set it on the "
+        "controller itself."
+    )
+
+
+#: Why a change of an SSID's on/off goes to the controller itself.
+_SSID_ON_OFF_REASON = (
+    "The controller turns an SSID on or off per access point, not in the SSID's settings; "
+    "nothing was changed. Turn it on or off on the controller."
+)
+
+
+def _refuse_unsendable_wifi(security: str, *, needs_key: bool = False) -> None:
+    """A 422 before anything is saved, for a security an Omada SSID write cannot carry,
+    or a personal one with no key to send (the controller refuses a key version alone)."""
+    if security in _OMADA_UNSENDABLE_SECURITY:
+        raise HTTPException(422, detail=_unsendable_security_reason(security))
+    if needs_key and security in _OMADA_KEY_VERSIONS:
+        raise HTTPException(
+            422,
+            detail=(
+                f"A {security} SSID needs a password on the controller; nothing was "
+                "changed. Send the password with it."
+            ),
+        )
+
+
+def _omada_key_settings(security: str, password: str | None) -> dict[str, Any]:
+    """The key fields of an Omada SSID write: a personal SSID's key version, with the key
+    when one is given; otherwise the key alone."""
+    if security in _OMADA_UNSENDABLE_SECURITY:
+        raise ControllerRefusedError(422, _unsendable_security_reason(security))
+    version = _OMADA_KEY_VERSIONS.get(security)
+    psk: dict[str, Any] = {} if version is None else {"versionPsk": version}
+    if password:
+        psk["securityKey"] = password
+    return {"pskSetting": psk} if psk else {}
 
 
 def _map_band_to_omada(band: str) -> int:

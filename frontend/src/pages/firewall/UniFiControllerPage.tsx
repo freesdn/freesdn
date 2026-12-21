@@ -15,7 +15,7 @@
  */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -39,6 +39,7 @@ import { UniFiWlanGroupsTab } from './unifi-tabs/UniFiWlanGroupsTab';
 import { UniFiRadiusTab } from './unifi-tabs/UniFiRadiusTab';
 import { UniFiHotspotTab } from './unifi-tabs/UniFiHotspotTab';
 import { api } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface ControllerSummary {
   id: string;
@@ -53,7 +54,6 @@ interface ControllerSummary {
 export function UniFiControllerPage() {
   const { t } = useTranslation('firewall');
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('clients');
   const [pendingDrawerOpen, setPendingDrawerOpen] = useState(false);
 
@@ -82,8 +82,7 @@ export function UniFiControllerPage() {
     return (
       <div className="p-8 text-destructive">
         {t('UniFiControllerPage.errors.loadFailed')}{' '}
-        {(controllerQuery.error as Error)?.message ||
-          t('UniFiControllerPage.errors.unknown')}
+        {getApiErrorMessage(controllerQuery.error, t('UniFiControllerPage.errors.unknown'))}
       </div>
     );
   }
@@ -121,14 +120,14 @@ export function UniFiControllerPage() {
         })}
         actions={
           <div className="flex items-center gap-2">
-            <Button
+            <Button asChild
               variant="outline"
               size="sm"
-              onClick={() => navigate('/controllers')}
-            >
+
+            ><Link to="/controllers">
               <ArrowLeft className="h-4 w-4 mr-2" />{' '}
               {t('UniFiControllerPage.actions.back')}
-            </Button>
+            </Link></Button>
             <PendingChangesBadge
               vendor="unifi"
               gatewayId={id}

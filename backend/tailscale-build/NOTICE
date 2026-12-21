@@ -1,5 +1,5 @@
 Tailscale v1.104.5, Copyright Tailscale Inc and contributors, BSD-3-Clause.
-FreeSDN rebuilds the released Go module with Go 1.27.4 and patched x/net 0.62.0, x/crypto 0.58.0, x/image 0.46.0 and klauspost/compress 1.20.3 dependencies.
+FreeSDN rebuilds the released Go module with Go 1.27.5 and patched x/net 0.62.0, x/crypto 0.58.0, x/image 0.46.0 and klauspost/compress 1.20.3 dependencies.
 This is a FreeSDN build, not an upstream Tailscale binary. go.sum records source dependency checksums.
 
 Bundled dependency license texts
@@ -6608,7 +6608,7 @@ github.com/pires/go-proxyproto v0.15.0 / LICENSE
    limitations under the License.
 
 ========================================================================
-github.com/pkg/sftp v1.13.11 / LICENSE
+github.com/pkg/sftp v1.13.13 / LICENSE
 
 Copyright (c) 2013, Dave Cheney
 All rights reserved.

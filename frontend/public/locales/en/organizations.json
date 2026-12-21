@@ -1,9 +1,8 @@
 {
   "OrganizationDetailPage": {
     "info": {
-      "title": "Organization Info",
+      "title": "Organization info",
       "slug": "Slug",
-      "plan": "Plan",
       "status": "Status",
       "email": "Email",
       "phone": "Phone",
@@ -22,9 +21,9 @@
       "percentOnline": "{{pct}}% online"
     },
     "recentSites": {
-      "title": "Recent Sites",
+      "title": "Recent sites",
       "description": "Last updated sites in this organization",
-      "viewAll": "View All",
+      "viewAll": "View all",
       "empty": "No sites yet. Create your first site to get started."
     },
     "sitesTab": {
@@ -32,17 +31,17 @@
       "emptyDescription": "This organization has no sites yet."
     },
     "usersTab": {
-      "title": "User Management",
+      "title": "User management",
       "description": "View and manage users for this organization, assign site-level access, and configure roles.",
       "action": "Go to Users"
     },
     "settingsTab": {
-      "title": "Organization Settings",
+      "title": "Organization settings",
       "description": "Configure billing, plan limits, SSO providers, and module enablement for this organization.",
       "action": "Go to Settings",
       "statusSuperAdminOnly": "Only a super admin can deactivate or reactivate an organization, because deactivating signs out all of its members."
     },
-    "backToOrganizations": "Back to Organizations",
+    "backToOrganizations": "Back to organizations",
     "error": {
       "loadFailed": "Failed to load organization"
     },
@@ -62,21 +61,12 @@
   "OrganizationsPage": {
     "columns": {
       "organization": "Organization",
-      "status": "Status",
-      "plan": "Plan"
+      "status": "Status"
     },
-    "placeholders": {
-      "selectPlan": "Select plan"
-    },
+    "placeholders": {},
     "filters": {
-      "allPlans": "All plans",
       "allStatuses": "All statuses",
       "clearFilters": "Clear filters"
-    },
-    "planOptions": {
-      "free": "Free",
-      "pro": "Pro",
-      "enterprise": "Enterprise"
     },
     "statusOptions": {
       "active": "Active",
@@ -85,7 +75,7 @@
     },
     "actions": {
       "actionsFor": "Actions for {{name}}",
-      "viewDetails": "View Details",
+      "viewDetails": "View details",
       "export": "Export",
       "delete": "Delete"
     },
@@ -93,7 +83,7 @@
     "itemNameSingular": "organization",
     "toasts": {
       "bulkExportNotImplemented": "Bulk export: not yet implemented.",
-      "bulkDeleteTitle": "Bulk Delete",
+      "bulkDeleteTitle": "Bulk delete",
       "bulkDeleteDescription": "Please delete organizations individually for safety."
     }
   }

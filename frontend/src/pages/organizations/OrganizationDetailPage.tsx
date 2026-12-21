@@ -9,7 +9,7 @@
  */
 
 import { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isValid } from 'date-fns';
@@ -21,7 +21,7 @@ import {
   Wifi,
   Activity,
   Settings,
-  ChevronLeft,
+  ArrowLeft,
   CheckCircle,
   XCircle,
   Mail,
@@ -46,6 +46,8 @@ import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatPercent } from '@/lib/number';
 
 /* ============================================================
    Types
@@ -98,7 +100,7 @@ function StatusDot({ active }: { active: boolean }) {
     <span
       className={cn(
         'inline-block h-2 w-2 rounded-full',
-        active ? 'bg-emerald-500' : 'bg-muted-foreground',
+        active ? 'bg-success' : 'bg-muted-foreground',
       )}
     />
   );
@@ -110,7 +112,6 @@ function StatusDot({ active }: { active: boolean }) {
    ============================================================ */
 
 function RecentSiteRow({ site }: { site: SiteWithStats }) {
-  const navigate = useNavigate();
   const healthPct =
     site.device_count > 0
       ? Math.round((site.online_device_count / site.device_count) * 100)
@@ -119,15 +120,15 @@ function RecentSiteRow({ site }: { site: SiteWithStats }) {
     healthPct === null
       ? 'text-muted-foreground'
       : healthPct >= 90
-        ? 'text-emerald-600'
+        ? 'text-success'
         : healthPct >= 70
-          ? 'text-amber-500'
-          : 'text-red-500';
+          ? 'text-warning'
+          : 'text-destructive';
 
   return (
-    <button
+    <Link to={`/sites/${site.id}`}
       className="flex w-full items-center gap-4 rounded-lg border p-3 text-left transition-colors hover:bg-muted/30"
-      onClick={() => navigate(`/sites/${site.id}`)}
+
     >
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
         <Building2 className="h-5 w-5 text-primary" />
@@ -135,9 +136,9 @@ function RecentSiteRow({ site }: { site: SiteWithStats }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 font-medium">
           <StatusDot active={site.is_active} />
-          <span className="truncate">{site.name}</span>
+          <span title={site.name} className="truncate">{site.name}</span>
         </div>
-        <div className="truncate text-xs text-muted-foreground">
+        <div title={[site.city, site.country].filter(Boolean).join(', ') || site.slug} className="truncate text-xs text-muted-foreground">
           {[site.city, site.country].filter(Boolean).join(', ') || site.slug}
         </div>
       </div>
@@ -150,19 +151,17 @@ function RecentSiteRow({ site }: { site: SiteWithStats }) {
           <Wifi className="h-3 w-3" /> {site.device_count}
         </span>
         {healthPct !== null && (
-          <span className={cn('font-medium tabular-nums', healthColor)}>{healthPct}%</span>
+          <span className={cn('font-medium tabular-nums', healthColor)}>{formatPercent(healthPct)}</span>
         )}
       </div>
       <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground" />
-    </button>
+    </Link>
   );
 }
 
 
 function OrgInfoCard({ dashboard }: { dashboard: OrgDashboard }) {
   const { t } = useTranslation('organizations');
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const plan = (dashboard.settings as any)?.plan ?? 'free';
   return (
     <Card>
       <CardHeader>
@@ -175,19 +174,14 @@ function OrgInfoCard({ dashboard }: { dashboard: OrgDashboard }) {
         </div>
         <Separator />
         <div className="flex items-center justify-between">
-          <span className="text-muted-foreground">{t('OrganizationDetailPage.info.plan')}</span>
-          <Badge variant="outline" className="capitalize">{plan}</Badge>
-        </div>
-        <Separator />
-        <div className="flex items-center justify-between">
           <span className="text-muted-foreground">{t('OrganizationDetailPage.info.status')}</span>
           <Badge
             variant="outline"
             className={cn(
               'gap-1',
               dashboard.is_active
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600'
-                : 'border-red-500/30 bg-red-500/10 text-red-500',
+                ? 'border-success/30 bg-success/10 text-success'
+                : 'border-destructive/30 bg-destructive/10 text-destructive',
             )}
           >
             {dashboard.is_active ? (
@@ -231,8 +225,8 @@ function OrgInfoCard({ dashboard }: { dashboard: OrgDashboard }) {
           <span>{t('OrganizationDetailPage.info.created')}</span>
           <span>
             {dashboard.created_at && isValid(new Date(dashboard.created_at))
-              ? new Date(dashboard.created_at).toLocaleDateString()
-              : '—'}
+              ? formatDateTime(new Date(dashboard.created_at), 'date')
+              : '-'}
           </span>
         </div>
       </CardContent>
@@ -246,7 +240,6 @@ function OrgInfoCard({ dashboard }: { dashboard: OrgDashboard }) {
    ============================================================ */
 
 function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
-  const navigate = useNavigate();
   const { t } = useTranslation('organizations');
   const recentSites = Array.isArray(dashboard.recent_sites) ? dashboard.recent_sites : [];
   const healthPct =
@@ -282,9 +275,9 @@ function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
               <CardTitle className="text-base">{t('OrganizationDetailPage.recentSites.title')}</CardTitle>
               <CardDescription>{t('OrganizationDetailPage.recentSites.description')}</CardDescription>
             </div>
-            <Button variant="outline" size="sm" onClick={() => navigate(`/sites`)}>
+            <Button asChild variant="outline" size="sm"><Link to={`/sites`}>
               {t('OrganizationDetailPage.recentSites.viewAll')}
-            </Button>
+            </Link></Button>
           </CardHeader>
           <CardContent className="space-y-2">
             {recentSites.length === 0 ? (
@@ -408,12 +401,12 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['org-dashboard', dashboard.id] });
-      toast({ title: tc('common.success'), description: dashboard.name });
+      toast({ title: tc('success'), description: dashboard.name });
     },
     onError: (err: unknown) => {
-      const detail = getApiErrorMessage(err, tc('common.error'));
+      const detail = getApiErrorMessage(err, tc('error'));
       toast({
-        title: tc('common.error'),
+        title: tc('error'),
         description: detail,
         variant: 'destructive',
       });
@@ -428,11 +421,11 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.name')} *</label>
-          <Input value={name} onChange={(e) => setName(e.target.value)} />
+          <Input aria-label={tc('organizations.fields.name')} aria-required="true" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.ownerEmail')}</label>
-          <Input
+          <Input aria-label={tc('organizations.fields.ownerEmail')}
             type="email"
             value={contactEmail}
             onChange={(e) => setContactEmail(e.target.value)}
@@ -441,11 +434,11 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
         </div>
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{t('OrganizationDetailPage.info.phone')}</label>
-          <Input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
+          <Input aria-label={t('OrganizationDetailPage.info.phone')} value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
         </div>
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.description')}</label>
-          <Textarea
+          <Textarea aria-label={tc('organizations.fields.description')}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={tc('organizations.placeholders.description')}
@@ -476,7 +469,7 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
             onClick={() => mutation.mutate()}
             disabled={mutation.isPending || name.trim().length === 0}
           >
-            {mutation.isPending ? tc('common.saving') : tc('common.save')}
+            {mutation.isPending ? tc('saving') : tc('save')}
           </Button>
         </div>
       </CardContent>
@@ -517,9 +510,9 @@ export default function OrganizationDetailPage() {
   if (isError) {
     return (
       <div className="space-y-6">
-        <Button variant="ghost" onClick={() => navigate('/organizations')}>
-          <ChevronLeft className="mr-2 h-4 w-4" /> {t('OrganizationDetailPage.backToOrganizations')}
-        </Button>
+        <Button asChild variant="ghost"><Link to="/organizations">
+          <ArrowLeft className="mr-2 h-4 w-4" /> {t('OrganizationDetailPage.backToOrganizations')}
+        </Link></Button>
         <ErrorState
           message={t('OrganizationDetailPage.error.loadFailed')}
           onRetry={() => {
@@ -551,13 +544,13 @@ export default function OrganizationDetailPage() {
         icon={Building2}
         title={dashboard.name}
         breadcrumbs={
-          <button
-            onClick={() => navigate('/organizations')}
+          <Link to="/organizations"
+
             className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
           >
-            <ChevronLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-3.5 w-3.5" />
             {t('OrganizationDetailPage.backToOrganizations')}
-          </button>
+          </Link>
         }
         description={`${dashboard.slug} · ${dashboard.site_count === 1
           ? t('OrganizationDetailPage.header.siteCount_one', { count: dashboard.site_count })

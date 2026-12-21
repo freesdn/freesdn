@@ -5,6 +5,10 @@
 An ordinary same-credential exec preserves the binding. Privileged binaries are
 refused because set-ID or file-capability execution can clear that binding.
 This protects an owned child on parent-thread exit, not process descendants.
+
+The child runs with umask 077: what a media child writes (HLS playlists, segments) is
+private to the application user. The launcher sets it, not the caller: uvloop, the API's
+event loop, refuses ``umask=`` on a subprocess call.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ def _execute(parent: int, command: list[str]) -> None:
     prctl.restype = ctypes.c_int
     if prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
         raise OwnedChildError("Owned-child parent is unavailable")
+    os.umask(0o077)
     executable = shutil.which(command[0])
     if executable is None:
         raise OwnedChildError("Owned-child executable is unavailable")

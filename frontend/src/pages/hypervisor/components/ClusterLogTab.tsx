@@ -16,7 +16,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { FileText } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 interface ClusterLogTabProps {
   controllerId: string;
 }
@@ -41,24 +44,24 @@ function severityBadge(severity: string | undefined, pri: number | undefined, t:
     return <Badge variant="destructive">{severity || t('ClusterLogTab.severity.error')}</Badge>;
   }
   if (s === 'warn' || s === 'warning' || p === 4) {
-    return <Badge className="bg-amber-500 text-white">{severity || t('ClusterLogTab.severity.warning')}</Badge>;
+    return <Badge className="bg-warning text-warning-foreground">{severity || t('ClusterLogTab.severity.warning')}</Badge>;
   }
-  return <Badge className="bg-green-600 text-white">{severity || t('ClusterLogTab.severity.info')}</Badge>;
+  return <Badge className="bg-success text-success-foreground">{severity || t('ClusterLogTab.severity.info')}</Badge>;
 }
 
 function formatLogTime(val: string | number | undefined): string {
-  if (!val) return '--';
+  if (!val) return '-';
   const d = typeof val === 'number' ? new Date(val * 1000) : new Date(val);
-  return d.toLocaleString();
+  return formatDateTime(d);
 }
 
 export function ClusterLogTab({ controllerId }: ClusterLogTabProps) {
   const { t } = useTranslation('hypervisor');
-  const { data: logResp, isLoading, isError } = useQuery({
+  const { data: logResp, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['hypervisor', 'cluster', 'log', controllerId],
     queryFn: () => hypervisorApi.getClusterLog(controllerId, 200),
     enabled: !!controllerId,
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
   const entries: ClusterLogEntry[] = (logResp?.data as ClusterLogEntry[] | undefined) || [];
 
@@ -67,7 +70,7 @@ export function ClusterLogTab({ controllerId }: ClusterLogTabProps) {
   }
 
   if (isError) {
-    return <ErrorState message={t('ClusterLogTab.error.fetch')} />;
+    return <ErrorState message={getApiErrorMessage(error, t('ClusterLogTab.error.fetch'))} onRetry={() => void refetch()} />;
   }
 
   return (
@@ -104,12 +107,12 @@ export function ClusterLogTab({ controllerId }: ClusterLogTabProps) {
                     <TableRow key={i}>
                       <TableCell className="text-xs whitespace-nowrap">{formatLogTime(e.time)}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">{e.node || '--'}</Badge>
+                        <Badge variant="outline">{e.node || '-'}</Badge>
                       </TableCell>
                       <TableCell>{severityBadge(e.severity, e.pri, t)}</TableCell>
-                      <TableCell className="text-xs font-mono">{e.tag || '--'}</TableCell>
-                      <TableCell className="text-xs">{e.user || '--'}</TableCell>
-                      <TableCell className="text-sm max-w-md truncate">{e.msg || '--'}</TableCell>
+                      <TableCell className="text-xs font-mono">{e.tag || '-'}</TableCell>
+                      <TableCell className="text-xs">{e.user || '-'}</TableCell>
+                      <TableCell className="text-sm max-w-md truncate" title={e.msg || undefined}>{e.msg || '-'}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

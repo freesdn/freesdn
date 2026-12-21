@@ -15,6 +15,8 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { refreshPhones } from './refreshPhones';
+import { hostUrl } from '@/lib/hostUrl';
 import { useState, useMemo, useCallback } from 'react';
 import { isValid } from 'date-fns';
 import { useTranslation } from 'react-i18next';
@@ -45,6 +47,7 @@ import {
   Download,
   Trash2,
   Play,
+  MailOpen,
   BarChart3,
   Wifi,
   WifiOff,
@@ -68,6 +71,9 @@ import {
   CardDescription,
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { SearchBar } from '@/components/ui/search-bar';
 import { DataTable, DataTableColumn } from '@/components/ui/data-table';
 import { Badge } from '@/components/ui/badge';
@@ -94,17 +100,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { voipApi } from '@/lib/api';
+import { allExtensionsQuery, pbxListQuery, ringGroupsQuery } from './voipQueries';
 import { cn } from '@/lib/utils';
-import { EmptyState, NoResultsState } from '@/components/ui/empty-state';
+import { textMatches } from '@/lib/search';
+import { EmptyState, ErrorState, InlineErrorBanner, NoResultsState } from '@/components/ui/empty-state';
+import { readEachPbx } from './readEachPbx';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { PageHeader } from '@/components/layout';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { relativeTimeOrNever } from '@/lib/relativeTime';
+import { formatClock, formatSpan, formatUnit } from '@/lib/duration';
+import { TypeBadge, vendorLabel } from '@/components/ui/type-badge';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useViewPreference } from '@/hooks/useViewPreference';
+import { ringStrategyLabel } from './ringStrategy';
+import { localDate } from '@/lib/localInput';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // =============================================================================
 // Types
 // =============================================================================
@@ -235,10 +253,10 @@ interface VoicemailMessage {
 function PhoneStatusBadge({ status }: { status: VoIPPhone['status'] }) {
   const { t } = useTranslation('voip');
   const config: Record<string, { icon: typeof CheckCircle; label: string; className: string }> = {
-    online: { icon: CheckCircle, label: t('VoIPPage.phoneStatus.online'), className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-    offline: { icon: XCircle, label: t('VoIPPage.phoneStatus.offline'), className: 'bg-red-500/10 text-red-500 border-red-500/20' },
-    in_call: { icon: PhoneCall, label: t('VoIPPage.phoneStatus.inCall'), className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
-    ringing: { icon: PhoneIncoming, label: t('VoIPPage.phoneStatus.ringing'), className: 'bg-blue-500/10 text-blue-500 border-blue-500/20 animate-pulse' },
+    online: { icon: CheckCircle, label: t('VoIPPage.phoneStatus.online'), className: 'bg-success/10 text-success border-success/20' },
+    offline: { icon: XCircle, label: t('VoIPPage.phoneStatus.offline'), className: 'bg-destructive/10 text-destructive border-destructive/20' },
+    in_call: { icon: PhoneCall, label: t('VoIPPage.phoneStatus.inCall'), className: 'bg-warning/10 text-warning border-warning/20' },
+    ringing: { icon: PhoneIncoming, label: t('VoIPPage.phoneStatus.ringing'), className: 'bg-info/10 text-info border-info/20 animate-pulse' },
     dnd: { icon: PhoneOff, label: t('VoIPPage.phoneStatus.dnd'), className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
     unknown: { icon: AlertCircle, label: t('VoIPPage.phoneStatus.unknown'), className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
@@ -255,8 +273,8 @@ function PhoneStatusBadge({ status }: { status: VoIPPhone['status'] }) {
 function CallDirectionBadge({ direction }: { direction: CallLog['direction'] }) {
   const { t } = useTranslation('voip');
   const config = {
-    inbound: { icon: PhoneIncoming, label: t('VoIPPage.callDirection.inbound'), className: 'text-blue-500' },
-    outbound: { icon: PhoneOutgoing, label: t('VoIPPage.callDirection.outbound'), className: 'text-emerald-500' },
+    inbound: { icon: PhoneIncoming, label: t('VoIPPage.callDirection.inbound'), className: 'text-info' },
+    outbound: { icon: PhoneOutgoing, label: t('VoIPPage.callDirection.outbound'), className: 'text-success' },
     internal: { icon: Phone, label: t('VoIPPage.callDirection.internal'), className: 'text-muted-foreground' },
   };
   const { icon: Icon, label, className } = config[direction] || config.internal;
@@ -271,62 +289,39 @@ function CallDirectionBadge({ direction }: { direction: CallLog['direction'] }) 
 /** PBX type badge */
 function PBXTypeBadge({ type }: { type: PBXSystem['pbx_type'] }) {
   const { t } = useTranslation('voip');
-  const config: Record<string, { label: string; className: string }> = {
-    freepbx: { label: 'FreePBX', className: 'bg-orange-500/10 text-orange-500 border-orange-500/20' },
-    asterisk: { label: 'Asterisk', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
-    freeswitch: { label: 'FreeSWITCH', className: 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20' },
-    '3cx': { label: '3CX', className: 'bg-green-500/10 text-green-500 border-green-500/20' },
-    other: { label: t('VoIPPage.pbxType.other'), className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
-  };
-  const { label, className } = config[type] || config.other;
-  return <Badge variant="outline" className={cn('gap-1', className)}>{label}</Badge>;
+  // The shared registry's colours, as on the PBX pages.
+  const known = ['freepbx', 'asterisk', '3cx', 'freeswitch'].includes(type);
+  return known
+    ? <TypeBadge type={type} hideIcon />
+    : <TypeBadge type="unknown" hideIcon>{t('VoIPPage.pbxType.other')}</TypeBadge>;
 }
 
 /** Ring strategy badge */
 function StrategyBadge({ strategy }: { strategy: RingGroup['ring_strategy'] }) {
   const { t } = useTranslation('voip');
-  const labels: Record<string, string> = {
-    ringall: t('VoIPPage.ringStrategy.ringall'),
-    hunt: t('VoIPPage.ringStrategy.hunt'),
-    memoryhunt: t('VoIPPage.ringStrategy.memoryhunt'),
-    random: t('VoIPPage.ringStrategy.random'),
-  };
   return (
-    <Badge variant="outline" className="bg-purple-500/10 text-purple-500 border-purple-500/20">
-      {labels[strategy] || strategy}
+    <Badge variant="outline" className="bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/20">
+      {ringStrategyLabel(t, strategy)}
     </Badge>
   );
 }
 
 /** Format seconds → human duration */
 function formatDuration(seconds: number): string {
-  if (!seconds || seconds <= 0) return '0s';
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  if (h > 0) return `${h}h ${m}m ${s}s`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
+  if (!seconds || seconds <= 0) return formatUnit(0, 'second');
+  return formatSpan(seconds, { parts: 3, smallest: 'second' });
 }
 
 /** Format time-ago string from ISO date */
-function timeAgo(dateStr?: string): string {
-  if (!dateStr) return 'Never';
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
-}
+const timeAgo = (dateStr?: string): string => relativeTimeOrNever(dateStr);
 
 // =============================================================================
 // Phone Device Card (Grandstream GDMS-style)
 // =============================================================================
 
 function PhoneDeviceCard({ phone }: { phone: VoIPPhone }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const isOnline = phone.status === 'online' || phone.status === 'in_call' || phone.status === 'ringing';
   return (
@@ -334,13 +329,13 @@ function PhoneDeviceCard({ phone }: { phone: VoIPPhone }) {
       <CardContent noOffset className="pb-4">
         <div className="flex items-start justify-between mb-3">
           <div className="flex items-center gap-3">
-            <div className={cn('p-3 rounded-lg', isOnline ? 'bg-emerald-500/10' : 'bg-muted')}>
-              <Phone className={cn('h-6 w-6', isOnline ? 'text-emerald-500' : 'text-muted-foreground')} />
+            <div className={cn('p-3 rounded-lg', isOnline ? 'bg-success/10' : 'bg-muted')}>
+              <Phone className={cn('h-6 w-6', isOnline ? 'text-success' : 'text-muted-foreground')} />
             </div>
             <div>
               <p className="font-medium leading-tight">{phone.name}</p>
               <p className="text-sm text-muted-foreground">
-                {phone.vendor ? `${phone.vendor} ${phone.model || ''}`.trim() : phone.model || t('VoIPPage.phoneCard.unknownDevice')}
+                {phone.vendor ? `${vendorLabel(phone.vendor)} ${phone.model || ''}`.trim() : phone.model || t('VoIPPage.phoneCard.unknownDevice')}
               </p>
             </div>
           </div>
@@ -401,6 +396,18 @@ const PBX_TYPE_OPTIONS = [
   { value: 'freepbx', label: 'FreePBX', description: 'FreePBX / Asterisk AMI', defaultPort: 443 },
 ] as const;
 
+const EMPTY_PBX_FORM = {
+  name: '',
+  pbx_type: 'freepbx',
+  ip_address: '',
+  api_port: 443,
+  sip_port: 5060,
+  description: '',
+  api_username: '',
+  api_password: '',
+  api_key: '',
+};
+
 function AddPBXDialog({
   open,
   onOpenChange,
@@ -411,17 +418,14 @@ function AddPBXDialog({
   isTesting,
 }: AddPBXDialogProps) {
   const { t } = useTranslation('voip');
-  const [form, setForm] = useState({
-    name: '',
-    pbx_type: 'freepbx',
-    ip_address: '',
-    api_port: 443,
-    sip_port: 5060,
-    description: '',
-    api_username: '',
-    api_password: '',
-    api_key: '',
-  });
+  const [form, setForm] = useState(EMPTY_PBX_FORM);
+  // A dialog that stays mounted keeps its state between opens: start each open clean (reopening showed the last
+  // attempt, after a Cancel or even after a successful add, password included).
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setForm(EMPTY_PBX_FORM);
+  }
 
   const updateField = (field: string, value: string | number) =>
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -457,7 +461,7 @@ function AddPBXDialog({
     });
   };
 
-  const canSubmit = form.name.trim() && form.ip_address.trim();
+  const canSubmit = form.name.trim() && form.ip_address.trim() && !netProblem('address', form.ip_address);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -471,13 +475,14 @@ function AddPBXDialog({
             {t('VoIPPage.addPbxDialog.description')}
           </DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmit(); }}>
 
         <div className="grid gap-4 py-2">
           {/* PBX Type */}
           <div className="grid gap-2">
             <Label htmlFor="pbx_type">{t('VoIPPage.addPbxDialog.pbxTypeLabel')}</Label>
             <Select value={form.pbx_type} onValueChange={handleTypeChange}>
-              <SelectTrigger>
+              <SelectTrigger id="pbx_type" aria-label={t('VoIPPage.addPbxDialog.pbxTypeLabel')}>
                 <SelectValue placeholder={t('VoIPPage.addPbxDialog.pbxTypePlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -508,7 +513,8 @@ function AddPBXDialog({
           <div className="grid grid-cols-2 gap-4">
             <div className="grid gap-2">
               <Label htmlFor="ip_address">{t('VoIPPage.addPbxDialog.ipAddressLabel')}</Label>
-              <Input
+              <CheckedInput
+                check="address"
                 id="ip_address"
                 placeholder="192.168.1.100"
                 value={form.ip_address}
@@ -518,20 +524,18 @@ function AddPBXDialog({
             <div className="grid grid-cols-2 gap-2">
               <div className="grid gap-2">
                 <Label htmlFor="api_port">{t('VoIPPage.addPbxDialog.apiPortLabel')}</Label>
-                <Input
-                  id="api_port"
-                  type="number"
+                <IntegerInput
+                  id="api_port" min={1} max={65535}
                   value={form.api_port}
-                  onChange={(e) => updateField('api_port', parseInt(e.target.value) || 443)}
+                  onValueChange={(n) => updateField('api_port', n)}
                 />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="sip_port">{t('VoIPPage.addPbxDialog.sipPortLabel')}</Label>
-                <Input
-                  id="sip_port"
-                  type="number"
+                <IntegerInput
+                  id="sip_port" min={1} max={65535}
                   value={form.sip_port}
-                  onChange={(e) => updateField('sip_port', parseInt(e.target.value) || 5060)}
+                  onValueChange={(n) => updateField('sip_port', n)}
                 />
               </div>
             </div>
@@ -543,7 +547,7 @@ function AddPBXDialog({
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="api_username">{t('VoIPPage.addPbxDialog.usernameLabel')}</Label>
-                <Input
+                <Input verbatim
                   id="api_username"
                   placeholder="admin"
                   value={form.api_username}
@@ -555,6 +559,7 @@ function AddPBXDialog({
                 <Input
                   id="api_password"
                   type="password"
+                  autoComplete="new-password"
                   placeholder="••••••••"
                   value={form.api_password}
                   onChange={(e) => updateField('api_password', e.target.value)}
@@ -565,6 +570,8 @@ function AddPBXDialog({
               <Label htmlFor="api_key">{t('VoIPPage.addPbxDialog.apiKeyLabel')}</Label>
               <Input
                 id="api_key"
+                type="password"
+                autoComplete="new-password"
                 placeholder={t('VoIPPage.addPbxDialog.apiKeyPlaceholder')}
                 value={form.api_key}
                 onChange={(e) => updateField('api_key', e.target.value)}
@@ -588,14 +595,14 @@ function AddPBXDialog({
             <Card className={cn(
               'border',
               testResult.status === 'success'
-                ? 'border-emerald-500/30 bg-emerald-500/5'
-                : 'border-red-500/30 bg-red-500/5',
+                ? 'border-success/30 bg-success/5'
+                : 'border-destructive/30 bg-destructive/5',
             )}>
               <CardContent noOffset className="py-3 flex items-center gap-3">
                 {testResult.status === 'success' ? (
-                  <CheckCircle className="h-5 w-5 text-emerald-500 flex-shrink-0" />
+                  <CheckCircle className="h-5 w-5 text-success flex-shrink-0" />
                 ) : (
-                  <XCircle className="h-5 w-5 text-red-500 flex-shrink-0" />
+                  <XCircle className="h-5 w-5 text-destructive flex-shrink-0" />
                 )}
                 <div>
                   <p className="text-sm font-medium">{testResult.message}</p>
@@ -611,10 +618,10 @@ function AddPBXDialog({
         </div>
 
         <DialogFooter className="gap-2 sm:gap-0">
-          <Button
+          <Button type="button"
             variant="outline"
             onClick={handleTest}
-            disabled={!form.ip_address.trim() || isTesting}
+            disabled={!form.ip_address.trim() || netProblem('address', form.ip_address) || isTesting}
           >
             {isTesting ? (
               <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
@@ -623,7 +630,7 @@ function AddPBXDialog({
             )}
             {t('VoIPPage.addPbxDialog.testConnection')}
           </Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || isSubmitting}>
+          <Button type="submit" disabled={!canSubmit || isSubmitting}>
             {isSubmitting ? (
               <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
             ) : (
@@ -632,6 +639,7 @@ function AddPBXDialog({
             {t('VoIPPage.addPbxDialog.addPbx')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -649,19 +657,28 @@ interface AddPhoneDialogProps {
   pbxSystems: PBXSystem[];
 }
 
+const EMPTY_PHONE_FORM = {
+  name: '',
+  vendor: '',
+  model: '',
+  mac_address: '',
+  ip_address: '',
+  serial_number: '',
+  location: '',
+  description: '',
+  pbx_id: '',
+};
+
 function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems }: AddPhoneDialogProps) {
   const { t } = useTranslation('voip');
-  const [form, setForm] = useState({
-    name: '',
-    vendor: '',
-    model: '',
-    mac_address: '',
-    ip_address: '',
-    serial_number: '',
-    location: '',
-    description: '',
-    pbx_id: '',
-  });
+  const [form, setForm] = useState(EMPTY_PHONE_FORM);
+  // A dialog that stays mounted keeps its state between opens: start each open clean (reopening showed the last
+  // attempt, after a Cancel or even after a successful add, password included).
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setForm(EMPTY_PHONE_FORM);
+  }
 
   const updateField = (field: string, value: string) =>
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -681,7 +698,7 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
     });
   };
 
-  const canSubmit = form.name.trim();
+  const canSubmit = form.name.trim() && !netProblem('address', form.ip_address);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -695,6 +712,7 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
             {t('VoIPPage.addPhoneDialog.description')}
           </DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmit(); }}>
 
         <div className="grid gap-4 py-2">
           {/* Name */}
@@ -713,7 +731,7 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
             <div className="grid gap-2">
               <Label htmlFor="vendor">{t('VoIPPage.addPhoneDialog.vendorLabel')}</Label>
               <Select value={form.vendor} onValueChange={(v) => updateField('vendor', v)}>
-                <SelectTrigger>
+                <SelectTrigger id="vendor" aria-label={t('VoIPPage.addPhoneDialog.vendorLabel')}>
                   <SelectValue placeholder={t('VoIPPage.addPhoneDialog.vendorPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -742,7 +760,7 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
           <div className="grid grid-cols-2 gap-4">
             <div className="grid gap-2">
               <Label htmlFor="phone_mac">{t('VoIPPage.addPhoneDialog.macLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="phone_mac"
                 placeholder="00:0B:82:XX:XX:XX"
                 value={form.mac_address}
@@ -751,7 +769,8 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
             </div>
             <div className="grid gap-2">
               <Label htmlFor="phone_ip">{t('VoIPPage.addPhoneDialog.ipLabel')}</Label>
-              <Input
+              <CheckedInput
+                check="address"
                 id="phone_ip"
                 placeholder="e.g. 192.168.1.150"
                 value={form.ip_address}
@@ -765,7 +784,7 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
             <div className="grid gap-2">
               <Label htmlFor="phone_pbx">{t('VoIPPage.addPhoneDialog.assignPbxLabel')}</Label>
               <Select value={form.pbx_id} onValueChange={(v) => updateField('pbx_id', v)}>
-                <SelectTrigger>
+                <SelectTrigger id="phone_pbx" aria-label={t('VoIPPage.addPhoneDialog.assignPbxLabel')}>
                   <SelectValue placeholder={t('VoIPPage.addPhoneDialog.assignPbxPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -814,8 +833,8 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('VoIPPage.addPhoneDialog.cancel')}</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || isSubmitting}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('VoIPPage.addPhoneDialog.cancel')}</Button>
+          <Button type="submit" disabled={!canSubmit || isSubmitting}>
             {isSubmitting ? (
               <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
             ) : (
@@ -824,6 +843,7 @@ function AddPhoneDialog({ open, onOpenChange, onSubmit, isSubmitting, pbxSystems
             {t('VoIPPage.addPhoneDialog.addPhone')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -861,6 +881,8 @@ function resolveTabFromPath(pathname: string): string {
 // =============================================================================
 
 export default function VoIPPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -868,7 +890,7 @@ export default function VoIPPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
-  const [phoneView, setPhoneView] = useState<'grid' | 'table'>('grid');
+  const [phoneView, setPhoneView] = useViewPreference('voip-phones', 'grid', ['grid', 'table'] as const);
   const [showAddPBX, setShowAddPBX] = useState(false);
   const [showAddPhone, setShowAddPhone] = useState(false);
 
@@ -905,29 +927,26 @@ export default function VoIPPage() {
   const { data: phonesRes, isLoading: phonesLoading, isError: phonesError, refetch: refetchPhones } = useQuery({
     queryKey: ['voip-phones', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getPhones({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
 
   const { data: statsRes, isError: statsError } = useQuery({
     queryKey: ['voip-phone-stats', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getPhoneStats(selectedSiteId ?? undefined),
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
 
   const { data: pbxRes, isLoading: pbxLoading, isError: pbxError, refetch: refetchPBX } = useQuery({
-    queryKey: ['voip-pbx', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getPBXSystems({ limit: 50, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
+    ...pbxListQuery(selectedSiteId),
   });
 
   const { data: extensionsRes, isLoading: extensionsLoading, isError: extensionsError } = useQuery({
-    queryKey: ['voip-all-extensions', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getAllExtensions({ limit: 500, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
+    ...allExtensionsQuery(selectedSiteId),
   });
 
   const { data: ringGroupsRes, isLoading: ringGroupsLoading, isError: ringGroupsError } = useQuery({
-    queryKey: ['voip-ring-groups', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getRingGroups({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
+    ...ringGroupsQuery(selectedSiteId),
   });
 
   const { data: callLogsRes, isLoading: logsLoading, isError: logsError, refetch: refetchLogs } = useQuery({
@@ -940,17 +959,17 @@ export default function VoIPPage() {
     queryFn: () => voipApi.getCallStats({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
   });
 
-  const { data: voicemailsRes, isLoading: voicemailsLoading, isError: voicemailsError, refetch: refetchVoicemails } = useQuery({
+  const { data: voicemailsRes, isLoading: voicemailsLoading, isFetching: voicemailsFetching, isError: voicemailsError, refetch: refetchVoicemails } = useQuery({
     queryKey: ['voip-voicemails', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getVoicemails({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
 
   const { data: voicemailStatsRes } = useQuery({
     queryKey: ['voip-voicemail-stats', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getVoicemailStats({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   // Derive PBX IDs early so we can aggregate queues & trunks across all PBX systems
@@ -959,25 +978,23 @@ export default function VoIPPage() {
     return (items as PBXSystem[]).map((p) => p.id);
   }, [pbxRes?.data]);
 
-  const { data: queuesData } = useQuery({
+  // A list only the dashboard and its own tab show refreshes only there. Queues and trunks are read from every PBX,
+  // every 30 s, behind every tab until 2026-12-08. Phones and the voicemail counts stay live (header and tab badge).
+  const showsList = (tab: string) => activeTab === 'dashboard' || activeTab === tab;
+
+  const { data: queuesData, error: queuesError, refetch: refetchQueues } = useQuery({
     queryKey: ['voip-all-queues', pbxIds, { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const results = await Promise.all(pbxIds.map((id) => voipApi.getPBXQueues(id)));
-      return results.flatMap((r) => r.data?.items ?? r.data ?? []);
-    },
+    queryFn: () => readEachPbx<CallQueue>(pbxIds, (id) => voipApi.getPBXQueues(id)),
     enabled: pbxIds.length > 0,
-    refetchInterval: 30_000,
+    refetchInterval: showsList('queues') ? 30_000 : false,
     staleTime: 10_000,
   });
 
-  const { data: trunksData } = useQuery({
+  const { data: trunksData, error: trunksError, refetch: refetchTrunks } = useQuery({
     queryKey: ['voip-all-trunks', pbxIds, { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const results = await Promise.all(pbxIds.map((id) => voipApi.getPBXTrunks(id)));
-      return results.flatMap((r) => r.data?.items ?? r.data ?? []);
-    },
+    queryFn: () => readEachPbx<SIPTrunk>(pbxIds, (id) => voipApi.getPBXTrunks(id)),
     enabled: pbxIds.length > 0,
-    refetchInterval: 30_000,
+    refetchInterval: activeTab === 'dashboard' ? 30_000 : false,
     staleTime: 10_000,
   });
 
@@ -1011,8 +1028,8 @@ export default function VoIPPage() {
       const members = rgForm.members.split(',').map((m) => m.trim()).filter(Boolean);
       return voipApi.createRingGroup({
         pbx_id: rgForm.pbx_id,
-        group_number: rgForm.group_number,
-        name: rgForm.name,
+        group_number: rgForm.group_number.trim(),
+        name: rgForm.name.trim(),
         ring_strategy: rgForm.ring_strategy,
         ring_time: Number(rgForm.ring_time) || 20,
         members,
@@ -1037,6 +1054,8 @@ export default function VoIPPage() {
   const syncPBXMutation = useMutation({
     mutationFn: (id: string) => voipApi.syncPBX(id),
     onSuccess: () => {
+      // 202: the sync is queued and runs in the background.
+      toast({ title: t('VoIPPage.toasts.syncStarted'), description: t('VoIPPage.toasts.syncStartedDesc') });
       queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
       queryClient.invalidateQueries({ queryKey: ['voip-all-extensions'] });
     },
@@ -1054,6 +1073,11 @@ export default function VoIPPage() {
     }) => voipApi.testPBXConnection(data),
     onError: (err: any) => toast({ title: t('VoIPPage.toasts.connectionTestFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
+  // The last test's result belongs to the last attempt: a new Add PBX starts without it.
+  const openAddPbx = () => {
+    testConnectionMutation.reset();
+    setShowAddPBX(true);
+  };
 
   // ─────────────────────────────────────────────────────────────────
   // Phone Mutations
@@ -1062,8 +1086,7 @@ export default function VoIPPage() {
   const createPhoneMutation = useMutation({
     mutationFn: (data: any) => voipApi.createPhone(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
-      queryClient.invalidateQueries({ queryKey: ['voip-phone-stats'] });
+      void refreshPhones(queryClient);
       setShowAddPhone(false);
     },
     onError: (err: any) => toast({ title: t('VoIPPage.toasts.createPhoneFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
@@ -1072,8 +1095,7 @@ export default function VoIPPage() {
   const deletePhoneMutation = useMutation({
     mutationFn: (id: string) => voipApi.deletePhone(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
-      queryClient.invalidateQueries({ queryKey: ['voip-phone-stats'] });
+      void refreshPhones(queryClient);
     },
     onError: (err: any) => toast({ title: t('VoIPPage.toasts.deletePhoneFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
@@ -1120,9 +1142,14 @@ export default function VoIPPage() {
     offline: phones.filter((p) => p.status === 'offline').length,
     in_call: phones.filter((p) => p.status === 'in_call').length,
   };
+  // No stats reply and no phone list to count (loading, or both reads failed): the counts read "-", not 0.
+  const phoneStatsUnknown = !statsRes?.data && (phonesLoading || phonesError);
+  const phoneCount = (n: number): number | string => (phoneStatsUnknown ? '-' : n);
 
-  const queues: CallQueue[] = queuesData ?? [];
-  const trunks: SIPTrunk[] = trunksData ?? [];
+  const queues: CallQueue[] = queuesData?.items ?? [];
+  const trunks: SIPTrunk[] = trunksData?.items ?? [];
+  const pbxNames = (ids: string[] | undefined): string =>
+    (ids ?? []).map((id) => pbxSystems.find((p) => p.id === id)?.name || id).join(', ');
   const voicemails: VoicemailMessage[] = voicemailsRes?.data?.items ?? voicemailsRes?.data ?? [];
   const voicemailStats = voicemailStatsRes?.data ?? { total: voicemails.length, unread: voicemails.filter((v) => !v.is_read).length, urgent: 0 };
 
@@ -1134,26 +1161,32 @@ export default function VoIPPage() {
 
   const filteredPhones = useMemo(
     () =>
-      phones.filter(
-        (p) =>
-          p.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          p.extension_id?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          p.ip_address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          p.mac_address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          p.vendor?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          p.model?.toLowerCase().includes(searchQuery.toLowerCase()),
-      ),
+      phones.filter((p) => {
+        const q = searchQuery.trim().toLowerCase();
+        return (
+          !q ||
+          p.name?.toLowerCase().includes(q) ||
+          p.extension_id?.toLowerCase().includes(q) ||
+          p.ip_address?.toLowerCase().includes(q) ||
+          textMatches(p.mac_address, q) ||
+          p.vendor?.toLowerCase().includes(q) ||
+          p.model?.toLowerCase().includes(q)
+        );
+      }),
     [phones, searchQuery],
   );
 
   const filteredExtensions = useMemo(
     () =>
-      extensions.filter(
-        (e) =>
-          e.extension_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          e.display_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          e.caller_id_name?.toLowerCase().includes(searchQuery.toLowerCase()),
-      ),
+      extensions.filter((e) => {
+        const q = searchQuery.trim().toLowerCase();
+        return (
+          !q ||
+          e.extension_number?.toLowerCase().includes(q) ||
+          e.display_name?.toLowerCase().includes(q) ||
+          e.caller_id_name?.toLowerCase().includes(q)
+        );
+      }),
     [extensions, searchQuery],
   );
 
@@ -1177,15 +1210,7 @@ export default function VoIPPage() {
       log.start_time,
     ].map(escape).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `call-logs-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`call-logs-${localDate()}.csv`, csv);
   }, [callLogs]);
 
   // ─────────────────────────────────────────────────────────────────
@@ -1204,7 +1229,7 @@ export default function VoIPPage() {
           <div>
             <div className="font-medium">{phone.name}</div>
             <div className="text-sm text-muted-foreground">
-              {phone.vendor ? `${phone.vendor} ${phone.model || ''}`.trim() : phone.model || t('VoIPPage.common.unknown')}
+              {phone.vendor ? `${vendorLabel(phone.vendor)} ${phone.model || ''}`.trim() : phone.model || t('VoIPPage.common.unknown')}
             </div>
           </div>
         </div>
@@ -1251,7 +1276,7 @@ export default function VoIPPage() {
       cell: (phone) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
+            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem><Phone className="h-4 w-4 mr-2" />{t('VoIPPage.phoneActions.viewDetails')}</DropdownMenuItem>
@@ -1261,7 +1286,7 @@ export default function VoIPPage() {
             <DropdownMenuItem><Settings className="h-4 w-4 mr-2" />{t('VoIPPage.phoneActions.provisionConfig')}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              className="text-red-500 focus:text-red-500"
+              className="text-destructive focus:text-destructive"
               onClick={async () => {
                 const ok = await confirm({
                   title: t('VoIPPage.confirm.deletePhone', { name: phone.name }),
@@ -1289,8 +1314,8 @@ export default function VoIPPage() {
       header: t('VoIPPage.pbxColumns.pbxSystem'),
       cell: (pbx) => (
         <div className="flex items-center gap-3">
-          <div className={cn('p-2 rounded-lg', pbx.is_active ? 'bg-emerald-500/10' : 'bg-muted')}>
-            <Server className={cn('h-4 w-4', pbx.is_active ? 'text-emerald-500' : 'text-muted-foreground')} />
+          <div className={cn('p-2 rounded-lg', pbx.is_active ? 'bg-success/10' : 'bg-muted')}>
+            <Server className={cn('h-4 w-4', pbx.is_active ? 'text-success' : 'text-muted-foreground')} />
           </div>
           <div>
             <div className="font-medium">{pbx.name}</div>
@@ -1318,7 +1343,7 @@ export default function VoIPPage() {
       id: 'status',
       header: t('VoIPPage.pbxColumns.status'),
       cell: (pbx) => (
-        <Badge variant="outline" className={cn('gap-1', pbx.is_active ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-red-500/10 text-red-500 border-red-500/20')}>
+        <Badge variant="outline" className={cn('gap-1', pbx.is_active ? 'bg-success/10 text-success border-success/20' : 'bg-destructive/10 text-destructive border-destructive/20')}>
           {pbx.is_active ? <Link2 className="h-3 w-3" /> : <Unlink className="h-3 w-3" />}
           {pbx.is_active ? t('VoIPPage.pbxStatus.connected') : t('VoIPPage.pbxStatus.disconnected')}
         </Badge>
@@ -1335,21 +1360,21 @@ export default function VoIPPage() {
       cell: (pbx) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
+            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem><Settings className="h-4 w-4 mr-2" />{t('VoIPPage.pbxActions.configure')}</DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => window.open(`https://${pbx.ip_address}:${pbx.api_port || 443}`, '_blank', 'noopener,noreferrer')}
+              onClick={() => { const url = hostUrl('https', pbx.ip_address, pbx.api_port || 443); if (url) window.open(url, '_blank', 'noopener,noreferrer'); }}
             >
               <ExternalLink className="h-4 w-4 mr-2" />{t('VoIPPage.pbxActions.openAdminUi')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => syncPBXMutation.mutate(pbx.id)}>
+            <DropdownMenuItem disabled={syncPBXMutation.isPending} onClick={() => syncPBXMutation.mutate(pbx.id)}>
               <RefreshCw className="h-4 w-4 mr-2" />{t('VoIPPage.pbxActions.syncExtensions')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              className="text-red-500 focus:text-red-500"
+              className="text-destructive focus:text-destructive"
               onClick={async () => {
                 const ok = await confirm({
                   title: t('VoIPPage.confirm.deletePbxTitle', { name: pbx.name }),
@@ -1402,7 +1427,7 @@ export default function VoIPPage() {
       id: 'voicemail',
       header: t('VoIPPage.extensionColumns.voicemail'),
       cell: (ext) => (
-        <Badge variant="outline" className={cn('gap-1', ext.voicemail_enabled ? 'bg-blue-500/10 text-blue-500 border-blue-500/20' : 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20')}>
+        <Badge variant="outline" className={cn('gap-1', ext.voicemail_enabled ? 'bg-info/10 text-info border-info/20' : 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20')}>
           <Voicemail className="h-3 w-3" />
           {ext.voicemail_enabled ? t('VoIPPage.common.enabled') : t('VoIPPage.common.disabled')}
         </Badge>
@@ -1412,7 +1437,7 @@ export default function VoIPPage() {
       id: 'status',
       header: t('VoIPPage.extensionColumns.status'),
       cell: (ext) => (
-        <Badge variant="outline" className={cn('gap-1', ext.is_active ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20')}>
+        <Badge variant="outline" className={cn('gap-1', ext.is_active ? 'bg-success/10 text-success border-success/20' : 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20')}>
           {ext.is_active ? <CheckCircle className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
           {ext.is_active ? t('VoIPPage.common.active') : t('VoIPPage.common.inactive')}
         </Badge>
@@ -1424,7 +1449,7 @@ export default function VoIPPage() {
       cell: () => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
+            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem><Phone className="h-4 w-4 mr-2" />{t('VoIPPage.extensionActions.viewDetails')}</DropdownMenuItem>
@@ -1459,7 +1484,7 @@ export default function VoIPPage() {
     {
       id: 'ring_time',
       header: t('VoIPPage.ringGroupColumns.ringTime'),
-      cell: (rg) => <span className="text-sm">{rg.ring_time}s</span>,
+      cell: (rg) => <span className="text-sm">{formatUnit(rg.ring_time, 'second')}</span>,
     },
     {
       id: 'members',
@@ -1475,7 +1500,7 @@ export default function VoIPPage() {
       id: 'status',
       header: t('VoIPPage.ringGroupColumns.status'),
       cell: (rg) => (
-        <Badge variant="outline" className={cn('gap-1', rg.is_active ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20')}>
+        <Badge variant="outline" className={cn('gap-1', rg.is_active ? 'bg-success/10 text-success border-success/20' : 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20')}>
           {rg.is_active ? <CheckCircle className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
           {rg.is_active ? t('VoIPPage.common.active') : t('VoIPPage.common.inactive')}
         </Badge>
@@ -1485,7 +1510,7 @@ export default function VoIPPage() {
       id: 'actions',
       header: '',
       cell: (rg) => (
-        <Button
+        <Button disabled={deleteRingGroupMutation.isPending} aria-label={t('common:delete')} title={t('common:delete')}
           variant="ghost"
           size="sm"
           className="text-destructive"
@@ -1539,10 +1564,10 @@ export default function VoIPPage() {
       header: t('VoIPPage.callLogColumns.status'),
       cell: (log) => {
         const sc: Record<string, { icon: typeof PhoneCall; label: string; className: string }> = {
-          answered: { icon: PhoneCall, label: t('VoIPPage.callStatus.answered'), className: 'text-emerald-500' },
-          missed: { icon: PhoneMissed, label: t('VoIPPage.callStatus.missed'), className: 'text-red-500' },
-          voicemail: { icon: Voicemail, label: t('VoIPPage.callStatus.voicemail'), className: 'text-blue-500' },
-          failed: { icon: XCircle, label: t('VoIPPage.callStatus.failed'), className: 'text-red-500' },
+          answered: { icon: PhoneCall, label: t('VoIPPage.callStatus.answered'), className: 'text-success' },
+          missed: { icon: PhoneMissed, label: t('VoIPPage.callStatus.missed'), className: 'text-destructive' },
+          voicemail: { icon: Voicemail, label: t('VoIPPage.callStatus.voicemail'), className: 'text-info' },
+          failed: { icon: XCircle, label: t('VoIPPage.callStatus.failed'), className: 'text-destructive' },
         };
         const { icon: Icon, label, className } = sc[log.status] || sc.failed;
         return (
@@ -1569,8 +1594,8 @@ export default function VoIPPage() {
       cell: (log) => (
         <span className="text-sm text-muted-foreground">
           {log.start_time && isValid(new Date(log.start_time))
-            ? new Date(log.start_time).toLocaleString()
-            : '—'}
+            ? formatDateTime(new Date(log.start_time))
+            : '-'}
         </span>
       ),
     },
@@ -1579,7 +1604,7 @@ export default function VoIPPage() {
       header: '',
       cell: (log) =>
         log.recording_path ? (
-          <Button variant="ghost" size="icon" title={t('VoIPPage.callLogColumns.playRecording')}>
+          <Button variant="ghost" size="icon" aria-label={t('VoIPPage.callLogColumns.playRecording')} title={t('VoIPPage.callLogColumns.playRecording')}>
             <Play className="h-4 w-4" />
           </Button>
         ) : null,
@@ -1596,22 +1621,22 @@ export default function VoIPPage() {
       <StatsGrid
         columns={4}
         stats={[
-          { title: t('VoIPPage.stats.totalPhones'), value: stats.total, icon: Phone, variant: 'primary' },
+          { title: t('VoIPPage.stats.totalPhones'), value: phoneCount(stats.total), icon: Phone, variant: 'primary' },
           {
             title: t('VoIPPage.stats.online'),
-            value: stats.online,
+            value: phoneCount(stats.online),
             icon: Wifi,
             variant: 'success',
-            description: t('VoIPPage.stats.percentOfFleet', { percent: stats.total ? Math.round((stats.online / stats.total) * 100) : 0 }),
+            description: phoneStatsUnknown ? undefined : t('VoIPPage.stats.percentOfFleet', { percent: stats.total ? Math.round((stats.online / stats.total) * 100) : 0 }),
           },
           {
             title: t('VoIPPage.stats.inCall'),
-            value: stats.in_call,
+            value: phoneCount(stats.in_call),
             icon: PhoneCall,
             variant: 'warning',
             description: t('VoIPPage.stats.activeRightNow'),
           },
-          { title: t('VoIPPage.stats.offline'), value: stats.offline, icon: WifiOff, variant: 'destructive' },
+          { title: t('VoIPPage.stats.offline'), value: phoneCount(stats.offline), icon: WifiOff, variant: 'destructive' },
         ]}
       />
 
@@ -1636,7 +1661,7 @@ export default function VoIPPage() {
               pbxSystems.map((pbx) => (
                 <div key={pbx.id} className="flex items-center justify-between p-3 bg-muted/50 rounded-lg">
                   <div className="flex items-center gap-3">
-                    <div className={cn('w-2.5 h-2.5 rounded-full', pbx.is_active ? 'bg-emerald-500' : 'bg-red-500')} />
+                    <div className={cn('w-2.5 h-2.5 rounded-full', pbx.is_active ? 'bg-success' : 'bg-destructive')} />
                     <div>
                       <p className="font-medium text-sm">{pbx.name}</p>
                       <p className="text-xs text-muted-foreground">{pbx.pbx_type?.toUpperCase() ?? '-'} · {pbx.ip_address || t('VoIPPage.common.notAvailable')}</p>
@@ -1658,13 +1683,19 @@ export default function VoIPPage() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            {trunksError && <ErrorState variant="compact" error={trunksError} onRetry={() => void refetchTrunks()} />}
+            {!!trunksData?.failed.length && (
+              <InlineErrorBanner onRetry={() => void refetchTrunks()}>
+                {t('VoIPPage.dashboard.trunksPartial', { names: pbxNames(trunksData.failed) })}
+              </InlineErrorBanner>
+            )}
             {trunks.map((trunk) => (
               <div key={trunk.id} className="flex items-center justify-between p-3 bg-muted/50 rounded-lg">
                 <div className="flex items-center gap-3">
-                  <div className={cn('w-2.5 h-2.5 rounded-full', trunk.is_registered ? 'bg-emerald-500' : 'bg-red-500')} />
+                  <div className={cn('w-2.5 h-2.5 rounded-full', trunk.is_registered ? 'bg-success' : 'bg-destructive')} />
                   <div>
                     <p className="font-medium text-sm">{trunk.name}</p>
-                    <p className="text-xs text-muted-foreground">{trunk.provider} · {trunk.host}</p>
+                    <p className="text-xs text-muted-foreground">{[trunk.provider, trunk.host].filter(Boolean).join(' · ')}</p>
                   </div>
                 </div>
                 <span className="text-sm text-muted-foreground">{t('VoIPPage.dashboard.channels', { active: trunk.active_channels, max: trunk.max_channels })}</span>
@@ -1675,6 +1706,12 @@ export default function VoIPPage() {
       </div>
 
       {/* Queue status cards */}
+      {queuesError && <ErrorState variant="card" error={queuesError} onRetry={() => void refetchQueues()} />}
+      {!!queuesData?.failed.length && (
+        <InlineErrorBanner onRetry={() => void refetchQueues()}>
+          {t('VoIPPage.dashboard.queuesPartial', { names: pbxNames(queuesData.failed) })}
+        </InlineErrorBanner>
+      )}
       {queues.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {queues.map((queue) => (
@@ -1686,18 +1723,18 @@ export default function VoIPPage() {
                     <p className="text-sm text-muted-foreground">{t('VoIPPage.queues.queueNumber', { number: queue.queue_number })}</p>
                   </div>
                   {queue.calls_waiting > 0 && (
-                    <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/20">
+                    <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20">
                       {t('VoIPPage.queues.callsWaiting', { count: queue.calls_waiting })}
                     </Badge>
                   )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 text-center">
                   <div>
-                    <p className="text-2xl font-bold text-blue-500">{queue.current_callers}</p>
+                    <p className="text-2xl font-bold text-info">{queue.current_callers}</p>
                     <p className="text-xs text-muted-foreground">{t('VoIPPage.queues.inQueue')}</p>
                   </div>
                   <div>
-                    <p className="text-2xl font-bold text-emerald-500">{queue.available_agents}</p>
+                    <p className="text-2xl font-bold text-success">{queue.available_agents}</p>
                     <p className="text-xs text-muted-foreground">{t('VoIPPage.queues.agents')}</p>
                   </div>
                   <div>
@@ -1717,18 +1754,19 @@ export default function VoIPPage() {
         stats={[
           {
             title: t('VoIPPage.summary.extensions'),
-            value: extensions.length,
+            value: extensionsLoading || extensionsError ? '-' : extensions.length,
             icon: Hash,
             variant: 'primary',
-            description: t('VoIPPage.summary.activeCount', { count: extensions.filter((e) => e.is_active).length }),
+            description: extensionsLoading || extensionsError ? undefined : t('VoIPPage.summary.activeCount', { count: extensions.filter((e) => e.is_active).length }),
           },
-          { title: t('VoIPPage.summary.ringGroups'), value: ringGroups.length, icon: Users, variant: 'primary' },
+          { title: t('VoIPPage.summary.ringGroups'), value: ringGroupsLoading || ringGroupsError ? '-' : ringGroups.length, icon: Users, variant: 'primary' },
           {
             title: t('VoIPPage.summary.voicemails'),
-            value: unreadVoicemails,
+            // Voicemail messages are not imported yet (Voicemail page notice): no count to report.
+            value: '-',
             icon: Voicemail,
-            variant: 'warning',
-            description: t('VoIPPage.summary.unreadMessages'),
+            variant: 'default',
+            description: t('VoIPPage.summary.voicemailNotImported'),
           },
         ]}
       />
@@ -1772,14 +1810,15 @@ export default function VoIPPage() {
             value={searchQuery}
             onChange={setSearchQuery}
             placeholder={t('VoIPPage.phones.searchPlaceholder')}
+            resultCount={filteredPhones.length}
           />
-          <Button variant="outline" size="icon" title={t('VoIPPage.common.filter')}>
+          <Button variant="outline" size="icon" aria-label={t('VoIPPage.common.filter')} title={t('VoIPPage.common.filter')}>
             <Filter className="h-4 w-4" />
           </Button>
         </div>
         <div className="flex items-center gap-2">
           <div className="flex border border-border rounded-md overflow-hidden">
-            <Button
+            <Button aria-label={t('common:gridView')} title={t('common:gridView')} aria-pressed={phoneView === 'grid'}
               variant={phoneView === 'grid' ? 'secondary' : 'ghost'}
               size="sm"
               className="rounded-none"
@@ -1787,7 +1826,7 @@ export default function VoIPPage() {
             >
               <BarChart3 className="h-4 w-4" />
             </Button>
-            <Button
+            <Button aria-label={t('common:listView')} title={t('common:listView')} aria-pressed={phoneView === 'table'}
               variant={phoneView === 'table' ? 'secondary' : 'ghost'}
               size="sm"
               className="rounded-none"
@@ -1800,10 +1839,10 @@ export default function VoIPPage() {
       </div>
 
       {/* Grandstream GDMS-style device management banner */}
-      <Card className="border-blue-500/20 bg-blue-500/5">
+      <Card className="border-info/20 bg-info/5">
         <CardContent noOffset className="flex items-center justify-between py-3">
           <div className="flex items-center gap-3">
-            <Shield className="h-5 w-5 text-blue-500" />
+            <Shield className="h-5 w-5 text-info" />
             <div>
               <p className="text-sm font-medium">{t('VoIPPage.phones.zeroTouchTitle')}</p>
               <p className="text-xs text-muted-foreground">
@@ -1840,8 +1879,8 @@ export default function VoIPPage() {
             ))}
           </div>
         ) : filteredPhones.length === 0 ? (
-          searchQuery ? (
-            <NoResultsState searchQuery={searchQuery} onClear={() => setSearchQuery('')} />
+          searchQuery.trim() ? (
+            <NoResultsState searchQuery={searchQuery.trim()} onClear={() => setSearchQuery('')} />
           ) : (
             <EmptyState
               icon={Phone}
@@ -1858,7 +1897,7 @@ export default function VoIPPage() {
         )
       ) : (
         <DataTable
-          data={filteredPhones}
+          data={filteredPhones} searchQuery={searchQuery}
           columns={phoneColumns}
           isLoading={phonesLoading}
           searchable={false}
@@ -1875,10 +1914,10 @@ export default function VoIPPage() {
   const renderPBX = () => (
     <div className="space-y-4">
       {/* PBX integration banner */}
-      <Card className="border-orange-500/20 bg-orange-500/5">
+      <Card className="border-info/20 bg-info/5">
         <CardContent noOffset className="flex items-center justify-between py-3">
           <div className="flex items-center gap-3">
-            <Server className="h-5 w-5 text-orange-500" />
+            <Server className="h-5 w-5 text-info" />
             <div>
               <p className="text-sm font-medium">{t('VoIPPage.pbxTab.bannerTitle')}</p>
               <p className="text-xs text-muted-foreground">
@@ -1886,7 +1925,7 @@ export default function VoIPPage() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" onClick={() => setShowAddPBX(true)}>
+          <Button variant="outline" size="sm" onClick={openAddPbx}>
             <Plus className="h-4 w-4 mr-2" />
             {t('VoIPPage.pbxTab.addPbx')}
           </Button>
@@ -1910,7 +1949,7 @@ export default function VoIPPage() {
               icon={Server}
               title={t('VoIPPage.pbxTab.emptyTitle')}
               description={t('VoIPPage.pbxTab.emptyDescription')}
-              action={{ label: t('VoIPPage.pbxTab.addPbxSystem'), onClick: () => setShowAddPBX(true) }}
+              action={{ label: t('VoIPPage.pbxTab.addPbxSystem'), onClick: openAddPbx }}
             />
           }
         />
@@ -1929,6 +1968,7 @@ export default function VoIPPage() {
           value={searchQuery}
           onChange={setSearchQuery}
           placeholder={t('VoIPPage.extensionsTab.searchPlaceholder')}
+          resultCount={filteredExtensions.length}
         />
       </div>
       <Card>
@@ -1938,7 +1978,7 @@ export default function VoIPPage() {
         </CardHeader>
         <DataTable
           embedded
-          data={filteredExtensions}
+          data={filteredExtensions} searchQuery={searchQuery}
           columns={extensionColumns}
           isLoading={extensionsLoading}
           searchable={false}
@@ -2008,18 +2048,18 @@ export default function VoIPPage() {
                     <p className="text-sm text-muted-foreground">{t('VoIPPage.queues.queueNumberStrategy', { number: queue.queue_number, strategy: queue.strategy })}</p>
                   </div>
                   {queue.calls_waiting > 0 && (
-                    <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/20">
+                    <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20">
                       {t('VoIPPage.queues.callsWaiting', { count: queue.calls_waiting })}
                     </Badge>
                   )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 text-center">
                   <div>
-                    <p className="text-2xl font-bold text-blue-500">{queue.current_callers}</p>
+                    <p className="text-2xl font-bold text-info">{queue.current_callers}</p>
                     <p className="text-xs text-muted-foreground">{t('VoIPPage.queues.inQueue')}</p>
                   </div>
                   <div>
-                    <p className="text-2xl font-bold text-emerald-500">{queue.available_agents}</p>
+                    <p className="text-2xl font-bold text-success">{queue.available_agents}</p>
                     <p className="text-xs text-muted-foreground">{t('VoIPPage.queues.agents')}</p>
                   </div>
                   <div>
@@ -2055,7 +2095,7 @@ export default function VoIPPage() {
             onChange={setSearchQuery}
             placeholder={t('VoIPPage.callHistory.searchPlaceholder')}
           />
-          <Button variant="outline" size="icon" title={t('VoIPPage.common.filter')}>
+          <Button variant="outline" size="icon" aria-label={t('VoIPPage.common.filter')} title={t('VoIPPage.common.filter')}>
             <Filter className="h-4 w-4" />
           </Button>
         </div>
@@ -2080,12 +2120,14 @@ export default function VoIPPage() {
   // ─────────────────────────────────────────────────────────────────
 
   const renderVoicemail = () => {
+    const vmQ = searchQuery.trim().toLowerCase();
     const filteredVoicemails = voicemails.filter(
       (vm) =>
-        vm.caller_id?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        vm.caller_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        vm.extension_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        vm.transcription?.toLowerCase().includes(searchQuery.toLowerCase()),
+        !vmQ ||
+        vm.caller_id?.toLowerCase().includes(vmQ) ||
+        vm.caller_name?.toLowerCase().includes(vmQ) ||
+        vm.extension_number?.toLowerCase().includes(vmQ) ||
+        vm.transcription?.toLowerCase().includes(vmQ),
     );
 
     return (
@@ -2095,9 +2137,10 @@ export default function VoIPPage() {
           value={searchQuery}
           onChange={setSearchQuery}
           placeholder={t('VoIPPage.voicemail.searchPlaceholder')}
+          resultCount={filteredVoicemails.length}
         />
-        <Button variant="outline" size="sm" onClick={() => refetchVoicemails()} disabled={voicemailsLoading}>
-          <RefreshCw className={cn('h-4 w-4 mr-2', voicemailsLoading && 'animate-spin')} />
+        <Button variant="outline" size="sm" onClick={() => refetchVoicemails()} disabled={voicemailsFetching}>
+          <RefreshCw className={cn('h-4 w-4 mr-2', voicemailsFetching && 'animate-spin')} />
           {t('VoIPPage.voicemail.refresh')}
         </Button>
         {voicemailStats.unread > 0 && (
@@ -2109,6 +2152,8 @@ export default function VoIPPage() {
         <div className="flex items-center justify-center py-16">
           <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
+      ) : filteredVoicemails.length === 0 && vmQ ? (
+        <NoResultsState searchQuery={searchQuery.trim()} onClear={() => setSearchQuery('')} />
       ) : filteredVoicemails.length === 0 ? (
         <EmptyState
           icon={Voicemail}
@@ -2123,62 +2168,65 @@ export default function VoIPPage() {
               key={vm.id}
               className={cn(
                 'transition-colors',
-                !vm.is_read && 'border-blue-500/30 bg-blue-500/5',
+                !vm.is_read && 'border-info/30 bg-info/5',
               )}
             >
               <CardContent noOffset className="flex items-center justify-between py-3">
                 <div className="flex items-center gap-3">
-                  <div className={cn('p-2 rounded-full', vm.is_urgent ? 'bg-red-500/10 text-red-500' : 'bg-muted text-muted-foreground')}>
+                  <div className={cn('p-2 rounded-full', vm.is_urgent ? 'bg-destructive/10 text-destructive' : 'bg-muted text-muted-foreground')}>
                     <Voicemail className="h-5 w-5" />
                   </div>
                   <div>
                     <p className="font-medium flex items-center gap-2">
                       {vm.caller_id}
                       {vm.is_urgent && (
-                        <Badge variant="outline" className="bg-red-500/10 text-red-500 border-red-500/20 text-xs">{t('VoIPPage.voicemail.urgent')}</Badge>
+                        <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/20 text-xs">{t('VoIPPage.voicemail.urgent')}</Badge>
                       )}
                       {!vm.is_read && (
-                        <Badge variant="outline" className="bg-blue-500/10 text-blue-500 border-blue-500/20 text-xs">{t('VoIPPage.voicemail.new')}</Badge>
+                        <Badge variant="outline" className="bg-info/10 text-info border-info/20 text-xs">{t('VoIPPage.voicemail.new')}</Badge>
                       )}
                     </p>
                     <p className="text-sm text-muted-foreground">
-                      {t('VoIPPage.voicemail.extDate', { ext: vm.extension_number, date: vm.message_date && isValid(new Date(vm.message_date)) ? new Date(vm.message_date).toLocaleString() : '—' })}
+                      {t('VoIPPage.voicemail.extDate', { ext: vm.extension_number, date: vm.message_date && isValid(new Date(vm.message_date)) ? formatDateTime(new Date(vm.message_date)) : '-' })}
                     </p>
                     {vm.transcription && (
-                      <p className="text-sm text-muted-foreground mt-1 max-w-lg truncate">{vm.transcription}</p>
+                      <p title={vm.transcription} className="text-sm text-muted-foreground mt-1 max-w-lg truncate">{vm.transcription}</p>
                     )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="text-sm text-muted-foreground mr-2">
-                    {Math.floor((vm.duration ?? 0) / 60)}:{((vm.duration ?? 0) % 60).toString().padStart(2, '0')}
+                    {formatClock(vm.duration)}
                   </span>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    title={vm.is_read ? t('VoIPPage.voicemail.play') : t('VoIPPage.voicemail.playMarkRead')}
-                    onClick={() => {
-                      if (!vm.is_read) markVoicemailReadMutation.mutate(vm.id);
-                    }}
-                  >
-                    <Play className="h-4 w-4" />
-                  </Button>
+                  {/* The recording stays on the PBX and no endpoint returns it (GET /voip/voicemails/{id}/download
+                      answers 501), so nothing here can play. This button was "Play" / "Play & mark read" and only
+                      ever marked the message read; it now says that, and only where there is something to mark. */}
+                  {!vm.is_read && (
+                    <Button disabled={markVoicemailReadMutation.isPending}
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t('VoIPPage.voicemail.markRead')} title={t('VoIPPage.voicemail.markRead')}
+                      onClick={() => markVoicemailReadMutation.mutate(vm.id)}
+                    >
+                      <MailOpen className="h-4 w-4" />
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     size="icon"
                     disabled
-                    title={t('VoIPPage.voicemail.downloadUnavailable')}
+                    aria-label={t('VoIPPage.voicemail.downloadUnavailable')} title={t('VoIPPage.voicemail.downloadUnavailable')}
                   >
                     <Download className="h-4 w-4" />
                   </Button>
-                  <Button
+                  <Button disabled={deleteVoicemailMutation.isPending}
                     variant="ghost"
                     size="icon"
-                    title={t('VoIPPage.voicemail.delete')}
+                    aria-label={t('VoIPPage.voicemail.delete')} title={t('VoIPPage.voicemail.delete')}
                     className="text-destructive hover:text-destructive/80 hover:bg-destructive/10"
                     onClick={async () => {
                       const when = vm.message_date && isValid(new Date(vm.message_date))
-                        ? new Date(vm.message_date).toLocaleString()
+                        ? formatDateTime(new Date(vm.message_date))
                         : '';
                       const label = [vm.caller_id, when].filter(Boolean).join(' · ');
                       const ok = await confirm({
@@ -2245,10 +2293,10 @@ export default function VoIPPage() {
       <StatsGrid
         columns={4}
         stats={[
-          { title: t('VoIPPage.stats.totalPhones'), value: stats.total, icon: Phone, variant: 'primary' },
-          { title: t('VoIPPage.stats.online'), value: stats.online, icon: CheckCircle, variant: 'success' },
-          { title: t('VoIPPage.stats.inCall'), value: stats.in_call, icon: PhoneCall, variant: 'warning' },
-          { title: t('VoIPPage.stats.offline'), value: stats.offline, icon: PhoneOff, variant: 'default' },
+          { title: t('VoIPPage.stats.totalPhones'), value: phoneCount(stats.total), icon: Phone, variant: 'primary' },
+          { title: t('VoIPPage.stats.online'), value: phoneCount(stats.online), icon: CheckCircle, variant: 'success' },
+          { title: t('VoIPPage.stats.inCall'), value: phoneCount(stats.in_call), icon: PhoneCall, variant: 'warning' },
+          { title: t('VoIPPage.stats.offline'), value: phoneCount(stats.offline), icon: PhoneOff, variant: 'default' },
         ]}
       />
 
@@ -2325,7 +2373,7 @@ export default function VoIPPage() {
       />
 
       {/* ─── Add Ring Group Dialog ──────────────────────────────── */}
-      <Dialog open={showAddRingGroup} onOpenChange={setShowAddRingGroup}>
+      <Dialog open={showAddRingGroup} onOpenChange={(o) => { if (!createRingGroupMutation.isPending) setShowAddRingGroup(o); }}>
         <DialogContent className="sm:max-w-[480px]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -2334,11 +2382,12 @@ export default function VoIPPage() {
             </DialogTitle>
             <DialogDescription>{t('VoIPPage.ringGroupsTab.cardDescription')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createRingGroupMutation.mutate(); }}>
           <div className="space-y-4 py-2">
             <div className="space-y-2">
-              <Label>{t('VoIPPage.ringGroupColumns.ringGroup')}</Label>
+              <Label>{t('VoIPPage.ringGroupDialog.pbx')}<RequiredMark /></Label>
               <Select value={rgForm.pbx_id} onValueChange={(v) => setRgForm((f) => ({ ...f, pbx_id: v }))}>
-                <SelectTrigger>
+                <SelectTrigger aria-required="true" aria-label={t('VoIPPage.ringGroupDialog.pbx')}>
                   <SelectValue placeholder="PBX" />
                 </SelectTrigger>
                 <SelectContent>
@@ -2350,8 +2399,8 @@ export default function VoIPPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
-                <Label>#</Label>
-                <Input
+                <Label>{t('VoIPPage.ringGroupDialog.groupNumber')}<RequiredMark /></Label>
+                <CheckedInput check="dialNumber" required inputMode="numeric" aria-label={t('VoIPPage.ringGroupDialog.groupNumber')}
                   placeholder="600"
                   value={rgForm.group_number}
                   onChange={(e) => setRgForm((f) => ({ ...f, group_number: e.target.value }))}
@@ -2359,18 +2408,17 @@ export default function VoIPPage() {
               </div>
               <div className="space-y-2">
                 <Label>{t('VoIPPage.ringGroupColumns.ringTime')}</Label>
-                <Input
-                  type="number"
+                <IntegerInput aria-label={t('VoIPPage.ringGroupColumns.ringTime')}
                   min={1}
                   max={300}
                   value={rgForm.ring_time}
-                  onChange={(e) => setRgForm((f) => ({ ...f, ring_time: Number(e.target.value) }))}
+                  onValueChange={(n) => setRgForm((f) => ({ ...f, ring_time: n }))}
                 />
               </div>
             </div>
             <div className="space-y-2">
-              <Label>{t('VoIPPage.ringGroupColumns.ringGroup')}</Label>
-              <Input
+              <Label>{t('VoIPPage.ringGroupDialog.name')}<RequiredMark /></Label>
+              <Input required aria-label={t('VoIPPage.ringGroupDialog.name')}
                 value={rgForm.name}
                 onChange={(e) => setRgForm((f) => ({ ...f, name: e.target.value }))}
               />
@@ -2378,7 +2426,7 @@ export default function VoIPPage() {
             <div className="space-y-2">
               <Label>{t('VoIPPage.ringGroupColumns.strategy')}</Label>
               <Select value={rgForm.ring_strategy} onValueChange={(v) => setRgForm((f) => ({ ...f, ring_strategy: v }))}>
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('VoIPPage.ringGroupColumns.strategy')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -2391,7 +2439,7 @@ export default function VoIPPage() {
             </div>
             <div className="space-y-2">
               <Label>{t('VoIPPage.ringGroupColumns.members')}</Label>
-              <Input
+              <Input aria-label={t('VoIPPage.ringGroupColumns.members')}
                 placeholder="100, 101, 102"
                 value={rgForm.members}
                 onChange={(e) => setRgForm((f) => ({ ...f, members: e.target.value }))}
@@ -2399,16 +2447,17 @@ export default function VoIPPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowAddRingGroup(false)}>
+            <Button type="button" variant="outline" onClick={() => setShowAddRingGroup(false)}>
               {t('common:cancel')}
             </Button>
             <Button
-              onClick={() => createRingGroupMutation.mutate()}
-              disabled={!rgForm.pbx_id || !rgForm.group_number || !rgForm.name || createRingGroupMutation.isPending}
+              type="submit"
+              disabled={!rgForm.pbx_id || !rgForm.group_number.trim() || netProblem('dialNumber', rgForm.group_number) || !rgForm.name.trim() || createRingGroupMutation.isPending}
             >
               {createRingGroupMutation.isPending ? t('common:loading') : t('common:create')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

@@ -13,7 +13,20 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    event,
+    select,
+    text,
+)
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -317,6 +330,14 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     # Configuration
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
+    # Raised by every save that changes how the controller is reached
+    # (``CONTROLLER_REACH_COLUMNS``, ``CONTROLLER_REACH_CONFIG_KEYS``; 057, US-2). A
+    # staged write refuses when it differs from the one its operation loaded
+    # (``app/core/controller_reach.py``).
+    reach_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+
     # Auto-sync settings
     sync_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sync_interval_seconds: Mapped[int] = mapped_column(default=300, nullable=False)
@@ -405,6 +426,112 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
             self.config = {}
         updated = {**self.config, "site_mappings": value}
         self.config = updated
+
+
+# How a controller is reached: where it is, how it is spoken to, with what login, and
+# the vendor settings an adapter is built with (an Omada cloud controller, a Proxmox
+# token, a UniFi site). Discovery's own keys in ``config`` (sync timings, error
+# history, runtime status) are not among them. The FreeSDN site counts too: a write
+# was checked against the site its controller was in, so a move to another site
+# waits for the writes being sent and refuses the ones loaded before it.
+CONTROLLER_REACH_COLUMNS = (
+    "site_id",
+    "controller_type",
+    "host",
+    "port",
+    "use_ssl",
+    "verify_ssl",
+    "credential_id",
+)
+CONTROLLER_REACH_CONFIG_KEYS = (
+    "connection_mode",
+    "username",
+    "password",
+    "client_id",
+    "client_secret",
+    "omada_id",
+    "cloud_region",
+    "token_id",
+    "token_secret",
+    "realm",
+    "site",
+    "is_unifi_os",
+)
+
+
+def _reach_of(config: Any) -> dict[str, Any]:
+    config = config if isinstance(config, dict) else {}
+    return {key: config.get(key) for key in CONTROLLER_REACH_CONFIG_KEYS}
+
+
+def _reach_differs(target: Controller, stored: Any, columns: list[str], config: bool) -> bool:
+    written = target.__dict__
+    if any(written.get(name) != stored._mapping[name] for name in columns):
+        return True
+    return config and _reach_of(written.get("config")) != _reach_of(stored.config)
+
+
+@event.listens_for(Controller, "before_update")
+def _raise_reach_revision(_mapper: Any, connection: Any, target: Controller) -> None:
+    """A save that changes how the controller is reached, by any writer (the settings
+    edit, a paired gateway's refresh, a delete), waits for the writes being sent to it,
+    keeps new ones off until it commits, and raises ``reach_revision``. What is saved is
+    compared with the row it replaces, not with what this session loaded: a ``config``
+    saved with ``flag_modified`` has no earlier value in its history, and one loaded
+    before another save would hide that save. A poller's status or its own ``config``
+    keys change nothing here."""
+    from app.core.controller_reach import lock_for_save, operation_var, save_locks
+
+    state = sa_inspect(target)
+    columns = [
+        name
+        for name in (*CONTROLLER_REACH_COLUMNS, "deleted_at")
+        if state.attrs[name].history.has_changes()
+    ]
+    config = state.attrs["config"].history.has_changes()
+    if not columns and not config:
+        return
+    table = Controller.__table__
+    query = select(table.c.reach_revision, table.c.config, *(table.c[n] for n in columns)).where(
+        table.c.id == target.id
+    )
+    with save_locks():
+        # The row first, as the UPDATE would take it: a save of it uncommitted is
+        # waited for and then seen, so a copy loaded before it counts as a change.
+        stored = connection.execute(query.with_for_update(key_share=True)).one_or_none()
+        if stored is None or not _reach_differs(target, stored, columns, config):
+            return
+        lock_for_save(connection, target.id)
+    target.reach_revision = stored.reach_revision + 1
+    operation = operation_var.get()
+    if operation is not None:
+        # This operation made the change: what it holds is the new settings.
+        operation.seen[target.id] = target.reach_revision
+
+
+@event.listens_for(Controller, "before_delete")
+def _lock_reach_on_delete(_mapper: Any, connection: Any, target: Controller) -> None:
+    """A controller is not deleted while a write is being sent to it."""
+    from app.core.controller_reach import lock_for_save, save_locks
+
+    table = Controller.__table__
+    with save_locks():
+        connection.execute(select(table.c.id).where(table.c.id == target.id).with_for_update())
+        lock_for_save(connection, target.id)
+
+
+@event.listens_for(Controller, "load")
+def _seen_on_load(target: Controller, _context: Any) -> None:
+    from app.core.controller_reach import record_seen
+
+    record_seen(target.__dict__.get("id"), target.__dict__.get("reach_revision"))
+
+
+@event.listens_for(Controller, "refresh")
+def _seen_on_refresh(target: Controller, _context: Any, _attrs: Any) -> None:
+    from app.core.controller_reach import record_seen
+
+    record_seen(target.__dict__.get("id"), target.__dict__.get("reach_revision"))
 
 
 # ===========================================

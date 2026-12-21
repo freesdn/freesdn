@@ -9,7 +9,7 @@
     },
     "tabs": {
       "overview": "Overview",
-      "allLogs": "All Logs"
+      "allLogs": "All logs"
     },
     "levels": {
       "debug": "Debug",
@@ -25,16 +25,16 @@
       "device": "Device",
       "database": "Database",
       "system": "System",
-      "user": "User Action",
+      "user": "User action",
       "network": "Network",
       "scheduler": "Scheduler"
     },
     "timeRanges": {
-      "1h": "Last Hour",
-      "6h": "Last 6 Hours",
-      "24h": "Last 24 Hours",
-      "7d": "Last 7 Days",
-      "30d": "Last 30 Days"
+      "1h": "Last hour",
+      "6h": "Last 6 hours",
+      "24h": "Last 24 hours",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days"
     },
     "attentionTypes": {
       "security": "security",
@@ -44,7 +44,7 @@
     },
     "charts": {
       "noData": "No data",
-      "eventsErrors": "{{events}} events / {{errors}} errors"
+      "eventsErrors": "{{events}} / {{errors}}"
     },
     "metric": {
       "trendVsPrior": "{{pct}}% vs prior",
@@ -52,53 +52,53 @@
     },
     "overview": {
       "loadError": "Failed to load system health data. Please try again.",
-      "loading": "Loading system health...",
+      "loading": "Loading system health…",
       "kpi": {
         "events24h": "Events (24h)",
         "inSevenDays": "{{count}} in 7 days",
         "errors": "Errors",
         "warnings": "Warnings",
         "critical": "Critical",
-        "successRate": "Success Rate",
-        "openIncidents": "Open Incidents",
-        "failedLogins24h": "Failed Logins (24h)",
-        "ipBlocksActive": "IP Blocks Active",
-        "avgResponse": "Avg Response",
-        "p95Subtitle": "P95: {{ms}}ms"
+        "successRate": "Success rate",
+        "openIncidents": "Open incidents",
+        "failedLogins24h": "Failed logins (24h)",
+        "ipBlocksActive": "IP blocks active",
+        "avgResponse": "Avg response",
+        "p95Subtitle": "P95: {{ms}}"
       },
       "activity": {
-        "title": "7-Day Activity",
+        "title": "7-Day activity",
         "description": "Events, errors, and warnings per day",
         "legendTotal": "Total",
         "legendErrors": "Errors",
         "legendWarnings": "Warnings"
       },
       "attention": {
-        "title": "Needs Attention",
+        "title": "Needs attention",
         "description": "Critical items from across all modules",
         "allClear": "All clear · no items need attention"
       },
       "performance": {
         "title": "Performance",
-        "avgResponse": "Avg Response",
-        "p95Response": "P95 Response",
-        "successRate": "Success Rate",
-        "errorRate": "Error Rate"
+        "avgResponse": "Avg response",
+        "p95Response": "P95 response",
+        "successRate": "Success rate",
+        "errorRate": "Error rate"
       },
       "pulse": {
-        "title": "System Pulse",
+        "title": "System pulse",
         "events24h": "Events (24h)",
         "events7d": "Events (7d)",
-        "unresolvedAnomalies": "Unresolved Anomalies",
-        "activeIpBlocks": "Active IP Blocks"
+        "unresolvedAnomalies": "Unresolved anomalies",
+        "activeIpBlocks": "Active IP blocks"
       },
       "quickLinks": {
-        "title": "Quick Links",
+        "title": "Quick links",
         "description": "Jump to dedicated pages",
-        "securityOps": "Security Operations",
-        "incidentMgmt": "Incident Management",
-        "alertTriage": "Alert Triage",
-        "analyticsDashboard": "Analytics Dashboard"
+        "securityOps": "Security operations",
+        "incidentMgmt": "Incident management",
+        "alertTriage": "Alert triage",
+        "analyticsDashboard": "Analytics dashboard"
       }
     },
     "entry": {
@@ -111,22 +111,22 @@
     },
     "allLogs": {
       "loadError": "Failed to load log data. Please try again.",
-      "loading": "Loading logs...",
-      "searchPlaceholder": "Search logs...",
-      "allSources": "All Sources",
+      "loading": "Loading logs…",
+      "searchPlaceholder": "Search logs…",
+      "allSources": "All sources",
       "live": "Live",
       "exportJson": "JSON",
       "exportCsv": "CSV",
       "stats": {
-        "totalEvents": "Total Events",
+        "totalEvents": "Total events",
         "errors": "Errors",
         "warnings": "Warnings",
-        "errorRate": "Error Rate",
-        "avgResponse": "Avg Response"
+        "errorRate": "Error rate",
+        "avgResponse": "Avg response"
       },
       "charts": {
-        "hourlyActivity": "Hourly Activity",
-        "levelDistribution": "Level Distribution"
+        "hourlyActivity": "Hourly activity",
+        "levelDistribution": "Level distribution"
       },
       "filters": {
         "label": "Filters:",
@@ -141,6 +141,7 @@
       },
       "pagination": {
         "showing": "Showing {{from}}-{{to}} of {{total}} entries",
+        "showing_one": "Showing {{from}}-{{to}} of {{total}} entry",
         "previous": "Previous",
         "next": "Next",
         "pageOf": "Page {{page}} of {{pages}}"

@@ -49,6 +49,13 @@ describe('formatConfigValue', () => {
   });
 
   it('inlines a small flat object', () => {
-    expect(fmt({ mode: 'auto', lease_time: 3600 })).toBe('mode: auto, lease time: 3600');
+    expect(fmt({ mode: 'auto', lease_time: 3600 })).toBe('Mode: auto, Lease time: 3600');
+  });
+  it('shows a timestamp in the locale format, not as an ISO string', () => {
+    const withDate = { ...labels, date: (d: Date) => `day ${d.getUTCDate()}` };
+    expect(formatConfigValue('2026-12-06T17:26:40.258Z', withDate)).toBe('day 6');
+    expect(formatConfigValue('2026-12-06T17:26:40+02:00', withDate)).toBe('day 6');
+    expect(formatConfigValue('2026-12-06', withDate)).toBe('2026-12-06');
+    expect(formatConfigValue('2026-12-06T17:26:40.258Z', labels)).toBe('2026-12-06T17:26:40.258Z');
   });
 });

@@ -115,11 +115,25 @@
         "saved": "Guardado",
         "keyConfigured": "Clave de cifrado configurada",
         "savedToast": "Clave de cifrado guardada",
-        "saveFailedToast": "No se pudo guardar la clave de cifrado"
+        "saveFailedToast": "No se pudo guardar la clave de cifrado",
+        "removeConfirm": {
+          "title": "¿Quitar la clave de cifrado?",
+          "description": "FreeSDN elimina la clave que guardó para esta cámara. La cámara no se modifica.",
+          "action": "Quitar clave"
+        }
+      },
+      "webPort": {
+        "title": "Puerto web",
+        "label": "Puerto de la API web",
+        "description": "El puerto de la API web de la cámara (Hikvision ISAPI, ONVIF), usado para capturas y ajustes. El vídeo usa el puerto RTSP. Vacío: 80 para Hikvision; si no, el puerto RTSP.",
+        "placeholder": "Sin definir",
+        "save": "Guardar puerto",
+        "savedToast": "Puerto web guardado",
+        "saveFailedToast": "No se pudo guardar el puerto web"
       }
     },
     "stream": {
-      "connecting": "Conectando a la transmisión...",
+      "connecting": "Conectando a la transmisión…",
       "mainStreamHd": "Transmisión principal (HD)",
       "subStreamSd": "Transmisión secundaria (SD)",
       "unavailable": "Transmisión no disponible",
@@ -142,7 +156,7 @@
     "image": {
       "title": "Ajustes de imagen",
       "unsaved": "Sin guardar",
-      "loading": "Cargando ajustes de imagen...",
+      "loading": "Cargando ajustes de imagen…",
       "unavailable": "No se pueden cargar los ajustes de imagen. Es posible que esta cámara no admita el ajuste de imagen.",
       "retry": "Reintentar",
       "brightness": "Brillo",
@@ -159,7 +173,42 @@
       "save": "Guardar",
       "saveError": "No se pudieron guardar los ajustes. Inténtalo de nuevo.",
       "saveSuccess": "Ajustes guardados correctamente.",
-      "saveFailedToast": "No se pudieron guardar los ajustes de imagen"
+      "saveFailedToast": "No se pudieron guardar los ajustes de imagen",
+      "values": {
+        "off": "Apagado",
+        "close": "Apagado",
+        "on": "Encendido",
+        "open": "Encendido",
+        "auto": "Automático",
+        "manual": "Manual",
+        "day": "Día",
+        "night": "Noche",
+        "schedule": "Programado",
+        "eventtrigger": "Por evento",
+        "general": "General",
+        "advanced": "Avanzado",
+        "irisfirst": "Prioridad de iris",
+        "shutterfirst": "Prioridad de obturador",
+        "gainfirst": "Prioridad de ganancia",
+        "pal": "PAL",
+        "ntsc": "NTSC",
+        "up": "Arriba",
+        "down": "Abajo",
+        "left": "Izquierda",
+        "right": "Derecha",
+        "middle": "Centro",
+        "center": "Centro"
+      },
+      "notReported": "No informado",
+      "withLevel": "{{value}}, nivel {{level}}",
+      "readFailed": "La cámara no devolvió su configuración de imagen. Puede estar desconectada u ocupada; inténtelo de nuevo.",
+      "wdrMode": {
+        "open": "Activado",
+        "close": "Desactivado",
+        "auto": "Automático"
+      },
+      "wdrLevel": "Nivel {{level}}",
+      "wdrHelp": "Automático deja el rango dinámico amplio a la cámara. Una cámara que solo tiene activado y desactivado rechaza Automático, y el cambio se revierte."
     },
     "recordings": {
       "exportClip": {
@@ -209,6 +258,13 @@
         "maxDuration": "La duración máxima del clip es de 4 horas",
         "exportFailed": "Error al exportar"
       }
+    },
+    "cameraTypes": {
+      "ip_camera": "Cámara IP",
+      "ptz_camera": "Cámara PTZ",
+      "doorbell": "Timbre",
+      "intercom": "Intercomunicador",
+      "fixed": "Fija"
     }
   },
   "CameraDisplayWall": {
@@ -243,7 +299,8 @@
   "CamerasPage": {
     "title": "Cámaras",
     "headerDescription": "{{total}} cámaras · {{online}} en línea",
-    "searchPlaceholder": "Buscar cámaras...",
+    "headerDescription_one": "{{total}} cámara · {{online}} en línea",
+    "searchPlaceholder": "Buscar cámaras…",
     "unknown": "Desconocido",
     "unknownCamera": "Cámara desconocida",
     "itemNameCameras": "cámaras",
@@ -267,7 +324,7 @@
     "actions": {
       "liveView": "Vista en vivo",
       "cancel": "Cancelar",
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "update": "Actualizar",
       "create": "Crear",
       "saveView": "Guardar vista",
@@ -292,7 +349,7 @@
       "namePlaceholder": "p. ej. Estacionamiento",
       "descriptionLabel": "Descripción",
       "optional": "(opcional)",
-      "descriptionPlaceholder": "Descripción breve...",
+      "descriptionPlaceholder": "Descripción breve…",
       "colorLabel": "Color",
       "selectCameras": "Seleccionar cámaras",
       "selectedCount": "{{count}} seleccionadas",
@@ -301,14 +358,16 @@
       "clearSelection": "Borrar selección",
       "noMatchTitle": "Ninguna cámara coincide con los filtros",
       "noMatchDescription": "Intenta ajustar tu búsqueda o los criterios de filtro.",
-      "selectColor": "Seleccionar color {{color}}"
+      "selectColor": "Seleccionar color {{color}}",
+      "description": "Asigne un nombre al grupo y elija las cámaras que pertenecen a él."
     },
     "saveViewDialog": {
       "title": "Guardar vista personalizada",
       "nameLabel": "Nombre de la vista",
       "namePlaceholder": "p. ej. Entrada principal",
       "shareLabel": "Compartir con el equipo",
-      "summary": "Diseño: {{layout}} · {{count}} cámara(s)"
+      "summary_one": "Diseño: {{layout}} · {{count}} cámara",
+      "summary_other": "Diseño: {{layout}} · {{count}} cámaras"
     },
     "sidebar": {
       "groups": "Grupos",
@@ -353,9 +412,11 @@
       "reachable": "{{percent}}% accesibles",
       "noCameras": "Sin cámaras",
       "recording": "Grabando",
+      "recordingNotTracked": "Aún no se registra",
       "activelyRecording": "Grabando activamente",
       "issues": "Problemas",
-      "issuesDescription": "{{offline}} desconectadas · {{errors}} errores"
+      "issuesDescription": "{{offline}} desconectadas · {{errors}} errores",
+      "issuesDescription_one": "{{offline}} desconectadas · {{errors}} error"
     },
     "columns": {
       "camera": "Cámara",
@@ -370,14 +431,17 @@
     },
     "empty": {
       "noCamerasTitle": "No se encontraron cámaras",
-      "noCamerasDescription": "Ajusta tus filtros o agrega una nueva cámara."
+      "noCamerasDescription": "Ajusta tus filtros o agrega una nueva cámara.",
+      "noMatchTitle": "Ninguna cámara coincide con estos filtros"
     },
     "pagination": {
       "previous": "Anterior",
       "next": "Siguiente",
       "pageOf": "{{current}} de {{total}}",
       "cameraCount": "({{count}} cámaras)",
+      "cameraCount_one": "({{count}} cámara)",
       "cameraTotal": "{{count}} cámaras",
+      "cameraTotal_one": "{{count}} cámara",
       "serverPage": "conjunto {{current}}/{{total}}",
       "range": "{{from}}-{{to}} de {{total}}"
     },
@@ -426,9 +490,9 @@
       "createDialogTitle": "Nueva plantilla de grabación",
       "createDialogDescription": "Cree una plantilla que pueda aplicar a las cámaras de forma masiva.",
       "nameLabel": "Nombre de la plantilla",
-      "namePlaceholder": "p. ej., 24/7 continuo",
+      "namePlaceholder": "p. ej. 24/7 continuo",
       "descriptionLabel": "Descripción",
-      "descriptionPlaceholder": "Breve descripción..."
+      "descriptionPlaceholder": "Breve descripción…"
     },
     "bulk": {
       "openInLiveWall": "Abrir en el muro en vivo",
@@ -439,7 +503,8 @@
       "deleteGroup": "¿Eliminar el grupo \"{{name}}\"?",
       "deleteView": "¿Eliminar la vista \"{{name}}\"?",
       "deleteTemplate": "¿Eliminar la plantilla \"{{name}}\"?",
-      "deleteCameras": "¿Eliminar {{count}} cámara(s)? Esta acción no se puede deshacer."
+      "deleteCameras_one": "¿Eliminar {{count}} cámara? Esta acción no se puede deshacer.",
+      "deleteCameras_other": "¿Eliminar {{count}} cámaras? Esta acción no se puede deshacer."
     },
     "eventToasts": {
       "motion": "Movimiento detectado",
@@ -458,19 +523,23 @@
       "deleteGroupFailed": "No se pudo eliminar el grupo",
       "deleteViewFailed": "No se pudo eliminar la vista",
       "ackEventFailed": "No se pudo confirmar el evento",
-      "eventsAcknowledged": "{{count}} evento(s) confirmado(s)",
+      "eventsAcknowledged_one": "{{count}} evento confirmado",
+      "eventsAcknowledged_other": "{{count}} eventos confirmados",
       "ackEventsFailed": "No se pudieron confirmar los eventos",
       "templateDeleted": "Plantilla eliminada",
       "deleteTemplateFailed": "No se pudo eliminar la plantilla",
-      "camerasDeleted": "{{count}} cámara(s) eliminada(s)",
+      "camerasDeleted_one": "{{count}} cámara eliminada",
+      "camerasDeleted_other": "{{count}} cámaras eliminadas",
       "camerasDeletedPartial": "{{succeeded}} de {{total}} eliminadas, {{failed}} fallaron",
       "deleteCamerasFailed": "No se pudieron eliminar las cámaras",
       "camerasAddedToGroup": "Cámaras añadidas al grupo",
       "assignGroupFailed": "No se pudieron asignar las cámaras al grupo",
       "templateCreated": "Plantilla \"{{name}}\" creada",
       "createTemplateFailed": "No se pudo crear la plantilla",
-      "scheduleApplied": "Horario aplicado a {{count}} cámara(s)",
-      "applyScheduleFailed": "No se pudo aplicar el horario"
+      "scheduleApplied_one": "Horario aplicado a {{count}} cámara",
+      "scheduleApplied_other": "Horario aplicado a {{count}} cámaras",
+      "applyScheduleFailed": "No se pudo aplicar el horario",
+      "groupMembersUnknown": "No se pudieron leer las cámaras del grupo, así que no se añadió nada."
     },
     "deleteDialog": {
       "groupTitle": "¿Eliminar grupo?",
@@ -480,12 +549,14 @@
       "templateTitle": "¿Eliminar plantilla?",
       "templateDescription": "¿Eliminar la plantilla \"{{name}}\"? Esto no se puede deshacer.",
       "bulkTitle": "¿Eliminar cámaras?",
-      "bulkDescription": "¿Eliminar {{count}} cámara(s)? Esto no se puede deshacer."
+      "bulkDescription_one": "¿Eliminar {{count}} cámara? Esto no se puede deshacer.",
+      "bulkDescription_other": "¿Eliminar {{count}} cámaras? Esto no se puede deshacer."
     }
   },
   "CameraWallPage": {
     "title": "Muro de cámaras",
     "description": "{{count}} cámaras disponibles",
+    "description_one": "{{count}} cámara disponible",
     "actions": {
       "displayMode": "Modo de visualización",
       "backToCameras": "Volver a cámaras"
@@ -496,7 +567,7 @@
   },
   "CameraWallPopout": {
     "documentTitle": "Muro de cámaras",
-    "loading": "Cargando cámaras...",
+    "loading": "Cargando cámaras…",
     "error": "No se pudieron cargar las cámaras. Verifica tu conexión y vuelve a cargar."
   },
   "MultiPlaybackPage": {
@@ -525,7 +596,7 @@
     },
     "picker": {
       "title": "Cámaras",
-      "searchPlaceholder": "Buscar cámaras...",
+      "searchPlaceholder": "Buscar cámaras…",
       "active": "Activa",
       "noCamerasFound": "No se encontraron cámaras"
     },
@@ -559,12 +630,15 @@
       "duration": "Duración",
       "watermark": "Marca de agua",
       "holdN": "Retener {{count}} cámaras",
+      "holdN_one": "Retener {{count}} cámara",
       "hint": "Sella la misma ventana de cada cámara de la cuadrícula en almacenamiento a prueba de manipulaciones con un hash SHA-256, un clip por cámara, cadena de custodia válida en tribunales.",
       "held": "Retención de evidencia creada para {{count}} cámaras, archivando en segundo plano",
+      "held_one": "Retención de evidencia creada para {{count}} cámara, archivando en segundo plano",
       "failed": "No se pudieron crear las retenciones de evidencia",
       "releaseFailed": "No se pudo liberar la retención de evidencia",
       "holdsTitle": "Retenciones de estas cámaras",
-      "downloadBundle": "Descargar paquete ({{count}})"
+      "downloadBundle": "Descargar paquete ({{count}})",
+      "holdsUnavailable": "FreeSDN no pudo cargar las retenciones de estas cámaras, así que puede existir una que no se muestra aquí. {{reason}}"
     }
   },
   "CameraReportsPage": {
@@ -589,13 +663,6 @@
     "common": {
       "yes": "Sí",
       "no": "No"
-    },
-    "timeAgo": {
-      "never": "nunca",
-      "justNow": "ahora mismo",
-      "minutes": "hace {{n}} min",
-      "hours": "hace {{n}} h",
-      "days": "hace {{n}} d"
     },
     "status": {
       "online": "En línea",
@@ -649,12 +716,13 @@
       "online": "En línea",
       "offline": "Desconectados",
       "recording": "Grabando",
+      "recordingNotTracked": "Aún no se registra",
       "cpu": "CPU",
       "storage": "Almacenamiento"
     },
     "tabs": {
       "overview": "Resumen",
-      "channels": "Canales ({{n}})",
+      "channels": "Canales",
       "storage": "Almacenamiento",
       "network": "Red",
       "playback": "Reproducción",
@@ -691,19 +759,42 @@
       "nvrClock": "Reloj del NVR",
       "timeMode": "Modo de hora",
       "manual": "Manual",
-      "ntpServer": "Servidor NTP"
+      "ntpServer": "Servidor NTP",
+      "offset": {
+        "label": "Desfase del reloj",
+        "inStep": "Sincronizado con FreeSDN",
+        "behind": "{{amount}} por detrás de FreeSDN",
+        "ahead": "{{amount}} por delante de FreeSDN",
+        "seconds": "{{s}} s",
+        "minutes": "{{m}} min",
+        "minutesSeconds": "{{m}} min {{s}} s",
+        "warnHint": "Ajuste la hora del grabador (NTP). Las grabaciones llevan su reloj, así que las horas de FreeSDN fallan por esta diferencia y los últimos minutos no se reproducen."
+      }
     },
     "tracks": {
       "title": "Pistas de grabación ({{n}})",
       "trackId": "ID de pista",
       "channel": "Canal",
+      "stream": "Flujo",
+      "codec": "Códec",
+      "resolution": "Resolución",
+      "mode": "Modo",
       "type": "Tipo",
       "enabled": "Habilitada",
       "loop": "Bucle",
       "description": "Descripción",
       "showingCount": "Mostrando {{shown}} de {{total}}",
       "showAll": "Mostrar todo",
-      "showLess": "Mostrar menos"
+      "showLess": "Mostrar menos",
+      "streams": {
+        "main": "Principal",
+        "sub": "Secundario",
+        "third": "Tercero"
+      },
+      "modes": {
+        "CMR": "Continuo"
+      },
+      "enabledHint": "Según el interruptor del horario de grabación"
     },
     "encryption": {
       "title": "Cifrado de transmisión",
@@ -713,7 +804,12 @@
       "saveKey": "Guardar clave",
       "remove": "Quitar",
       "saved": "Guardado",
-      "saveError": "No se pudo guardar la clave de cifrado. Inténtelo de nuevo."
+      "saveError": "No se pudo guardar la clave de cifrado. Inténtelo de nuevo.",
+      "removeConfirm": {
+        "title": "¿Quitar la clave de cifrado?",
+        "description": "FreeSDN elimina la clave que guardó para este NVR. El NVR no se modifica.",
+        "action": "Quitar clave"
+      }
     },
     "channels": {
       "empty": "No se encontraron canales. Intente sincronizar el NVR.",
@@ -749,8 +845,10 @@
     },
     "storage": {
       "realtimeTitle": "Almacenamiento y salud en tiempo real",
-      "disksDetected": "{{n}} disco(s) detectado(s)",
-      "disksNeedAttention": "· {{n}} disco(s) requieren atención",
+      "disksDetected_one": "{{count}} disco detectado",
+      "disksDetected_other": "{{count}} discos detectados",
+      "disksNeedAttention_one": "· {{count}} disco requieren atención",
+      "disksNeedAttention_other": "· {{count}} discos requieren atención",
       "refresh": "Actualizar",
       "totalCapacity": "Capacidad total",
       "used": "Usado",
@@ -758,14 +856,17 @@
       "diskHealth": "Salud del disco",
       "pctUtilised": "{{pct}}% utilizado",
       "pctAvailable": "{{pct}}% disponible",
-      "issues": "{{n}} problema(s)",
+      "issues_one": "{{count}} problema",
+      "issues_other": "{{count}} problemas",
       "attentionRequired": "Requiere atención inmediata",
       "allGood": "Todo correcto",
-      "disksHealthy": "{{n}} disco(s) en buen estado",
+      "disksHealthy_one": "{{count}} disco en buen estado",
+      "disksHealthy_other": "{{count}} discos en buen estado",
       "usedValue": "{{value}} usado",
       "freeValue": "{{value}} libre",
       "freeOfTotal": "{{free}} libre de {{total}}",
       "pctOfTotal": "{{pct}}% de {{total}}",
+      "fullIsNormal": "Los discos llenos son normales en un NVR que sobrescribe las grabaciones más antiguas. Si la sobrescritura está desactivada, la grabación se detiene cuando se llenan.",
       "utilisationRemaining": "{{pct}}% de uso · {{remaining}} restante",
       "usedCached": "{{value}} usado (en caché)",
       "totalValue": "{{value}} en total",
@@ -780,12 +881,16 @@
       "dailyRateValue": "~{{value}} GB/día",
       "daysRemainingLabel": "Días restantes",
       "daysRemainingValue": "~{{n}} días",
+      "daysRemainingValue_one": "~{{n}} día",
       "criticalTitle": "Almacenamiento críticamente bajo",
       "criticalBody": "Considere habilitar la grabación solo por movimiento o ampliar la capacidad de almacenamiento.",
       "mediumTip": "Consejo: Habilite la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} días.",
+      "mediumTip_one": "Consejo: Habilite la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} día.",
       "estimateBadge": "Estimación",
       "estimateDisclaimer": "Estimado a partir de una sola muestra de uso, no de una tendencia medida. Tómelo como una guía aproximada.",
+      "fullNoEstimate": "Sin estimación mientras los discos están llenos. Un NVR que sobrescribe las grabaciones más antiguas sigue lleno; compruebe que graba, no cuánto dura el espacio.",
       "daysRemainingValueEstimate": "~{{n}} días",
+      "daysRemainingValueEstimate_one": "~{{n}} día",
       "watchBody": "El espacio libre estimado se está agotando. Vigile la utilización durante los próximos días antes de actuar."
     },
     "disks": {
@@ -883,6 +988,7 @@
     "channelStatus": {
       "error": "Error al cargar el estado de los canales. El NVR puede estar inaccesible.",
       "title": "Estado de canales ({{n}} canales)",
+      "title_one": "Estado de canales ({{n}} canal)",
       "online": "En línea",
       "offline": "Desconectado",
       "channelN": "Canal {{n}}"
@@ -893,12 +999,13 @@
       "name": "Nombre",
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "Descripción opcional",
-      "port": "Puerto",
+      "port": "Puerto web",
       "ipAddress": "Dirección IP",
       "serialNumber": "Número de serie",
       "cancel": "Cancelar",
       "saving": "Guardando…",
-      "save": "Guardar"
+      "save": "Guardar",
+      "portHint": "El puerto de la página web del grabador, normalmente 80."
     },
     "aria": {
       "back": "Volver a la lista de NVR",
@@ -981,6 +1088,10 @@
       "smartThreshold": "Umbral",
       "smartRaw": "Valor bruto",
       "smartStatus": "Estado"
+    },
+    "readFailed": {
+      "tracks": "No se leyeron las pistas de grabación:",
+      "channelStatus": "No se leyó el estado en vivo de los canales, así que las tarjetas muestran el último estado sincronizado:"
     }
   },
   "NVRListPage": {
@@ -1007,6 +1118,7 @@
     "card": {
       "channel": "{{count}} canal",
       "channels": "{{count}} canales",
+      "channels_one": "{{count}} canal",
       "online": "{{count}} en línea",
       "firmware": "FW {{version}}",
       "unknownVendor": "Fabricante desconocido",
@@ -1015,7 +1127,8 @@
     },
     "header": {
       "title": "Gestión de NVR",
-      "description": "{{total}} NVR · {{online}} en línea"
+      "description": "{{total}} NVR · {{online}} en línea",
+      "description_one": "{{total}} NVR · {{online}} en línea"
     },
     "stats": {
       "totalNvrs": "Total de NVR",
@@ -1027,7 +1140,8 @@
       "needsAttention": "Requiere atención",
       "activeStreams": "Transmisiones activas",
       "fpsTarget": "{{fps}} FPS objetivo",
-      "noLiveStreams": "Sin transmisiones en vivo"
+      "noLiveStreams": "Sin transmisiones en vivo",
+      "notAvailable": "Recuento no disponible"
     },
     "toolbar": {
       "searchPlaceholder": "Buscar NVR por nombre, IP, modelo o número de serie…",
@@ -1069,11 +1183,12 @@
       "confirmPrefix": "¿Seguro que deseas eliminar",
       "confirmSuffix": "Esto eliminará el NVR y todos los registros de cámaras asociados. Esta acción no se puede deshacer.",
       "cancel": "Cancelar",
-      "deleting": "Eliminando...",
+      "deleting": "Eliminando…",
       "delete": "Eliminar"
     },
     "toasts": {
       "syncSuccess": "{{count}} canales sincronizados",
+      "syncSuccess_one": "{{count}} canal sincronizado",
       "syncFailed": "No se pudo sincronizar el NVR",
       "deleteFailed": "No se pudo eliminar el NVR"
     }
@@ -1092,7 +1207,9 @@
     "starting": "Iniciando reproducción…",
     "startFailed": "No se pudo iniciar la reproducción grabada.",
     "notSupported": "La reproducción de vídeo grabado no está disponible para este dispositivo.",
-    "notDecodable": "Este NVR no puede reproducir grabaciones de esta cámara: su flujo de vídeo grabado no es decodificable. La vista en vivo sigue funcionando."
+    "notDecodable": "Este NVR no puede reproducir grabaciones de esta cámara: su flujo de vídeo grabado no es decodificable. La vista en vivo sigue funcionando.",
+    "relayMissing": "La reproducción grabada necesita el relé de vídeo, que no está en marcha. Se incluye con el perfil cameras.",
+    "recorderBehind": "El grabador aún no tiene imágenes de esta hora: su propio reloj todavía no llega a ella."
   },
   "CameraEventsPage": {
     "title": "Revisión",
@@ -1157,7 +1274,8 @@
     "maxEventsReached": "Mostrando los {{max}} eventos más recientes. Acota el rango de tiempo o los filtros para ver más.",
     "toasts": {
       "ackFailed": "No se pudo marcar como revisado",
-      "bulkAcked": "{{count}} eventos marcados como revisados"
+      "bulkAcked": "{{count}} eventos marcados como revisados",
+      "bulkAcked_one": "{{count}} evento marcado como revisado"
     }
   },
   "RegionEditor": {
@@ -1172,6 +1290,7 @@
     "lineDesc": "Haga clic en dos puntos de la imagen para colocar la línea.",
     "polygonDesc": "Haga clic para añadir puntos y arrastre para ajustar. Se necesitan al menos 3 puntos.",
     "loadingSnapshot": "Cargando instantánea de la cámara…",
+    "snapshotFailed": "No se pudo cargar la instantánea de la cámara. Aún puede dibujar la región; se ubica por su posición en la imagen.",
     "cancel": "Cancelar",
     "save": "Guardar área"
   }

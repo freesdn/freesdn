@@ -19,11 +19,18 @@ from app.services.adapter_unifi_common import GatewayUniFiServiceBase
 
 _RADIO_FIELDS = ("channel", "tx_power_mode", "tx_power", "ht")
 
+# (feature, operation) -> the adapter method the applier calls. The radios tab stages
+# ``unifi.radios.update`` as an update.
+_APPLY: dict[tuple[str, str], str] = {("unifi.radios.update", "update"): "update_radio"}
+
 
 class GatewayUniFiRadiosService(GatewayUniFiServiceBase):
     """Live reads + staged per-radio tuning for UniFi APs."""
 
     FEATURE_PREFIX = "unifi.radios."
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def list_radios(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

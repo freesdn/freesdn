@@ -22,6 +22,7 @@ rejected rather than attached to an arbitrary site.
 No live database: a fake session assigns ids on ``flush`` exactly as the DB
 would, so the remap logic can be exercised in isolation.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -32,6 +33,14 @@ import pytest
 from app.models.core import Controller, Site
 from app.models.devices import Device
 from app.services.import_export import DataImportExportService
+
+
+class _NoSavepoint:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
 
 
 class _FakeImportSession:
@@ -52,9 +61,13 @@ class _FakeImportSession:
                 obj.id = uuid4()
         self._pending.clear()
 
-    async def execute(self, stmt):  # noqa: ANN001
-        # The only SELECT _import_freesdn issues is the per-site conflict lookup.
-        return SimpleNamespace(scalar_one_or_none=lambda: None)
+    async def execute(self, stmt, params=None):  # noqa: ANN001
+        # The organization's sites and the existing-row lookups: nothing yet. The
+        # same-box check's turn (``scalar``) is free.
+        return SimpleNamespace(scalar_one_or_none=lambda: None, all=lambda: [], scalar=lambda: True)
+
+    def begin_nested(self):  # noqa: ANN201
+        return _NoSavepoint()
 
     async def commit(self) -> None:
         pass
@@ -78,7 +91,7 @@ async def test_import_relinks_controller_and_device_to_new_site_ids() -> None:
                     "id": old_ctrl,
                     "name": "ctrl-1",
                     "controller_type": "omada",
-                    "host": "h",
+                    "host": "192.0.2.10",
                     "port": 443,
                     "site_id": old_site,
                 }

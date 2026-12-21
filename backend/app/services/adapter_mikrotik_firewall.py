@@ -40,6 +40,8 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.core.stale_rows import changed_keys
+from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 
@@ -118,29 +120,6 @@ RULE_FEATURES = frozenset(
 )
 
 
-def refuse_unsent_clears(feature: str, operation: str, payload: dict[str, Any]) -> None:
-    """Refuse a rule edit that empties a property RouterOS would keep.
-
-    The edit is a PATCH, and RouterOS keeps a property the body leaves out.
-    FreeSDN does not send RouterOS's unset yet (it is to be verified on a
-    real router), so an edit that cleared a match applied while the rule
-    kept the old value: a block stayed narrower than asked. Only the comment
-    may be emptied.
-    """
-    if feature not in RULE_FEATURES or operation != "update":
-        return
-    cleared = sorted(k for k, v in payload.items() if k != "comment" and v in (None, ""))
-    if cleared:
-        raise HTTPException(
-            400,
-            detail=(
-                f"Clearing {', '.join(cleared)} of a MikroTik rule from FreeSDN is not "
-                "supported in this release; nothing was written. Clear it on the router "
-                "itself"
-            ),
-        )
-
-
 # 26.12.0 stages a MikroTik rule edit as the fields the operator changed, and
 # says so in the payload. Older versions, and a page loaded before the
 # upgrade, sent the whole form, the action included: applying one could undo
@@ -162,28 +141,128 @@ STALE_EDIT_DETAIL = (
 )
 
 
+# The rule as the tab read it (owner decision D5, stale edits), sent with a rule edit:
+# the edit is applied only while the router holds that rule as it was then, traffic
+# counters aside. Optional; taken out before the router sees the edit.
+OPENED_FIELD = "_opened"
+_COUNTERS = frozenset({"bytes", "packets"})
+
+
+def refuse_misplaced_opened(feature: str, operation: str, payload: dict[str, Any]) -> None:
+    """Only a rule edit carries the rule it opened, as one object."""
+    if OPENED_FIELD not in payload:
+        return
+    if feature not in RULE_FEATURES or operation != "update":
+        raise HTTPException(
+            400,
+            detail=f'"{OPENED_FIELD}" goes only with a rule edit; nothing was staged',
+        )
+    if not isinstance(payload[OPENED_FIELD], dict):
+        raise HTTPException(
+            400,
+            detail=(
+                f'"{OPENED_FIELD}" is the rule as the page read it (one object); nothing was staged'
+            ),
+        )
+
+
+def refuse_rule_changed_since_opened(opened: Any, current: dict[str, Any]) -> None:
+    """409 when the router's rule differs from the one the edit was made from.
+
+    The tab reads rules through ``redact_secrets``, so the live rule is compared in
+    that form."""
+    if not isinstance(opened, dict):
+        raise HTTPException(
+            400,
+            detail=f'"{OPENED_FIELD}" is not one object; nothing was written',
+        )
+    changed = changed_keys(opened, redact_secrets(current), _COUNTERS)
+    if changed:
+        raise HTTPException(
+            409,
+            detail=(
+                f"This MikroTik rule changed on the router since you opened it "
+                f"({', '.join(changed)}); nothing was written. Discard this change and "
+                "stage the edit again"
+            ),
+        )
+
+
 def is_changed_fields_edit(payload: dict[str, Any]) -> bool:
     """Whether a rule edit says it names only the fields to change."""
     return payload.get(EDIT_FORMAT_FIELD) == CHANGED_FIELDS
 
 
-# Paused in 26.12.0: RouterOS applies the moves one at a time, so a staged
-# order that is stale or partial, or a move that fails half way, could leave
-# a pass rule above the block meant to stop it. Comes back once the moves are
-# verified on a real router (an atomic multi-rule move).
-PAUSED_FEATURES = frozenset({"mikrotik.firewall.filter_reorder"})
-PAUSED_DETAIL = (
-    "Reordering MikroTik filter rules from FreeSDN is paused in this release "
-    "until it is verified on a real router; nothing was moved. Reorder them "
-    "on the router itself"
-)
+# The RouterOS menu each rule feature edits (for ``unset``).
+_RULE_MENUS = {
+    "mikrotik.firewall.filter_rule": "filter",
+    "mikrotik.firewall.nat_rule": "nat",
+    "mikrotik.firewall.mangle_rule": "mangle",
+}
+
+
+def refuse_unsent_clears(feature: str, operation: str, payload: dict[str, Any]) -> None:
+    """Refuse a rule edit that empties a property RouterOS cannot clear.
+
+    An emptied match is unset on the router when the edit is applied
+    (``app.adapters.mikrotik.rule_clears``, checked on RouterOS 7.25.2). The
+    chain, the action and ``disabled`` are required by RouterOS: an edit that
+    empties one is refused when staged and again when applied, before the
+    router is contacted. Whether the rule that is left is one RouterOS takes
+    (ports need tcp or udp) is checked at apply time against the live rule.
+    """
+    if feature not in RULE_FEATURES or operation != "update":
+        return
+    from app.adapters.mikrotik.rule_clears import NOT_CLEARABLE, split_edit
+
+    _sets, clears = split_edit(payload)
+    fixed = [key for key in clears if key in NOT_CLEARABLE]
+    if fixed:
+        raise HTTPException(
+            400,
+            detail=(
+                f"RouterOS requires {' and '.join(fixed)} on a firewall rule, so it cannot "
+                "be cleared; nothing was written"
+            ),
+        )
+
+
+async def _verify_complete_order(client: Any, order: list[str]) -> list[str]:
+    """The staged order must be every filter rule on the router, once each.
+
+    Moving a partial or stale list put the rules it named at the tail, so a
+    rule the operator never saw (added since, or past the rows the tab
+    loaded) landed above all of them: an unseen pass could overtake a block.
+    Returns the order without dynamic rules, which RouterOS does not move.
+    This check also proves every id lives on this router.
+    """
+    try:
+        live = await client.get_firewall_filter_rules()
+    except Exception as exc:
+        raise HTTPException(
+            502, detail="could not read the router's filter rules to check the order"
+        ) from exc
+    rows = [r for r in live if isinstance(r, dict) and r.get(".id")]
+    dynamic = {str(r[".id"]) for r in rows if str(r.get("dynamic", "false")).lower() == "true"}
+    if len(set(order)) != len(order):
+        raise HTTPException(400, detail="the order names a rule twice; nothing was moved")
+    if set(order) != {str(r[".id"]) for r in rows}:
+        raise HTTPException(
+            409,
+            detail=(
+                "the router's filter rules changed since this order was staged, or the "
+                "order leaves some out; nothing was moved. Load the rules again and "
+                "stage the order again"
+            ),
+        )
+    return [rid for rid in order if rid not in dynamic]
 
 
 async def _verify_target_owned(
     client: Any,
     feature: str,
     target_id: str,
-) -> None:
+) -> dict[str, Any]:
     """Verify ``target_id`` (RouterOS ``.id``) actually lives on this
     controller. Closes the IDOR — without this,
     ``target_id`` is opaque FE input that the applier interpolates
@@ -215,7 +294,9 @@ async def _verify_target_owned(
         raise HTTPException(
             502,
             detail=(
-                f"could not fetch live {feature} list to verify target_id={target_id!r}: {exc}"
+                reply_text(
+                    f"could not fetch live {feature} list to verify target_id={target_id!r}: {exc}"
+                )
             ),
         ) from exc
     if not isinstance(items, list):
@@ -227,23 +308,29 @@ async def _verify_target_owned(
             ),
         )
     target_str = str(target_id)
-    found = any(
-        isinstance(item, dict) and str(item.get(".id") or item.get("id")) == target_str
-        for item in items
+    found = next(
+        (
+            item
+            for item in items
+            if isinstance(item, dict) and str(item.get(".id") or item.get("id")) == target_str
+        ),
+        None,
     )
-    if not found:
+    if found is None:
         raise HTTPException(
             404,
             detail=(
                 f"target_id={target_id!r} not found on this controller for feature={feature!r}"
             ),
         )
+    return found
 
 
 class GatewayMikrotikFirewallService(GatewayServiceBase):
     """Live reads + staged writes for RouterOS firewall config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -340,12 +427,13 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
         """
 
         async def _apply(c: Any) -> Any:
-            # A paused change is refused before the router is contacted.
-            if c.feature in PAUSED_FEATURES:
-                raise HTTPException(400, detail=PAUSED_DETAIL)
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # The rule the tab opened never reaches the router, whatever the feature (a
+            # row staged before staging refused it elsewhere included).
+            opened = payload.get(OPENED_FIELD)
+            payload = {k: v for k, v in payload.items() if k != OPENED_FIELD}
             target_id = c.target_id
 
             # ``filter_reorder`` is the special case where one staged
@@ -399,12 +487,7 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                 # would otherwise interpolate into a RouterOS URL on
                 # the controller the operator selected — but ``order``
                 # is FE-supplied and unvalidated until now.
-                for rid in order:
-                    await _verify_target_owned(
-                        client,
-                        "mikrotik.firewall.filter_reorder",
-                        rid,
-                    )
+                order = await _verify_complete_order(client, order)
                 # Placed from the end: the last rule goes to the tail (no
                 # ``destination``), then each one just before the rule already
                 # placed after it. Front to back, a rule moved before one not
@@ -491,8 +574,26 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                 # IDOR guard for update/delete — verify the rule lives
                 # on this controller before we interpolate the id into
                 # a RouterOS REST URL.
-                await _verify_target_owned(client, c.feature, target_id)
+                current = await _verify_target_owned(client, c.feature, target_id)
+                if c.operation == "update" and opened is not None:
+                    refuse_rule_changed_since_opened(opened, current)
                 if c.operation == "update":
+                    from app.adapters.mikrotik.rule_clears import (
+                        apply_rule_edit,
+                        edit_problem,
+                        split_edit,
+                    )
+
+                    sets, clears = split_edit(payload)
+                    if clears:
+                        # A PATCH cannot empty a match: unset it, after a
+                        # check that RouterOS takes the rule that is left.
+                        problem = edit_problem(current, sets, clears)
+                        if problem:
+                            raise HTTPException(400, detail=problem)
+                        return await apply_rule_edit(
+                            client, _RULE_MENUS[c.feature], target_id, sets, clears, force=True
+                        )
                     return await method(target_id, payload, force=True)
                 if c.operation == "delete":
                     return await method(target_id, force=True)

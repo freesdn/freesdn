@@ -32,12 +32,13 @@
 
 import { useState, useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, useNavigate } from 'react-router-dom';
+import { humanizeValue } from '@/lib/statusText';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { motion, AnimatePresence } from 'framer-motion';
-import { formatDistanceToNow, format, isValid } from 'date-fns';
+import { format, isValid } from 'date-fns';
 import { z } from 'zod';
 import {
   notificationApi,
@@ -85,11 +86,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { useAuthStore } from '@/stores/authStore';
 
 import {
   Activity,
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   Bell,
   Bug,
@@ -119,6 +123,15 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
+import { TableScroller } from '@/components/ui/table';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { relativeTime } from '@/lib/relativeTime';
+import type { TFunction } from 'i18next';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { formatElapsedMs } from '@/lib/duration';
+import { summaryForDisplay } from './configSummary';
 
 // ═══════════════════════════════════════════════════════════════════
 // Constants & Types
@@ -184,15 +197,23 @@ function ChannelIcon({ channel, className }: { channel: string; className?: stri
   return <Icon className={className} />;
 }
 
+/** A channel id ("in_app") as its name, through NotificationProvidersPage.channels. */
+function channelLabel(channel: string | undefined, t: TFunction): string {
+  if (!channel) return '-';
+  return t(`NotificationProvidersPage.channels.${channel}`, { defaultValue: humanizeValue(channel) });
+}
+
 function channelColor(channel: string) {
   return CHANNEL_COLORS[channel] || {
     text: 'text-muted-foreground', bg: 'bg-muted/50', border: 'border-muted', badge: 'bg-muted text-muted-foreground',
   };
 }
 
-// provider-type → human label for the type badge
-function providerTypeLabel(type: string, types: ProviderType[]): string {
-  return types.find((t) => t.type === type)?.name || type;
+// provider-type → human label for the type badge. The backend names types in English ("In-app notification"); the
+// generic ones translate through NotificationProvidersPage.typeNames, brand names (Slack, Teams) stay as sent.
+function providerTypeLabel(type: string, types: ProviderType[], t?: TFunction): string {
+  const name = types.find((pt) => pt.type === type)?.name || type;
+  return t ? t(`NotificationProvidersPage.typeNames.${type}`, { defaultValue: name }) : name;
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -256,7 +277,7 @@ function ChannelDashboard({ providers, types }: { providers: NotificationProvide
                 )}
               </div>
               <div>
-                <p className="text-sm font-semibold capitalize">{channel}</p>
+                <p className="text-sm font-semibold">{channelLabel(channel, t)}</p>
                 <p className="text-xs text-muted-foreground">
                   {t('NotificationProvidersPage.dashboard.activeVerified', { enabled, total, verified })}
                 </p>
@@ -265,7 +286,7 @@ function ChannelDashboard({ providers, types }: { providers: NotificationProvide
                 {hasDefault ? (
                   <Badge variant="outline" className="text-[9px] px-1 py-0">{t('NotificationProvidersPage.dashboard.defaultSet')}</Badge>
                 ) : total > 0 ? (
-                  <Badge variant="outline" className="text-[9px] px-1 py-0 text-amber-600 border-amber-500/30">{t('NotificationProvidersPage.dashboard.noDefault')}</Badge>
+                  <Badge variant="outline" className="text-[9px] px-1 py-0 text-warning border-warning/30">{t('NotificationProvidersPage.dashboard.noDefault')}</Badge>
                 ) : null}
               </div>
             </CardContent>
@@ -303,11 +324,13 @@ function ProviderRow({
   onSetDefault: () => void;
   isVerifying: boolean;
 }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('enterprise');
   const c = channelColor(provider.channel);
-  const age = provider.created_at && isValid(new Date(provider.created_at)) ? formatDistanceToNow(new Date(provider.created_at), { addSuffix: true }) : '-';
+  const age = provider.created_at && isValid(new Date(provider.created_at)) ? relativeTime(new Date(provider.created_at), { style: 'long' }) : '-';
   const lastVerified = provider.last_verified_at && isValid(new Date(provider.last_verified_at))
-    ? formatDistanceToNow(new Date(provider.last_verified_at), { addSuffix: true })
+    ? relativeTime(new Date(provider.last_verified_at), { style: 'long' })
     : t('NotificationProvidersPage.common.never');
 
   return (
@@ -318,7 +341,7 @@ function ProviderRow({
       exit={{ opacity: 0 }}
       className={cn(
         'group border-b last:border-0 hover:bg-muted/30 transition-colors',
-        !provider.is_enabled && 'opacity-50',
+        !provider.is_enabled && 'border-dashed bg-muted/30',
       )}
     >
       {/* Selection */}
@@ -338,13 +361,13 @@ function ProviderRow({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-medium text-sm truncate">{provider.name}</span>
+              <span title={provider.name} className="font-medium text-sm truncate">{provider.name}</span>
               {provider.is_default && (
                 <Badge variant="secondary" className="text-[9px] px-1.5 py-0 shrink-0">{t('NotificationProvidersPage.common.default')}</Badge>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              {providerTypeLabel(provider.provider_type, types)}
+              {providerTypeLabel(provider.provider_type, types, t)}
             </p>
           </div>
         </div>
@@ -353,7 +376,7 @@ function ProviderRow({
       {/* Channel */}
       <td className="px-4 py-3">
         <Badge className={cn('text-[10px]', c.badge)} variant="outline">
-          {provider.channel}
+          {channelLabel(provider.channel, t)}
         </Badge>
       </td>
 
@@ -361,11 +384,11 @@ function ProviderRow({
       <td className="px-4 py-3">
         <div className="flex items-center gap-2">
           {provider.is_verified ? (
-            <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-emerald-600 dark:text-emerald-400 border-emerald-500/30">
+            <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-success border-success/30">
               <CheckCircle className="h-3 w-3 mr-1" /> {t('NotificationProvidersPage.status.verified')}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-amber-600 dark:text-amber-400 border-amber-500/30">
+            <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-warning border-warning/30">
               <AlertTriangle className="h-3 w-3 mr-1" /> {t('NotificationProvidersPage.status.unverified')}
             </Badge>
           )}
@@ -384,7 +407,7 @@ function ProviderRow({
 
       {/* Rate Limits */}
       <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
-        {(provider.rate_limit_per_hour ?? 0).toLocaleString()}/h · {(provider.rate_limit_per_day ?? 0).toLocaleString()}/d
+        {(provider.rate_limit_per_hour ?? 0).toLocaleString(formatLocale())}/h · {(provider.rate_limit_per_day ?? 0).toLocaleString(formatLocale())}/d
       </td>
 
       {/* Created */}
@@ -392,14 +415,14 @@ function ProviderRow({
 
       {/* Enabled */}
       <td className="px-4 py-3">
-        <Switch checked={provider.is_enabled} onCheckedChange={(v) => onToggle(v)} />
+        <Switch aria-label={t('common:enableNamed', { name: provider.name })} checked={provider.is_enabled} onCheckedChange={(v) => onToggle(v)} />
       </td>
 
       {/* Actions */}
       <td className="px-4 py-3">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity">
+            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -498,6 +521,7 @@ function JsonConfigField({
   name,
   placeholder,
   fallback,
+  ...a11y
 }: {
   value: unknown;
   onChange: (next: unknown) => void;
@@ -505,6 +529,10 @@ function JsonConfigField({
   name: string;
   placeholder?: string;
   fallback: unknown;
+  // FormControl passes the label id, description id and invalid flag: forward them to the textarea.
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
 }) {
   const { t } = useTranslation('enterprise');
   const [raw, setRaw] = useState(() => {
@@ -544,6 +572,7 @@ function JsonConfigField({
         onChange={(e) => handleChange(e.target.value)}
         onBlur={onBlur}
         name={name}
+        {...a11y}
         spellCheck={false}
       />
       {invalid && (
@@ -596,7 +625,7 @@ function ProviderFormDialog({
       return {
         name: existingProvider.name,
         provider_type: existingProvider.provider_type,
-        config: existingProvider.config_summary ? { ...existingProvider.config_summary } : {},
+        config: summaryForDisplay(existingProvider.config_summary),
         is_enabled: existingProvider.is_enabled,
         is_default: existingProvider.is_default,
         rate_limit_per_hour: existingProvider.rate_limit_per_hour,
@@ -683,7 +712,7 @@ function ProviderFormDialog({
                 ? t('NotificationProvidersPage.form.description.edit', { name: existingProvider.name })
                 : step === 'type'
                 ? t('NotificationProvidersPage.form.description.selectType')
-                : t('NotificationProvidersPage.form.description.configure', { type: pt?.name || selectedType })}
+                : t('NotificationProvidersPage.form.description.configure', { type: providerTypeLabel(selectedType, providerTypes, t) })}
             </p>
 
             {/* Step 1: Type selection (create only) */}
@@ -695,13 +724,14 @@ function ProviderFormDialog({
                     <div key={channel}>
                       <div className="flex items-center gap-2 mb-2">
                         <ChannelIcon channel={channel} className={cn('h-4 w-4', c.text)} />
-                        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground capitalize">
-                          {channel}
+                        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                          {channelLabel(channel, t)}
                         </p>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {types.map((t) => (
                           <button
+                            aria-pressed={selectedType === t.type}
                             key={t.type}
                             type="button"
                             onClick={() => selectType(t)}
@@ -722,7 +752,7 @@ function ProviderFormDialog({
                               <ChannelIcon channel={channel} className={cn('h-4 w-4', c.text)} />
                             </div>
                             <div className="min-w-0">
-                              <div className="font-medium truncate">{t.name}</div>
+                              <div title={t.name} className="font-medium truncate">{t.name}</div>
                               <div className="text-[11px] text-muted-foreground">{t.type}</div>
                             </div>
                           </button>
@@ -761,7 +791,7 @@ function ProviderFormDialog({
                           {t('NotificationProvidersPage.form.displayName')} <span className="text-destructive">*</span>
                         </FormLabel>
                         <FormControl>
-                          <Input placeholder={t('NotificationProvidersPage.form.displayNamePlaceholder')} {...field} />
+                          <Input aria-required="true" placeholder={t('NotificationProvidersPage.form.displayNamePlaceholder')} {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -774,9 +804,9 @@ function ProviderFormDialog({
                         channel={pt?.channel || ''}
                         className="h-4 w-4 text-muted-foreground"
                       />
-                      <span className="text-sm">{pt?.name || selectedType}</span>
+                      <span className="text-sm">{providerTypeLabel(selectedType, providerTypes, t)}</span>
                       <Badge variant="secondary" className="ml-auto text-[10px]">
-                        {pt?.channel}
+                        {channelLabel(pt?.channel, t)}
                       </Badge>
                     </div>
                   </div>
@@ -807,7 +837,7 @@ function ProviderFormDialog({
                                   <span className="text-destructive ml-0.5">*</span>
                                 )}
                               </FormLabel>
-                              <FormControl>
+                              <FormControl aria-required={fieldDef.required && fieldDef.type !== 'boolean' && fieldDef.type !== 'json' ? true : undefined}>
                                 {fieldDef.type === 'json' ? (
                                   <JsonConfigField
                                     value={field.value}
@@ -820,6 +850,7 @@ function ProviderFormDialog({
                                 ) : fieldDef.type === 'boolean' ? (
                                   <div className="flex items-center gap-2 h-9">
                                     <Switch
+                                      aria-label={fieldDef.label}
                                       checked={!!field.value}
                                       onCheckedChange={(v) => field.onChange(v)}
                                     />
@@ -832,7 +863,7 @@ function ProviderFormDialog({
                                     value={String(field.value ?? fieldDef.default ?? '')}
                                     onValueChange={(v) => field.onChange(v)}
                                   >
-                                    <SelectTrigger>
+                                    <SelectTrigger aria-label={fieldDef.label}>
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1016,15 +1047,15 @@ function ProvidersTab() {
     const detail = getApiErrorMessage(err, t('NotificationProvidersPage.toast.unknownError'));
     toast({ variant: 'destructive', title, description: String(detail) });
   };
-  const { data: providers = [], isLoading } = useProviders();
+  const { data: providers = [], isLoading, isError: providersFailed, refetch: refetchProviders } = useProviders();
   const { data: providerTypes = [] } = useProviderTypes();
 
   // UI state
   const [search, setSearch] = useState('');
-  const [channelFilter, setChannelFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled' | 'error'>('all');
-  const [sortField, setSortField] = useState<'name' | 'channel' | 'created_at'>('name');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [channelFilter, setChannelFilter] = useRememberedState<string>('channelFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<'all' | 'enabled' | 'disabled' | 'error'>('statusFilter', 'all');
+  const [sortField, setSortField] = useRememberedState<'name' | 'channel' | 'created_at'>('sortField', 'name');
+  const [sortDir, setSortDir] = useRememberedState<'asc' | 'desc'>('sortDir', 'asc');
   const [formOpen, setFormOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<NotificationProvider | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<NotificationProvider | null>(null);
@@ -1075,6 +1106,17 @@ function ProvidersTab() {
     mutationFn: (id: string) => notificationApi.updateProvider(id, { is_default: true }),
     onSuccess: invalidate,
     onError: errToast(t('NotificationProvidersPage.toast.setDefaultFailed')),
+  });
+
+  // Row 50: providers with no organization at the upgrade wait for an owner
+  // check. Only a super administrator may confirm one; the server also
+  // requires an unscoped session and answers 403 otherwise (shown as a toast).
+  const isSuperAdmin = useAuthStore((s) => s.user?.role === 'super_admin' && s.user?.is_superuser === true);
+  const ownerCheckProviders = useMemo(() => providers.filter((p) => p.owner_check_pending === true), [providers]);
+  const confirmOwnerMut = useMutation({
+    mutationFn: (id: string) => notificationApi.confirmProviderOwner(id),
+    onSuccess: invalidate,
+    onError: errToast(t('NotificationProvidersPage.ownerCheck.confirmFailed')),
   });
 
   // Filtering + sorting
@@ -1169,28 +1211,82 @@ function ProvidersTab() {
       {/* Channel Dashboard */}
       <ChannelDashboard providers={providers} types={providerTypes} />
 
+      {ownerCheckProviders.length > 0 && (
+        <section
+          aria-labelledby="owner-check-title"
+          className="space-y-3 rounded-lg border border-warning/30 bg-warning/5 p-4"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+            <div className="space-y-1">
+              <h2 id="owner-check-title" className="text-sm font-medium">
+                {t('NotificationProvidersPage.ownerCheck.title', { count: ownerCheckProviders.length })}
+              </h2>
+              <p className="text-xs text-muted-foreground">{t('NotificationProvidersPage.ownerCheck.description')}</p>
+              {!isSuperAdmin && (
+                <p className="text-xs text-muted-foreground">{t('NotificationProvidersPage.ownerCheck.superAdminOnly')}</p>
+              )}
+            </div>
+          </div>
+          <ul className="space-y-2">
+            {ownerCheckProviders.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background p-2">
+                <span className="min-w-0 truncate text-sm" title={p.name}>{p.name}</span>
+                <div className="flex gap-2">
+                  {isSuperAdmin && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={confirmOwnerMut.isPending}
+                      aria-label={t('NotificationProvidersPage.ownerCheck.confirmNamed', { name: p.name })}
+                      onClick={() => confirmOwnerMut.mutate(p.id)}
+                    >
+                      {confirmOwnerMut.isPending && confirmOwnerMut.variables === p.id
+                        ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        : <ShieldCheck className="mr-2 h-3.5 w-3.5" aria-hidden="true" />}
+                      {t('NotificationProvidersPage.ownerCheck.confirm')}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive"
+                    aria-label={t('NotificationProvidersPage.ownerCheck.removeNamed', { name: p.name })}
+                    onClick={() => setDeleteTarget(p)}
+                  >
+                    <Trash2 className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                    {t('NotificationProvidersPage.ownerCheck.remove')}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Toolbar */}
       <PageToolbar>
         <SearchBar
           value={search}
+          resultCount={filteredProviders.length}
           onChange={setSearch}
           placeholder={t('NotificationProvidersPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={channelFilter} onValueChange={setChannelFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.channel')} className="w-full sm:w-[160px]">
             <Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
             <SelectValue placeholder={t('NotificationProvidersPage.toolbar.channel')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('NotificationProvidersPage.toolbar.allChannels')}</SelectItem>
             {allChannels.map((ch) => (
-              <SelectItem key={ch} value={ch} className="capitalize">{ch}</SelectItem>
+              <SelectItem key={ch} value={ch}>{channelLabel(ch, t)}</SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={(v: typeof statusFilter) => setStatusFilter(v)}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('NotificationProvidersPage.toolbar.status')} />
           </SelectTrigger>
           <SelectContent>
@@ -1217,7 +1313,9 @@ function ProvidersTab() {
       </PageToolbar>
 
       {/* Provider table */}
-      {filteredProviders.length === 0 ? (
+      {providers.length === 0 && providersFailed ? (
+        <ErrorState onRetry={() => void refetchProviders()} variant="card" />
+      ) : filteredProviders.length === 0 ? (
         <Card>
           <CardContent noOffset className="py-4">
             <EmptyState
@@ -1234,8 +1332,8 @@ function ProvidersTab() {
         </Card>
       ) : (
         <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <TableScroller>
+            <table className="ui-table w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/30">
                   <th className="px-4 py-3 w-10">
@@ -1251,22 +1349,22 @@ function ProvidersTab() {
                       aria-label={t('common:DataTable.selectAllRows')}
                     />
                   </th>
-                  <th className="text-left px-4 py-3 font-medium text-muted-foreground">
+                  <th className="text-left px-4 py-3 font-medium text-muted-foreground" aria-sort={sortField === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" onClick={() => handleSort('name')} className="flex items-center gap-1 hover:text-foreground transition-colors">
-                      {t('NotificationProvidersPage.table.provider')} <ArrowUpDown className="h-3 w-3" />
+                      {t('NotificationProvidersPage.table.provider')} <SortIcon active={sortField === 'name'} dir={sortDir} />
                     </button>
                   </th>
-                  <th className="text-left px-4 py-3 font-medium text-muted-foreground">
+                  <th className="text-left px-4 py-3 font-medium text-muted-foreground" aria-sort={sortField === 'channel' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" onClick={() => handleSort('channel')} className="flex items-center gap-1 hover:text-foreground transition-colors">
-                      {t('NotificationProvidersPage.table.channel')} <ArrowUpDown className="h-3 w-3" />
+                      {t('NotificationProvidersPage.table.channel')} <SortIcon active={sortField === 'channel'} dir={sortDir} />
                     </button>
                   </th>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground">{t('NotificationProvidersPage.table.status')}</th>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground">{t('NotificationProvidersPage.table.lastVerified')}</th>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground">{t('NotificationProvidersPage.table.rateLimits')}</th>
-                  <th className="text-left px-4 py-3 font-medium text-muted-foreground">
+                  <th className="text-left px-4 py-3 font-medium text-muted-foreground" aria-sort={sortField === 'created_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" onClick={() => handleSort('created_at')} className="flex items-center gap-1 hover:text-foreground transition-colors">
-                      {t('NotificationProvidersPage.table.created')} <ArrowUpDown className="h-3 w-3" />
+                      {t('NotificationProvidersPage.table.created')} <SortIcon active={sortField === 'created_at'} dir={sortDir} />
                     </button>
                   </th>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground w-20">{t('NotificationProvidersPage.table.enabled')}</th>
@@ -1294,14 +1392,13 @@ function ProvidersTab() {
                 </AnimatePresence>
               </tbody>
             </table>
-          </div>
+          </TableScroller>
         </Card>
       )}
 
       {/* Bulk Actions */}
       <BulkActionsBar
         selectedCount={selectedProviders.length}
-        itemName="provider"
         onClear={() => setSelectedProviders([])}
         actions={[
           {
@@ -1422,7 +1519,7 @@ function TestingTab() {
     if (ch === 'email') return 'admin@example.com';
     if (ch === 'sms' || ch === 'whatsapp') return '+15551234567';
     if (ch === 'slack') return '#general';
-    return 'https://your-endpoint.com/hook';
+    return 'https://hooks.example.com/hook';
   }, [selectedProvider, t]);
 
   const addLogEntry = (entry: Omit<TestLogEntry, 'id' | 'timestamp'>) => {
@@ -1517,7 +1614,7 @@ function TestingTab() {
             <div className="space-y-2">
               <Label className="text-xs">{t('NotificationProvidersPage.testing.providerLabel')}</Label>
               <Select value={selectedProviderId} onValueChange={setSelectedProviderId}>
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('NotificationProvidersPage.testing.providerLabel')}>
                   <SelectValue placeholder={t('NotificationProvidersPage.testing.selectProvider')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -1528,7 +1625,7 @@ function TestingTab() {
                         <span className="flex items-center gap-2">
                           <ChannelIcon channel={p.channel} className={cn('h-3.5 w-3.5', c.text)} />
                           {p.name}
-                          <span className="text-muted-foreground text-xs">({p.channel})</span>
+                          <span className="text-muted-foreground text-xs">({channelLabel(p.channel, t)})</span>
                         </span>
                       </SelectItem>
                     );
@@ -1539,7 +1636,7 @@ function TestingTab() {
 
             <div className="space-y-2">
               <Label className="text-xs">{t('NotificationProvidersPage.testing.recipientLabel')}</Label>
-              <Input
+              <Input aria-label={t('NotificationProvidersPage.testing.recipientLabel')}
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
                 placeholder={recipientPlaceholder}
@@ -1570,15 +1667,15 @@ function TestingTab() {
             <div className="space-y-2">
               <Label className="text-xs">{t('NotificationProvidersPage.testing.channelLabel')}</Label>
               <Select value={bulkChannel} onValueChange={setBulkChannel}>
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('NotificationProvidersPage.testing.channelLabel')}>
                   <SelectValue placeholder={t('NotificationProvidersPage.testing.selectChannel')} />
                 </SelectTrigger>
                 <SelectContent>
                   {allChannels.map((ch) => (
-                    <SelectItem key={ch} value={ch} className="capitalize">
+                    <SelectItem key={ch} value={ch}>
                       <span className="flex items-center gap-2">
                         <ChannelIcon channel={ch} className="h-3.5 w-3.5" />
-                        {t('NotificationProvidersPage.testing.channelOption', { channel: ch, count: enabledProviders.filter((p) => p.channel === ch).length })}
+                        {t('NotificationProvidersPage.testing.channelOption', { channel: channelLabel(ch, t), count: enabledProviders.filter((p) => p.channel === ch).length })}
                       </span>
                     </SelectItem>
                   ))}
@@ -1588,7 +1685,7 @@ function TestingTab() {
 
             <div className="space-y-2">
               <Label className="text-xs">{t('NotificationProvidersPage.testing.recipientLabel')}</Label>
-              <Input
+              <Input aria-label={t('NotificationProvidersPage.testing.recipientLabel')}
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
                 placeholder={t('NotificationProvidersPage.testing.recipientAllPlaceholder')}
@@ -1666,24 +1763,24 @@ function TestLogCard({ entry }: { entry: TestLogEntry }) {
       <div className={cn(
         'rounded-lg border p-3 space-y-2',
         entry.success
-          ? 'border-emerald-500/30 bg-emerald-500/5'
+          ? 'border-success/30 bg-success/5'
           : 'border-destructive/30 bg-destructive/5',
       )}>
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {entry.success ? (
-              <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0" />
+              <CheckCircle className="h-4 w-4 text-success shrink-0" />
             ) : (
               <XCircle className="h-4 w-4 text-destructive shrink-0" />
             )}
-            <span className="text-sm font-medium truncate">{entry.providerName}</span>
+            <span title={entry.providerName} className="text-sm font-medium truncate">{entry.providerName}</span>
             <Badge className={cn('text-[10px] shrink-0', c.badge)} variant="outline">
-              {entry.channel}
+              {channelLabel(entry.channel, t)}
             </Badge>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-xs text-muted-foreground tabular-nums">{entry.durationMs}ms</span>
+            <span className="text-xs text-muted-foreground tabular-nums">{formatElapsedMs(entry.durationMs)}</span>
             <span className="text-xs text-muted-foreground">
               {format(entry.timestamp, 'HH:mm:ss')}
             </span>
@@ -1698,6 +1795,7 @@ function TestLogCard({ entry }: { entry: TestLogEntry }) {
         {entry.details && Object.keys(entry.details).length > 0 && (
           <div>
             <button
+              aria-expanded={expanded}
               type="button"
               onClick={() => setExpanded(!expanded)}
               className="text-xs text-primary hover:underline flex items-center gap-1"
@@ -1706,13 +1804,13 @@ function TestLogCard({ entry }: { entry: TestLogEntry }) {
               {expanded ? t('NotificationProvidersPage.testing.hideDebug') : t('NotificationProvidersPage.testing.showDebug')}
             </button>
             {expanded && (
-              <motion.pre
+              <motion.div
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
-                className="mt-2 rounded-md bg-muted/50 p-2 text-xs font-mono overflow-x-auto max-h-48"
+                className="mt-2"
               >
-                {JSON.stringify(entry.details, null, 2)}
-              </motion.pre>
+                <ObjectView value={entry.details} />
+              </motion.div>
             )}
           </div>
         )}
@@ -1726,9 +1824,11 @@ function TestLogCard({ entry }: { entry: TestLogEntry }) {
 // ═══════════════════════════════════════════════════════════════════
 
 function HealthTab() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('enterprise');
   const queryClient = useQueryClient();
-  const { data: providers = [], isLoading } = useProviders();
+  const { data: providers = [], isLoading, isError: providersFailed } = useProviders();
   const { data: providerTypes = [] } = useProviderTypes();
   const [verifyingAll, setVerifyingAll] = useState(false);
   const [verifyResults, setVerifyResults] = useState<Record<string, { success: boolean; message: string }>>({});
@@ -1789,7 +1889,7 @@ function HealthTab() {
       <Card>
         <CardContent noOffset className="flex items-center justify-between gap-4 py-4">
           <div className="space-y-0.5">
-            <h3 className="text-sm font-semibold">{t('NotificationProvidersPage.health.connectivityCheck')}</h3>
+            <h2 className="text-sm font-semibold">{t('NotificationProvidersPage.health.connectivityCheck')}</h2>
             <p className="text-xs text-muted-foreground">
               {t('NotificationProvidersPage.health.connectivityDesc')}
               {enabledProviders.length > 0 && ` ${t('NotificationProvidersPage.health.providersToCheck', { count: enabledProviders.length })}`}
@@ -1813,9 +1913,9 @@ function HealthTab() {
             {channelReadiness.map(({ channel, status, enabled, verified, hasDefault }) => {
               const c = channelColor(channel);
               const statusIcon = status === 'ready'
-                ? <CheckCircle className="h-4 w-4 text-emerald-500" />
+                ? <CheckCircle className="h-4 w-4 text-success" />
                 : status === 'warning'
-                ? <AlertTriangle className="h-4 w-4 text-amber-500" />
+                ? <AlertTriangle className="h-4 w-4 text-warning" />
                 : status === 'error'
                 ? <XCircle className="h-4 w-4 text-destructive" />
                 : <Power className="h-4 w-4 text-muted-foreground" />;
@@ -1824,13 +1924,13 @@ function HealthTab() {
               return (
                 <div key={channel} className={cn(
                   'flex flex-col items-center gap-2 rounded-lg border p-4 text-center',
-                  status === 'ready' && 'border-emerald-500/20 bg-emerald-500/5',
-                  status === 'warning' && 'border-amber-500/20 bg-amber-500/5',
+                  status === 'ready' && 'border-success/20 bg-success/5',
+                  status === 'warning' && 'border-warning/20 bg-warning/5',
                   status === 'error' && 'border-destructive/20 bg-destructive/5',
                   status === 'unconfigured' && 'border-muted',
                 )}>
                   <ChannelIcon channel={channel} className={cn('h-5 w-5', c.text)} />
-                  <p className="text-sm font-medium capitalize">{channel}</p>
+                  <p className="text-sm font-medium">{channelLabel(channel, t)}</p>
                   <div className="flex items-center gap-1">
                     {statusIcon}
                     <span className="text-xs">{statusLabel}</span>
@@ -1849,14 +1949,15 @@ function HealthTab() {
       {/* Per-Provider Health Cards */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold">{t('NotificationProvidersPage.health.healthDetails')}</h3>
+          <h2 className="text-sm font-semibold">{t('NotificationProvidersPage.health.healthDetails')}</h2>
           <Badge variant="secondary" className="text-xs">{t('NotificationProvidersPage.health.providersCount', { count: providers.length })}</Badge>
         </div>
 
         {providers.length === 0 ? (
           <Card>
-            <CardContent noOffset className="py-12 text-center text-muted-foreground">
-              {t('NotificationProvidersPage.health.noProviders')}
+            <CardContent noOffset className="py-12 text-center text-muted-foreground" role={providersFailed ? 'alert' : undefined}>
+              {/* A failed read is not "No providers configured." */}
+              {providersFailed ? t('common:StatsGrid.unavailable') : t('NotificationProvidersPage.health.noProviders')}
             </CardContent>
           </Card>
         ) : (
@@ -1865,14 +1966,14 @@ function HealthTab() {
               const c = channelColor(p.channel);
               const vr = verifyResults[p.id];
               const configExpanded = expandedConfigs.has(p.id);
-              const createdAt = p.created_at && isValid(new Date(p.created_at)) ? format(new Date(p.created_at), 'MMM d, yyyy HH:mm') : '-';
-              const updatedAt = p.updated_at && isValid(new Date(p.updated_at)) ? formatDistanceToNow(new Date(p.updated_at), { addSuffix: true }) : '-';
+              const createdAt = p.created_at && isValid(new Date(p.created_at)) ? formatDateTime(new Date(p.created_at), 'dateTimeShort') : '-';
+              const updatedAt = p.updated_at && isValid(new Date(p.updated_at)) ? relativeTime(new Date(p.updated_at), { style: 'long' }) : '-';
               const lastVerifiedAt = p.last_verified_at && isValid(new Date(p.last_verified_at))
-                ? format(new Date(p.last_verified_at), 'MMM d, yyyy HH:mm')
+                ? formatDateTime(new Date(p.last_verified_at), 'dateTimeShort')
                 : t('NotificationProvidersPage.health.neverCapitalized');
 
               return (
-                <Card key={p.id} className={cn('overflow-hidden', !p.is_enabled && 'opacity-50')}>
+                <Card key={p.id} className={cn('overflow-hidden', !p.is_enabled && 'border-dashed bg-muted/30')}>
                   <CardContent noOffset className="p-4 space-y-3">
                     {/* Header */}
                     <div className="flex items-center justify-between gap-3">
@@ -1881,14 +1982,14 @@ function HealthTab() {
                           <ChannelIcon channel={p.channel} className={cn('h-4 w-4', c.text)} />
                         </div>
                         <div className="min-w-0">
-                          <h4 className="text-sm font-medium truncate">{p.name}</h4>
-                          <p className="text-xs text-muted-foreground">{providerTypeLabel(p.provider_type, providerTypes)}</p>
+                          <h3 title={p.name} className="text-sm font-medium truncate">{p.name}</h3>
+                          <p className="text-xs text-muted-foreground">{providerTypeLabel(p.provider_type, providerTypes, t)}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {p.is_default && <Badge variant="secondary" className="text-[9px]">{t('NotificationProvidersPage.common.default')}</Badge>}
                         {p.is_enabled ? (
-                          <Badge variant="outline" className="text-[9px] text-emerald-600">{t('NotificationProvidersPage.health.on')}</Badge>
+                          <Badge variant="outline" className="text-[9px] text-success">{t('NotificationProvidersPage.health.on')}</Badge>
                         ) : (
                           <Badge variant="outline" className="text-[9px] text-muted-foreground">{t('NotificationProvidersPage.health.off')}</Badge>
                         )}
@@ -1900,15 +2001,15 @@ function HealthTab() {
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.verifiedLabel')}</div>
                       <div className="font-medium flex items-center gap-1">
                         {p.is_verified ? (
-                          <><CheckCircle className="h-3 w-3 text-emerald-500" /> {t('NotificationProvidersPage.common.yes')}</>
+                          <><CheckCircle className="h-3 w-3 text-success" /> {t('NotificationProvidersPage.common.yes')}</>
                         ) : (
-                          <><XCircle className="h-3 w-3 text-amber-500" /> {t('NotificationProvidersPage.common.no')}</>
+                          <><XCircle className="h-3 w-3 text-warning" /> {t('NotificationProvidersPage.common.no')}</>
                         )}
                       </div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.lastVerifiedLabel')}</div>
                       <div className="font-medium">{lastVerifiedAt}</div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.rateLimitsLabel')}</div>
-                      <div className="font-medium">{(p.rate_limit_per_hour ?? 0).toLocaleString()}/h · {(p.rate_limit_per_day ?? 0).toLocaleString()}/d</div>
+                      <div className="font-medium">{(p.rate_limit_per_hour ?? 0).toLocaleString(formatLocale())}/h · {(p.rate_limit_per_day ?? 0).toLocaleString(formatLocale())}/d</div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.createdLabel')}</div>
                       <div className="font-medium">{createdAt}</div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.updatedLabel')}</div>
@@ -1928,7 +2029,7 @@ function HealthTab() {
                       <div className={cn(
                         'flex items-center gap-2 rounded-md border p-2 text-xs',
                         vr.success
-                          ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400'
+                          ? 'border-success/30 bg-success/5 text-success'
                           : 'border-destructive/30 bg-destructive/5 text-destructive',
                       )}>
                         {vr.success ? <CheckCircle className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
@@ -1947,9 +2048,7 @@ function HealthTab() {
                         {configExpanded ? t('NotificationProvidersPage.health.hideConfig') : t('NotificationProvidersPage.health.viewConfig')}
                       </button>
                       {configExpanded && (
-                        <pre className="mt-2 rounded-md bg-muted/50 p-2 text-xs font-mono overflow-x-auto max-h-36">
-                          {JSON.stringify(p.config_summary, null, 2)}
-                        </pre>
+                        <div className="mt-2"><ObjectView value={summaryForDisplay(p.config_summary)} /></div>
                       )}
                     </div>
                   </CardContent>
@@ -1966,6 +2065,12 @@ function HealthTab() {
 // ═══════════════════════════════════════════════════════════════════
 // Main Page Component
 // ═══════════════════════════════════════════════════════════════════
+
+/** The column's sort direction (faded up/down when the table is sorted by another column). */
+function SortIcon({ active, dir }: { active: boolean; dir: 'asc' | 'desc' }) {
+  if (!active) return <ArrowUpDown className="h-3 w-3 opacity-40" aria-hidden="true" />;
+  return dir === 'asc' ? <ArrowUp className="h-3 w-3" aria-hidden="true" /> : <ArrowDown className="h-3 w-3" aria-hidden="true" />;
+}
 
 export function NotificationProvidersPage() {
   const { t } = useTranslation('enterprise');
@@ -1999,9 +2104,9 @@ export function NotificationProvidersPage() {
         title={t('NotificationProvidersPage.header.title')}
         subtitle={t('NotificationProvidersPage.header.subtitle')}
         actions={
-          <Button size="sm" onClick={() => navigate('/notification-providers/providers')}>
+          <Button asChild size="sm"><Link to="/notification-providers/providers">
             <Plus className="mr-2 h-4 w-4" /> {t('NotificationProvidersPage.toolbar.addProvider')}
-          </Button>
+          </Link></Button>
         }
       />
 

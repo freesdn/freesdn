@@ -8,6 +8,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { keepCount as keepCountOf, keepFieldBad } from '@/lib/pruneKeep';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
@@ -52,7 +53,9 @@ import { hypervisorApi } from '@/lib/api';
 import { formatBytes, formatTimestamp } from './helpers';
 import type { HypervisorNode, HypervisorStorage } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 interface PBSTabProps {
   controllerId: string;
   nodes: HypervisorNode[];
@@ -69,7 +72,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
     if (!selectedNode && nodes.length > 0) setSelectedNode(nodes[0].node);
   }, [nodes, selectedNode]);
   const [selectedStorage, setSelectedStorage] = useState('');
-  const [vmidFilter, setVmidFilter] = useState('');
+  const [vmidFilter, setVmidFilter] = useRememberedState<string>('pbsVmidFilter', '');
   const [pruneDialog, setPruneDialog] = useState(false);
   const [pruneKeepLast, setPruneKeepLast] = useState('3');
   const [pruneKeepDaily, setPruneKeepDaily] = useState('7');
@@ -119,13 +122,42 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
       ),
     enabled: !!controllerId && !!selectedNode && !!effectiveStorage && isPbs,
     retry: false,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
   const pruneItems: any[] = (pruneResp?.data as any) || [];
 
   // Counts
   const keepCount = pruneItems.filter((i: any) => i.mark === 'keep' || i['keep']).length;
   const removeCount = pruneItems.filter((i: any) => i.mark === 'remove' || i['remove']).length;
+
+  // The dialog's own preview, with the keep values it will stage. The counts above follow the storage's retention
+  // (and fail where none is set); the prune deletes by these values, so the dialog shows what they remove before
+  // anything is staged (cce63f946 takes them on the preview).
+  const toKeep = keepCountOf;
+  const anyKeepBad = [pruneKeepLast, pruneKeepDaily, pruneKeepWeekly, pruneKeepMonthly].some(keepFieldBad);
+  const dialogKeep = {
+    keep_last: toKeep(pruneKeepLast),
+    keep_daily: toKeep(pruneKeepDaily),
+    keep_weekly: toKeep(pruneKeepWeekly),
+    keep_monthly: toKeep(pruneKeepMonthly),
+  };
+  // A keep field holding anything but 1 to 365 blocks the preview and the prune: the count it means is not sent.
+  const anyKeep = !anyKeepBad && Object.values(dialogKeep).some((v) => v !== undefined);
+  const dialogVmid = parsedVmid && !isNaN(parsedVmid) ? parsedVmid : undefined;
+  const {
+    data: dialogPreviewResp,
+    isFetching: dialogPreviewLoading,
+    isError: dialogPreviewFailed,
+    error: dialogPreviewError,
+  } = useQuery({
+    queryKey: ['hypervisor', 'prune-preview', controllerId, selectedNode, effectiveStorage, dialogVmid, dialogKeep],
+    queryFn: () => hypervisorApi.getPrunePreview(controllerId, selectedNode, effectiveStorage, dialogVmid, dialogKeep),
+    enabled: pruneDialog && !!controllerId && !!selectedNode && !!effectiveStorage && isPbs && anyKeep,
+    retry: false,
+  });
+  const dialogItems: any[] = Array.isArray(dialogPreviewResp?.data) ? (dialogPreviewResp?.data as any[]) : [];
+  const dialogRemove = dialogItems.filter((i: any) => i.mark === 'remove' || i['remove']).length;
+  const dialogPreviewReady = anyKeep && !!dialogPreviewResp && !dialogPreviewLoading && !dialogPreviewFailed;
 
   // Prune mutation
   const pruneMut = useMutation({
@@ -135,11 +167,8 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
       hypervisorApi.stageBackupPrune(controllerId, {
         node: selectedNode,
         storage: effectiveStorage,
-        keep_last: parseInt(pruneKeepLast) || undefined,
-        keep_daily: parseInt(pruneKeepDaily) || undefined,
-        keep_weekly: parseInt(pruneKeepWeekly) || undefined,
-        keep_monthly: parseInt(pruneKeepMonthly) || undefined,
-        vmid: parsedVmid && !isNaN(parsedVmid) ? parsedVmid : undefined,
+        ...dialogKeep,
+        vmid: dialogVmid,
       }),
     onSuccess: () => {
       toast({ title: t('PBSTab.toast.pruneStaged.title'), description: t('PBSTab.toast.pruneStaged.description') });
@@ -149,7 +178,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'storage-content'] });
     },
     onError: (err: any) => {
-      toast({ title: t('PBSTab.toast.pruneFailed.title'), description: err?.message || t('PBSTab.toast.pruneFailed.description'), variant: 'destructive' });
+      toast({ title: t('PBSTab.toast.pruneFailed.title'), description: getApiErrorMessage(err, t('PBSTab.toast.pruneFailed.description')), variant: 'destructive' });
     },
   });
 
@@ -166,7 +195,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm whitespace-nowrap">{t('PBSTab.controls.nodeLabel')}</Label>
           <Select value={selectedNode} onValueChange={setSelectedNode}>
-            <SelectTrigger className="w-[180px]">
+            <SelectTrigger aria-label={t('PBSTab.controls.nodeLabel')} className="w-[180px]">
               <SelectValue placeholder={t('PBSTab.controls.nodePlaceholder')} />
             </SelectTrigger>
             <SelectContent>
@@ -182,7 +211,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm whitespace-nowrap">{t('PBSTab.controls.storageLabel')}</Label>
           <Select value={effectiveStorage} onValueChange={setSelectedStorage}>
-            <SelectTrigger className="w-[180px]">
+            <SelectTrigger aria-label={t('PBSTab.controls.storageLabel')} className="w-[180px]">
               <SelectValue placeholder={t('PBSTab.controls.storagePlaceholder')} />
             </SelectTrigger>
             <SelectContent>
@@ -203,7 +232,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
 
         <div className="flex items-center gap-2">
           <Label className="text-sm whitespace-nowrap">{t('PBSTab.controls.vmidLabel')}</Label>
-          <Input
+          <Input inputMode="numeric" aria-label={t('PBSTab.controls.vmidLabel')}
             value={vmidFilter}
             onChange={(e) => setVmidFilter(e.target.value.replace(/\D/g, ''))}
             placeholder={t('PBSTab.controls.vmidPlaceholder')}
@@ -219,13 +248,14 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
           variant="destructive"
           size="sm"
           onClick={() => setPruneDialog(true)}
-          disabled={!effectiveStorage || removeCount === 0}
+          disabled={!effectiveStorage || !isPbs}
         >
           <Trash2 className="h-3.5 w-3.5 mr-1" /> {t('PBSTab.actions.pruneBackups')}
         </Button>
       </div>
 
       {/* Summary Cards */}
+      <p className="text-xs text-muted-foreground">{t('PBSTab.summary.storageRetention')}</p>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <CardContent noOffset className="text-center">
@@ -236,13 +266,13 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
         <Card>
           <CardContent noOffset className="text-center">
             <p className="text-xs text-muted-foreground mb-1">{t('PBSTab.summary.keep')}</p>
-            <p className="text-2xl font-bold text-green-500">{keepCount}</p>
+            <p className="text-2xl font-bold text-success">{keepCount}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent noOffset className="text-center">
             <p className="text-xs text-muted-foreground mb-1">{t('PBSTab.summary.remove')}</p>
-            <p className="text-2xl font-bold text-red-500">{removeCount}</p>
+            <p className="text-2xl font-bold text-destructive">{removeCount}</p>
           </CardContent>
         </Card>
       </div>
@@ -280,7 +310,9 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
             <p className="text-sm text-muted-foreground">
               {!effectiveStorage
                 ? t('PBSTab.empty.noStorageOnNode')
-                : t('PBSTab.empty.noSnapshots')}
+                : vmidFilter
+                  ? t('PBSTab.empty.noSnapshotsForVmid', { vmid: vmidFilter })
+                  : t('PBSTab.empty.noSnapshots')}
             </p>
           </CardContent>
         </Card>
@@ -305,14 +337,14 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
                 {pruneItems.map((item: any, idx: number) => {
                   const isKeep = item.mark === 'keep' || item['keep'];
                   return (
-                    <TableRow key={idx} className={isKeep ? '' : 'bg-red-500/5'}>
-                      <TableCell className="font-mono text-xs">{item.vmid ?? '--'}</TableCell>
-                      <TableCell className="text-xs">{item.type || item.ctype || '--'}</TableCell>
+                    <TableRow key={idx} className={isKeep ? '' : 'bg-destructive/5'}>
+                      <TableCell className="font-mono text-xs">{item.vmid ?? '-'}</TableCell>
+                      <TableCell className="text-xs">{item.type || item.ctype || '-'}</TableCell>
                       <TableCell className="text-xs">
                         {formatTimestamp(item.ctime)}
                       </TableCell>
                       <TableCell className="text-xs tabular-nums">
-                        {item.size ? formatBytes(item.size) : '--'}
+                        {item.size ? formatBytes(item.size) : '-'}
                       </TableCell>
                       <TableCell>
                         {isKeep ? (
@@ -336,11 +368,11 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
       )}
 
       {/* Prune Confirmation Dialog */}
-      <Dialog open={pruneDialog} onOpenChange={setPruneDialog}>
+      <Dialog open={pruneDialog} onOpenChange={(o) => { if (!pruneMut.isPending) setPruneDialog(o); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-amber-500" />
+              <AlertTriangle className="h-5 w-5 text-warning" />
               {t('PBSTab.dialog.title')}
             </DialogTitle>
             <DialogDescription>
@@ -353,40 +385,44 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label className="text-xs">{t('PBSTab.dialog.keepLast')}</Label>
-              <Input
+              <Input aria-label={t('PBSTab.dialog.keepLast')}
                 type="number"
-                min={0}
+                min={1}
                 max={365}
+                aria-invalid={keepFieldBad(pruneKeepLast)}
                 value={pruneKeepLast}
                 onChange={(e) => setPruneKeepLast(e.target.value)}
               />
             </div>
             <div>
               <Label className="text-xs">{t('PBSTab.dialog.keepDaily')}</Label>
-              <Input
+              <Input aria-label={t('PBSTab.dialog.keepDaily')}
                 type="number"
-                min={0}
+                min={1}
                 max={365}
+                aria-invalid={keepFieldBad(pruneKeepDaily)}
                 value={pruneKeepDaily}
                 onChange={(e) => setPruneKeepDaily(e.target.value)}
               />
             </div>
             <div>
               <Label className="text-xs">{t('PBSTab.dialog.keepWeekly')}</Label>
-              <Input
+              <Input aria-label={t('PBSTab.dialog.keepWeekly')}
                 type="number"
-                min={0}
+                min={1}
                 max={365}
+                aria-invalid={keepFieldBad(pruneKeepWeekly)}
                 value={pruneKeepWeekly}
                 onChange={(e) => setPruneKeepWeekly(e.target.value)}
               />
             </div>
             <div>
               <Label className="text-xs">{t('PBSTab.dialog.keepMonthly')}</Label>
-              <Input
+              <Input aria-label={t('PBSTab.dialog.keepMonthly')}
                 type="number"
-                min={0}
+                min={1}
                 max={365}
+                aria-invalid={keepFieldBad(pruneKeepMonthly)}
                 value={pruneKeepMonthly}
                 onChange={(e) => setPruneKeepMonthly(e.target.value)}
               />
@@ -399,6 +435,20 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
             </p>
           )}
 
+          <p className="text-sm" role="status" data-testid="prune-dialog-preview">
+            {anyKeepBad
+              ? t('PBSTab.dialog.keepRange')
+              : !anyKeep
+              ? t('PBSTab.dialog.previewNeedsKeep')
+              : dialogPreviewLoading
+                ? t('PBSTab.dialog.previewLoading')
+                : dialogPreviewFailed
+                  ? t('PBSTab.dialog.previewFailed', { reason: getApiErrorMessage(dialogPreviewError) })
+                  : dialogRemove === 0
+                    ? t('PBSTab.dialog.previewNothing', { count: dialogItems.length })
+                    : t('PBSTab.dialog.previewResult', { remove: dialogRemove, count: dialogItems.length })}
+          </p>
+
           <DialogFooter>
             <Button variant="outline" onClick={() => setPruneDialog(false)}>
               {t('PBSTab.actions.cancel')}
@@ -406,7 +456,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
             <Button
               variant="destructive"
               onClick={() => pruneMut.mutate()}
-              disabled={pruneMut.isPending}
+              disabled={pruneMut.isPending || !dialogPreviewReady || dialogRemove === 0}
             >
               {pruneMut.isPending ? (
                 <Loader2 className="h-4 w-4 mr-1 animate-spin" />

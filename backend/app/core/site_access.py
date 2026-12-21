@@ -21,6 +21,18 @@ Both are no-ops for super_admin / org_admin and for users with zero grants
 (backwards-compatible), matching ``CurrentUser.can_access_site`` semantics
 exactly. A ``None`` site_id (org-level resource with no site) is allowed —
 site-limiting does not apply.
+
+A grant has a level (``read``, ``write``, ``admin``). :func:`assert_can_access_site`
+asked only whether the site was granted, so a ``read`` grant let its holder change
+whatever a route reached through it (S3, from the full-project security review): in
+a request that changes something the grant must also let its holder do it there: the
+auth dependency records the level a request needs (``request_need_var``: ``read`` for
+GET, HEAD and OPTIONS, ``write`` otherwise, a DELETE of a setting included). A route that
+changes nothing through a POST (a preflight, a test, a validation) says so
+(``changes_nothing``); one that removes a record (a device, a controller, a camera, an
+NVR) says so (``removes_a_record``: ``admin``); one that changes a site's own settings
+asks for ``need="admin"``. :func:`can_reach_site` is the same test as a boolean, for the
+routes that check a grant themselves.
 """
 
 from __future__ import annotations
@@ -38,23 +50,61 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+#: A grant's level a change needs, as the permission ``site_level_allows`` weighs.
+_NEEDS = {"read": "site:read", "write": "site:write", "admin": "site:admin"}
+
+READ_ONLY_SITE = "Your access to this site is read-only: changes are refused."
+NO_SITE_ADMIN = "Your access to this site does not include this change."
+
+
 def assert_can_access_site(
     current_user: CurrentUser | Any,
     site_id: UUID | None,
     *,
     detail: str = "Not found",
+    need: str | None = None,
 ) -> None:
-    """Raise 404 if a site-limited caller may not access ``site_id``.
+    """Raise 404 if a site-limited caller may not access ``site_id``, and 403 if its
+    grant there does not reach what the request needs.
 
     No-op for super_admin / org_admin and grant-less users (they pass
     ``can_access_site``), and for a ``None`` site_id (org-level resource).
     Uses a 404 shape — not 403 — to avoid an existence oracle, matching the
-    pre-existing ``_check_site_access`` convention in sites.py.
+    pre-existing ``_check_site_access`` convention in sites.py; a site the caller
+    sees and may not change is a 403 (it already knows the site).
+
+    ``need``: ``read``, ``write`` or ``admin``; by default what the request needs
+    (``request_need_var``; S3).
     """
     if site_id is None:
         return
     if not current_user.can_access_site(site_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+    level = need or request_need_var.get()
+    if not _level_allows(current_user, site_id, level):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=READ_ONLY_SITE if level == "write" else NO_SITE_ADMIN,
+        )
+
+
+def _level_allows(current_user: CurrentUser | Any, site_id: UUID, level: str) -> bool:
+    if level == "read":
+        return True
+    allows = getattr(current_user, "site_level_allows", None)
+    return allows is not None and bool(allows(_NEEDS[level], site_id))
+
+
+def can_reach_site(current_user: CurrentUser | Any, site_id: UUID | None) -> bool:
+    """Whether ``current_user`` may reach ``site_id`` in this request: it sees the site
+    (``can_access_site``), and its grant there allows what the request needs
+    (``request_need_var``). For the routes that check a grant themselves and answer
+    with their own error; a ``None`` site (an organization-level resource) passes."""
+    if site_id is None:
+        return True
+    return bool(current_user.can_access_site(site_id)) and _level_allows(
+        current_user, site_id, request_need_var.get()
+    )
 
 
 def site_scope_filter(current_user: CurrentUser | Any, site_id_column: Any) -> Any:
@@ -88,6 +138,28 @@ from contextvars import ContextVar  # noqa: E402
 
 current_user_var: ContextVar[Any | None] = ContextVar("freesdn_current_user", default=None)
 
+#: The grant level the request needs at a site it reaches (``read``, ``write``,
+#: ``admin``), set with ``current_user_var`` by the auth dependency
+#: (:func:`level_for_method`): :func:`assert_can_access_site` and
+#: :func:`can_reach_site` hold a grant to it. ``read`` outside a request (system and
+#: background context), as ``current_user_var`` is unset there.
+request_need_var: ContextVar[str] = ContextVar("freesdn_request_need", default="read")
+
+#: The methods that change nothing.
+READING_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def level_for_method(method: str) -> str:
+    """The grant level a request of ``method`` needs: ``read`` for a method that changes
+    nothing, else ``write``. A DELETE is a ``write`` too: removing a setting on a device
+    (a VLAN, a rule, a schedule) stays a write (26.11.3). A route that removes a record
+    (a device, a controller, a camera, an NVR) says so (``removes_a_record``) and
+    needs an ``admin`` grant (S3)."""
+    verb = method.upper()
+    if verb in READING_METHODS:
+        return "read"
+    return "write"
+
 
 def assert_site_access_for_request(
     site_id: UUID | None,
@@ -110,9 +182,10 @@ def assert_site_write_for_request(site_id: UUID | None, permission: str = "devic
     a ``write`` grant reserves that for an ``admin`` grant (found in review of
     26.11.3). Removing a configuration item on a device stays a write.
 
-    ``assert_site_access_for_request`` only asks whether the user may see the
-    site, so a ``UserSiteAccess.access_level="read"`` grant still let its holder
-    stage and apply writes there. The endpoint has already required the
+    Before 26.11.3, ``assert_site_access_for_request`` only asked whether the user
+    may see the site, so a ``UserSiteAccess.access_level="read"`` grant still let its
+    holder stage and apply writes there (since S3 it also holds the grant to the level
+    the request needs). The endpoint has already required the
     feature's own role permission, so only the site ceiling is evaluated. No-op
     without a request user (system context) or without a site.
     """
@@ -128,13 +201,72 @@ def assert_site_write_for_request(site_id: UUID | None, permission: str = "devic
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def site_ids_for_request(current_user: CurrentUser | Any | None = None) -> Any:
-    """Granted site IDs for the request's site-limited user (for subquery
-    filtering), or ``None`` when unrestricted / unavailable."""
+UNSAVED_PROBE_READ_ONLY = (
+    "Your access is read-only on every site: testing an address no saved record names "
+    "needs a write grant on a site."
+)
+
+
+ORG_WIDE_CHANGE_READ_ONLY = (
+    "Your access is read-only on every site: changing the appliance's own VPN needs a "
+    "write grant on a site."
+)
+
+
+def _need_a_write_grant_somewhere(current_user: CurrentUser | Any, detail: str) -> None:
+    sites = reachable_site_ids(current_user, need="write")
+    if sites is not None and not sites:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+def assert_can_change_org_wide(current_user: CurrentUser | Any) -> None:
+    """Refuse a change to the appliance's own VPN (its connections and its Tailscale
+    login) to a site-limited caller whose grants only read. Those records belong to no
+    site, so no site check ever tests the request's write level, and a connection or
+    login server names an address the appliance then contacts (S3, b3).
+    The bar is the one ``assert_can_probe_unsaved`` sets."""
+    _need_a_write_grant_somewhere(current_user, ORG_WIDE_CHANGE_READ_ONLY)
+
+
+def assert_can_probe_unsaved(current_user: CurrentUser | Any) -> None:
+    """Refuse a test or probe of an address no saved record names (a gateway, phone,
+    PBX, NVR or controller about to be added, its channels or sites, discovery
+    credentials typed in, a discovery or camera scan) to a site-limited caller whose
+    grants only read: there is no site to check, and the appliance would contact an
+    address of the caller's choosing (S3, b3 rounds 3 and 4). A
+    write grant on a site may add a record at any address there, so it may test one
+    first; an unrestricted caller passes."""
+    _need_a_write_grant_somewhere(current_user, UNSAVED_PROBE_READ_ONLY)
+
+
+def reachable_site_ids(
+    current_user: CurrentUser | Any | None = None, *, need: str | None = None
+) -> set[UUID] | None:
+    """The sites a site-limited caller may reach in this request: those its grant
+    allows at the level the request needs (``need``, else ``request_need_var``: every
+    granted site for a read, the write and admin grants for a write, the admin grants
+    for removing a record). ``None`` when the caller is not site-limited (or there is
+    none). A route whose method does not tell its level (one POST running reads and
+    writes) passes ``need``.
+
+    Every per-request site list a service filters by comes from here, so a read grant
+    sees its site and changes nothing there (S3-1: access control,
+    camera locks, event acknowledgements, camera grants and gateways took the bare
+    grant set).
+    """
     user = current_user if current_user is not None else current_user_var.get()
-    if user is not None and getattr(user, "is_site_limited", False):
-        return user.accessible_site_ids
-    return None
+    if user is None or not getattr(user, "is_site_limited", False):
+        return None
+    level = need or request_need_var.get()
+    return {
+        site_id for site_id in user.accessible_site_ids or () if _level_allows(user, site_id, level)
+    }
+
+
+def site_ids_for_request(current_user: CurrentUser | Any | None = None) -> Any:
+    """The request's site list for subquery filtering (:func:`reachable_site_ids`),
+    or ``None`` when unrestricted / unavailable."""
+    return reachable_site_ids(current_user)
 
 
 async def resolve_actor_site_grants(db: Any, actor_id: UUID | None) -> set[UUID] | None:

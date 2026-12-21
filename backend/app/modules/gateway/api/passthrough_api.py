@@ -10,7 +10,7 @@ gateway devices via adapters: ping, traceroute, DNS lookup,
 backup, firmware info, and service restart.
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
-from app.core.device_slot import gateway_slot_key
+from app.core.device_slot import GATEWAY_MOVED, gateway_address, gateway_slot_key
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.adapter_helpers import build_adapter, get_gateway
 from app.services.adapter_staging import AdapterStagingService
@@ -30,6 +31,30 @@ def _refuse_in_read_only_mode() -> None:
     mode before it is contacted, as GatewayService.device_action does."""
     if AdapterStagingService.is_read_only():
         raise HTTPException(403, detail="Read-only mode is on: gateway actions are refused.")
+
+
+async def _still_writable() -> None:
+    """``_refuse_in_read_only_mode`` again in the gateway's turn (RO-1)."""
+    _refuse_in_read_only_mode()
+
+
+async def _the_gateway_in_its_turn(
+    db: AsyncSession,
+    gateway_id: UUID,
+    address: tuple[str, str],
+    org_id: UUID,
+    current_user: Any,
+) -> Any:
+    """The gateway read again in the action's turn. One pointed at another address
+    (``gateway_address``: another host, or another port on it) while the action waited
+    is refused: the turn held is the old box's, so a tunnel's write on the new one was
+    not kept out."""
+    now = await get_gateway(
+        db, gateway_id, organization_id=org_id, current_user=current_user, fresh=True
+    )
+    if gateway_address(now) != address:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=GATEWAY_MOVED)
+    return now
 
 
 router = APIRouter(prefix="/diagnostics", tags=["Gateway Diagnostics"])
@@ -132,7 +157,7 @@ async def ping(
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            result.error or "Ping failed",
+            reply_text(result.error) or "Ping failed",
         )
     return result.data
 
@@ -155,7 +180,7 @@ async def traceroute(
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            result.error or "Traceroute failed",
+            reply_text(result.error) or "Traceroute failed",
         )
     return result.data
 
@@ -181,7 +206,7 @@ async def dns_lookup(
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            result.error or "DNS lookup failed",
+            reply_text(result.error) or "DNS lookup failed",
         )
     return result.data
 
@@ -199,9 +224,13 @@ async def trigger_backup(
     org_id = _org_id(current_user)
     gw = await get_gateway(db, gateway_id, organization_id=org_id, current_user=current_user)
     _refuse_in_read_only_mode()
-    adapter = build_adapter(gw)
+    build_adapter(gw)  # an unsupported gateway is refused before its turn
+    turn_key = gateway_slot_key(gw)
+    address = gateway_address(gw)
 
     async def _backup():
+        now = await _the_gateway_in_its_turn(db, gateway_id, address, org_id, current_user)
+        adapter = build_adapter(now)
         async with adapter:
             return await adapter.create_backup()
 
@@ -216,12 +245,13 @@ async def trigger_backup(
         actor_id=current_user.id,
         parameters={},
         perform=_backup,
-        slot_key=gateway_slot_key(gw),
+        slot_key=turn_key,
+        recheck=_still_writable,
     )
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            result.error or "Backup failed",
+            reply_text(result.error) or "Backup failed",
         )
     return result.data
 
@@ -244,7 +274,7 @@ async def get_firmware_info(
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            result.error or "Failed to retrieve firmware info",
+            reply_text(result.error) or "Failed to retrieve firmware info",
         )
     return result.data
 
@@ -268,9 +298,28 @@ async def restart_service(
     org_id = _org_id(current_user)
     gw = await get_gateway(db, body.gateway_id, organization_id=org_id, current_user=current_user)
     _refuse_in_read_only_mode()
-    adapter = build_adapter(gw)
+    build_adapter(gw)  # an unsupported gateway is refused before its turn
+    turn_key = gateway_slot_key(gw)
+    address = gateway_address(gw)
 
     async def _restart():
+        from app.services.vpn_orchestration import (
+            VPNOrchestrationService,
+            gateway_identity,
+            starts_a_tunnel_service,
+        )
+
+        now = await _the_gateway_in_its_turn(db, body.gateway_id, address, org_id, current_user)
+        if starts_a_tunnel_service("restart", body.service_name):
+            # Restarting OpenVPN applies what a tunnel's unsettled write left saved on
+            # the gateway: it waits for the tunnel hold, in the gateway's turn (A4,
+            # follow-up of G10-20). Nothing is sent while it holds.
+            reason = await VPNOrchestrationService(db).held_for_a_vpn_write(
+                now.id, gateway_identity(now)
+            )
+            if reason is not None:
+                raise HTTPException(status.HTTP_409_CONFLICT, detail=reason)
+        adapter = build_adapter(now)
         async with adapter:
             return await adapter.restart_service(body.service_name)
 
@@ -285,11 +334,12 @@ async def restart_service(
         actor_id=current_user.id,
         parameters={"service": body.service_name},
         perform=_restart,
-        slot_key=gateway_slot_key(gw),
+        slot_key=turn_key,
+        recheck=_still_writable,
     )
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            result.error or "Service restart failed",
+            reply_text(result.error) or "Service restart failed",
         )
     return result.data

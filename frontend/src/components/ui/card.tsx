@@ -28,6 +28,8 @@ const Card = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, variant, ...props }, ref) => (
     <div
       ref={ref}
+      // Marks the card's box: a table inside takes its name from a heading in the same card (useTableNames).
+      data-slot="card"
       className={cn(cardVariants({ variant }), className)}
       {...props}
     />
@@ -48,11 +50,12 @@ const CardHeader = React.forwardRef<
 ));
 CardHeader.displayName = 'CardHeader';
 
+// h2: a card sits directly under the page's h1 (PageHeader), so an h3 skipped a level on nearly every page.
 const CardTitle = React.forwardRef<
-  HTMLParagraphElement,
+  HTMLHeadingElement,
   React.HTMLAttributes<HTMLHeadingElement>
 >(({ className, ...props }, ref) => (
-  <h3
+  <h2
     ref={ref}
     className={cn(
       'text-lg font-semibold leading-none tracking-tight',

@@ -28,13 +28,16 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.staged_secrets import SealedSecretsJSONB
 from app.db.base import AuditMixin, Base, UUIDMixin
 
 
@@ -126,8 +129,10 @@ class AdapterPendingChange(Base, UUIDMixin, AuditMixin):
     # Entity ID being modified (UPDATE / DELETE). NULL for CREATE.
     target_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
-    # The payload that will be sent to the controller when applied.
-    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    # The payload that will be sent to the controller when applied. Values under
+    # secret-named keys are encrypted in the database and opened on load
+    # (app/core/staged_secrets.py): readers see plaintext, the row does not.
+    payload: Mapped[dict[str, Any]] = mapped_column(SealedSecretsJSONB, nullable=False)
 
     # ── Lifecycle ───────────────────────────────────────────────────────
     # 32, not 16: ``reconciliation_required`` is 23 characters. At String(16)
@@ -140,7 +145,11 @@ class AdapterPendingChange(Base, UUIDMixin, AuditMixin):
         String(32), nullable=False, default="pending", server_default="pending"
     )
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    applied_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # What a controller echoed back may hold the secret it was sent: sealed at rest as
+    # the payload is (security review 2026-12-12).
+    applied_response: Mapped[dict[str, Any] | None] = mapped_column(
+        SealedSecretsJSONB, nullable=True
+    )
     # Acknowledgement is distinct from asynchronous provider completion. These
     # fields survive worker restarts; observers only GET the recorded task ID.
     provider_task: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
@@ -149,6 +158,10 @@ class AdapterPendingChange(Base, UUIDMixin, AuditMixin):
     )
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The status a discard ended: ``pending`` was never sent, so a tunnel's teardown
+    # does not wait for it as for a push that may have reached the gateway. NULL on a
+    # row discarded before this was recorded, read as one that may have. Migration 062.
+    discarded_from: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # A change to several devices at once (a site-to-site tunnel's two
     # gateways, a VLAN distributed to several controllers) is one group: a row
     # per device, all preflighted before any is applied. NULL for a change to
@@ -157,6 +170,46 @@ class AdapterPendingChange(Base, UUIDMixin, AuditMixin):
 
     def __repr__(self) -> str:
         return f"<AdapterPendingChange {self.feature} {self.operation} status={self.status}>"
+
+
+class AdapterChangeGroup(Base, UUIDMixin, AuditMixin):
+    """A change to several devices as one plan, and how far it got, across restarts.
+
+    Its members are the :class:`AdapterPendingChange` rows whose ``group_id`` is this
+    id; their statuses are the per-device outcomes. The plan and every member row are
+    written in one transaction. ``phase``: ``staged`` (written, being preflighted),
+    ``applying``, ``compensating`` (undoing what was applied after a member failed),
+    then one of ``finished`` (every member accounted for, nothing left half done),
+    ``needs_reconciliation`` (a member's outcome is unknown, or an applied member was
+    not undone) or ``interrupted`` (its request stopped; the stale-change sweep closed
+    the members it never reached, and undid or retried nothing). Each step refreshes
+    ``updated_at``, which is how the sweep tells a stopped request from a slow one.
+    Migration 053.
+    """
+
+    __tablename__ = "adapter_change_groups"
+    __table_args__ = (
+        Index("ix_adapter_change_groups_phase", "phase", "updated_at"),
+        UniqueConstraint("operation_key", name="uq_adapter_change_groups_operation_key"),
+        {"schema": "core"},
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("core.organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    member_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Why it ended as it did (needs_reconciliation, interrupted).
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The operation this group carries out, when its caller can be run again for the
+    #: same one (a Celery task's id): a second group for it is refused.
+    operation_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    def __repr__(self) -> str:
+        return f"<AdapterChangeGroup {self.id} phase={self.phase}>"
 
 
 # Deprecated alias. Kept so external code that imported the old class

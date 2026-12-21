@@ -375,7 +375,7 @@ _ALIAS_CASES: list[tuple[str, str, dict[str, Any], str]] = [
         {"snapshot_id": "tank/backups@nightly"},
         "delete_snapshot",
     ),
-    ("truenas.storage.scrub", "start", {"pool": "tank"}, "start_scrub"),
+    ("truenas.storage.scrub", "create", {"pool": "tank"}, "start_scrub"),
 ]
 
 
@@ -535,11 +535,22 @@ def _load(spec: str) -> type:
     return cast(type, getattr(importlib.import_module(module_name), class_name))
 
 
+#: Services whose _APPLY names no vendor method, and why. Each still declares the
+#: table (staging checks it: tests/services/test_staged_writes_ratchet.py).
+NOT_METHOD_MAPS = {
+    # No controller and no vendor client: the applier drives FreeSDN's own overlay
+    # daemon, and each value says whether a change acts on a connection or the daemon.
+    "adapter_overlay_vpn": "overlay daemon",
+}
+
+
 def _apply_map_services() -> list[tuple[str, str, dict[tuple[str, str], str]]]:
     """(module stem, controller type, _APPLY) for every staged-write service."""
     services_dir = pathlib.Path(app.services.__file__).parent
     out: list[tuple[str, str, dict[tuple[str, str], str]]] = []
     for path in sorted(services_dir.glob("adapter_*.py")):
+        if path.stem in NOT_METHOD_MAPS:
+            continue
         module = importlib.import_module(f"app.services.{path.stem}")
         apply_map = getattr(module, "_APPLY", None)
         if not isinstance(apply_map, dict) or not apply_map:
@@ -575,6 +586,17 @@ class TestEveryApplyMapNamesARealMethod:
     the map that points at it, and a typo in a new map entry -- both of which
     are 501/AttributeError at apply time, after review and approval.
     """
+
+    def test_each_exemption_is_still_a_table_without_a_vendor(self) -> None:
+        for stem in NOT_METHOD_MAPS:
+            module = importlib.import_module(f"app.services.{stem}")
+            assert getattr(module, "_APPLY", None), f"{stem}: no _APPLY left, drop the exemption"
+            vendors = {
+                getattr(obj, "SUPPORTED_CONTROLLER_TYPE", "")
+                for obj in vars(module).values()
+                if inspect.isclass(obj) and obj.__module__ == module.__name__
+            }
+            assert vendors <= {"", None}, f"{stem} has a vendor now: grade its map"
 
     def test_the_sweep_actually_found_the_services(self) -> None:
         # A broken discovery helper would make every case below vacuous.

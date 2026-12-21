@@ -32,16 +32,25 @@ export function RegionEditDialog({
   const { t } = useTranslation('cameras');
   const [draft, setDraft] = useState<RegionPoint[]>(points);
   const [snapshotUrl, setSnapshotUrl] = useState('');
+  // Until 2026-12-08 a snapshot that could not be had left "Loading camera snapshot…" up for good, and the region could
+  // not be edited at all. Now the editor opens on a blank frame with a note.
+  const [snapshotFailed, setSnapshotFailed] = useState(false);
 
   // Reset the draft + (re)load a fresh snapshot each time the dialog opens.
   useEffect(() => {
     if (!open) return;
     setDraft(points);
+    setSnapshotFailed(false);
     let cancelled = false;
     camerasApi
       .getSnapshotUrlAsync(cameraId)
       .then((url) => { if (!cancelled) setSnapshotUrl(url); })
-      .catch(() => { if (!cancelled) setSnapshotUrl(''); });
+      .catch(() => {
+        if (!cancelled) {
+          setSnapshotUrl('');
+          setSnapshotFailed(true);
+        }
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, cameraId]);
@@ -58,9 +67,15 @@ export function RegionEditDialog({
             {mode === 'line' ? t('RegionEditDialog.lineDesc') : t('RegionEditDialog.polygonDesc')}
           </DialogDescription>
         </DialogHeader>
-        {snapshotUrl ? (
+        {snapshotFailed && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t('RegionEditDialog.snapshotFailed')}
+          </p>
+        )}
+        {snapshotUrl || snapshotFailed ? (
           <RegionEditor
-            imageUrl={snapshotUrl}
+            imageUrl={snapshotFailed ? '' : snapshotUrl}
+            onImageError={() => setSnapshotFailed(true)}
             mode={mode}
             points={draft}
             onChange={setDraft}

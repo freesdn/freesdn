@@ -240,14 +240,16 @@ def test_sync_caller_still_reads_inline(
     Mutation this catches: always deferring to a thread, which would make a
     Celery task's gate check race its own refresh and read a stale value.
     """
-    fake = _FakeRedis(value="true", delay=0.0)
+    # Turned on, not off: the fake's value carries no version, and a change at the same
+    # version only ever restricts (RO-1).
+    fake = _FakeRedis(value="false", delay=0.0)
     _install(monkeypatch, fake)
 
-    assert rf.is_adapter_read_only() is True
-    monkeypatch.setattr(rf, "_cache", (_stored(True), 0.0))
-    fake.value = "false"
+    assert rf.is_adapter_read_only() is False
+    monkeypatch.setattr(rf, "_cache", (_stored(False), 0.0))
+    fake.value = "true"
 
-    assert rf.is_adapter_read_only() is False, "sync caller got a stale value"
+    assert rf.is_adapter_read_only() is True, "sync caller got a stale value"
     assert fake.get_calls == 2
 
 

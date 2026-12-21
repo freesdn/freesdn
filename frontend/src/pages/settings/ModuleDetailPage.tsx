@@ -9,7 +9,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useMemo, useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { useParams, Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -31,7 +32,6 @@ import {
   Layers,
   Navigation,
   Boxes,
-  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -52,7 +52,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Separator } from '@/components/ui/separator';
+import { Breadcrumb } from '@/components/ui/breadcrumb';
 import { cn, safeExternalUrl } from '@/lib/utils';
 import { useModuleStore } from '@/stores/moduleStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -60,6 +60,9 @@ import { useModuleToggle, moduleQueryKeys } from '@/hooks/useModules';
 import { modulesApi } from '@/lib/api';
 import { resolveIcon } from '@/utils/lucide-icon-map';
 import type { ModuleManifest } from '@/stores/moduleStore';
+import { useModuleNames } from '@/lib/moduleNames';
+import { formatDateTime } from '@/lib/formatLocale';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 // ────────────────────────────────────────────────────────────
 // Helpers
@@ -85,7 +88,7 @@ function InfoRow({ label, value, mono }: { label: string; value: React.ReactNode
   return (
     <div className="flex items-start justify-between py-2.5 gap-6">
       <span className="text-sm text-muted-foreground shrink-0">{label}</span>
-      <span className={cn('text-sm text-right', mono && 'font-mono text-xs')}>{value || '-'}</span>
+      <span className={cn('min-w-0 text-sm text-right break-words', mono && 'font-mono text-xs break-all')}>{value || '-'}</span>
     </div>
   );
 }
@@ -134,7 +137,6 @@ function Section({
 export default function ModuleDetailPage() {
   const { t } = useTranslation('settings');
   const { moduleId } = useParams<{ moduleId: string }>();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
   const orgId = user?.organization_id;
@@ -181,7 +183,7 @@ export default function ModuleDetailPage() {
     }
   }, [fetchedOrgModules, setOrgModules]);
 
-  const allModules = (fetchedModules && fetchedModules.length > 0) ? fetchedModules : storeModules;
+  const allModules = useModuleNames((fetchedModules && fetchedModules.length > 0) ? fetchedModules : storeModules);
   const allOrgModules = (fetchedOrgModules && fetchedOrgModules.length > 0) ? fetchedOrgModules : storeOrgModules;
 
   const module = useMemo(
@@ -271,10 +273,10 @@ export default function ModuleDetailPage() {
   if (!module) {
     return (
       <div className="container max-w-5xl py-8">
-        <Button variant="ghost" size="sm" className="gap-1.5 mb-6" onClick={() => navigate('/settings/modules')}>
+        <Button asChild variant="ghost" size="sm" className="gap-1.5 mb-6"><Link to="/settings/modules">
           <ArrowLeft className="h-4 w-4" />
           {t('ModuleDetailPage.backToModules')}
-        </Button>
+        </Link></Button>
         <Card>
           <EmptyState
             icon={Puzzle}
@@ -302,29 +304,13 @@ export default function ModuleDetailPage() {
         title={module.name}
         description={module.description}
         breadcrumbs={
-          <div className="flex items-center gap-3">
-            <Button
-              variant="outline"
-              size="sm"
-              className="gap-1.5 shrink-0 h-8"
-              onClick={() => navigate('/settings/modules')}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              {t('ModuleDetailPage.breadcrumb.modules')}
-            </Button>
-            <Separator orientation="vertical" className="h-4" />
-            <nav className="flex items-center gap-1.5 text-sm text-muted-foreground min-w-0">
-              <Link to="/settings/modules" className="hover:text-foreground transition-colors">
-                {t('ModuleDetailPage.breadcrumb.settings')}
-              </Link>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-              <Link to="/settings/modules" className="hover:text-foreground transition-colors">
-                {t('ModuleDetailPage.breadcrumb.modules')}
-              </Link>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-              <span className="text-foreground font-medium truncate">{module.name}</span>
-            </nav>
-          </div>
+          <Breadcrumb
+            items={[
+              { label: t('ModuleDetailPage.breadcrumb.settings'), href: '/settings' },
+              { label: t('ModuleDetailPage.breadcrumb.modules'), href: '/settings/modules' },
+              { label: module.name },
+            ]}
+          />
         }
         actions={
           <>
@@ -332,7 +318,7 @@ export default function ModuleDetailPage() {
             <div className={cn(
               'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border',
               isEnabled
-                ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                ? 'bg-success/10 text-success border-success/20'
                 : 'bg-muted text-muted-foreground border-border',
             )}>
               {isEnabled ? (
@@ -361,7 +347,7 @@ export default function ModuleDetailPage() {
                   <TooltipTrigger asChild>
                     {/* span wrapper: disabled buttons don't emit the pointer
                         events the tooltip listens for */}
-                    <span className="inline-flex">
+                    <span tabIndex={0} className="inline-flex">
                       <Button variant="default" size="sm" className="h-8 gap-1.5" disabled>
                         {t('ModuleDetailPage.actions.enable')}
                       </Button>
@@ -398,7 +384,7 @@ export default function ModuleDetailPage() {
           v{module.version}
         </Badge>
         <Badge variant="outline" className={cn('text-xs h-5 border', catClasses)}>
-          {module.category}
+          {t(`ModulesSettingsTab.categories.${module.category?.toLowerCase()}`, { defaultValue: module.category })}
         </Badge>
         {module.is_core && (
           <Badge variant="secondary" className="text-xs h-5 gap-1">
@@ -412,12 +398,12 @@ export default function ModuleDetailPage() {
           </Badge>
         )}
         {module.is_beta && (
-          <Badge variant="outline" className="text-xs h-5 border-amber-500/50 text-amber-600">
+          <Badge variant="outline" className="text-xs h-5 border-warning/50 text-warning">
             {t('ModuleDetailPage.badges.beta')}
           </Badge>
         )}
         {module.is_premium && (
-          <Badge variant="outline" className="text-xs h-5 border-yellow-500/50 text-yellow-600">
+          <Badge variant="outline" className="text-xs h-5 border-primary/50 text-primary">
             {t('ModuleDetailPage.badges.premium')}
           </Badge>
         )}
@@ -451,7 +437,7 @@ export default function ModuleDetailPage() {
       {toggleError && (
         <div className="flex items-center gap-2 p-3 rounded-lg border border-destructive/30 bg-destructive/5 text-sm text-destructive">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span className="flex-1">{t('ModuleDetailPage.errors.toggleFailed', { error: String(toggleError) })}</span>
+          <span className="flex-1">{t('ModuleDetailPage.errors.toggleFailed', { error: getApiErrorMessage(toggleError) })}</span>
           <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={resetError}>
             {t('ModuleDetailPage.actions.dismiss')}
           </Button>
@@ -459,10 +445,10 @@ export default function ModuleDetailPage() {
       )}
 
       {missingDeps.length > 0 && !isEnabled && (
-        <div className="flex items-start gap-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/5 text-sm">
-          <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-2 p-3 rounded-lg border border-warning/30 bg-warning/5 text-sm">
+          <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
           <div>
-            <p className="font-medium text-amber-600">{t('ModuleDetailPage.banners.missingDeps.title')}</p>
+            <p className="font-medium text-warning">{t('ModuleDetailPage.banners.missingDeps.title')}</p>
             <p className="text-muted-foreground mt-0.5">
               {t('ModuleDetailPage.banners.missingDeps.body')}{' '}
               {missingDeps.map((d, i) => (
@@ -483,10 +469,10 @@ export default function ModuleDetailPage() {
       )}
 
       {dependents.length > 0 && isEnabled && (
-        <div className="flex items-start gap-2 p-3 rounded-lg border border-blue-500/30 bg-blue-500/5 text-sm">
-          <Info className="h-4 w-4 text-blue-500 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-2 p-3 rounded-lg border border-info/30 bg-info/5 text-sm">
+          <Info className="h-4 w-4 text-info shrink-0 mt-0.5" />
           <div>
-            <p className="font-medium text-blue-600">{dependents.length === 1 ? t('ModuleDetailPage.banners.requiredBy.one', { count: dependents.length }) : t('ModuleDetailPage.banners.requiredBy.other', { count: dependents.length })}</p>
+            <p className="font-medium text-info">{dependents.length === 1 ? t('ModuleDetailPage.banners.requiredBy.one', { count: dependents.length }) : t('ModuleDetailPage.banners.requiredBy.other', { count: dependents.length })}</p>
             <p className="text-muted-foreground mt-0.5">
               {dependents.map((d, i) => (
                 <span key={d.id}>
@@ -523,7 +509,7 @@ export default function ModuleDetailPage() {
               <div className="divide-y">
                 <InfoRow label={t('ModuleDetailPage.fields.moduleId')} value={module.id} mono />
                 <InfoRow label={t('ModuleDetailPage.fields.version')} value={module.version} mono />
-                <InfoRow label={t('ModuleDetailPage.fields.category')} value={module.category} />
+                <InfoRow label={t('ModuleDetailPage.fields.category')} value={t(`ModulesSettingsTab.categories.${module.category?.toLowerCase()}`, { defaultValue: module.category })} />
                 <InfoRow label={t('ModuleDetailPage.fields.author')} value={module.author} />
                 <InfoRow label={t('ModuleDetailPage.fields.license')} value={module.license} />
                 {module.min_core_version && (
@@ -541,6 +527,7 @@ export default function ModuleDetailPage() {
                       >
                         {t('ModuleDetailPage.actions.viewDocs')}
                         <ExternalLink className="h-3 w-3" />
+                        <NewTabHint />
                       </a>
                     }
                   />
@@ -564,13 +551,13 @@ export default function ModuleDetailPage() {
                 {orgModule?.enabled_at && (
                   <InfoRow
                     label={t('ModuleDetailPage.fields.enabledAt')}
-                    value={new Date(orgModule.enabled_at).toLocaleString()}
+                    value={formatDateTime(new Date(orgModule.enabled_at))}
                   />
                 )}
                 {orgModule?.disabled_at && !isEnabled && (
                   <InfoRow
                     label={t('ModuleDetailPage.fields.disabledAt')}
-                    value={new Date(orgModule.disabled_at).toLocaleString()}
+                    value={formatDateTime(new Date(orgModule.disabled_at))}
                   />
                 )}
               </div>
@@ -765,7 +752,7 @@ export default function ModuleDetailPage() {
                     <div className="flex items-center gap-3 min-w-0">
                       <div className={cn(
                         'h-2 w-2 rounded-full shrink-0',
-                        depEnabled ? 'bg-emerald-500' : dep.optional ? 'bg-amber-400' : 'bg-red-500',
+                        depEnabled ? 'bg-success' : dep.optional ? 'bg-warning' : 'bg-destructive',
                       )} />
                       <div>
                         <Link
@@ -805,7 +792,7 @@ export default function ModuleDetailPage() {
               {dependents.map((dep) => (
                 <div key={dep.id} className="flex items-center justify-between py-2.5 gap-4">
                   <div className="flex items-center gap-3">
-                    <div className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                    <div className="h-2 w-2 rounded-full bg-success shrink-0" />
                     <Link
                       to={`/settings/modules/${dep.id}`}
                       className="text-sm font-medium hover:underline underline-offset-2"
@@ -844,8 +831,8 @@ export default function ModuleDetailPage() {
 
           {/* Warnings */}
           {isEnabled && dependents.length > 0 && (
-            <div className="flex items-start gap-2 p-3 rounded-md bg-amber-500/10 text-sm">
-              <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 p-3 rounded-md bg-warning/10 text-sm">
+              <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
               <span>
                 {t('ModuleDetailPage.dialog.dependentsWarningPrefix')} <strong>{module.name}</strong>{t('ModuleDetailPage.dialog.dependentsWarningSuffix')}{' '}
                 {dependents.map((d) => d.name).join(', ')}
@@ -853,8 +840,8 @@ export default function ModuleDetailPage() {
             </div>
           )}
           {!isEnabled && missingDeps.length > 0 && (
-            <div className="flex items-start gap-2 p-3 rounded-md bg-amber-500/10 text-sm">
-              <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 p-3 rounded-md bg-warning/10 text-sm">
+              <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
               <span>
                 {t('ModuleDetailPage.dialog.missingDepsWarning', { deps: missingDeps.map((d) => d.name).join(', ') })}
               </span>

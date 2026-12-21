@@ -78,6 +78,7 @@
   "DevicesPage": {
     "title": "Inventario de dispositivos",
     "description": "Vista general de la infraestructura en tiempo real · {{n}} dispositivos en tu red",
+    "description_one": "Vista general de la infraestructura en tiempo real · {{n}} dispositivo en tu red",
     "descriptionShort": "Vista general de la infraestructura en tiempo real",
     "noData": "Sin datos",
     "unknownVendor": "Desconocido",
@@ -174,6 +175,7 @@
       "unmanaged": "No gestionado",
       "clear": "Limpiar",
       "countAll": "{{n}} dispositivos",
+      "countAll_one": "{{n}} dispositivo",
       "countFiltered": "Mostrando {{shown}} de {{total}}"
     },
     "toasts": {
@@ -183,11 +185,13 @@
       },
       "rebootInitiated": {
         "title": "Reinicio iniciado",
-        "description": "Reiniciando {{n}} dispositivo(s)."
+        "description_one": "Reiniciando {{count}} dispositivo.",
+        "description_other": "Reiniciando {{count}} dispositivos."
       },
       "exportQueued": {
         "title": "Exportación en cola",
-        "description": "Exportando {{n}} registro(s) de dispositivos."
+        "description_one": "Exportando {{count}} registro de dispositivos.",
+        "description_other": "Exportando {{count}} registros de dispositivos."
       },
       "bulkDelete": {
         "title": "Eliminación masiva",
@@ -200,13 +204,18 @@
       "delete": "Eliminar"
     },
     "bulkReboot": {
-      "confirm": "¿Reiniciar {{n}} dispositivos en línea? Cada uno desconecta sus clientes y enlaces hasta que vuelva a estar activo."
+      "confirm": "¿Reiniciar {{n}} dispositivos en línea? Cada uno desconecta sus clientes y enlaces hasta que vuelva a estar activo.",
+      "confirm_one": "¿Reiniciar {{n}} dispositivo en línea? Desconecta sus clientes y enlaces hasta que vuelva a estar activo."
     },
     "bulkDelete": {
       "confirmTitle": "¿Quitar {{n}} dispositivos?",
+      "confirmTitle_one": "¿Quitar {{n}} dispositivo?",
       "confirmDescription": "FreeSDN quita estos {{n}} dispositivos de su inventario. No se cambia nada en los propios dispositivos, y un dispositivo que un controlador aún informa vuelve en la próxima sincronización.",
+      "confirmDescription_one": "FreeSDN quita este dispositivo de su inventario. No se cambia nada en el propio dispositivo, y un dispositivo que un controlador aún informa vuelve en la próxima sincronización.",
       "doneTitle": "Se quitaron {{n}} dispositivos",
+      "doneTitle_one": "Se quitó {{n}} dispositivo",
       "partialTitle": "No se pudieron quitar {{failed}} de {{total}} dispositivos",
+      "partialTitle_one": "No se pudo quitar {{failed}} de {{total}} dispositivo",
       "resyncNote": "Los dispositivos que un controlador aún informa vuelven en la próxima sincronización."
     }
   },
@@ -317,7 +326,7 @@
     "tabs": {
       "overview": "Resumen",
       "network": "Red",
-      "ports": "Puertos ({{count}})",
+      "ports": "Puertos",
       "system": "Sistema"
     },
     "identity": {
@@ -362,6 +371,7 @@
     "portManagement": {
       "title": "Gestión de puertos",
       "description": "{{active}} de {{total}} puertos activos ({{pct}} % de uso)",
+      "description_one": "{{active}} de {{total}} puerto activo ({{pct}} % de uso)",
       "portTooltip": "Puerto {{n}} · {{state}}",
       "active": "Activo",
       "inactive": "Inactivo"
@@ -388,6 +398,7 @@
       "titleChange": "Cambiar credencial",
       "titleAssign": "Asignar credencial",
       "description": "Adjunta una credencial almacenada para que los adaptadores puedan autenticarse en {{name}}. Necesario para la copia de configuración, el reinicio y otras operaciones gestionadas en dispositivos independientes.",
+      "credentialLabel": "Credencial",
       "selectPlaceholder": "Selecciona una credencial…",
       "noCredentials": "No se encontraron credenciales. Crea una primero en la página de Credenciales.",
       "cancel": "Cancelar",

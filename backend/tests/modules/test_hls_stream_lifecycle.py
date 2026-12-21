@@ -26,7 +26,9 @@ async def stream(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cls,
         "_build_ffmpeg_args",
-        staticmethod(lambda _url, output, *_args: [sys.executable, "-c", state.program, output]),
+        staticmethod(
+            lambda _url, output, *_args, **_kw: [sys.executable, "-c", state.program, output]
+        ),
     )
     state.kwargs = {
         "camera_id": uuid4(),

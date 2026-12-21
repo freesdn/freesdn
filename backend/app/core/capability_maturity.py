@@ -58,7 +58,7 @@ CAPABILITY_MATURITY: dict[str, CapabilityInfo] = {
     # ── 🟢 STABLE — audited end-to-end with linked evidence ──
     "backup_restore": CapabilityInfo(
         _STABLE,
-        "Backup & Restore",
+        "Backup and restore",
         "Audited E2E; disaster-recovery drills proven (config + secrets survive "
         "restore and decrypt; first-install restore verified in a real browser).",
     ),
@@ -120,17 +120,17 @@ CAPABILITY_MATURITY: dict[str, CapabilityInfo] = {
     "storage": CapabilityInfo(
         _EXPERIMENTAL,
         "Storage (TrueNAS)",
-        "Reads are live-validated against a real appliance and cover pools, "
-        "datasets, snapshots, disks, SMART, alerts and data-protection coverage. "
-        "Reads, health rollup, the force gate, and snapshot create/delete are "
-        "now VALIDATED LIVE against a real 26.0 appliance over Tailscale. Dataset "
-        "create and scrub start are staged and dual-gated but not yet fired live. "
-        "The backup destination is validated live end-to-end: save, restore, "
-        "verify and PRUNE. The middleware has no file-delete on any version, so "
-        "each backup is its own child dataset and retention destroys the dataset "
-        "-- proven against the real box, space reclaimed. Snapshot rollback and "
-        "dataset delete (the operator-facing staged ops) stay withheld pending a "
-        "confirmation flow that names what they destroy.",
+        "Every read is recorded on a real appliance (lab TrueNAS Community Edition "
+        "25.10.8): pools, datasets, snapshots, disks (and which are free for a new "
+        "pool), SMART, alerts and data-protection coverage. Every write FreeSDN offers "
+        "is recorded there and was run end to end through FreeSDN (staged, applied, "
+        "read back on the appliance): pool create (stripe, mirror, RAIDZ1 to 3, from "
+        "free disks only), dataset create, snapshot create and delete, and scrub. The "
+        "backup destination is validated live end to end: save, restore, verify and "
+        "PRUNE. The middleware has no file-delete on any version, so each backup is its "
+        "own child dataset and retention destroys the dataset. Pool delete, dataset "
+        "delete and snapshot rollback stay withheld pending a confirmation flow that "
+        "names what they destroy.",
     ),
     "vpn": CapabilityInfo(
         _EXPERIMENTAL,
@@ -138,19 +138,24 @@ CAPABILITY_MATURITY: dict[str, CapabilityInfo] = {
         "Security audited (🟢); the live-tunnel soak against real infrastructure is "
         "still pending; do not assume the data path is proven.",
     ),
+    # ── 🟡 BETA — works, real evidence, known gaps ──
     "voip_freepbx_write": CapabilityInfo(
-        _EXPERIMENTAL,
+        _BETA,
         "FreePBX configuration writes",
         # CORRECTED 2026-11-12 to agree with app/adapters/maturity.py: this said
         # the write transport was "stubbed" and "not yet functional", while the
         # adapter record (corrected earlier, on evidence) says it is implemented
-        # and was proven live. The grade stays EXPERIMENTAL: that proof was
-        # never recorded, and promotion here is the owner's call.
-        "Reads are live-validated. The write transport is implemented: extension, "
-        "ring-group and inbound-route creation was proven live once, without a "
-        "recorded cassette; other entities are tested against mocks only.",
+        # and was proven live. Text corrected again 2026-12-08: every offered write
+        # is now recorded (the adapter's writes are LIVE_VALIDATED). BETA by the
+        # owner's decision of 2026-12-08, not STABLE: STABLE once hang-up and
+        # transfer pass on a real phone-to-phone call and the reads are checked on a
+        # FreePBX 16.
+        "Reads are live-validated. Every write FreeSDN offers is recorded on a real "
+        "FreePBX 17 (lab): extensions, ring groups and inbound routes, Apply Config, and "
+        "over AMI queue members and call control. Trunks, queues and IVR menus are not "
+        "offered: FreePBX's API cannot change them. Not yet covered: hang-up and "
+        "transfer on a real phone-to-phone call, and FreePBX 16.",
     ),
-    # ── 🟡 BETA — works, real evidence, known gaps ──
     "audit_log": CapabilityInfo(
         _BETA,
         "Security audit trail",

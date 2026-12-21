@@ -45,12 +45,21 @@ async def legacy_vault_database(monkeypatch, request):
                 ("legacy_binding_index_absent", binding_index is None),
                 ("legacy_database_separate_from_suite", True),
             ])
-            # The database stays at 021, but the suite reads and writes sites
-            # through today's model, which maps the column migration 036 adds.
+            # The database stays at 021, but the suite reads and writes sites,
+            # controllers and backups through today's models, which map the columns
+            # migrations 036, 048 and 057 add.
             with inspection.begin() as connection:
                 connection.execute(sa.text(
                     "ALTER TABLE core.sites ADD COLUMN IF NOT EXISTS "
                     "voip_zero_touch_provisioning boolean NOT NULL DEFAULT false",
+                ))
+                connection.execute(sa.text(
+                    "ALTER TABLE backup.backups ADD COLUMN IF NOT EXISTS "
+                    "omitted_contributors jsonb",
+                ))
+                connection.execute(sa.text(
+                    "ALTER TABLE core.controllers ADD COLUMN IF NOT EXISTS "
+                    "reach_revision integer NOT NULL DEFAULT 0",
                 ))
         finally:
             inspection.dispose()

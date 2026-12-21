@@ -20,7 +20,38 @@ import pytest_asyncio
 from app.modules.cameras.service import HLSStreamService
 
 _FFMPEG = shutil.which("ffmpeg")
-pytestmark = pytest.mark.skipif(_FFMPEG is None, reason="native FFmpeg not installed")
+
+
+def _missing_ffmpeg_parts() -> list[str]:
+    """What the clip fixture needs that this FFmpeg build lacks. The shipped build is
+    trimmed to what FreeSDN runs (no lavfi test sources, no libx265 encoder), so the
+    fixture cannot make its inputs with it; say so instead of erroring 16 times."""
+    if _FFMPEG is None:
+        return ["ffmpeg"]
+
+    def listing(flag: str) -> str:
+        try:
+            done = subprocess.run(
+                [_FFMPEG, "-hide_banner", flag], capture_output=True, text=True, timeout=30
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout
+
+    missing = []
+    if not re.search(r"\blavfi\b", listing("-devices") + listing("-formats")):
+        missing.append("lavfi")
+    if "testsrc2" not in listing("-filters"):
+        missing.append("testsrc2")
+    encoders = listing("-encoders")
+    missing += [name for name in ("libx264", "libx265") if name not in encoders]
+    return missing
+
+
+_MISSING = _missing_ffmpeg_parts()
+pytestmark = pytest.mark.skipif(
+    bool(_MISSING), reason="FFmpeg here lacks what the clip fixture needs: " + ", ".join(_MISSING)
+)
 
 
 def native(args):
@@ -72,8 +103,8 @@ async def stream(monkeypatch, tmp_path, clips):
     monkeypatch.setattr(cls, "HLS_DIR", str(tmp_path / "hls"))
     build = cls._build_ffmpeg_args
 
-    def local_input(url, output, codec, quality, recorded):
-        args = build(url, output, codec, quality, recorded)
+    def local_input(url, output, codec, quality, recorded, **kwargs):
+        args = build(url, output, codec, quality, recorded, **kwargs)
         assert args[args.index("-rtsp_transport") + 1] == "tcp"
         index = args.index("-rtsp_transport")
         del args[index : index + 2]

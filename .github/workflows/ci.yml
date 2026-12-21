@@ -368,7 +368,7 @@ jobs:
           # 2026-08-15 that an unsuppressed run reports no known vulnerabilities,
           # so the ignores were only ever blinding this gate to future advisories
           # bearing those IDs. Do not re-add one without first re-running
-          # unsuppressed and recording the revisit trigger in ../.trivyignore.
+          # unsuppressed and recording the revisit trigger in ../.trivyignore.yaml.
           poetry run pip-audit
 
       - name: Set up Node.js
@@ -432,6 +432,10 @@ jobs:
           scan-ref: '.'
           severity: 'CRITICAL,HIGH'
           exit-code: '1'
+          # Each exception names the one file it covers, so the same advisory
+          # anywhere else still fails this scan. The action stops if the file
+          # is missing.
+          trivyignores: '.trivyignore.yaml'
 
   # ==========================================================================
   # Pinned base/runtime image CVE scan (ADVISORY, FIXABLE-ONLY) - catches a CVE
@@ -445,9 +449,9 @@ jobs:
     runs-on: ubuntu-latest
     # Scan what we ship, including the OS security upgrades in our wrapper.
     steps:
-      # Required for .trivyignore to be readable. Without a checkout this job
-      # has no working tree, so every documented suppression in that file was
-      # silently doing nothing here (it only ever applied to the fs scans).
+      # Required for the build context and for .trivyignore.yaml. Without a
+      # checkout this job had no working tree, so every documented suppression
+      # was silently doing nothing here (it only ever applied to the fs scans).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Reserve disk for the complete native image build
@@ -474,6 +478,9 @@ jobs:
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: false
           exit-code: '1'
+          # Its entries name repository files, so none applies inside this
+          # image today; an HA-specific exception would name its image path.
+          trivyignores: '.trivyignore.yaml'
       - name: Build the shipped TimescaleDB image
         run: docker build -f docker/Dockerfile.logdb -t freesdn-logdb:dr-check docker
       - name: Build the shipped PostgreSQL and backup client image

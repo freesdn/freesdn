@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
@@ -30,17 +31,19 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Integer, select, update
+from sqlalchemy import Integer, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.channel_secrets import channels_for_storage, stored_channels_held
 from app.core.config import settings
 from app.core.dependencies import (
     CurrentUser,
     is_unscoped_superuser,
     require_permissions,
 )
-from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.site_access import assert_can_access_site, reachable_site_ids, site_scope_filter
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.db.session import get_logdb_session
 from app.models.agents import AgentSchedule, AgentScheduleRun, AgentTaskType, RemoteAgent
@@ -253,8 +256,13 @@ async def register_agent(
     try:
         identity = await read_trusted_signing_identity()
     except SigningKeyError:
+        # Say what to do: a fresh install has no signing identity, and the agent
+        # walk on the lab (2026-12-10) found nothing in the product that creates it.
         raise HTTPException(
-            503, "Initialize or adopt the installation signing identity before agent registration"
+            503,
+            "Agent enrolment is not set up on this server yet: an administrator must first "
+            "create its agent signing identity (POST /api/v1/auth/agent-signing/preflight, "
+            "then POST /api/v1/auth/agent-signing/execute-local)",
         ) from None
     try:
         agent, api_key = await svc.register_agent(
@@ -370,9 +378,7 @@ async def list_agents(
         is_approved=is_approved,
         limit=per_page,
         offset=offset,
-        accessible_site_ids=(
-            current_user.accessible_site_ids if current_user.is_site_limited else None
-        ),
+        accessible_site_ids=reachable_site_ids(current_user),
     )
 
     items = [_agent_to_summary(a) for a in agents]
@@ -387,40 +393,16 @@ async def get_agent_stats(
     """Get aggregate agent statistics."""
     org_id = _org_id(current_user)
 
-    # a site-limited caller must only see aggregate
-    # counts for agents in their granted sites — the org-wide service aggregate
-    # would otherwise leak sibling-site agent totals. Apply the canonical
-    # site_scope_filter here (the service method is org-scoped only).
-    if current_user.is_site_limited:
-        from sqlalchemy import case
-        from sqlalchemy import func as sa_func
-
-        query = (
-            select(
-                sa_func.count(RemoteAgent.id).label("total"),
-                sa_func.count(case((RemoteAgent.status == "online", 1))).label("online"),
-                sa_func.count(case((RemoteAgent.status == "offline", 1))).label("offline"),
-                sa_func.count(case((RemoteAgent.status == "error", 1))).label("error"),
-                sa_func.count(
-                    case((RemoteAgent.is_approved == False, 1))  # noqa: E712
-                ).label("pending_approval"),
-            )
-            .where(RemoteAgent.deleted_at.is_(None))
-            .where(site_scope_filter(current_user, RemoteAgent.site_id))
-        )
-        if org_id:
-            query = query.where(RemoteAgent.organization_id == org_id)
-        row = (await session.execute(query)).one()
-        return AgentStatsResponse(
-            total=row.total,
-            online=row.online,
-            offline=row.offline,
-            error=row.error,
-            pending_approval=row.pending_approval,
-        )
-
+    # A site-limited caller must only see aggregate counts for agents in their
+    # granted sites: the org-wide aggregate would otherwise leak sibling-site
+    # agent totals. The canonical site_scope_filter narrows the one query.
+    scope = (
+        site_scope_filter(current_user, RemoteAgent.site_id)
+        if current_user.is_site_limited
+        else None
+    )
     svc = PersistentAgentService(session)
-    stats = await svc.get_agent_stats(organization_id=org_id)
+    stats = await svc.get_agent_stats(organization_id=org_id, scope=scope)
     return AgentStatsResponse(**stats)
 
 
@@ -463,6 +445,135 @@ async def get_agent(
     return _agent_to_response(agent)
 
 
+async def _drop_live_agent_socket(agent_id: UUID, kind: str) -> None:
+    """Close the live socket of an agent whose access just ended (deleted or disabled).
+
+    A socket is authenticated once, at connect, so commands for the site could still
+    be routed to it after its key stopped working. The registry is per process, so the
+    other API processes are told to drop theirs too (websocket_pubsub, ``kind``).
+    """
+    if _agent_registry is not None:
+        try:
+            await _agent_registry.unregister_connection(str(agent_id))
+        except Exception:
+            logger.warning("Could not drop the live socket of agent %s (%s)", agent_id, kind)
+    try:
+        from app.services.websocket_pubsub import get_ws_pubsub
+
+        await get_ws_pubsub().publish_control({"kind": kind, "agent_id": str(agent_id)})
+    except Exception:
+        logger.warning("Could not tell the other processes to drop agent %s (%s)", agent_id, kind)
+
+
+#: How often a connected agent's access is read again, and how often the hold loop
+#: wakes up to see whether its connection has ended.
+_AGENT_RECHECK_SECONDS = 30.0
+_AGENT_HOLD_POLL_SECONDS = 1.0
+#: How long a socket is kept while its agent's access cannot be read, counted from the
+#: last read that allowed it.
+_AGENT_RECHECK_GRACE_SECONDS = 60.0
+
+
+async def _agent_may_stay_connected(agent_id: UUID) -> bool:
+    """Whether the agent is still enabled, approved and not deleted (a fresh session)."""
+    from app.db import async_session_factory
+
+    async with async_session_factory() as check:
+        row = (
+            await check.execute(
+                select(
+                    RemoteAgent.is_enabled, RemoteAgent.is_approved, RemoteAgent.deleted_at
+                ).where(RemoteAgent.id == agent_id)
+            )
+        ).first()
+    return row is not None and bool(row[0]) and bool(row[1]) and row[2] is None
+
+
+#: Access reads, and steps of a socket's cleanup, given up on: each was cancelled and
+#: finishes on its own, held here until it has (a task no one references can be
+#: collected mid-run).
+_ABANDONED_RECHECKS: set[asyncio.Task[Any]] = set()
+
+
+def _recheck_ended(task: asyncio.Task[Any]) -> None:
+    _ABANDONED_RECHECKS.discard(task)
+    if not task.cancelled():
+        task.exception()  # retrieved: a read given up on has no one to answer
+
+
+def _abandon_recheck(task: asyncio.Task[Any]) -> None:
+    if task.done():
+        _recheck_ended(task)
+        return
+    task.cancel()
+    _ABANDONED_RECHECKS.add(task)
+    task.add_done_callback(_recheck_ended)
+
+
+async def _agent_access_within(agent_id: UUID, seconds: float) -> bool:
+    """The agent's access (:func:`_agent_may_stay_connected`) read within ``seconds``;
+    TimeoutError when it did not answer.
+
+    ``asyncio.wait_for`` ran the read in the caller's task and, at its timeout, waited
+    for the read to finish cancelling; a read stuck on a frozen database takes as long
+    to cancel as to answer (see the readiness engine in ``db/session.py``), so the grace
+    period did not bound the socket (12-18 recheck). The read is its own task, given up
+    on unawaited: cancelled and left to end on its own, as is one whose caller is
+    cancelled."""
+    task = asyncio.ensure_future(_agent_may_stay_connected(agent_id))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=max(seconds, 0.0))
+    except asyncio.CancelledError:
+        _abandon_recheck(task)
+        raise
+    if task in done:
+        return task.result()
+    _abandon_recheck(task)
+    raise TimeoutError("the agent's access could not be read in time")
+
+
+async def _hold_agent_connection(connection: Any, agent_id: UUID) -> None:
+    """Keep the agent's socket until it disconnects or the agent loses its access.
+
+    A disable or a delete drops the socket at once through the registry, here and in
+    the other API processes (``_drop_live_agent_socket``). This recheck is the second
+    guard, for a process that missed that message (Valkey down): a disabled agent
+    keeps its channel for at most one recheck interval. A failed read keeps the socket
+    only within a grace period from the last read that allowed it; after that the
+    socket is closed and the agent is checked again at its next connect. A failed read
+    kept the socket for good, so a disable whose message was lost left its channel
+    open while the database could not be read (12-17 evening security review, Medium).
+    """
+    next_check = time.monotonic() + _AGENT_RECHECK_SECONDS
+    last_allowed = time.monotonic()
+    while connection._running:
+        await asyncio.sleep(_AGENT_HOLD_POLL_SECONDS)
+        if time.monotonic() < next_check:
+            continue
+        next_check = time.monotonic() + _AGENT_RECHECK_SECONDS
+        # The read within what is left of the grace period: one that never answered
+        # kept the socket for good, the grace checked only once a read failed (12-18
+        # review). A read cut off counts as a failed one. It has at least one poll
+        # interval, so a read made as the grace ends still has a moment to answer: the
+        # socket is kept past the grace by that interval at most.
+        left = last_allowed + _AGENT_RECHECK_GRACE_SECONDS - time.monotonic()
+        try:
+            allowed = await _agent_access_within(agent_id, max(left, _AGENT_HOLD_POLL_SECONDS))
+        except Exception:
+            if time.monotonic() - last_allowed < _AGENT_RECHECK_GRACE_SECONDS:
+                logger.warning("Agent %s access recheck failed; keeping its socket", agent_id)
+                continue
+            logger.warning(
+                "Agent %s access could not be read within the grace period; closing its socket",
+                agent_id,
+            )
+            return
+        if not allowed:
+            logger.info("Agent %s lost its access; closing its socket", agent_id)
+            return
+        last_allowed = time.monotonic()
+
+
 @router.patch("/{agent_id}", response_model=AgentResponse)
 async def update_agent(
     agent_id: UUID,
@@ -472,18 +583,31 @@ async def update_agent(
 ) -> Any:
     """Update agent configuration."""
     org_id = _org_id(current_user)
-    await _verify_agent_org(agent_id, org_id, session, current_user)
+    stored = await _verify_agent_org(agent_id, org_id, session, current_user)
 
     svc = PersistentAgentService(session)
 
     update_data = data.model_dump(exclude_unset=True)
     # Never trust user-supplied organization_id
     update_data.pop("organization_id", None)
+    if update_data.get("notification_channels") is not None:
+        # A setting the reply hid comes back as its mask: the stored value is kept. The
+        # masks are checked against the row as committed, held until this edit commits.
+        update_data["notification_channels"] = channels_for_storage(
+            update_data["notification_channels"],
+            await stored_channels_held(session, RemoteAgent, stored.id) or {},
+            context=str(stored.id),
+        )
     agent = await svc.update_agent(agent_id, **update_data)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
 
     await session.commit()
+    if update_data.get("is_enabled") is False:
+        # A disabled agent's key is refused from here on, but the socket it holds was
+        # authenticated at connect and kept taking commands for its site (security
+        # review 2026-12-12): drop it, as a deletion does.
+        await _drop_live_agent_socket(agent_id, "agent_disabled")
     return _agent_to_response(agent)
 
 
@@ -527,19 +651,8 @@ async def delete_agent(
 
     # Its key is dead from here on, but a socket it already holds was
     # authenticated once at connect and never again, so commands for the site
-    # could still be routed to it. Drop it. The registry is per process, so the
-    # other API processes are told to drop theirs too (websocket_pubsub).
-    if _agent_registry is not None:
-        try:
-            await _agent_registry.unregister_connection(str(agent_id))
-        except Exception:
-            logger.warning("Could not drop the live socket of deleted agent %s", agent_id)
-    try:
-        from app.services.websocket_pubsub import get_ws_pubsub
-
-        await get_ws_pubsub().publish_control({"kind": "agent_deleted", "agent_id": str(agent_id)})
-    except Exception:
-        logger.warning("Could not tell the other processes to drop deleted agent %s", agent_id)
+    # could still be routed to it. Drop it, here and in the other processes.
+    await _drop_live_agent_socket(agent_id, "agent_deleted")
     return MessageResponse(message="Agent deleted successfully")
 
 
@@ -704,7 +817,7 @@ async def create_task(
     # like every other device write (the same effective flag as staging);
     # ``confirmed`` does not lift it. It is checked again when a queued task is
     # handed out (PersistentAgentService.refusal_at_dispatch).
-    if device_write and AdapterStagingService.is_read_only():
+    if device_write and await asyncio.to_thread(AdapterStagingService.is_read_only):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Read-only mode is on: device writes are refused.",
@@ -757,8 +870,8 @@ async def create_task(
     )
 
     registry = await get_agent_registry(session)
-    connection = registry.get_connection_for_site(agent.site_id)
-    if connection is None or connection.info.agent_id != str(agent.id):
+    connection = registry.find_connection(str(agent.id), agent.site_id, db_status=agent.status)
+    if connection is None:
         # Left PENDING deliberately rather than failed: the agent may reconnect,
         # and a scheduled_at task is not late yet. The caller is told plainly
         # rather than being handed a task id that will never move.
@@ -785,7 +898,7 @@ async def create_task(
     # scan_progress reports mirror back into the agent_tasks row -- without it
     # the command runs on the agent and the task sits at PENDING for ever, which
     # is indistinguishable from never having been dispatched at all.
-    if device_write and AdapterStagingService.is_read_only():
+    if device_write and await asyncio.to_thread(AdapterStagingService.is_read_only):
         # Switched on while the task was being recorded.
         task.status = AgentTaskStatus.FAILED
         task.error_message = "Read-only mode is on: the device change was not sent."
@@ -823,8 +936,11 @@ async def create_task(
                 ),
             ) from None
         # The audit write can wait (on the audit chain's lock) past a switch to
-        # read-only, so the switch is read again here, with nothing awaited
-        # between this check and the send.
+        # read-only, so the switch is read again here (Postgres included: RO-1),
+        # with nothing awaited between this check and the send.
+        from app.core.runtime_flags import refresh_adapter_read_only
+
+        await refresh_adapter_read_only()
         if AdapterStagingService.is_read_only():
             task.status = AgentTaskStatus.FAILED
             task.error_message = "Read-only mode is on: the device change was not sent."
@@ -848,12 +964,12 @@ async def create_task(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = AgentTaskStatus.FAILED
-        task.error_message = f"Could not deliver to agent: {exc}"
+        task.error_message = reply_text(f"Could not deliver to agent: {exc}")
         await session.commit()
         logger.warning("Task %s could not be delivered to agent %s: %s", task.id, agent_id, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Could not deliver the task to the agent: {exc}",
+            detail=reply_text(f"Could not deliver the task to the agent: {exc}"),
         ) from exc
 
     return TaskResponse.model_validate(task)
@@ -1024,8 +1140,8 @@ async def run_interactive_scan(
     # it knows whether the socket is up this instant, while the row knows only
     # when the last frame arrived.)
     registry = await get_agent_registry(session)
-    connection = registry.get_connection_for_site(agent.site_id)
-    if connection is None or connection.info.agent_id != str(agent.id):
+    connection = registry.find_connection(str(agent.id), agent.site_id, db_status=agent.status)
+    if connection is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(f"Agent has no active WebSocket connection (DB status: {agent.status})"),
@@ -1068,7 +1184,7 @@ async def run_interactive_scan(
     except AgentNotFoundError as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
-        task.error_message = str(exc)
+        task.error_message = reply_text(str(exc))
         task.completed_at = datetime.now(UTC)
         await session.commit()
         raise HTTPException(
@@ -1078,7 +1194,7 @@ async def run_interactive_scan(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
-        task.error_message = f"Dispatch failed: {exc}"
+        task.error_message = reply_text(f"Dispatch failed: {exc}")
         task.completed_at = datetime.now(UTC)
         await session.commit()
         logger.exception("Interactive scan dispatch failed for agent %s", agent.id)
@@ -1131,8 +1247,8 @@ async def run_fingerprint(
         )
 
     registry = await get_agent_registry(session)
-    connection = registry.get_connection_for_site(agent.site_id)
-    if connection is None or connection.info.agent_id != str(agent.id):
+    connection = registry.find_connection(str(agent.id), agent.site_id, db_status=agent.status)
+    if connection is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(f"Agent has no active WebSocket connection (DB status: {agent.status})"),
@@ -1168,7 +1284,7 @@ async def run_fingerprint(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
-        task.error_message = f"Dispatch failed: {exc}"
+        task.error_message = reply_text(f"Dispatch failed: {exc}")
         task.completed_at = datetime.now(UTC)
         await session.commit()
         raise HTTPException(
@@ -1672,6 +1788,170 @@ async def _store_dhcp_sighting(
         logger.debug("DHCP sighting %s persisted: %s", ip_address, summary)
 
 
+def _connection_values(agent: RemoteAgent, websocket: WebSocket) -> dict[str, Any]:
+    """What a successful agent handshake records on the agent row.
+
+    ``last_ip`` was in every agent response and written nowhere, so it was always
+    empty. The address is ``websocket.client``, which uvicorn's proxy-headers
+    middleware has already resolved against FORWARDED_ALLOW_IPS (the rule auth and
+    setup follow), never a raw X-Forwarded-For header.
+    """
+    now = datetime.now(UTC)
+    values: dict[str, Any] = {
+        "status": "online",
+        "connected_at": now,
+        "last_seen": now,
+        "total_connections": (agent.total_connections or 0) + 1,
+    }
+    client = websocket.client
+    if client is not None and client.host:
+        values["last_ip"] = client.host[:45]
+    return values
+
+
+async def _record_connect(
+    session: AsyncSession,
+    svc: PersistentAgentService,
+    agent: RemoteAgent,
+    websocket: WebSocket,
+    registered_at: datetime,
+) -> None:
+    """Record this handshake's connect on the agent row, at ``registered_at`` (when its
+    connection was registered), unless a later connect is recorded there.
+
+    A handshake that stalled after registering (reading the site's organization) wrote
+    a connect time later than that of a socket that connected meanwhile, and its
+    cleanup then marked that live agent offline (12-18). The row is locked
+    before the comparison, so of two handshakes the later one's time stays, whichever
+    commits first, in this process or another.
+    """
+    # freesdn:include-deleted -- the lock is taken on this agent's own row by its id, so
+    # that two handshakes compare in turn; a removed agent's row is locked the same way.
+    recorded = await session.scalar(
+        select(RemoteAgent.connected_at).where(RemoteAgent.id == agent.id).with_for_update()
+    )
+    if recorded is not None and recorded > registered_at:
+        logger.info("Agent %s connected again meanwhile; its newer connect is kept", agent.id)
+        return
+    values = _connection_values(agent, websocket)
+    values["connected_at"] = registered_at
+    await svc.update_agent(agent.id, **values)
+
+
+def _connect_time(agent: RemoteAgent) -> datetime:
+    """This handshake's connect time: now, or just after the connect recorded on the
+    agent's row when that is later. After the clock was set back, a reconnect's time
+    was earlier than its gone predecessor's: it was never recorded (the row kept the
+    predecessor's, often offline) and could not mark the agent offline when it ended
+    (SORT F16)."""
+    now = datetime.now(UTC)
+    recorded = agent.connected_at
+    if recorded is not None and recorded.tzinfo is None:
+        recorded = recorded.replace(tzinfo=UTC)
+    if recorded is not None and recorded >= now:
+        return recorded + timedelta(microseconds=1)
+    return now
+
+
+#: How long each step of a socket's cleanup is given before it is left to end alone.
+_AGENT_END_SECONDS = 10.0
+
+
+async def _within(work: Any, what: str, agent_key: str) -> None:
+    """Run one cleanup step for at most ``_AGENT_END_SECONDS``; one that does not end in
+    time is cancelled and left to end on its own (``_abandon_recheck``)."""
+    task = asyncio.ensure_future(work)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=_AGENT_END_SECONDS)
+    except asyncio.CancelledError:
+        _abandon_recheck(task)
+        raise
+    if task not in done:
+        _abandon_recheck(task)
+        logger.warning("Could not %s %s in time", what, agent_key)
+    elif not task.cancelled() and task.exception() is not None:
+        logger.warning("Could not %s %s", what, agent_key)
+
+
+async def _close_agent_socket(websocket: Any) -> None:
+    """Close the socket unless either side already has."""
+    from starlette.websockets import WebSocketState
+
+    states = (
+        getattr(websocket, "client_state", None),
+        getattr(websocket, "application_state", None),
+    )
+    if WebSocketState.DISCONNECTED in states:
+        return
+    try:
+        await websocket.close(code=1000)
+    except Exception:
+        logger.debug("The agent socket was already closed", exc_info=True)
+
+
+def _detach_agent_connection(agent_key: str, connection: Any) -> None:
+    if _agent_registry is not None:
+        _agent_registry.detach_connection(agent_key, connection)
+
+
+async def _unregister_agent_connection(agent_key: str, connection: Any) -> None:
+    if _agent_registry is not None:
+        await _agent_registry.unregister_connection(agent_key, connection=connection)
+
+
+async def _mark_agent_offline(agent_key: str, connected_at: datetime) -> None:
+    """Mark the agent offline unless a newer connect is recorded (another socket's, in
+    this process or another). A session of its own: one left to end alone holds no
+    one else's."""
+    from app.db import async_session_factory
+
+    async with async_session_factory() as db:
+        await db.execute(
+            update(RemoteAgent)
+            .where(
+                RemoteAgent.id == UUID(agent_key),
+                RemoteAgent.deleted_at.is_(None),
+                or_(
+                    RemoteAgent.connected_at.is_(None),
+                    RemoteAgent.connected_at <= connected_at,
+                ),
+            )
+            .values(status="offline", disconnected_at=datetime.now(UTC))
+        )
+        await db.commit()
+
+
+async def _end_agent_connection(opened: list[Any] | None, websocket: Any) -> None:
+    """End what this socket's handshake opened, and only that.
+
+    ``opened``: the agent's id, the connection the handshake registered and the connect
+    time it recorded; None when the handshake registered nothing. The cleanup removed
+    whatever connection held the agent's id and marked the agent offline: a socket that
+    ended after its agent connected again dropped the newer connection, and so did a
+    handshake refused for a wrong key, before any authentication (12-18 recheck). The
+    agent is marked offline only while no newer connect is recorded (another process's
+    included).
+
+    The socket is closed first, and each step is bounded: stopping the connection's
+    tasks and marking the agent offline may wait on a frozen database, and the socket of
+    an agent whose access read was given up on stayed open while they did (12-18 round
+    3, High). Before the close, the connection leaves the registry, with nothing awaited:
+    while a slow close ran, a command still found it, was queued to the closing socket
+    and was reported running, never delivered.
+    """
+    if opened is None:
+        return
+    agent_key, connection, connected_at = opened
+    _detach_agent_connection(agent_key, connection)
+    await _within(_close_agent_socket(websocket), "close the socket of agent", agent_key)
+    await _within(
+        _unregister_agent_connection(agent_key, connection),
+        "end the connection of agent",
+        agent_key,
+    )
+    await _within(_mark_agent_offline(agent_key, connected_at), "mark offline agent", agent_key)
+
+
 @router.websocket("/ws/{agent_id}")
 async def agent_websocket(
     websocket: WebSocket,
@@ -1698,6 +1978,9 @@ async def agent_websocket(
 
     await websocket.accept()
 
+    # What the handshake registered, for the cleanup: the agent's id, its connection and
+    # the connect time recorded (see _end_agent_connection).
+    opened: list[Any] | None = None
     try:
         # Step 1: Receive authentication message (10s timeout prevents connection exhaustion)
         try:
@@ -1781,12 +2064,14 @@ async def agent_websocket(
 
         registry = await get_agent_registry(session)
 
+        registered_at = _connect_time(agent)
         connection = await registry.register_connection(
             agent_id=str(agent.id),
             site_id=site_id,
             site_name=agent.site.name if agent.site else agent.name,
             websocket=websocket,
         )
+        opened = [str(agent.id), connection, registered_at]
 
         # Subscribe the two report types that had no handler at all — see the
         # "Listener reports" section above. Resolved once per connection so a
@@ -1806,13 +2091,7 @@ async def agent_websocket(
             _make_device_event_handler(agent.site_id, report_org_id, agent.id),
         )
 
-        await svc.update_agent(
-            agent.id,
-            status="online",
-            connected_at=datetime.now(UTC),
-            last_seen=datetime.now(UTC),
-            total_connections=(agent.total_connections or 0) + 1,
-        )
+        await _record_connect(session, svc, agent, websocket, registered_at)
         # Clear offline_notified_at so the next online→offline transition
         # fires a fresh alert. Direct attribute set because update_agent
         # skips None values (it's defensive against accidental clears).
@@ -1825,6 +2104,10 @@ async def agent_websocket(
                 "type": "auth_success",
                 "message": f"Connected as {agent.name}",
                 "agent_id": str(agent.id),
+                # Each handled report naming its id is acknowledged (R15): the
+                # agent keeps one until then and sends it again after a reconnect.
+                # Without this an agent drops a report once its send completed.
+                "acks_reports": True,
             }
         )
 
@@ -1859,37 +2142,16 @@ async def agent_websocket(
             )
 
         # Step 4: Keep connection alive (receiver loop handles messages)
-        # Wait until connection tasks finish (they run until disconnection)
-        while connection._running:
-            await asyncio.sleep(1)
+        # Wait until connection tasks finish (they run until disconnection), or
+        # until the agent loses its access (disabled, unapproved, deleted).
+        await _hold_agent_connection(connection, agent.id)
 
     except WebSocketDisconnect:
         logger.info("Agent WebSocket disconnected: %s", agent_id)
     except Exception as e:
         logger.error("Agent WebSocket error: %s", e)
     finally:
-        # Cleanup
-        try:
-            registry = await get_agent_registry(session)
-            await registry.unregister_connection(str(agent_id))
-        except Exception:
-            pass
-
-        # Update DB status
-        try:
-            svc = PersistentAgentService(session)
-            try:
-                agent_uuid = UUID(agent_id)
-                await svc.update_agent(
-                    agent_uuid,
-                    status="offline",
-                    disconnected_at=datetime.now(UTC),
-                )
-                await session.commit()
-            except ValueError:
-                pass
-        except Exception:
-            pass
+        await _end_agent_connection(opened, websocket)
 
 
 # =============================================================================

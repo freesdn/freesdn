@@ -239,12 +239,20 @@ def test_no_sweep_anywhere_labels_a_stale_applying_row_failed() -> None:
 
     app_root = Path(__file__).resolve().parents[2] / "app"
     offenders: list[str] = []
+    # Not sweeps: each closes a row ITS OWN request claimed and never sent, guarded
+    # on the row still being ``applying`` (no sweep took it over). Nothing reached
+    # the controller, so ``failed`` is known, as apply_change labels any refusal
+    # made before the send.
+    closes_its_own_unsent_row = {("services/adapter_staging.py", "_fail_if_still_applying")}
 
     for path in app_root.rglob("*.py"):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except SyntaxError:  # pragma: no cover
             continue
+        functions = [
+            f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -265,8 +273,17 @@ def test_no_sweep_anywhere_labels_a_stale_applying_row_failed() -> None:
             enclosing = path.read_text(encoding="utf-8")
             window_start = max(0, enclosing.find(src) - 600)
             window = enclosing[window_start : enclosing.find(src) + len(src)]
-            if '"applying"' in window:
-                offenders.append(f"{path.relative_to(app_root.parent)}:{node.lineno}")
+            if '"applying"' not in window:
+                continue
+            enclosing_names = {
+                f.name
+                for f in functions
+                if f.lineno <= node.lineno <= (f.end_lineno or f.lineno)
+            }
+            relative = path.relative_to(app_root).as_posix()
+            if any((relative, name) in closes_its_own_unsent_row for name in enclosing_names):
+                continue
+            offenders.append(f"{path.relative_to(app_root.parent)}:{node.lineno}")
 
     assert not offenders, (
         "These sweep rows out of 'applying' and label them 'failed', which the "

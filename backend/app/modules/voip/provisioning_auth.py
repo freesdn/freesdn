@@ -41,10 +41,11 @@ This module fixes that by enforcing two cumulative checks:
 
 3. **HMAC fallback** — when the source IP is outside the allowlist (or
    the site has no subnets configured), the URL must carry a valid
-   ``sig`` parameter computed as
-   ``hmac_sha256(SECRET_KEY + ENCRYPTION_SALT, mac.lower())``. This lets
-   the provisioning workflow generate per-device URLs that work from
-   anywhere without exposing the unauthenticated "any-MAC" endpoint.
+   ``sig`` parameter ``<expiry>.<nonce>.<hex>`` (:func:`verify_hmac`), the
+   HMAC-SHA256 of the MAC, the expiry and the nonce. This lets the
+   provisioning workflow generate per-device URLs that work from anywhere,
+   once and for at most a day, without exposing the unauthenticated
+   "any-MAC" endpoint.
 
 The combination is conservative-by-default: an admin can grant subnet
 trust to skip HMAC (now safe because the IP is the trusted-proxy-resolved
@@ -59,11 +60,14 @@ rather than 403 to avoid leaking MAC-existence to attackers.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import ipaddress
 import logging
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -170,6 +174,7 @@ class ProvisioningContext:
     organization_id: UUID
     mac: str  # normalized colon-form MAC
     auth_method: str  # "subnet" | "hmac"
+    signature: str | None = None  # the signed URL's token ("hmac")
 
 
 def normalize_mac(raw: str) -> str | None:
@@ -249,9 +254,19 @@ def _ip_in_subnets(ip_str: str, subnets: list[dict[str, Any]]) -> bool:
 # fetched that phone's SIP password forever (found in review of 26.11.3).
 SIGNATURE_MAX_LIFETIME = timedelta(hours=24)
 
+# A signed URL serves ONE fetch (N2, 27.01): within its lifetime a URL copied
+# from a proxy log, a browser history or a phone's settings fetched the phone's
+# SIP password again. Each token carries a random nonce; the first fetch claims
+# it in Valkey until the token expires, and a fetch with a claimed nonce, or any
+# signed fetch while Valkey does not answer, is refused (fail closed), as the
+# zero-touch window closes on its first fetch.
+_SIGNATURE_NONCE = re.compile(r"[0-9a-f]{16}")
+_SIGNATURE_USED_KEY = "freesdn:voip:provisioning-signature-used:{mac}:{nonce}"
+_SIGNATURE_CLAIM_TIMEOUT = 2.0
 
-def _hmac_for_mac(mac: str, expires: int) -> str:
-    """HMAC-SHA256 over the normalized MAC and the expiry (Unix seconds).
+
+def _hmac_for_mac(mac: str, expires: int, nonce: str) -> str:
+    """HMAC-SHA256 over the normalized MAC, the expiry (Unix seconds) and the nonce.
 
     Keyed with ``SECRET_KEY + ENCRYPTION_SALT``, so signatures rotate with the
     credential-encryption key.
@@ -259,26 +274,88 @@ def _hmac_for_mac(mac: str, expires: int) -> str:
     from app.core.config import settings as app_settings
 
     key = (app_settings.SECRET_KEY + app_settings.ENCRYPTION_SALT).encode("utf-8")
-    message = f"{mac.lower()}|{expires}".encode("ascii")
+    message = f"{mac.lower()}|{expires}|{nonce}".encode("ascii")
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
 def verify_hmac(mac: str, signature: str, now: datetime | None = None) -> bool:
-    """Whether ``signature`` (``<expiry>.<hex>``) is valid for ``mac`` right now.
+    """Whether ``signature`` (``<expiry>.<nonce>.<hex>``) is valid for ``mac`` right now.
 
     Refuses an expired token, one valid for longer than
-    :data:`SIGNATURE_MAX_LIFETIME`, and the old expiry-less format.
+    :data:`SIGNATURE_MAX_LIFETIME`, and the older formats without a nonce or
+    an expiry. Whether the token was used before is not checked here:
+    :func:`resolve_provisioning_request` serves a token once.
     """
-    if not mac or not signature or "." not in signature:
+    if not mac or not signature or signature.count(".") != 2:
         return False
-    expires_text, _, digest = signature.partition(".")
-    if not expires_text.isdigit():
+    expires_text, nonce, digest = signature.split(".")
+    if not expires_text.isdigit() or not _SIGNATURE_NONCE.fullmatch(nonce):
         return False
     expires = int(expires_text)
     current = (now or datetime.now(UTC)).timestamp()
     if not current < expires <= current + SIGNATURE_MAX_LIFETIME.total_seconds() + 60:
         return False
-    return hmac.compare_digest(_hmac_for_mac(mac, expires), digest.lower())
+    return hmac.compare_digest(_hmac_for_mac(mac, expires, nonce), digest.lower())
+
+
+async def _claim_signature_once(mac: str, signature: str) -> bool:
+    """Whether this is the first fetch with ``signature`` (already verified).
+
+    ``SET NX`` on the token's nonce, kept until the token expires. False when
+    the token was used before, and when Valkey does not answer in time.
+    """
+    from app.core.redis_client import get_async_redis
+
+    expires_text, nonce, _ = signature.split(".")
+    keep = max(int(expires_text) - int(datetime.now(UTC).timestamp()), 0) + 60
+    key = _SIGNATURE_USED_KEY.format(mac=mac, nonce=nonce)
+    try:
+        valkey = get_async_redis()
+        try:
+            claimed = await asyncio.wait_for(
+                valkey.set(key, "1", nx=True, ex=keep), timeout=_SIGNATURE_CLAIM_TIMEOUT
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await valkey.aclose()
+    except Exception as exc:
+        logger.warning(
+            "Signed provisioning fetch for %s refused: Valkey did not answer (%s)",
+            mac,
+            type(exc).__name__,
+        )
+        return False
+    return bool(claimed)
+
+
+async def release_signature_claim(ctx: ProvisioningContext) -> None:
+    """Give a signed fetch's one use back when it served nothing (E75).
+
+    The token is claimed before the config is built; a build that finds no config
+    (404) or fails (500) sent nothing, so the one fetch is still the phone's to
+    make. Best effort: a claim Valkey keeps only refuses the retry, as before. The
+    zero-touch window needs no release: it is claimed in the request's transaction,
+    which a fetch that fails rolls back.
+    """
+    if ctx.auth_method != "hmac" or not ctx.signature:
+        return
+    from app.core.redis_client import get_async_redis
+
+    _, nonce, _ = ctx.signature.split(".")
+    key = _SIGNATURE_USED_KEY.format(mac=ctx.mac, nonce=nonce)
+    try:
+        valkey = get_async_redis()
+        try:
+            await asyncio.wait_for(valkey.delete(key), timeout=_SIGNATURE_CLAIM_TIMEOUT)
+        finally:
+            with contextlib.suppress(Exception):
+                await valkey.aclose()
+    except Exception as exc:
+        logger.warning(
+            "Signed provisioning fetch for %s served nothing; its claim stays (%s)",
+            ctx.mac,
+            type(exc).__name__,
+        )
 
 
 def generate_provisioning_signature(
@@ -286,15 +363,16 @@ def generate_provisioning_signature(
 ) -> str:
     """A signature for ``/voip/provisioning/cfg<MAC>.xml?sig=<token>``.
 
-    The token is ``<expiry>.<hex>`` and works until ``valid_for`` from now (at
-    most :data:`SIGNATURE_MAX_LIFETIME`).
+    The token is ``<expiry>.<nonce>.<hex>``. It serves one fetch, until
+    ``valid_for`` from now (at most :data:`SIGNATURE_MAX_LIFETIME`).
     """
     normalized = normalize_mac(mac)
     if not normalized:
         raise ValueError(f"Invalid MAC address: {mac!r}")
     lifetime = min(valid_for, SIGNATURE_MAX_LIFETIME)
     expires = int(((now or datetime.now(UTC)) + lifetime).timestamp())
-    return f"{expires}.{_hmac_for_mac(normalized, expires)}"
+    nonce = secrets.token_hex(8)
+    return f"{expires}.{nonce}.{_hmac_for_mac(normalized, expires, nonce)}"
 
 
 async def live_phones_with_mac(
@@ -391,15 +469,16 @@ async def resolve_provisioning_request(
     subnets = list(site.subnets or [])
     in_subnet = bool(client_ip and _ip_in_subnets(client_ip, subnets))
 
-    # ── Auth check 1: HMAC signature in URL (any time, any address) ──
+    # ── Auth check 1: HMAC signature in URL (any address, one fetch) ──
     sig = request.query_params.get("sig") or request.headers.get("X-Provisioning-Signature")
-    if sig and verify_hmac(normalized, sig):
+    if sig and verify_hmac(normalized, sig) and await _claim_signature_once(normalized, sig):
         return ProvisioningContext(
             phone=phone,
             site=site,
             organization_id=site.organization_id,
             mac=normalized,
             auth_method="hmac",
+            signature=sig,
         )
 
     # ── Auth check 2: ONE unsigned fetch from the site subnet, while the
@@ -469,6 +548,7 @@ __all__ = [
     "normalize_mac",
     "open_provisioning_window",
     "provisioning_window_open",
+    "release_signature_claim",
     "resolve_provisioning_request",
     "verify_hmac",
     "zero_touch_enabled",

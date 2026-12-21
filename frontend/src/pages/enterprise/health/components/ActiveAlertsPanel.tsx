@@ -3,20 +3,22 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { Bell, ArrowRight } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { alertRulesApi } from '@/lib/api';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 interface ActiveAlertsPanelProps {
   siteId?: string;
 }
 
 const severityStyles: Record<string, string> = {
-  critical: 'bg-red-500/10 text-red-500 border-red-500/20',
-  warning: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
-  info: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
+  critical: 'bg-destructive/10 text-destructive border-destructive/20',
+  warning: 'bg-warning/10 text-warning border-warning/20',
+  info: 'bg-info/10 text-info border-info/20',
 };
 
 function timeAgo(dateStr: string, t: (key: string, options?: Record<string, unknown>) => string): string {
@@ -31,6 +33,8 @@ function timeAgo(dateStr: string, t: (key: string, options?: Record<string, unkn
 }
 
 export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('enterprise');
   const { data, isLoading, isError } = useQuery({
     queryKey: ['health', 'active-alerts', { siteId }],
@@ -76,10 +80,10 @@ export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
                   variant="outline"
                   className={severityStyles[alert.severity] ?? severityStyles.info}
                 >
-                  {alert.severity}
+                  {statusText(t, alert.severity)}
                 </Badge>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium truncate">
+                  <p title={alert.title ?? alert.message ?? t('ActiveAlertsPanel.fallbackTitle')} className="text-sm font-medium truncate">
                     {alert.title ?? alert.message ?? t('ActiveAlertsPanel.fallbackTitle')}
                   </p>
                   {alert.device_id && (

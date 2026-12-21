@@ -60,6 +60,9 @@ import {
   getStatusColor,
   getUtilizationColor,
 } from './_formatters';
+import { formatLocale } from '@/lib/formatLocale';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { statusText } from '@/lib/statusText';
 
 // Local Port shape · matches the internal type used by SwitchesPage.
 export interface PortsTabPort {
@@ -195,7 +198,7 @@ export function PortsTab({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <div className="ml-auto cursor-default">
+            <div tabIndex={0} className="ml-auto cursor-default">
               {bytes > 0 ? (
                 <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                   <span className="text-xs tabular-nums">{arrow} {formatBytes(bytes)}</span>
@@ -208,7 +211,7 @@ export function PortsTab({
                           style={{ width: `${Math.max(0, Math.min(utilization, 100))}%` }}
                         />
                       </span>
-                      <span className="text-[10px] tabular-nums text-muted-foreground w-6 text-right">{utilization.toFixed(0)}%</span>
+                      <span className="text-[10px] tabular-nums text-muted-foreground w-6 text-right">{formatPercent(utilization, 0)}</span>
                     </span>
                   )}
                 </div>
@@ -220,9 +223,9 @@ export function PortsTab({
           <TooltipContent>
             <div className="text-xs space-y-1">
               <div>{t(`PortsTab.traffic.${direction}Bytes`)}: {formatBytes(bytes)}</div>
-              <div>{t(`PortsTab.traffic.${direction}Packets`)}: {packets.toLocaleString()}</div>
-              {errors > 0 && <div className="text-destructive">{t(`PortsTab.traffic.${direction}Errors`)}: {errors.toLocaleString()}</div>}
-              {utilization > 0 && <div>{t('PortsTab.traffic.utilization')}: {utilization.toFixed(1)}%</div>}
+              <div>{t(`PortsTab.traffic.${direction}Packets`)}: {packets.toLocaleString(formatLocale())}</div>
+              {errors > 0 && <div className="text-destructive">{t(`PortsTab.traffic.${direction}Errors`)}: {errors.toLocaleString(formatLocale())}</div>}
+              {utilization > 0 && <div>{t('PortsTab.traffic.utilization')}: {formatPercent(utilization, 1)}</div>}
             </div>
           </TooltipContent>
         </Tooltip>
@@ -254,7 +257,7 @@ export function PortsTab({
       cell: (port) => (
         <div className="flex items-center gap-2 whitespace-nowrap">
           <div className={`h-2 w-2 rounded-full ${getStatusColor(port.link_status)}`} aria-hidden="true" />
-          <span className="capitalize">{port.link_status}</span>
+          <span>{statusText(t, port.link_status)}</span>
         </div>
       ),
     },
@@ -265,7 +268,7 @@ export function PortsTab({
       cell: (port) => port.neighbor_device ? (
         <div className="text-sm min-w-0">
           <div className="font-medium truncate max-w-[8rem]" title={port.neighbor_device}>{port.neighbor_device}</div>
-          {port.neighbor_port && <div className="text-muted-foreground text-xs truncate max-w-[8rem]">{port.neighbor_port}</div>}
+          {port.neighbor_port && <div title={port.neighbor_port} className="text-muted-foreground text-xs truncate max-w-[8rem]">{port.neighbor_port}</div>}
         </div>
       ) : (
         <span className="text-muted-foreground">-</span>
@@ -288,7 +291,7 @@ export function PortsTab({
       accessorFn: (port) => port.vlan_mode,
       sortable: false,
       cell: (port) => (
-        <Badge variant="outline" className="text-xs capitalize">
+        <Badge variant="outline" className="text-xs">
           {port.vlan_mode === 'trunk' ? t('PortsTab.table.trunk') : t('PortsTab.table.access')}
         </Badge>
       ),
@@ -317,11 +320,11 @@ export function PortsTab({
       align: 'right',
       cell: (port) => port.poe_enabled ? (
         <div className="flex items-center justify-end gap-1.5">
-          <Zap className={`h-4 w-4 ${port.poe_status === 'delivering' ? 'text-yellow-500 fill-yellow-500' : 'text-muted-foreground'}`} aria-hidden="true" />
+          <Zap className={`h-4 w-4 ${port.poe_status === 'delivering' ? 'text-amber-500 fill-amber-500' : 'text-muted-foreground'}`} aria-hidden="true" />
           {port.poe_power_draw !== undefined && port.poe_power_draw > 0 ? (
             // The PoE class (802.3af/at/bt) is in the tooltip: as a badge it
             // pushed the actions column out of view at desktop width.
-            <span className="text-sm font-medium whitespace-nowrap" title={getPoeClassLabel(port.poe_class) || undefined}>{port.poe_power_draw.toFixed(1)}W</span>
+            <span className="text-sm font-medium whitespace-nowrap" title={getPoeClassLabel(port.poe_class) || undefined}>{formatDecimal(port.poe_power_draw, 1)}W</span>
           ) : (
             <span className="text-xs text-muted-foreground">{t('PortsTab.poe.enabled')}</span>
           )}
@@ -427,6 +430,7 @@ export function PortsTab({
         <div className="flex items-center gap-2">
           <SearchBar
             value={searchQuery}
+            resultCount={filteredPorts.length}
             onChange={setSearchQuery}
             placeholder={t('PortsTab.toolbar.searchPlaceholder')}
             className="w-64"
@@ -490,7 +494,7 @@ export function PortsTab({
                           >
                             {port.port_index}
                             {port.poe_enabled && port.poe_status === 'delivering' && (
-                              <Zap className="absolute -top-1 -right-1 h-3 w-3 text-yellow-500 fill-yellow-500" />
+                              <Zap className="absolute -top-1 -right-1 h-3 w-3 text-amber-500 fill-amber-500" /* PoE colour */ />
                             )}
                             {port.port_type === 'sfp' && (
                               <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 text-[7px] font-semibold text-muted-foreground leading-none">SFP+</span>
@@ -500,18 +504,18 @@ export function PortsTab({
                         <TooltipContent side="bottom" className="max-w-xs">
                           <div className="space-y-1">
                             <div className="font-medium">{port.port_name}{port.port_type === 'sfp' ? ' (SFP+)' : ''}</div>
-                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span className="capitalize">{port.link_status}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
+                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, port.link_status)}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
                             <div className="text-xs">VLAN: {port.native_vlan} ({port.vlan_mode})</div>
-                            <div className="text-xs">PoE: {port.poe_enabled ? (port.poe_status === 'delivering' ? `${(port.poe_power_draw || 0).toFixed(1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
+                            <div className="text-xs">PoE: {port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
                             {port.port_type === 'sfp' && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
                                 {port.sfp_type && <div>{t('PortsTab.tooltip.module')}: {port.sfp_type}</div>}
                                 {port.sfp_vendor && <div>{t('PortsTab.tooltip.vendor')}: {port.sfp_vendor}{port.sfp_part_number ? ` (${port.sfp_part_number})` : ''}</div>}
                                 {port.sfp_wavelength && <div>{t('PortsTab.tooltip.wavelength')}: {port.sfp_wavelength}nm</div>}
-                                {port.sfp_temperature != null && <div>{t('PortsTab.tooltip.temp')}: {port.sfp_temperature.toFixed(1)}°C</div>}
+                                {port.sfp_temperature != null && <div>{t('PortsTab.tooltip.temp')}: {formatDecimal(port.sfp_temperature, 1)}°C</div>}
                                 {(port.sfp_tx_power != null || port.sfp_rx_power != null) && (
-                                  <div>{t('PortsTab.tooltip.power')}: {port.sfp_tx_power != null ? `TX ${port.sfp_tx_power.toFixed(1)}dBm` : ''}{port.sfp_tx_power != null && port.sfp_rx_power != null ? ' / ' : ''}{port.sfp_rx_power != null ? `RX ${port.sfp_rx_power.toFixed(1)}dBm` : ''}</div>
+                                  <div>{t('PortsTab.tooltip.power')}: {port.sfp_tx_power != null ? `TX ${formatDecimal(port.sfp_tx_power, 1)}dBm` : ''}{port.sfp_tx_power != null && port.sfp_rx_power != null ? ' / ' : ''}{port.sfp_rx_power != null ? `RX ${formatDecimal(port.sfp_rx_power, 1)}dBm` : ''}</div>
                                 )}
                               </div>
                             )}
@@ -552,7 +556,7 @@ export function PortsTab({
                           >
                             {port.port_index}
                             {port.poe_enabled && port.poe_status === 'delivering' && (
-                              <Zap className="absolute -top-1 -right-1 h-3 w-3 text-yellow-500 fill-yellow-500" />
+                              <Zap className="absolute -top-1 -right-1 h-3 w-3 text-amber-500 fill-amber-500" /* PoE colour */ />
                             )}
                             {port.port_type === 'sfp' && (
                               <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 text-[7px] font-semibold text-muted-foreground leading-none">SFP+</span>
@@ -562,18 +566,18 @@ export function PortsTab({
                         <TooltipContent side="bottom" className="max-w-xs">
                           <div className="space-y-1">
                             <div className="font-medium">{port.port_name}{port.port_type === 'sfp' ? ' (SFP+)' : ''}</div>
-                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span className="capitalize">{port.link_status}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
+                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, port.link_status)}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
                             <div className="text-xs">VLAN: {port.native_vlan} ({port.vlan_mode})</div>
-                            <div className="text-xs">PoE: {port.poe_enabled ? (port.poe_status === 'delivering' ? `${(port.poe_power_draw || 0).toFixed(1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
+                            <div className="text-xs">PoE: {port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
                             {port.port_type === 'sfp' && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
                                 {port.sfp_type && <div>{t('PortsTab.tooltip.module')}: {port.sfp_type}</div>}
                                 {port.sfp_vendor && <div>{t('PortsTab.tooltip.vendor')}: {port.sfp_vendor}{port.sfp_part_number ? ` (${port.sfp_part_number})` : ''}</div>}
                                 {port.sfp_wavelength && <div>{t('PortsTab.tooltip.wavelength')}: {port.sfp_wavelength}nm</div>}
-                                {port.sfp_temperature != null && <div>{t('PortsTab.tooltip.temp')}: {port.sfp_temperature.toFixed(1)}°C</div>}
+                                {port.sfp_temperature != null && <div>{t('PortsTab.tooltip.temp')}: {formatDecimal(port.sfp_temperature, 1)}°C</div>}
                                 {(port.sfp_tx_power != null || port.sfp_rx_power != null) && (
-                                  <div>{t('PortsTab.tooltip.power')}: {port.sfp_tx_power != null ? `TX ${port.sfp_tx_power.toFixed(1)}dBm` : ''}{port.sfp_tx_power != null && port.sfp_rx_power != null ? ' / ' : ''}{port.sfp_rx_power != null ? `RX ${port.sfp_rx_power.toFixed(1)}dBm` : ''}</div>
+                                  <div>{t('PortsTab.tooltip.power')}: {port.sfp_tx_power != null ? `TX ${formatDecimal(port.sfp_tx_power, 1)}dBm` : ''}{port.sfp_tx_power != null && port.sfp_rx_power != null ? ' / ' : ''}{port.sfp_rx_power != null ? `RX ${formatDecimal(port.sfp_rx_power, 1)}dBm` : ''}</div>
                                 )}
                               </div>
                             )}
@@ -612,7 +616,7 @@ export function PortsTab({
 
       {/* Ports Table */}
       <DataTable<PortsTabPort>
-        data={filteredPorts}
+        data={filteredPorts} searchQuery={searchQuery}
         columns={portColumns}
         isLoading={isLoading}
         error={error}

@@ -10,6 +10,7 @@ Request/response schemas for the hypervisor API.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -34,6 +35,18 @@ from app.modules.hypervisor.dashboard_schemas import (
     HypervisorDashboardResponse as HypervisorDashboardResponse,
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
+
+# A VM name and a container hostname take Proxmox's dns-name format (PVE::JSONSchema
+# pve_verify_dns_name): labels of letters, digits and inner hyphens, joined by dots.
+# Empty asks Proxmox for its default name. Anything else Proxmox refuses only when it
+# runs the task, after the change was staged and applied ("web server 1").
+_DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+GUEST_NAME_PATTERN = rf"^(?:{_DNS_LABEL}(?:\.{_DNS_LABEL})*)?$"
+# A guest's tags take Proxmox's pve-tag-list format (PVE::JSONSchema $PVE_TAG_RE, any
+# letter case; the list split on commas, semicolons and spaces). "prod!" or "#lab"
+# Proxmox also refuses only when it runs the task.
+_TAG = r"[A-Za-z0-9_][A-Za-z0-9_+.-]*"
+GUEST_TAGS_PATTERN = rf"^[,;\s]*(?:{_TAG}(?:[,;\s]+{_TAG})*[,;\s]*)?$"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # CLUSTER
@@ -147,6 +160,9 @@ class VMActionResponse(BaseModel):
     change_id: UUID
     status: str
     provider_task: ProviderTaskResponse | None = None
+    # Why the change failed (status ``failed``), as Pending Changes shows it; a 202 can
+    # carry a refusal (a stale review, a guest outside HA), not only an acceptance.
+    failure_reason: str | None = None
     action: str
     vmid: int
     upid: str | None = None
@@ -292,7 +308,7 @@ class CloneRequest(BaseModel):
     request_id: UUID = Field(description="Stable intent ID; reuse on transport retries")
     force: bool = False
     newid: int = Field(..., ge=100, le=999999999, description="New VMID for the clone")
-    name: str = Field("", max_length=128)
+    name: str = Field("", max_length=128, pattern=GUEST_NAME_PATTERN)
     target: str = Field("", max_length=63, description="Target node (empty = same node)")
     full: bool = True
     storage: str = Field("", max_length=63)
@@ -346,9 +362,9 @@ class UpdateConfigRequest(ReviewedGuestIntent):
     cores: int | None = Field(None, ge=1, le=512)
     memory: int | None = Field(None, ge=16, description="Memory in MB")
     balloon: int | None = Field(None, ge=0, description="Balloon memory in MB")
-    name: str | None = Field(None, max_length=128)
+    name: str | None = Field(None, max_length=128, pattern=GUEST_NAME_PATTERN)
     description: str | None = Field(None, max_length=8192)
-    tags: str | None = Field(None, max_length=255)
+    tags: str | None = Field(None, max_length=255, pattern=GUEST_TAGS_PATTERN)
     onboot: bool | None = None
     protection: bool | None = None
 
@@ -409,6 +425,9 @@ class TaskStopResponse(TaskStopTarget):
     change_id: UUID
     status: str
     provider_task: ProviderTaskResponse | None = None
+    # Why the change failed (status ``failed``), as Pending Changes shows it; a 202 can
+    # carry a refusal (a stale review, a guest outside HA), not only an acceptance.
+    failure_reason: str | None = None
     message: str
 
 
@@ -515,6 +534,28 @@ class HAGroupResponse(BaseModel):
     nodes: str = ""
     nofailback: bool = False
     restricted: bool = False
+    comment: str = ""
+
+
+class HARuleNodeResponse(BaseModel):
+    node: str
+    priority: int | None = Field(None, description="Higher wins; null when the rule sets none")
+
+
+class HARuleResponse(BaseModel):
+    """An HA rule (Proxmox VE 9 replaced HA groups with rules)."""
+
+    rule: str
+    type: str = Field(description="node-affinity or resource-affinity")
+    resources: list[str] = Field(
+        default_factory=list, description="HA resource IDs: vm:201, ct:200"
+    )
+    nodes: list[HARuleNodeResponse] = Field(
+        default_factory=list, description="node-affinity: where the resources run"
+    )
+    affinity: str = Field("", description="resource-affinity: positive (together) or negative")
+    strict: bool = Field(False, description="node-affinity: never run on any other node")
+    disabled: bool = False
     comment: str = ""
 
 
@@ -719,7 +760,7 @@ class CreateVMRequest(HypervisorIntentRequest):
         le=999999999,
         description="Reviewed VMID; next-id lookup is only a suggestion",
     )
-    name: str = Field("", max_length=128)
+    name: str = Field("", max_length=128, pattern=GUEST_NAME_PATTERN)
     node: str = Field(..., min_length=1, max_length=63, description="Target node")
     cores: int = Field(1, ge=1, le=512)
     sockets: int = Field(1, ge=1, le=4)
@@ -738,7 +779,7 @@ class CreateVMRequest(HypervisorIntentRequest):
     pool: str = Field("", max_length=63)
     description: str = Field("", max_length=8000)
     onboot: bool = False
-    tags: str = Field("", max_length=255)
+    tags: str = Field("", max_length=255, pattern=GUEST_TAGS_PATTERN)
 
 
 class CreateContainerRequest(HypervisorIntentRequest):
@@ -754,7 +795,7 @@ class CreateContainerRequest(HypervisorIntentRequest):
         le=999999999,
         description="Reviewed VMID; next-id lookup is only a suggestion",
     )
-    hostname: str = Field("", max_length=128)
+    hostname: str = Field("", max_length=128, pattern=GUEST_NAME_PATTERN)
     node: str = Field(..., min_length=1, max_length=63, description="Target node")
     ostemplate: str = Field(
         ...,
@@ -775,8 +816,13 @@ class CreateContainerRequest(HypervisorIntentRequest):
     pool: str = Field("", max_length=63)
     description: str = Field("", max_length=8000)
     unprivileged: bool = True
+    nesting: bool | None = Field(
+        None,
+        description="Nesting, which systemd in current templates needs. Unset: on for an "
+        "unprivileged container, as in Proxmox's own wizard. Refused for a privileged one.",
+    )
     onboot: bool = False
-    tags: str = Field("", max_length=255)
+    tags: str = Field("", max_length=255, pattern=GUEST_TAGS_PATTERN)
     nameserver: str = Field("", max_length=256)
     searchdomain: str = Field("", max_length=256)
 
@@ -810,6 +856,9 @@ class ClusterOperationResponse(BaseModel):
     change_id: UUID
     status: str
     provider_task: ProviderTaskResponse | None = None
+    # Why the change failed (status ``failed``), as Pending Changes shows it; a 202 can
+    # carry a refusal (a stale review, a guest outside HA), not only an acceptance.
+    failure_reason: str | None = None
     message: str
 
 
@@ -838,6 +887,57 @@ class HAGroupCreateRequest(ClusterOperationRequest):
     nofailback: bool = False
     restricted: bool = False
     comment: str = Field("", max_length=512)
+
+
+class HARuleNodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    node: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
+    priority: int | None = Field(None, ge=0, le=1000000, description="Higher wins; null: none")
+
+
+class HARuleRequest(ClusterOperationRequest):
+    """A whole Proxmox VE 9 HA rule: a new one, or an existing one as it should become
+    (its type cannot change). Resources must already be HA resources, nodes cluster
+    members; the review and apply check both against the cluster."""
+
+    rule: str = Field(..., pattern=r"^[A-Za-z][A-Za-z0-9_-]{1,62}$")
+    type: Literal["node-affinity", "resource-affinity"]
+    resources: list[str] = Field(
+        ..., min_length=1, max_length=64, description="HA resource IDs: vm:201, ct:200"
+    )
+    nodes: list[HARuleNodeRequest] = Field(
+        default_factory=list, max_length=32, description="node-affinity only"
+    )
+    affinity: Literal["positive", "negative"] = Field(
+        "positive",
+        description="node-affinity: on the nodes (positive) or off them; resource-affinity: "
+        "together (positive) or apart",
+    )
+    strict: StrictBool = Field(False, description="node-affinity only: never any other node")
+    disabled: StrictBool = False
+    comment: str = Field("", max_length=512)
+
+    @field_validator("resources")
+    @classmethod
+    def _resources(cls, value: list[str]) -> list[str]:
+        if any(not re.fullmatch(r"(vm|ct):[1-9][0-9]{2,8}", sid) for sid in value):
+            raise ValueError("HA resource IDs look like vm:201 or ct:200")
+        if len(set(value)) != len(value):
+            raise ValueError("HA rule resources must be distinct")
+        return value
+
+    @model_validator(mode="after")
+    def _shape(self) -> HARuleRequest:
+        names = [n.node for n in self.nodes]
+        if len(set(names)) != len(names):
+            raise ValueError("HA rule nodes must be distinct")
+        if self.type == "node-affinity" and not self.nodes:
+            raise ValueError("A node-affinity rule needs at least one node")
+        if self.type == "resource-affinity" and (self.nodes or self.strict):
+            raise ValueError("A resource-affinity rule takes no nodes and no strict")
+        if self.type == "resource-affinity" and len(self.resources) < 2:
+            raise ValueError("A resource-affinity rule needs at least two resources")
+        return self
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -985,6 +1085,9 @@ class BackupJobOperationResponse(BaseModel):
     change_id: UUID
     status: str
     provider_task: ProviderTaskResponse | None = None
+    # Why the change failed (status ``failed``), as Pending Changes shows it; a 202 can
+    # carry a refusal (a stale review, a guest outside HA), not only an acceptance.
+    failure_reason: str | None = None
     message: str
 
 
@@ -1537,6 +1640,8 @@ class PruneBackupsRequest(BaseModel):
 
 
 class CloudInitConfig(BaseModel):
+    """Cloud-init settings to change: one left out (or null) is kept, an empty one is removed."""
+
     ciuser: str | None = Field(None, max_length=64, description="Default user name")
     cipassword: str | None = Field(
         None,

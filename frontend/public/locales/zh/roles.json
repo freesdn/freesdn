@@ -58,10 +58,10 @@
       "edit": "编辑",
       "editRole": "编辑角色",
       "delete": "删除",
-      "deleting": "正在删除...",
+      "deleting": "正在删除…",
       "cancel": "取消",
       "close": "关闭",
-      "saving": "正在保存..."
+      "saving": "正在保存…"
     },
     "toasts": {
       "export": {
@@ -109,16 +109,18 @@
       "createTitle": "创建角色",
       "editDescription": "更新角色信息和权限",
       "createDescription": "定义具有自定义权限的新角色",
+      "customRoleNote": "用户暂时无法使用自定义角色：每个用户都拥有五个内置角色之一。自定义角色会保存一组权限供以后使用。",
       "nameLabel": "名称 *",
       "namePlaceholder": "例如：网络管理员",
       "slugLabel": "Slug",
       "slugPlaceholder": "自动生成",
       "descriptionLabel": "描述",
-      "descriptionPlaceholder": "描述此角色的用途...",
+      "descriptionPlaceholder": "描述此角色的用途…",
       "levelLabel": "级别 (1-100)",
       "levelHelp": "级别越高，权限越大",
       "optionsLabel": "选项",
       "defaultRoleLabel": "新用户的默认角色",
+      "defaultRoleNote": "暂不应用于新用户。",
       "permissionsLabel": "权限",
       "permissionsCount": "{{selected}} / {{total}}"
     },

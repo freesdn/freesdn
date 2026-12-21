@@ -82,6 +82,12 @@ async def test_existing_low_level_reads_keep_their_contract(wire, monkeypatch, v
     make, requests = wire
     adapter = make(version)
     monkeypatch.setattr(settings, "ADAPTER_READ_ONLY", read_only)
+    if version == "v1":
+        # The client speaks REST API v2 only: a v1 setting is refused before HTTP.
+        with pytest.raises(CapabilityNotSupportedError):
+            await adapter._api.get("/system/version")
+        assert not requests
+        return
     result = await adapter._api.get("/system/version")
     assert result == {"config_xml": PRIVATE}
     assert requests == [("GET", f"/api/{version}/system/version")]

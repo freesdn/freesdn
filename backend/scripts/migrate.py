@@ -140,6 +140,37 @@ def _create_all(connection) -> None:
     print(f"Schema build: created any missing tables across {len(schemas)} schemas")
 
 
+def _install_release_reference_fences(connection) -> None:
+    """Revision 027's functions and triggers, which ``create_all`` does not attach.
+
+    They stay off the models on purpose (the chain's 025 must first verify its
+    original journal triggers before 027 adds them), so the fresh path installs them
+    itself: stamped past 027 without them, every install refused each agent release
+    delivery, binary check and cleanup (SORT E57). Revision 075 adds them to the
+    databases made before.
+    """
+    from app.db.agent_release_reference_schema import REFERENCE_DDL
+
+    connection.execute(
+        text(
+            "LOCK TABLE agents.agent_release_operations, agents.agent_releases "
+            "IN ACCESS EXCLUSIVE MODE"
+        )
+    )
+    for statement in REFERENCE_DDL:
+        connection.execute(text(statement))
+
+
+def _verify_release_reference_fences(connection) -> None:
+    """The runtime's own check of those fences, so a fresh install that lacks them is
+    refused rather than stamped. Last in the transaction: it sets search_path."""
+    from app.services.agent_release_reference_validation import (
+        validate_release_reference_installation,
+    )
+
+    validate_release_reference_installation(connection)
+
+
 def _create_all_and_stamp(engine) -> None:
     """Create all tables from models and stamp alembic to head (fresh DB)."""
     # Schema creation and its revision must commit together. If startup dies
@@ -148,9 +179,11 @@ def _create_all_and_stamp(engine) -> None:
     # Existing revision upgrades keep their separate migration/autocommit path.
     with engine.begin() as connection:
         _create_all(connection)
+        _install_release_reference_fences(connection)
         alembic_cfg = Config("alembic.ini")
         alembic_cfg.attributes["connection"] = connection
         command.stamp(alembic_cfg, "head")
+        _verify_release_reference_fences(connection)
     print("Fresh DB: created all tables and stamped to head")
 
 

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.services.adapter_factory import adapter_device_id, build_adapter_for_controller
 from app.tasks.base import FreeSDNTask
@@ -89,7 +90,7 @@ async def _collect_device_metrics(device_id: str) -> dict[str, Any]:
             return {
                 "success": False,
                 "device_id": str(device.id),
-                "error": str(e),
+                "error": reply_text(str(e)),
             }
 
 
@@ -132,7 +133,7 @@ async def _collect_controller_metrics(controller_id: str) -> dict[str, Any]:
             return {
                 "success": False,
                 "controller_id": str(controller.id),
-                "error": str(e),
+                "error": reply_text(str(e)),
             }
 
 

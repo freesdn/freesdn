@@ -26,6 +26,8 @@ const COORD_MAX = 10000;
 interface RegionEditorProps {
   /** Snapshot URL used as the drawing backdrop. */
   imageUrl: string;
+  /** Called when the backdrop cannot be loaded (drawing still works; points are by position in the frame). */
+  onImageError?: () => void;
   mode: 'polygon' | 'line';
   points: RegionPoint[];
   onChange: (points: RegionPoint[]) => void;
@@ -37,6 +39,7 @@ interface RegionEditorProps {
 
 export function RegionEditor({
   imageUrl,
+  onImageError,
   mode,
   points,
   onChange,
@@ -105,8 +108,16 @@ export function RegionEditor({
 
   return (
     <div className={cn('space-y-2', className)}>
-      <div className="relative w-full overflow-hidden rounded-md bg-black" style={{ aspectRatio: '16 / 9' }}>
-        <img src={imageUrl} alt={t('RegionEditor.snapshotAlt')} className="absolute inset-0 h-full w-full object-contain" draggable={false} />
+      <div className="relative w-full overflow-hidden rounded-md on-dark bg-black" style={{ aspectRatio: '16 / 9' }}>
+        {imageUrl && (
+          <img
+            src={imageUrl}
+            alt={t('RegionEditor.snapshotAlt')}
+            className="absolute inset-0 h-full w-full object-contain"
+            draggable={false}
+            onError={onImageError}
+          />
+        )}
         <svg
           ref={svgRef}
           viewBox={`0 0 ${COORD_MAX} ${COORD_MAX}`}

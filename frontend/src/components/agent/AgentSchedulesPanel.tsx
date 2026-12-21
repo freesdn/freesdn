@@ -10,12 +10,16 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock, Plus, Trash2, Pause, Play, RefreshCw, History, CheckCircle2, XCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import {
   Select,
@@ -44,6 +48,8 @@ import { agentSchedulesApi, type AgentSchedule, type AgentScheduleRun } from '@/
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
 
 interface Props {
   siteId?: string;
@@ -85,7 +91,7 @@ interface FormState {
 function _formatRelative(iso: string | null, t: TFunc): string {
   if (!iso) return t('AgentSchedulesPanel.relative.never');
   const ms = Date.now() - new Date(iso).getTime();
-  if (ms < 0) return new Date(iso).toLocaleString();
+  if (ms < 0) return formatDateTime(new Date(iso));
   const s = Math.floor(ms / 1000);
   if (s < 60) return t('AgentSchedulesPanel.relative.secondsAgo', { n: s });
   const m = Math.floor(s / 60);
@@ -94,7 +100,7 @@ function _formatRelative(iso: string | null, t: TFunc): string {
   if (h < 24) return t('AgentSchedulesPanel.relative.hoursAgo', { n: h });
   const d = Math.floor(h / 24);
   if (d < 14) return t('AgentSchedulesPanel.relative.daysAgo', { n: d });
-  return new Date(iso).toLocaleDateString();
+  return formatDateTime(new Date(iso), 'date');
 }
 
 function HistoryDialog({
@@ -148,7 +154,7 @@ function HistoryDialog({
                   <TableRow key={r.id}>
                     <TableCell>
                       {r.status === 'completed' ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-600">
+                        <span className="inline-flex items-center gap-1 text-success">
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           {t('AgentSchedulesPanel.runStatus.completed')}
                         </span>
@@ -158,15 +164,15 @@ function HistoryDialog({
                           {t('AgentSchedulesPanel.runStatus.failed')}
                         </span>
                       ) : (
-                        <Badge variant="outline">{r.status}</Badge>
+                        <Badge variant="outline">{statusText(t, r.status)}</Badge>
                       )}
                     </TableCell>
                     <TableCell className="text-xs">
-                      {new Date(r.started_at).toLocaleString()}
+                      {formatDateTime(new Date(r.started_at))}
                     </TableCell>
                     <TableCell className="text-xs">
                       {r.duration_seconds != null
-                        ? `${r.duration_seconds.toFixed(1)}s`
+                        ? formatUnit(r.duration_seconds, 'second', 1)
                         : '-'}
                     </TableCell>
                     <TableCell className="text-xs">{r.device_count}</TableCell>
@@ -309,14 +315,14 @@ export function AgentSchedulesPanel({ siteId }: Props) {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2">
             <Clock className="h-5 w-5 text-indigo-600" />
             {t('AgentSchedulesPanel.title')}
             <Badge variant="secondary">{schedules.length}</Badge>
           </CardTitle>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => refetch()}>
+            <Button aria-label={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
               <RefreshCw className="h-4 w-4" />
             </Button>
             <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -330,10 +336,11 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                 <DialogHeader>
                   <DialogTitle>{t('AgentSchedulesPanel.dialog.title')}</DialogTitle>
                 </DialogHeader>
+                <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate(form); }}>
                 <div className="space-y-3 pt-2">
                   <div>
-                    <Label>{t('AgentSchedulesPanel.fields.name')}</Label>
-                    <Input
+                    <Label>{t('AgentSchedulesPanel.fields.name')}<RequiredMark /></Label>
+                    <Input required aria-label={t('AgentSchedulesPanel.fields.name')}
                       placeholder={t('AgentSchedulesPanel.fields.namePlaceholder')}
                       value={form.name}
                       onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -345,7 +352,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       value={form.scan_type}
                       onValueChange={(v) => setForm({ ...form, scan_type: v })}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label={t('AgentSchedulesPanel.fields.scanType')}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -363,7 +370,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       value={form.cron}
                       onValueChange={(v) => setForm({ ...form, cron: v })}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label={t('AgentSchedulesPanel.fields.cron')}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -374,7 +381,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                         ))}
                       </SelectContent>
                     </Select>
-                    <Input
+                    <Input aria-label={t('common:cronExpression')}
                       className="mt-2"
                       placeholder={t('AgentSchedulesPanel.fields.cronPlaceholder')}
                       value={form.cron}
@@ -383,7 +390,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                   </div>
                   <div>
                     <Label>{t('AgentSchedulesPanel.fields.targets')}</Label>
-                    <Input
+                    <CheckedInput check="addressList" aria-label={t('AgentSchedulesPanel.fields.targets')}
                       placeholder="192.168.1.0/24"
                       value={form.targets}
                       onChange={(e) => setForm({ ...form, targets: e.target.value })}
@@ -397,7 +404,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                     </div>
                     <div>
                       <Label>{t('AgentSchedulesPanel.notifications.emailRecipients')}</Label>
-                      <Input
+                      <Input inputMode="email" aria-label={t('AgentSchedulesPanel.notifications.emailRecipients')}
                         placeholder="ops@example.com, alerts@example.com"
                         value={form.email_to}
                         onChange={(e) => setForm({ ...form, email_to: e.target.value })}
@@ -405,7 +412,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                     </div>
                     <div>
                       <Label>{t('AgentSchedulesPanel.notifications.slackChannel')}</Label>
-                      <Input
+                      <Input aria-label={t('AgentSchedulesPanel.notifications.slackChannel')}
                         placeholder="#alerts"
                         value={form.slack_channel}
                         onChange={(e) =>
@@ -426,14 +433,13 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       </label>
                       <div>
                         <Label className="text-xs">{t('AgentSchedulesPanel.notifications.alertNewHosts')}</Label>
-                        <Input
-                          type="number"
+                        <IntegerInput aria-label={t('AgentSchedulesPanel.notifications.alertNewHosts')}
                           min={0}
                           value={form.notify_on_new_devices}
-                          onChange={(e) =>
+                          onValueChange={(n) =>
                             setForm({
                               ...form,
-                              notify_on_new_devices: parseInt(e.target.value, 10) || 0,
+                              notify_on_new_devices: n,
                             })
                           }
                         />
@@ -442,19 +448,20 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                   </div>
                 </div>
                 <DialogFooter>
-                  <Button
+                  <Button type="button"
                     variant="outline"
                     onClick={() => setDialogOpen(false)}
                   >
                     {t('AgentSchedulesPanel.actions.cancel')}
                   </Button>
                   <Button
-                    onClick={() => createMutation.mutate(form)}
-                    disabled={!form.name.trim() || createMutation.isPending}
+                    type="submit"
+                    disabled={!form.name.trim() || netProblem('addressList', form.targets) || createMutation.isPending}
                   >
                     {t('AgentSchedulesPanel.actions.create')}
                   </Button>
                 </DialogFooter>
+                </form>
               </DialogContent>
             </Dialog>
           </div>
@@ -503,7 +510,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                     className="text-xs text-muted-foreground"
                     title={
                       s.last_fired_at
-                        ? new Date(s.last_fired_at).toLocaleString()
+                        ? formatDateTime(new Date(s.last_fired_at))
                         : t('AgentSchedulesPanel.neverFired')
                     }
                   >
@@ -514,14 +521,15 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       variant="ghost"
                       size="icon"
                       onClick={() => setHistoryFor(s)}
-                      title={t('AgentSchedulesPanel.actions.viewHistory')}
+                      aria-label={t('AgentSchedulesPanel.actions.viewHistory')} title={t('AgentSchedulesPanel.actions.viewHistory')}
                     >
                       <History className="h-4 w-4" />
                     </Button>
-                    <Button
+                    <Button disabled={toggleMutation.isPending}
                       variant="ghost"
                       size="icon"
                       onClick={() => toggleMutation.mutate(s)}
+                      aria-label={s.enabled ? t('AgentSchedulesPanel.actions.disable') : t('AgentSchedulesPanel.actions.enable')}
                       title={s.enabled ? t('AgentSchedulesPanel.actions.disable') : t('AgentSchedulesPanel.actions.enable')}
                     >
                       {s.enabled ? (

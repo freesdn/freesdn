@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import ipaddress
 import json
 import logging
 import os
@@ -159,7 +160,10 @@ def normalize_host(host: Any) -> str | None:
     """``https://192.168.1.1:770/api`` -> ``192.168.1.1``; ``[fe80::1]:443`` -> ``fe80::1``.
 
     The port is dropped on purpose: a gateway row saved with ``:770`` and a
-    controller row saved without it are still one box with one PHP pool.
+    controller row saved without it are still one box with one PHP pool. An address
+    literal takes its canonical spelling (``fd00:0:0:0:0:0:0:10`` is ``fd00::10``, an
+    IPv4-mapped address its IPv4 form): two rows of one box spelled apart took two
+    turns, while the tunnel hold took them for one box.
     """
     if host is None:
         return None
@@ -177,7 +181,12 @@ def normalize_host(host: Any) -> str | None:
         elif value.count(":") == 1:
             value = value.split(":", 1)[0]
     value = value.rstrip(".")
-    return value or None
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return value or None
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return str(mapped if mapped is not None else ip)
 
 
 def host_slot_key(host: Any, *, fallback: str) -> str:
@@ -186,9 +195,26 @@ def host_slot_key(host: Any, *, fallback: str) -> str:
     return f"host:{normalized}" if normalized else fallback
 
 
+#: An action whose gateway was pointed at another address while it waited for its
+#: turn: the turn it holds is the old box's.
+GATEWAY_MOVED = (
+    "The gateway was pointed at another address while this action waited for its turn; "
+    "nothing was sent. Try it again."
+)
+
+
 def gateway_slot_key(gw: Any) -> str:
     """A firewall/gateway (``firewall.gateway_connections``) row."""
     return host_slot_key(getattr(gw, "host", None), fallback=f"gateway:{getattr(gw, 'id', '')}")
+
+
+def gateway_address(gw: Any) -> tuple[str, str]:
+    """Where a gateway's requests go: its box (``gateway_slot_key``) and its port. A
+    write or action that waited for its turn is refused when this changed meanwhile: a
+    port changed on the same host can reach another box behind it, and a save counts
+    it as a move."""
+    port = getattr(gw, "port", None)
+    return gateway_slot_key(gw), "" if port is None else str(port)
 
 
 def controller_slot_key(ctrl: Any) -> str:
@@ -258,6 +284,65 @@ _exclusive_here: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar
 )
 
 
+#: The leases behind ``_exclusive_here``, by device, for :func:`turn_still_held`. Set
+#: anew on each change, never changed in place.
+_leases_here: contextvars.ContextVar[dict[str, SlotLease]] = contextvars.ContextVar(
+    "freesdn_device_slot_leases_here"
+)
+
+
+#: How long the step after :func:`turn_still_held` may take: one pfSense or RouterOS
+#: request (each client bounds one at 30 s) and room for its answer.
+TURN_STEP_SECONDS = 45.0
+
+
+async def turn_still_held(need: float = TURN_STEP_SECONDS) -> bool:
+    """Whether each device turn this task holds is still its own, asked of Valkey now
+    (a compare-and-renew, which keeps it too), for ``need`` seconds more.
+
+    A turn past its deadline is not, nor one another holder took once this one lapsed
+    (its holder stalled past the heartbeat): a destructive step after a long wait (a
+    tunnel push's cleanup after a refused peer) asks first and stops, as another push
+    may then be writing the device (E50, 12-18 security review). A turn taken while
+    Valkey was down has nothing to ask (writes fail open then, as every poll does); one
+    Valkey cannot answer for now counts as lost.
+
+    Held means kept for ``need`` seconds counted from when Valkey's answer arrived: the
+    turn is renewed for its heartbeat, at least twice ``need``, never past its deadline,
+    and one whose deadline is nearer than ``need``, or whose renewal was answered too
+    late to leave it, counts as lost (12-18 recheck: a turn with 10 ms left was renewed
+    for 10 ms, and an answer that came back after it lapsed still read as held)."""
+    leases = [lease for lease in _leases_here.get({}).values() if lease.guarded]
+    if not leases:
+        return True
+
+    def _ask() -> list[tuple[float, float]] | None:
+        asked: list[tuple[float, float]] = []
+        for lease in leases:
+            sent = time.monotonic()
+            now = time.time()
+            remaining = lease.deadline - now
+            if remaining < need:
+                return None
+            seconds = min(max(lease.heartbeat or remaining, 2 * need), remaining)
+            owner = lease.owner or device_slots
+            if owner._renew(lease, seconds) is not True:
+                return None
+            lease.renewed_at = now
+            asked.append((sent, seconds))
+        return asked
+
+    asked = await asyncio.to_thread(_ask)
+    if asked is None:
+        return False
+    # Valkey set each expiry after its request was sent: it lasts at least ``seconds``
+    # from then, which is what is left of it now, when this task runs again. Judged in
+    # the thread, an event loop that resumed the caller late let it act on a turn that
+    # had lapsed meanwhile.
+    arrived = time.monotonic()
+    return all(seconds - (arrived - sent) >= need for sent, seconds in asked)
+
+
 def holds_here(device: str) -> bool:
     """True when this task already holds ``device``'s exclusive slot."""
     return device in _exclusive_here.get()
@@ -279,6 +364,13 @@ def _forget(lease: SlotLease) -> None:
 def held_leases() -> list[SlotLease]:
     with _held_lock:
         return list(_held.values())
+
+
+def prolong(lease: SlotLease, seconds: float) -> None:
+    """Renew ``lease`` until at least ``seconds`` from now: its holder is still at work (a
+    long transfer, ``transaction_keepalive.keep_alive``). Never shortens it."""
+    lease.deadline = max(lease.deadline, time.time() + seconds)
+    _remember(lease)
 
 
 class _Heartbeat:
@@ -588,6 +680,7 @@ class DeviceSlots:
             if lease is not None and mode == EXCLUSIVE:
                 # Set here, in the caller's context (not on the worker thread).
                 _exclusive_here.set(_exclusive_here.get() | {device})
+                _leases_here.set({**_leases_here.get({}), device: lease})
             if lease is not None or time.monotonic() >= deadline:
                 return lease
             await asyncio.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
@@ -596,6 +689,9 @@ class DeviceSlots:
         if lease is not None:
             if lease.mode == EXCLUSIVE and lease.key in _exclusive_here.get():
                 _exclusive_here.set(_exclusive_here.get() - {lease.key})
+            here = _leases_here.get({})
+            if here.get(lease.key) is lease:
+                _leases_here.set({k: v for k, v in here.items() if k != lease.key})
             await asyncio.to_thread(self.release, lease)
 
     async def abusy_reason(self, device: str) -> str:
@@ -664,6 +760,9 @@ class WriteTurn:
     async def release(self) -> None:
         lease, self.lease = self.lease, None
         if lease is not None:
+            from app.core.transaction_keepalive import untrack_turn
+
+            untrack_turn(lease)
             await device_slots.arelease(lease)
 
 
@@ -687,6 +786,10 @@ async def acquire_write_turn(
     lease = await device_slots.acquire(device, holder, wait=_write_wait() if wait is None else wait)
     if lease is None:
         raise DeviceWriteBusyError(await device_slots.abusy_reason(device))
+    from app.core.transaction_keepalive import track_turn
+
+    # Prolonged while a long transfer of this write runs (``keep_alive``).
+    track_turn(lease)
     return WriteTurn(lease)
 
 

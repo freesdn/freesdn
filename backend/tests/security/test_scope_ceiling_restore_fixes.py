@@ -205,43 +205,6 @@ class TestScopeAwareRoleHelpersSource:
             fn(_unscoped_user(role="org_admin"))  # no raise
 
 
-class TestActionsSuccessOnFailure:
-    """Grand-finale: SSID toggle (and PoE cycle / reboot siblings) must report
-    success=False when the controller REFUSES the write (AdapterResult.success
-    is False) rather than returning {success:true}."""
-
-    @pytest.mark.asyncio
-    async def test_toggle_ssid_reports_failure_when_controller_refuses(self, monkeypatch):
-        from types import SimpleNamespace
-
-        from app.api.v1.endpoints import actions as actions_mod
-
-        controller = SimpleNamespace(id=uuid4(), name="ctrl-1")
-        monkeypatch.setattr(
-            actions_mod, "get_controller_with_access", AsyncMock(return_value=controller)
-        )
-
-        class _FakeAdapter:
-            async def connect(self):
-                return None
-
-            async def disconnect(self):
-                return None
-
-            async def toggle_ssid(self, *a, **k):
-                return SimpleNamespace(success=False, error="controller is read-only", message=None)
-
-        monkeypatch.setattr(actions_mod, "create_adapter", lambda _c: _FakeAdapter())
-        _no_chokepoint(monkeypatch, actions_mod)
-
-        req = actions_mod.SSIDToggleRequest(
-            controller_id=controller.id, ssid_name="net", enabled=False
-        )
-        resp = await actions_mod.toggle_ssid(req, _unscoped_user(role="org_admin"), MagicMock())
-        assert resp.success is False
-        assert "read-only" in (resp.message or "")
-
-
 class TestR5054RtspCredentialGate:
     """the credential-bearing rtsp stream URL must require cameras.access,
     not plain cameras.view — a viewer must not be able to extract the camera's

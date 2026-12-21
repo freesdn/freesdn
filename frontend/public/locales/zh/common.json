@@ -3,8 +3,8 @@
   "welcomeUser": "欢迎，{{name}}！",
   "appName": "FreeSDN",
   "appDescription": "统一网络管理平台",
-  "loading": "加载中...",
-  "saving": "保存中...",
+  "loading": "加载中…",
+  "saving": "保存中…",
   "success": "成功",
   "error": "错误",
   "warning": "警告",
@@ -17,7 +17,7 @@
   "create": "创建",
   "update": "更新",
   "search": "搜索",
-  "searchPlaceholder": "搜索...",
+  "searchPlaceholder": "搜索…",
   "filter": "筛选",
   "reset": "重置",
   "apply": "应用",
@@ -29,6 +29,169 @@
   "no": "否",
   "ok": "确定",
   "actions": "操作",
+  "moreActions": "更多操作",
+  "showSecret": "显示敏感信息",
+  "hideSecret": "隐藏敏感信息",
+  "showPassword": "显示密码",
+  "hidePassword": "隐藏密码",
+  "opensInNewTab": "（在新标签页中打开）",
+  "view": "查看",
+  "viewNamed": "查看 {{name}}",
+  "editNamed": "编辑 {{name}}",
+  "deleteNamed": "删除 {{name}}",
+  "enableNamed": "启用 {{name}}",
+  "disableNamed": "停用 {{name}}",
+  "openNamed": "打开 {{name}}",
+  "acknowledge": "确认",
+  "resolve": "解决",
+  "restore": "恢复",
+  "stop": "停止",
+  "viewLog": "查看日志",
+  "filterLabels": {
+    "status": "状态",
+    "type": "类型",
+    "source": "来源",
+    "timeRange": "时间范围",
+    "action": "操作",
+    "band": "频段",
+    "camera": "摄像头",
+    "channel": "渠道",
+    "connection": "连接",
+    "controller": "控制器",
+    "device": "设备",
+    "deviceType": "设备类型",
+    "dhcp": "DHCP",
+    "direction": "方向",
+    "nvr": "NVR",
+    "pbx": "PBX",
+    "platform": "平台",
+    "role": "角色",
+    "scope": "范围",
+    "severity": "严重性",
+    "site": "站点",
+    "state": "状态",
+    "vendor": "厂商",
+    "organization": "组织",
+    "category": "类别",
+    "sort": "排序方式",
+    "eventType": "事件类型",
+    "layout": "布局"
+  },
+  "rateStars_other": "评为 {{count}} 星",
+  "remove": "移除",
+  "examplePlaceholders": {
+    "firstName": "伟",
+    "lastName": "张",
+    "username": "zhangwei",
+    "fullName": "张伟"
+  },
+  "statusValues": {
+    "online": "在线",
+    "offline": "离线",
+    "unknown": "未知",
+    "ok": "正常",
+    "healthy": "健康",
+    "degraded": "降级",
+    "unhealthy": "不健康",
+    "down": "宕机",
+    "up": "正常运行",
+    "error": "错误",
+    "warning": "警告",
+    "warnings": "有警告",
+    "info": "信息",
+    "debug": "调试",
+    "notice": "通知",
+    "critical": "严重",
+    "high": "高",
+    "medium": "中",
+    "low": "低",
+    "normal": "正常",
+    "pending": "待处理",
+    "queued": "已排队",
+    "scheduled": "已计划",
+    "running": "运行中",
+    "applying": "正在应用",
+    "applied": "已应用",
+    "completed": "已完成",
+    "success": "成功",
+    "succeeded": "成功",
+    "partial": "部分完成",
+    "partially_failed": "部分失败",
+    "failed": "失败",
+    "failing": "持续失败",
+    "cancelled": "已取消",
+    "skipped": "已跳过",
+    "timeout": "超时",
+    "discarded": "已丢弃",
+    "denied": "已拒绝",
+    "rejected": "已驳回",
+    "approved": "已批准",
+    "active": "活动",
+    "inactive": "非活动",
+    "enabled": "已启用",
+    "disabled": "已禁用",
+    "started": "已启动",
+    "stopped": "已停止",
+    "paused": "已暂停",
+    "connected": "已连接",
+    "disconnected": "已断开",
+    "connecting": "正在连接",
+    "provisioning": "正在配置",
+    "recording": "录制中",
+    "open": "未解决",
+    "acknowledged": "已确认",
+    "investigating": "调查中",
+    "mitigated": "已缓解",
+    "resolved": "已解决",
+    "closed": "已关闭",
+    "firing": "触发中",
+    "delivered": "已送达",
+    "retrying": "重试中",
+    "expired": "已过期",
+    "stale": "已过时",
+    "available": "可用",
+    "unavailable": "不可用",
+    "maintenance": "维护中",
+    "unreachable": "无法访问",
+    "current": "当前",
+    "missing": "缺失",
+    "invalid": "无效",
+    "failure": "失败",
+    "blocked": "已阻止",
+    "updating": "更新中",
+    "neutral": "中性",
+    "syncing": "同步中",
+    "on": "开启",
+    "off": "关闭",
+    "lease_lost": "已中断（租约丢失）"
+  },
+  "cronExpression": "Cron 表达式",
+  "accessLevel": "访问级别",
+  "nameLabel": "名称",
+  "txPower": "发射功率",
+  "decision": "决定",
+  "clearSelection": "清除选择",
+  "previousMonth": "上个月",
+  "nextMonth": "下个月",
+  "dismiss": "关闭",
+  "refresh": "刷新",
+  "download": "下载",
+  "exportPng": "导出为 PNG",
+  "moveUp": "上移",
+  "moveDown": "下移",
+  "play": "播放",
+  "pause": "暂停",
+  "enterFullscreen": "进入全屏",
+  "exitFullscreen": "退出全屏",
+  "toggleSidebar": "显示或隐藏侧边栏",
+  "gridView": "网格视图",
+  "listView": "列表视图",
+  "expandRow": "展开行",
+  "collapseRow": "折叠行",
+  "displayOptions": "显示选项",
+  "muteAlertSound": "静音警报声",
+  "unmuteAlertSound": "开启警报声",
+  "hangUp": "挂断",
   "details": "详情",
   "settings": "设置",
   "help": "帮助",
@@ -97,7 +260,7 @@
       "namePlaceholder": "站点名称（例如：总部）",
       "create": "创建",
       "createError": "创建站点失败",
-      "loading": "加载中...",
+      "loading": "加载中…",
       "noSitesCreate": "暂无站点 · 创建一个 →",
       "selectPlaceholder": "选择站点",
       "noSitesYet": "尚无站点",
@@ -129,7 +292,12 @@
       },
       "vendors": {
         "other": "其他"
-      }
+      },
+      "rtspPort": "RTSP 端口",
+      "rtspPortHint": "摄像机传输视频的端口，通常为 554。",
+      "webPort": "Web 端口",
+      "webPortPlaceholder": "未设置",
+      "webPortHint": "FreeSDN 访问摄像机 Web API（海康 ISAPI、ONVIF）的端口，通常为 80。留空：海康为 80，其他使用 RTSP 端口。"
     },
     "discover": {
       "scan": {
@@ -162,7 +330,9 @@
           "firmware": "固件",
           "serial": "序列号"
         },
-        "invalidHost": "请输入有效的 IP 地址或主机名"
+        "invalidHost": "请输入有效的 IP 地址或主机名",
+        "webPort": "Web 端口",
+        "webPortHint": "设备网页的端口，通常为 80。"
       },
       "channels": {
         "channelCount": "{{count}} 个通道",
@@ -172,7 +342,7 @@
         "selectedCount": "已选择 {{selected}} / {{total}}",
         "onlineCount": "{{count}} 在线",
         "offlineCount": "{{count}} 离线",
-        "searchPlaceholder": "搜索摄像头...",
+        "searchPlaceholder": "搜索摄像头…",
         "selectAll": "全选",
         "deselectAll": "取消全选",
         "onlineOnly": "仅在线",
@@ -229,6 +399,7 @@
     "loading": "加载中…",
     "loadingCapabilities": "正在加载智能功能…",
     "sensitivity": "灵敏度",
+    "sensitivityOf": "{{name}}灵敏度",
     "low": "低",
     "high": "高",
     "notSupported": "不支持",
@@ -246,7 +417,7 @@
       "face": "人脸检测"
     },
     "motion": {
-      "gridHint": "点击或拖动单元格以切换移动侦测区域",
+      "gridHint": "点击或拖动单元格以切换移动侦测区域，或聚焦网格后使用方向键和空格键",
       "enableLabel": "启用移动侦测",
       "enableDescription": "当在视野范围内检测到移动时触发事件。"
     },
@@ -329,6 +500,10 @@
       "currentScanner": "当前扫描器",
       "started": "开始时间",
       "completed": "完成时间"
+    },
+    "scanTypes": {
+      "quick": "快速",
+      "full": "完整"
     }
   },
   "DeviceDetailsDialog": {
@@ -366,6 +541,27 @@
       "noDriverMatch": "未找到驱动匹配"
     },
     "copyValue": "复制{{label}}"
+  },
+  "CameraClockCard": {
+    "title": "时钟",
+    "mode": "时间模式",
+    "timeZone": "时区",
+    "deviceTime": "摄像机时钟",
+    "server": "NTP 服务器",
+    "port": "端口",
+    "interval": "同步间隔（分钟）",
+    "help": "保存后摄像机将切换为 NTP 并与此服务器同步。这是暂存写入，只读模式会阻止它。",
+    "save": "使用此 NTP 服务器",
+    "saving": "正在保存…",
+    "saved": "摄像机现已使用此服务器。",
+    "saveFailed": "摄像机未接受该 NTP 服务器。",
+    "readFailed": "无法读取摄像机时钟。",
+    "serverInvalid": "请输入 IP 地址或主机名，不含空格。",
+    "numbersInvalid": "端口为 1 到 65535；间隔为 1 到 10080 分钟。",
+    "needsManage": "需要管理摄像机的权限"
+  },
+  "CameraNotOffered": {
+    "text": "此摄像机不提供此功能。"
   },
   "CameraHealthPanel": {
     "chart": {
@@ -446,7 +642,7 @@
     }
   },
   "DataTable": {
-    "searchPlaceholder": "搜索...",
+    "searchPlaceholder": "搜索…",
     "selectAllRows": "选择所有行",
     "selectRow": "选择行",
     "selectRowNamed": "选择 {{name}}",
@@ -458,7 +654,7 @@
       "searchDescription": "没有{{itemName}}与“{{searchQuery}}”匹配。请尝试调整搜索条件。"
     },
     "pagination": {
-      "showing": "显示第 {{startItem}} 到 {{endItem}} 项，共 {{totalItems}} 个{{itemName}}",
+      "showing": "显示第 {{startItem}} 到 {{endItem}} 项，共 {{count}} 个{{itemName}}",
       "rowsPerPage": "每页行数",
       "pageOf": "第 {{current}} 页，共 {{total}} 页",
       "firstPage": "首页",
@@ -470,7 +666,8 @@
       "button": "选择列",
       "title": "列",
       "reset": "恢复默认"
-    }
+    },
+    "items": "项"
   },
   "ModuleGuard": {
     "title": "模块未启用",
@@ -485,7 +682,7 @@
     "helpText": "如果您认为应启用此模块，请联系您的管理员。"
   },
   "ProtectedRoute": {
-    "loading": "加载中...",
+    "loading": "加载中…",
     "unauthorized": {
       "title": "访问被拒绝",
       "description": "您没有权限访问此页面。如果您认为这是一个错误，请联系您的管理员。",
@@ -494,10 +691,10 @@
     }
   },
   "BulkActionsBar": {
-    "selectedCount": "已选择 {{count}} 个{{item}}",
-    "selectAll": "全选 {{count}} 个{{item}}",
+    "selectAll": "全选 {{count}} 项",
     "all": "(全部)",
-    "clearSelection": "清除选择"
+    "clearSelection": "清除选择",
+    "selectedCount": "已选择 {{count}} 项"
   },
   "Dialog": {
     "close": {
@@ -506,7 +703,7 @@
     }
   },
   "ContextActionsMenu": {
-    "loading": "加载中..."
+    "loading": "加载中…"
   },
   "AddControllerModal": {
     "title": {
@@ -557,11 +754,11 @@
         "placeholder": "选择云区域"
       },
       "clientId": {
-        "label": "Client ID *",
+        "label": "客户端 ID *",
         "placeholder": "来自 Omada → 设置 → 平台集成 → OpenAPI"
       },
       "clientSecret": {
-        "label": "Client Secret *"
+        "label": "客户端密钥 *"
       },
       "omadaId": {
         "label": "Omada 控制器 ID (omadacId) *",
@@ -637,9 +834,9 @@
       "statusAria": "连接状态：{{status}}",
       "connected": "已连接",
       "disconnected": "已断开",
-      "connectingLabel": "连接中...",
+      "connectingLabel": "连接中…",
       "tooltipOnline": "实时更新已启用",
-      "tooltipConnecting": "正在建立连接...",
+      "tooltipConnecting": "正在建立连接…",
       "tooltipOffline": "点击重新连接"
     },
     "notifications": {
@@ -833,7 +1030,9 @@
     "legend": {
       "continuous": "连续录制",
       "motion": "移动侦测",
-      "alarm": "报警"
+      "alarm": "报警",
+      "manual": "手动",
+      "other": "其他"
     },
     "errors": {
       "loadFailed": "加载录像失败"
@@ -841,7 +1040,8 @@
     "empty": {
       "noRecordings": "此时间范围内没有录像",
       "notSupported": "此摄像机型号不支持时间线"
-    }
+    },
+    "playbackPosition": "播放位置"
   },
   "vendorSupport": {
     "tiers": {
@@ -860,7 +1060,7 @@
       "title": "摄像头"
     },
     "search": {
-      "placeholder": "搜索摄像头..."
+      "placeholder": "搜索摄像头…"
     },
     "status": {
       "placeholder": "状态",
@@ -911,7 +1111,13 @@
     },
     "viewAll": "查看全部 {{count}} 条告警",
     "acknowledge": "确认",
-    "acknowledgeAlert": "确认告警：{{title}}"
+    "acknowledgeAlert": "确认告警：{{title}}",
+    "unreadable": {
+      "title": "无法读取告警",
+      "description": "打开“告警”查看正在触发的告警。"
+    },
+    "partlyUnreadable": "部分告警无法读取，此列表可能不完整。",
+    "ruleSource": "告警规则"
   },
   "DeviceStatusWidget": {
     "status": {
@@ -934,6 +1140,12 @@
       "message": "只读模式已开启，此更改将被拒绝。",
       "link": "在设置中关闭"
     }
+  },
+  "UnsavedEdits": {
+    "title": "离开此页面？",
+    "body": "您在此处输入的内容尚未保存，将会丢失。",
+    "leave": "离开页面",
+    "stay": "留下"
   },
   "ConfirmDialog": {
     "confirm": "确认",
@@ -1030,7 +1242,8 @@
     "operations": {
       "create": "创建",
       "update": "更新",
-      "delete": "删除"
+      "delete": "删除",
+      "run": "执行"
     },
     "change": {
       "targetLabel": "目标：",
@@ -1038,7 +1251,8 @@
       "applyAria": "应用 {{feature}}",
       "discardAria": "丢弃 {{feature}}",
       "payload": "负载",
-      "applyResponse": "应用响应"
+      "applyResponse": "应用响应",
+      "heldBy": "对同一对象的较早更改（{{when}}）需先处理：先应用或丢弃它，再处理此更改。"
     },
     "readOnly": {
       "title": "应用被拒绝：API 为只读",
@@ -1144,17 +1358,36 @@
       "pendingRestart": "配置已保存，但来宾的当前设置仍不同。请安排重启；FreeSDN 将再次检查，不会重复写入。",
       "stateVerified": "已通过读取提供程序配置验证所请求的来宾状态。",
       "deletionVerified": "删除任务已完成，已确认客户机 ID 未被占用。这不代表已验证存储数据擦除。",
-      "nodePowerManual": "解决此回执前，请通过独立管理通道验证主机电源或重启。连接丢失并不能证明操作完成。",
+      "nodePowerManual": "解决此回执前，请通过独立管理通道验证主机电源或重启。连接丢失并不能证明操作完成。 在解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的后续写入。",
       "haVerified": "已验证请求的 HA 配置。未验证工作负载健康或故障转移成功。",
       "certificateVerified": "已验证保存的叶证书和配置的 TLS 端点；不代表所有端点、完整信任链或私钥已擦除。",
-      "certificateVerify": "证书生效情况尚未完全验证。解决前请检查配置的端点和控制台恢复方式。不要盲目重复写入。"
+      "certificateVerify": "证书生效情况尚未完全验证。解决前请检查配置的端点和控制台恢复方式。不要盲目重复写入。",
+      "creationVerified": "已从 Proxmox 读回新客户机的配置，与请求一致。未验证客户机能否启动或访问。",
+      "backupJobVerified": "已从 Proxmox 读回备份作业的配置，与请求一致。未验证该作业生成的备份。",
+      "firewallVerified": "已从 Proxmox 读回防火墙配置，与请求一致。未验证流量是否按预期过滤。",
+      "uploadVerified": "上传的文件已出现在存储清单中，大小与审核时一致。上传后不会再次检查其内容。",
+      "volumeAbsenceVerified": "该卷已不在存储清单中。这并不证明数据已被擦除。",
+      "taskStopped": "该任务已不再运行。未验证它在停止前做了什么，停止任务也不会撤销任何操作。",
+      "awaitingReadback": "正在等待从 Proxmox 读回结果。FreeSDN 会再次检查，不会重复写入。",
+      "taskStillRunning": "已请求停止，但任务仍在运行。FreeSDN 会再次检查，不会重复请求。",
+      "migrationRunning": "迁移仍在进行中。FreeSDN 会再次检查，不会重复请求。",
+      "verifiedWithWarnings": "更改已验证，但 Proxmox 报告了警告。继续之前请在 Proxmox 上查看任务日志。",
+      "certificateManual": "此节点不是 FreeSDN 连接的节点，因此 FreeSDN 无法检查证书更改。请检查该节点及其控制台恢复方式，然后标记为已解决。不要盲目重复写入。 在解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的后续写入。",
+      "nodePowerAwaiting": "Proxmox 已接受请求。FreeSDN 正在等待其生效，每 30 秒检查一次，最长 15 分钟，不会重复请求。在此之前，此更改无法放弃，对此集群的其他写入将等待。",
+      "nodeRebootNotYet": "节点仍以请求前的启动实例应答：尚未重启。FreeSDN 每 30 秒检查一次，最长 15 分钟。在此之前，此更改无法放弃，对此集群的其他写入将等待。",
+      "nodeRebootAwaitingReturn": "节点没有应答：它已关闭或正在恢复。FreeSDN 每 30 秒检查一次，最长 15 分钟。在此之前，此更改无法放弃，对此集群的其他写入将等待。",
+      "nodeShutdownAwaitingReport": "集群仍报告该节点在线，或无法询问集群。FreeSDN 每 30 秒检查一次，最长 15 分钟。在此之前，此更改无法放弃，对此集群的其他写入将等待。",
+      "nodeRebootVerified": "节点应答的启动时间晚于请求，说明它已重启。未检查其上的来宾。",
+      "nodeShutdownVerified": "FreeSDN 连接的集群报告该节点已离线。这是集群的视角，不能证明电源已关闭。",
+      "nodeShutdownSingleManual": "没有其他节点能报告单节点的关机。解决此回执前，请通过独立管理通道进行验证。在解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的后续写入。",
+      "nodeShutdownConnectedManual": "这是 FreeSDN 连接的节点，因此没有节点能报告其关机。解决此回执前，请通过独立管理通道进行验证。在解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的后续写入。"
     }
   },
   "CameraAccessPanel": {
     "title": "摄像头访问控制",
     "description": "管理谁可以访问 {{camera}} 以及他们可以执行的操作。",
     "thisCamera": "此摄像头",
-    "loading": "正在加载访问授权...",
+    "loading": "正在加载访问授权…",
     "loadError": "加载访问授权失败。",
     "unknownUser": "未知用户",
     "expired": "已过期",
@@ -1202,7 +1435,7 @@
     },
     "form": {
       "userLabel": "用户",
-      "userPlaceholder": "选择用户...",
+      "userPlaceholder": "选择用户…",
       "accessLevelLabel": "访问级别",
       "expiresLabel": "过期时间（天）",
       "expiresPlaceholder": "永不",
@@ -1270,7 +1503,7 @@
   },
   "Sidebar": {
     "search": {
-      "placeholder": "搜索...",
+      "placeholder": "搜索…",
       "ariaLabel": "搜索导航"
     },
     "dashboard": "仪表板",
@@ -1293,7 +1526,8 @@
       "info": "信息及以上",
       "warning": "警告及以上",
       "critical": "仅严重"
-    }
+    },
+    "navAriaLabel": "主导航"
   },
   "DeviceTypeIcon": {
     "types": {
@@ -1332,7 +1566,7 @@
       "label": "回放"
     },
     "status": {
-      "reconnecting": "重新连接中...",
+      "reconnecting": "重新连接中…",
       "retry": "重试",
       "err": "错误",
       "live": "实时",
@@ -1411,7 +1645,8 @@
       "title": "未找到结果",
       "descriptionWithQuery": "没有与“{{query}}”匹配的结果。请尝试调整搜索或筛选条件。",
       "description": "请尝试调整搜索或筛选条件。",
-      "clear": "清除搜索"
+      "clear": "清除搜索",
+      "clearFilters": "清除筛选"
     },
     "noData": {
       "title": "暂无{{type}}",
@@ -1425,7 +1660,8 @@
     },
     "inlineError": {
       "retry": "重试"
-    }
+    },
+    "staleRead": "无法刷新。显示的是{{when}}读取的内容。"
   },
   "WizardDialog": {
     "actions": {
@@ -1568,7 +1804,7 @@
       "presetName": "预置位 {{id}}"
     },
     "stream": {
-      "connecting": "正在连接视频流...",
+      "connecting": "正在连接视频流…",
       "unavailable": "视频流不可用",
       "retry": "重试",
       "label": "视频流",
@@ -1615,7 +1851,7 @@
       "heading": "验证你的身份",
       "instructions": "请输入身份验证器应用中的 6 位验证码",
       "codeLabel": "验证码",
-      "verifying": "验证中...",
+      "verifying": "验证中…",
       "verifyButton": "验证验证码",
       "backToLogin": "返回登录"
     },
@@ -1629,7 +1865,7 @@
       "rememberMe": "记住我30天",
       "hidePassword": "隐藏密码",
       "showPassword": "显示密码",
-      "signingIn": "登录中...",
+      "signingIn": "登录中…",
       "signIn": "登录",
       "noAccount": "还没有账户？",
       "requestAccess": "申请访问"
@@ -1684,7 +1920,7 @@
     "subtitle": "输入您的电子邮件，我们将向您发送重置链接",
     "emailLabel": "电子邮件",
     "actions": {
-      "sending": "发送中...",
+      "sending": "发送中…",
       "sendResetLink": "发送重置链接",
       "backToLogin": "返回登录"
     },
@@ -1695,6 +1931,7 @@
     }
   },
   "NetworkHealthWidget": {
+    "notMeasured": "延迟、丢包率、吞吐量和可用性需要主动测量，此视图尚未采集。FreeSDN 宁可不显示，也不给出估算值。",
     "metrics": {
       "latency": "延迟",
       "packetLoss": "丢包率"
@@ -1744,15 +1981,9 @@
       "illegalAccess": "非法访问",
       "alarmInput": "报警输入"
     },
-    "time": {
-      "justNow": "刚刚",
-      "minutesAgo": "{{n}} 分钟前",
-      "hoursAgo": "{{n}} 小时前",
-      "daysAgo": "{{n}} 天前"
-    },
     "badge": {
       "cameraEvents": "摄像头事件",
-      "unacknowledgedTooltip": "{{n}} 个未确认事件",
+      "unacknowledgedTooltip": "{{count}} 个未确认事件",
       "unacknowledgedAria": "摄像头事件（{{n}} 个未确认）"
     },
     "feed": {
@@ -1778,9 +2009,8 @@
       "search": "搜索站点"
     },
     "allSites": "所有站点",
-    "searchPlaceholder": "搜索站点...",
-    "allSitesSummary": "{{count}} 个站点 · {{devices}} 台设备",
-    "allSitesSummary_one": "{{count}} 个站点 · {{devices}} 台设备",
+    "searchPlaceholder": "搜索站点…",
+    "allSitesSummary": "{{sites}} · {{devices}}",
     "empty": {
       "noMatch": "没有匹配的站点",
       "none": "尚未创建任何站点"
@@ -1808,7 +2038,8 @@
       "viewAll": "查看所有摄像头",
       "viewAllCount": "查看全部 {{count}} 个摄像头"
     },
-    "recording": "REC"
+    "recording": "REC",
+    "loadFailed": "无法加载摄像头。"
   },
   "Toast": {
     "dismiss": "关闭通知",
@@ -1822,7 +2053,7 @@
     "itemCount": {
       "ariaLabel": "项目数量",
       "ofMax": "{{n}} / {{max}}",
-      "items": "{{n}} 项"
+      "items": "{{count}} 项"
     }
   },
   "ScanWizard": {
@@ -1864,11 +2095,11 @@
     },
     "fields": {
       "site": "站点",
-      "sitePlaceholder": "选择一个站点...",
+      "sitePlaceholder": "选择一个站点…",
       "subnet": "子网 / IP 范围",
       "subnetHelper": "输入 CIDR、IP 范围或单个 IP（每行一个）",
       "controller": "控制器",
-      "controllerPlaceholder": "选择一个控制器...",
+      "controllerPlaceholder": "选择一个控制器…",
       "controllerSelectSiteFirst": "请先选择一个站点以列出其控制器。",
       "controllerNone": "该站点未注册任何控制器。请先在“控制器”中添加。"
     },
@@ -1938,7 +2169,7 @@
     "credentials": {
       "useExisting": "使用现有",
       "createNew": "新建",
-      "selectPlaceholder": "选择凭据...",
+      "selectPlaceholder": "选择凭据…",
       "noneFound": "未找到凭据。请新建一个。"
     },
     "review": {
@@ -2011,6 +2242,12 @@
       "title": "全屏",
       "exit": "退出全屏",
       "enter": "进入全屏"
+    },
+    "layout": "布局",
+    "bandwidth": {
+      "moderate": "带宽使用中等",
+      "high": "带宽较高 · 建议使用子码流",
+      "very-high": "带宽很高 · 建议使用快照以获得最佳性能"
     }
   },
   "HolidaySchedulePanel": {
@@ -2052,7 +2289,11 @@
       "namePlaceholder": "节假日名称",
       "saved": "已保存",
       "failed": "失败",
-      "saveHolidays": "保存节假日"
+      "saveHolidays": "保存节假日",
+      "startMonth": "开始月份",
+      "startDay": "开始日期",
+      "endMonth": "结束月份",
+      "endDay": "结束日期"
     },
     "schedule": {
       "title": "节假日录像计划",
@@ -2099,7 +2340,11 @@
       "edit": "编辑巡航",
       "delete": "删除巡航"
     },
-    "confirmDeleteDescription": "“{{name}}”将从摄像头中删除，所有使用者都会受到影响。"
+    "confirmDeleteDescription": "“{{name}}”将从摄像头中删除，所有使用者都会受到影响。",
+    "refused": "摄像机已响应，但未接受该请求。",
+    "refusedCode": "摄像机已响应，但未接受该请求（HTTP {{code}}）。",
+    "startAccepted": "摄像机已接受启动命令。它不报告巡航是否正在运行。",
+    "stopAccepted": "摄像机已接受停止命令。"
   },
   "ErrorBoundary": {
     "root": {
@@ -2122,7 +2367,7 @@
   },
   "ScanProgress": {
     "title": "发现扫描",
-    "scanning": "正在扫描...",
+    "scanning": "正在扫描…",
     "status": {
       "running": "运行中",
       "completed": "已完成",
@@ -2139,7 +2384,6 @@
       "scannedOf": "已扫描 {{total}} 个中的",
       "scanned": "已扫描",
       "found": "已发现",
-      "identified": "已识别",
       "elapsed": "已用时"
     },
     "errors": {
@@ -2197,13 +2441,20 @@
     "label": "待处理",
     "ariaLabel": {
       "open": "打开待处理更改面板",
-      "openStaged": "打开待处理更改面板, 已暂存 {{count}} 项"
+      "openStaged": "打开待处理更改面板, 已暂存 {{count}} 项",
+      "openReview": "打开待处理更改面板，{{count}} 项已暂存，{{review}} 项待核实",
+      "openUnavailable": "打开待处理更改面板，列表无法加载"
     },
     "title": {
       "none": "没有待处理的更改",
       "one": "此网关有 {{count}} 项待处理更改",
-      "many": "此网关有 {{count}} 项待处理更改"
-    }
+      "many": "此网关有 {{count}} 项待处理更改",
+      "needsReview_one": "{{count}} 项更改的结果 FreeSDN 无法核实。请检查设备，然后将其标记为已解决。",
+      "needsReview_other": "{{count}} 项更改的结果 FreeSDN 无法核实。请检查设备，然后将其标记为已解决。",
+      "unavailable": "FreeSDN 无法加载此网关的待处理更改。请打开面板查看原因。"
+    },
+    "needsReview_one": "{{count}} 项待核实",
+    "needsReview_other": "{{count}} 项待核实"
   },
   "PageHeader": {
     "actions": {
@@ -2212,15 +2463,41 @@
   },
   "CameraCanvasOverlay": {
     "snapshotAlt": "摄像头画面",
+    "snapshotFailed": "无法加载摄像机画面快照。",
     "label": {
       "region": "R{{id}}",
       "line": "L{{id}}",
       "zone": "Z{{id}}"
+    },
+    "grid": {
+      "label": "移动区域，22 × 18 个单元格。第 {{row}} 行，第 {{col}} 列：{{state}}。方向键移动，空格键切换单元格。",
+      "on": "开",
+      "off": "关"
     }
   },
+  "auditActions": {
+    "create": "创建",
+    "update": "更新",
+    "delete": "删除",
+    "login": "登录",
+    "logout": "退出登录",
+    "acknowledge": "确认",
+    "reboot": "重启",
+    "apply": "应用",
+    "approve": "批准",
+    "reject": "拒绝",
+    "restore": "恢复",
+    "export": "导出",
+    "import": "导入",
+    "test": "测试"
+  },
   "SearchBar": {
-    "placeholder": "搜索...",
-    "clear": "清除搜索"
+    "placeholder": "搜索…",
+    "clear": "清除搜索",
+    "results_other": "{{count}} 个结果",
+    "noResults": "没有结果",
+    "noMatchTitle": "没有匹配项",
+    "noMatchDescription": "没有与“{{query}}”匹配的内容。请尝试其他搜索。"
   },
   "ControllerDetailsSheet": {
     "status": {
@@ -2306,7 +2583,7 @@
     "heading": "创建账户",
     "subheading": "输入您的信息以开始使用",
     "submit": "创建账户",
-    "submitting": "正在创建账户...",
+    "submitting": "正在创建账户…",
     "passwordMismatch": "两次输入的密码不一致",
     "haveAccount": "已有账户?",
     "signIn": "登录",
@@ -2367,7 +2644,7 @@
       },
       "partial": {
         "title": "部分同步已开始",
-        "description": "已启动 {{succeeded}} 个控制器；{{failed}} 个失败。"
+        "description": "已启动 {{count}} 个控制器；{{failed}} 个失败。"
       },
       "error": "无法启动控制器同步。"
     },
@@ -2406,7 +2683,7 @@
       "isActive": "控制器已启用"
     },
     "placeholders": {
-      "description": "可选描述..."
+      "description": "可选描述…"
     },
     "descriptions": {
       "siteImmutable": "创建后无法更改站点",
@@ -2420,6 +2697,15 @@
       "hostRequired": "主机地址为必填项",
       "portRange": "端口必须为 1-65535",
       "minSeconds": "最少 60 秒"
+    },
+    "secret": {
+      "label": {
+        "password": "密码",
+        "client_secret": "客户端密钥",
+        "token_secret": "API 令牌密钥"
+      },
+      "description": "新地址需要再次输入密钥：已保存的密钥绝不会发送到新地址。",
+      "required": "请输入密钥以保存新地址"
     }
   },
   "AdHocScansPanel": {
@@ -2477,7 +2763,7 @@
   "TopologyDiscoveryTab": {
     "title": "代理拓扑",
     "selectSitePrompt": "选择一个站点以查看其拓扑。",
-    "countBadge": "{{hosts}} 台主机 / {{subnets}} 个子网",
+    "countBadge": "{{hosts}} / {{subnets}}",
     "error": "无法加载拓扑。",
     "loading": "加载中…",
     "empty": "尚无发现结果。从代理运行扫描后，主机和子网组将显示在此处。",
@@ -2520,10 +2806,34 @@
       "before": "提示：对于以",
       "middle": "为前缀的快捷键，请先按",
       "after": "然后在 1.5 秒内按第二个键。"
+    },
+    "groups": {
+      "General": "常规",
+      "Navigation": "导航"
+    },
+    "actions": {
+      "commandPalette": "打开命令面板",
+      "showShortcuts": "显示键盘快捷键",
+      "sidebarSearch": "聚焦侧边栏搜索",
+      "goToDashboard": "转到仪表板",
+      "goToDevices": "转到设备",
+      "goToNetwork": "转到网络",
+      "goToCameras": "转到摄像头",
+      "goToVoIP": "转到VoIP",
+      "goToFirewall": "转到防火墙",
+      "goToAlerts": "转到告警",
+      "goToIncidents": "转到事件",
+      "goToLogs": "转到日志",
+      "goToTopology": "转到拓扑",
+      "goToBackups": "转到备份",
+      "goToSites": "转到站点",
+      "goToUsers": "转到用户",
+      "goToPlugins": "转到插件",
+      "goToReconciliation": "转到对账"
     }
   },
   "DriverSelector": {
-    "searchPlaceholder": "搜索驱动...",
+    "searchPlaceholder": "搜索驱动…",
     "empty": "未找到驱动",
     "recommended": "推荐"
   },
@@ -2609,7 +2919,7 @@
       "Gateway Firewall": "网关防火墙",
       "Gateway Hotspot": "网关热点",
       "Gateway Profiles": "网关配置文件",
-      "Gateway Switch Advanced": "网关交换机高级设置",
+      "Gateway Switch Advanced": "网关高级交换",
       "Gateway Diagnostics": "网关诊断",
       "Gateway Insights": "网关洞察",
       "Pending Changes": "待应用更改",
@@ -2639,14 +2949,9 @@
     "title": "组织",
     "subtitle": "管理多租户组织及其资源。",
     "allOrganizations": "所有组织",
-    "searchPlaceholder": "搜索组织...",
+    "searchPlaceholder": "搜索组织…",
     "loading": "正在加载组织…",
     "owner": "所有者",
-    "plans": {
-      "free": "免费版",
-      "pro": "专业版",
-      "enterprise": "企业版"
-    },
     "statuses": {
       "active": "活跃",
       "suspended": "已暂停",
@@ -2655,11 +2960,10 @@
     "metrics": {
       "users": "用户",
       "sites": "站点",
-      "deviceLimit": "设备上限",
       "totalOrganizations": "组织总数",
       "active": "活跃",
       "totalUsers": "用户总数",
-      "enterprise": "企业版"
+      "totalSites": "站点总数"
     },
     "actions": {
       "addOrganization": "添加组织",
@@ -2676,19 +2980,13 @@
       "name": "组织名称",
       "slug": "URL 标识",
       "ownerEmail": "所有者邮箱",
-      "plan": "套餐",
       "description": "描述"
-    },
-    "planOptions": {
-      "free": "免费版 - 10 台设备",
-      "pro": "专业版 - 100 台设备",
-      "enterprise": "企业版 - 无限制"
     },
     "placeholders": {
       "name": "Acme Corporation",
       "slug": "acme-corp",
-      "ownerEmail": "admin@acme.com",
-      "description": "简要描述...",
+      "ownerEmail": "admin@example.com",
+      "description": "简要描述…",
       "yourOrg": "your-org"
     },
     "hints": {
@@ -2725,7 +3023,9 @@
   "CameraPermissions": {
     "needsPtz": "移动此摄像头和转到预置位需要 cameras.ptz 权限，操作员及以上角色拥有该权限。",
     "needsPtzTour": "启动和停止巡航需要 cameras.ptz 权限，操作员及以上角色拥有该权限。",
-    "needsManagePtzTour": "编辑和删除巡航需要 cameras.manage_ptz 权限，站点管理员及以上角色拥有该权限。"
+    "needsManagePtzTour": "编辑和删除巡航需要 cameras.manage_ptz 权限，站点管理员及以上角色拥有该权限。",
+    "readOnlyLive": "只读模式已开启：移动摄像机、转到预置位和启动巡航均被拒绝。停止仍然可用。",
+    "readOnlyTour": "只读模式已开启：启动巡航被拒绝。停止仍然可用。"
   },
   "LiveRead": {
     "asOf": "截至 {{time}}",
@@ -2742,5 +3042,206 @@
     "noneDeleted_one": "未删除任何项：{{reason}}",
     "noneDeleted_other": "未删除任何项（{{count}} 项失败）：{{reason}}",
     "someFailed": "已删除 {{deleted}} 项，{{failed}} 项未删除：{{reason}}"
+  },
+  "ReadOnlyBadge": {
+    "label": "只读",
+    "aria": "只读模式：设备写入已关闭",
+    "tooltip": "只读：设备写入已关闭",
+    "title": "只读模式：设备写入已关闭。点击更改。"
+  },
+  "Counted": {
+    "sites": "{{count}} 个站点",
+    "devices": "{{count}} 台设备",
+    "hosts": "{{count}} 台主机",
+    "subnets": "{{count}} 个子网",
+    "sources": "{{count}} 个来源",
+    "operations": "{{count}} 个操作",
+    "addedLines": "新增 {{count}} 行",
+    "removedLines": "删除 {{count}} 行",
+    "events": "{{count}} 个事件",
+    "errors": "{{count}} 个错误",
+    "vlans": "{{count}} 个 VLAN",
+    "controllers": "{{count}} 个控制器",
+    "clients": "{{count}} 个客户端",
+    "macEntries": "{{count}} 条 MAC 表项",
+    "extensions": "{{count}} 个分机",
+    "ringGroups": "{{count}} 个振铃组"
+  },
+  "RelativeTime": {
+    "justNow": "刚刚",
+    "never": "从未",
+    "unknown": "未知"
+  },
+  "Value": {
+    "notAvailable": "暂无"
+  },
+  "FlowLabels": {
+    "overlayOffline": "{{provider}}（离线）",
+    "nodeDescription": "按 Enter 或空格键选择节点。按 Delete 删除，按 Esc 取消。",
+    "nodeDescriptionKeyboard": "按 Enter 或空格键选择节点，然后可用方向键移动节点。按 Delete 删除，按 Esc 取消。",
+    "nodeMoved": "已移动所选节点。新位置 x: {{x}}，y: {{y}}",
+    "edgeDescription": "按 Enter 或空格键选择连线，然后可按 Delete 删除或按 Esc 取消。",
+    "controls": "地图控件",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "fitView": "适合视图",
+    "interactive": "切换交互",
+    "minimap": "小地图",
+    "handle": "连接点",
+    "edgeLabel": "从 {{from}} 到 {{to}} 的连接"
+  },
+  "DemoBanner": {
+    "text": "演示：只读，示例数据。",
+    "docs": "文档",
+    "getFreeSDN": "获取 FreeSDN",
+    "blockedTitle": "只读演示",
+    "blockedMessage": "演示模式：已禁用更改"
+  },
+  "securityEventTypes": {
+    "login_success": "登录成功",
+    "login_failed": "登录失败",
+    "logout": "注销",
+    "password_change": "密码更改",
+    "password_reset": "密码重置",
+    "password_reset_request": "密码重置请求",
+    "mfa_enabled": "已启用 MFA",
+    "mfa_disabled": "已禁用 MFA",
+    "mfa_failed": "MFA 验证失败",
+    "api_key_created": "已创建 API 密钥",
+    "api_key_revoked": "已撤销 API 密钥",
+    "api_key_used": "已使用 API 密钥",
+    "api_access": "API 访问",
+    "api_abuse": "检测到 API 滥用",
+    "account_locked": "账户已锁定",
+    "account_unlocked": "账户已解锁",
+    "suspicious_activity": "可疑活动",
+    "permission_escalation": "权限提升",
+    "permission_denied": "权限被拒绝",
+    "permission_change": "权限更改",
+    "unauthorized_access": "未授权访问",
+    "session_created": "已创建会话",
+    "session_revoked": "已撤销会话",
+    "session_hijack": "会话劫持",
+    "brute_force": "暴力破解尝试",
+    "brute_force_attempt": "暴力破解尝试",
+    "user_created": "已创建用户",
+    "data_export": "数据导出",
+    "vpn_disconnect": "VPN 断开"
+  },
+  "resourceTypes": {
+    "device": "设备",
+    "user": "用户",
+    "site": "站点",
+    "organization": "组织",
+    "role": "角色",
+    "vlan": "VLAN",
+    "wifi": "Wi-Fi",
+    "credential": "凭据",
+    "backup": "备份",
+    "firmware": "固件",
+    "agent": "代理",
+    "controller": "控制器",
+    "vm": "虚拟机",
+    "settings": "设置",
+    "dhcp": "DHCP",
+    "dhcp_scope": "DHCP 作用域",
+    "dns_record": "DNS 记录",
+    "auth_session": "会话",
+    "setup_wizard": "设置向导",
+    "auth": "身份验证",
+    "config": "配置",
+    "automation": "自动化",
+    "api": "API",
+    "system": "系统",
+    "alert": "告警",
+    "network": "网络",
+    "firewall": "防火墙",
+    "camera": "摄像头"
+  },
+  "netInput": {
+    "address": "不是有效的 IP 地址或网络。",
+    "port": "请使用 1 到 65535 之间的端口，或 8000-8080 这样的范围。",
+    "mac": "请使用 02:00:00:aa:bb:cc 这样的 MAC 地址。",
+    "singlePort": "请使用 1 到 65535 之间的端口。",
+    "deviceHost": "只需输入主机名或 IP 地址，不要包含 https:// 或端口。",
+    "dialNumber": "只能使用数字，最多 20 位。",
+    "callerIdNumber": "只能使用数字、*、# 或 +，最多 20 位。",
+    "pin": "请使用 4 到 10 位数字。",
+    "callFrom": "只能使用字母、数字、* 或 #，最多 20 个字符。",
+    "callTo": "只能使用数字、字母、*、# 或 +，最多 40 个字符，不能有空格或连字符。"
+  },
+  "diagnosticResult": {
+    "failed": "设备无法执行：{{error}}",
+    "ms": "{{value}} 毫秒",
+    "sent": "已发送",
+    "received": "已接收",
+    "loss": "丢包",
+    "min": "最快",
+    "avg": "平均",
+    "max": "最慢",
+    "stddev": "离散度（标准差）",
+    "noOutput": "设备没有返回任何输出。",
+    "errors": "错误",
+    "hops": {
+      "hop": "跳",
+      "address": "地址",
+      "host": "主机名",
+      "as": "AS",
+      "probes": "回复"
+    },
+    "dns": {
+      "server": "服务器",
+      "queryTime": "查询时间",
+      "noRecords": "{{hostname}} 没有记录。",
+      "type": "类型",
+      "name": "名称",
+      "ttl": "TTL",
+      "value": "值"
+    }
+  },
+  "objectView": {
+    "empty": "没有返回任何内容。",
+    "emptyList": "无",
+    "raw": "显示原始回复",
+    "moreRows": "显示前 {{shown}} 条，共 {{count}} 条。"
+  },
+  "RecorderClock": {
+    "seconds": "{{s}} 秒",
+    "minutes": "{{m}} 分钟",
+    "minutesSeconds": "{{m}} 分 {{s}} 秒",
+    "behind": "录像机的时钟比 FreeSDN 慢 {{amount}}；回放已做补偿，显示的是 FreeSDN 的时间。",
+    "ahead": "录像机的时钟比 FreeSDN 快 {{amount}}；回放已做补偿，显示的是 FreeSDN 的时间。",
+    "measured": "测量于 {{when}}。",
+    "notMeasured": "尚未测量录像机的时钟；显示的是录像机自己的时间。",
+    "holdWindow": "按录像机时钟：{{window}}（偏移 {{amount}}）"
+  },
+  "IntegerInput": {
+    "range": "请输入 {{min}} 到 {{max}} 之间的整数。",
+    "min": "请输入不小于 {{min}} 的整数。",
+    "max": "请输入不大于 {{max}} 的整数。",
+    "whole": "请输入整数。",
+    "decimalRange": "请输入 {{min}} 到 {{max}} 之间的数字。",
+    "decimalMin": "请输入不小于 {{min}} 的数字。",
+    "decimalMax": "请输入不大于 {{max}} 的数字。",
+    "decimal": "请输入数字。"
+  },
+  "ListCapNote": {
+    "partial": "显示 {{total}} 条中的 {{shown}} 条。此处的搜索和计数仅涵盖显示的行。"
+  },
+  "moduleNames": {
+    "access_control": "门禁控制",
+    "ai": "AI 助手",
+    "backup": "配置备份",
+    "cameras": "视频监控",
+    "collector": "可观测性",
+    "firewall": "防火墙",
+    "gateway": "网关编排",
+    "hypervisor": "虚拟化平台",
+    "network": "网络管理",
+    "storage": "存储",
+    "voip": "VoIP 与电话"
+  },
+  "StatsGrid": {
+    "unavailable": "无法读取"
   }
 }

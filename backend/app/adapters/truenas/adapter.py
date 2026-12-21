@@ -33,8 +33,10 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterError,
     AdapterReadOnlyError,
+    AdapterRefusedError,
 )
 from app.adapters.truenas.client import TrueNASClient
+from app.adapters.truenas.constants import POOL_CREATE_TIMEOUT_SEC
 from app.adapters.truenas.models import (
     Dataset,
     Disk,
@@ -421,6 +423,32 @@ class TrueNASAdapter(BaseAdapter):
             )
         return out
 
+    async def get_unused_disks(self) -> dict[str, dict[str, Any]] | None:
+        """Disks in no imported pool, by device name, with the exported pool a disk
+        still holds (``exported_pool``) and whether its serial is shared.
+
+        ``pool.query`` leaves out ``boot-pool``, so the inventory's pool map alone
+        reads the boot disks as free. None when the appliance cannot say (the REST
+        fallback, or the call failed): unknown, not "none free".
+        """
+        fn = getattr(self._api, "unused_disks", None)
+        if fn is None:
+            return None
+        try:
+            rows = await fn()
+        except Exception as exc:  # noqa: BLE001 -- never fail the view on this
+            logger.debug("TrueNAS get_unused_disks failed: %s", exc)
+            return None
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            name = str(row.get("name") or row.get("devname") or "")
+            if name:
+                out[name] = {
+                    "exported_pool": row.get("exported_zpool") or None,
+                    "duplicate_serial": bool(row.get("duplicate_serial")),
+                }
+        return out
+
     async def get_disk_temperatures(self) -> dict[str, float]:
         """Per-disk temperatures in °C, keyed by device name."""
         fn = getattr(self._api, "disk_temperatures", None)
@@ -733,6 +761,73 @@ class TrueNASAdapter(BaseAdapter):
         api = self._require_ws()
         await api.delete_snapshot(snapshot_id)
         return {"snapshot": snapshot_id, "deleted": True}
+
+    async def create_pool(
+        self, *, name: str, layout: str, disks: list[str], force: bool = False
+    ) -> dict[str, Any]:
+        """Create a pool of one data vdev (``layout``) from disks in no pool.
+
+        Each disk is named by its device name or its serial. They are matched
+        against the appliance's unused disks first, and the whole change is
+        refused, with nothing written, when one is not exactly one unused disk,
+        still holds an exported pool (creating would destroy it), or shares its
+        serial with another disk. ``pool.create`` formats them: that is what the
+        reviewer approved. Waits for the job and returns the new pool.
+        """
+        self._require_gate(force)
+        api = self._require_ws()
+        unused = await api.unused_disks()
+        chosen: list[dict[str, Any]] = []
+        for want in disks:
+            hits = [
+                row
+                for row in unused
+                if want
+                in (row.get("name"), row.get("devname"), row.get("serial"), row.get("identifier"))
+            ]
+            # AdapterRefusedError: the staged change keeps this reason (any other
+            # error keeps only its class name, "AdapterError", which told the
+            # operator nothing on the lab FreeSDN, 2026-12-07).
+            if len(hits) != 1:
+                raise AdapterRefusedError(
+                    f"TrueNAS: disk {want!r} is not one of the unused disks"
+                    + (" (it matches several)" if hits else " (in a pool, or not there)")
+                    + "; nothing was changed"
+                )
+            row = hits[0]
+            if row.get("exported_zpool"):
+                raise AdapterRefusedError(
+                    f"TrueNAS: disk {want!r} holds the exported pool "
+                    f"{row['exported_zpool']!r}; a new pool would destroy it, so nothing "
+                    "was changed (import or wipe it on the appliance first)"
+                )
+            if row.get("duplicate_serial"):
+                raise AdapterRefusedError(
+                    f"TrueNAS: disk {want!r} shares its serial with another disk; "
+                    "nothing was changed"
+                )
+            chosen.append(row)
+        names = [str(row.get("name") or row.get("devname")) for row in chosen]
+        if len(set(names)) != len(names):
+            raise AdapterRefusedError("TrueNAS: the same disk is named twice; nothing was changed")
+        job_id = await api.create_pool(name, {"data": [{"type": layout, "disks": names}]})
+        job = await api.job_wait(job_id, timeout=POOL_CREATE_TIMEOUT_SEC)
+        state = str(job.get("state", "")).upper()
+        if state != "SUCCESS":
+            raise AdapterError(f"TrueNAS pool {name} create ended {state}: {job.get('error')}")
+        made = job.get("result") if isinstance(job.get("result"), dict) else {}
+        return {
+            "pool": made.get("name") or name,
+            "id": made.get("id"),
+            "status": made.get("status"),
+            "layout": layout,
+            "disks": [
+                {"name": n, "serial": row.get("serial")}
+                for n, row in zip(names, chosen, strict=True)
+            ],
+            "job_id": job_id,
+            "created": True,
+        }
 
     async def start_scrub(self, *, pool_name: str, force: bool = False) -> dict[str, Any]:
         """Queue a scrub on ``pool_name``.

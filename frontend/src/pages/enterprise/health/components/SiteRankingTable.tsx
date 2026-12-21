@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type SiteRanking } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { formatDecimal, formatPercent } from '@/lib/number';
 
 interface SiteRankingTableProps {
   siteId?: string;
@@ -13,36 +14,37 @@ interface SiteRankingTableProps {
 
 function scoreColor(score: number | null): string {
   if (score == null) return 'text-muted-foreground';
-  if (score >= 90) return 'text-green-600 dark:text-green-400';
-  if (score >= 70) return 'text-amber-600 dark:text-amber-400';
-  if (score >= 50) return 'text-orange-600 dark:text-orange-400';
-  return 'text-red-600 dark:text-red-400';
+  if (score >= 90) return 'text-success';
+  if (score >= 70) return 'text-warning';
+  if (score >= 50) return 'text-degraded';
+  return 'text-destructive';
 }
 
 function uptimeColor(pct: number | null | undefined): string {
   if (pct == null) return 'text-muted-foreground';
-  if (pct >= 99.5) return 'text-green-600 dark:text-green-400';
-  if (pct >= 99) return 'text-amber-600 dark:text-amber-400';
-  return 'text-red-600 dark:text-red-400';
+  if (pct >= 99.5) return 'text-success';
+  if (pct >= 99) return 'text-warning';
+  return 'text-destructive';
 }
 
 function TrendIndicator({ trend, delta }: { trend: string; delta: number | null }) {
+  const { t } = useTranslation('common');
   if (trend === 'unknown' || delta == null) {
-    return <span className="text-xs text-muted-foreground">N/A</span>;
+    return <span className="text-xs text-muted-foreground">{t('Value.notAvailable')}</span>;
   }
   if (trend === 'up') {
     return (
-      <span className="inline-flex items-center gap-1 text-green-600 dark:text-green-400 text-xs font-medium">
+      <span className="inline-flex items-center gap-1 text-success text-xs font-medium">
         <span>&#8593;</span>
-        <span>+{delta.toFixed(1)}</span>
+        <span>+{formatDecimal(delta, 1)}</span>
       </span>
     );
   }
   if (trend === 'down') {
     return (
-      <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 text-xs font-medium">
+      <span className="inline-flex items-center gap-1 text-destructive text-xs font-medium">
         <span>&#8595;</span>
-        <span>{delta.toFixed(1)}</span>
+        <span>{formatDecimal(delta, 1)}</span>
       </span>
     );
   }
@@ -125,7 +127,7 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
                     <td className="py-2 pr-3 font-medium">{site.site_name}</td>
                     <td className="py-2 pr-3">
                       <span className={cn('font-semibold tabular-nums', scoreColor(site.avg_health_score))}>
-                        {site.avg_health_score == null ? 'N/A' : Math.round(site.avg_health_score)}
+                        {site.avg_health_score == null ? t('common:Value.notAvailable') : Math.round(site.avg_health_score)}
                       </span>
                     </td>
                     <td className="py-2 pr-3">
@@ -133,7 +135,7 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
                         <span className="text-muted-foreground text-xs">-</span>
                       ) : (
                         <span className={cn('font-medium tabular-nums', uptimeColor(site.uptime_percent))}>
-                          {site.uptime_percent.toFixed(1)}%
+                          {formatPercent(site.uptime_percent, 1)}
                         </span>
                       )}
                     </td>

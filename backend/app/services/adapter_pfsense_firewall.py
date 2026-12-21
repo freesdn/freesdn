@@ -33,22 +33,10 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.pfsense import refs
 from app.core.adapter_result import raise_for_adapter_result
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
-
-# 26.12.0: pfSense names a rule by its position in the list, and every rule
-# added or removed elsewhere moves the ones after it. An edit, toggle or delete
-# aimed at the rule the page showed, or staged earlier, could reach another one
-# (two staged deletes: the first moved the second's target, which could be a
-# block rule nobody selected). Paused until rules are addressed by their
-# tracker (27.01). Creating a rule does not name a position.
-PFSENSE_RULE_PAUSED = (
-    "Changing, switching or deleting pfSense rules from FreeSDN is paused in this "
-    "release: pfSense numbers rules by position, so a rule added or removed since "
-    "it was chosen could make FreeSDN change the wrong one. Nothing was written. "
-    "Make the change on the firewall itself"
-)
 
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada / OPNsense services use.
@@ -67,11 +55,73 @@ _APPLY: dict[tuple[str, str], str] = {
     ("pfsense.firewall.apply", "create"): "apply_firewall_changes",
 }
 
+# Fields of a pfSense firewall rule in the REST API package v2, as the lab box
+# (pfSense CE 2.8.1, pfrest v2.11.1) answers them (cassette get_firewall_rules),
+# plus the v1 names the client renames (``src``, ``dst``, ``srcport``, ``dstport``).
+# ``id`` and ``tracker`` are the client's to handle; what the box fills in itself
+# (created, updated, associated rule) is left out. A rule says pass, block or
+# reject in ``type``: ``action`` is not a pfSense field. To be widened only from
+# the box's model.
+_PFSENSE_RULE_FIELDS = frozenset(
+    {
+        "type",
+        "interface",
+        "ipprotocol",
+        "protocol",
+        "icmptype",
+        "source",
+        "source_port",
+        "destination",
+        "destination_port",
+        "descr",
+        "disabled",
+        "log",
+        "tag",
+        "statetype",
+        "tcp_flags_any",
+        "tcp_flags_out_of",
+        "tcp_flags_set",
+        "gateway",
+        "dnpipe",
+        "pdnpipe",
+        "defaultqueue",
+        "ackqueue",
+        "sched",
+        "dscp",
+        "quick",
+        "floating",
+        "direction",
+        "id",
+        "tracker",
+        "src",
+        "dst",
+        "srcport",
+        "dstport",
+    }
+)
+
+
+def refuse_unknown_rule_fields(payload: dict[str, Any], *, staged: bool) -> None:
+    """A staged pfSense rule carries only fields pfrest v2's rule model has."""
+    # ``confirmed`` is the staging layer's own flag, taken out before it is stored.
+    unknown = sorted(set(payload) - _PFSENSE_RULE_FIELDS - {"confirmed"})
+    if not unknown:
+        return
+    hint = ' (a rule says pass, block or reject in "type")' if "action" in unknown else ""
+    outcome = "nothing was staged" if staged else "nothing was written"
+    raise HTTPException(
+        400,
+        detail=f"pfSense firewall rules have no field {', '.join(unknown)}{hint}; {outcome}",
+    )
+
 
 class GatewayPfsenseFirewallService(GatewayServiceBase):
     """Live reads + staged writes for pfSense firewall config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -153,6 +203,7 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
             # endpoint, which is the high-level dual-gate.
             if c.feature == "pfsense.firewall.rule":
                 if c.operation == "create":
+                    refuse_unknown_rule_fields(payload, staged=False)
                     result = await method(payload, force=True)
                     # Auto-apply: a created rule is invisible until the
                     # filter ruleset is committed. Operators expect a
@@ -164,10 +215,50 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
                     raise_for_adapter_result(result)
                     await client.apply_firewall_changes(force=True)
                     return result
-                # Edits and deletes name a list position: paused in
-                # 26.12.0 (see PFSENSE_RULE_PAUSED), before the device.
+                # pfSense firewall rules are addressed by their ``tracker``
+                # (an integer that stays with the rule; REST API v2 ids are
+                # list positions that shift, and the client resolves the
+                # current position from the tracker). The staging table
+                # carries ``target_id`` as a string; cast here so a
+                # malformed value (alpha, ``"1; DELETE"``, …) is caught at
+                # the FreeSDN edge with a clear 400, not at the controller.
                 if c.operation in ("update", "delete"):
-                    raise HTTPException(400, detail=PFSENSE_RULE_PAUSED)
+                    if not target_id:
+                        raise HTTPException(
+                            400,
+                            detail=(
+                                f"{c.operation} on pfsense.firewall.rule "
+                                "requires target_id (the rule's tracker)"
+                            ),
+                        )
+                    # A rule sharing its tracker is addressed by the ``rule_ref``
+                    # the rules table gives it (tracker plus the rule's fields).
+                    rule_id: Any
+                    try:
+                        rule_id = (
+                            refs.decode(target_id, "firewall_rules")
+                            if refs.is_ref(target_id)
+                            else int(target_id)
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise HTTPException(
+                            400,
+                            detail=(
+                                "pfsense.firewall.rule target_id must be the rule's numeric "
+                                "tracker or the rules table's rule_ref"
+                            ),
+                        ) from exc
+                    if c.operation == "update":
+                        refuse_unknown_rule_fields(payload, staged=False)
+                        result = await method(rule_id, payload, force=True)
+                    else:
+                        result = await method(rule_id, force=True)
+                    # A failed write must NOT commit the ruleset or be marked
+                    # "applied" by the staging framework (which only checks for a
+                    # raised exception, not result.success) — raise on failure.
+                    raise_for_adapter_result(result)
+                    await client.apply_firewall_changes(force=True)
+                    return result
             if c.feature == "pfsense.firewall.alias":
                 if c.operation == "create":
                     result = await method(payload, force=True)

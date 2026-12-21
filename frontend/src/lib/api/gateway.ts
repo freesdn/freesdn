@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import type { components } from './generated/openapi';
 import type {
   GatewayConnection, GatewayConnectionCreate, GatewayConnectionUpdate,
   GatewayTestRequest, GatewayTestResponse, GatewaySummary, GatewaySyncLog,
-  GatewayRulePushRequest, GatewayWriteResponse,
+  GatewayRulePushRequest, GatewayRuleUpdateRequest, GatewayWriteResponse,
   DNSOverrideRequest, DNSDomainOverrideRequest,
   DHCPStaticMappingRequest, PortForwardRequest, SourceNATRuleRequest,
   AliasRequest, WireGuardServerRequest, WireGuardPeerRequest,
@@ -36,6 +37,23 @@ import type {
 // in this file (gateway IDs, vendor IDs, filenames, service names, etc.)
 // flow through this, never let raw values land in a URL.
 const enc = (segment: string) => encodeURIComponent(String(segment ?? ''));
+
+/**
+ * POST /firewall/gateways/{id}/sync: the sync runs inline. Since 9a8b19cae a failed sync answers 502 with the reason;
+ * a finished one answers `GatewaySyncResponse`. A full rule sync is accepted but not performed yet
+ * (`full_sync_performed` is false).
+ */
+export type GatewaySyncResult = components['schemas']['GatewaySyncResponse'];
+
+/**
+ * A backend from before 9a8b19cae answered a failed sync 200 with `status: "failed"`: throw it, so it still reads
+ * as failed and carries the gateway's reason.
+ */
+export function throwIfSyncFailed<T extends { data: GatewaySyncResult }>(res: T): T {
+  const answer = res.data as { status?: string; error?: string } | undefined;
+  if (answer?.status === 'failed') throw new Error(answer.error ?? '');
+  return res;
+}
 
 export const gatewayApi = {
   // CRUD
@@ -70,7 +88,7 @@ export const gatewayApi = {
 
   // Sync
   triggerSync: (id: string, fullSync?: boolean) =>
-    api.post(`/firewall/gateways/${enc(id)}/sync`, { full_sync: fullSync }),
+    api.post<GatewaySyncResult>(`/firewall/gateways/${enc(id)}/sync`, { full_sync: fullSync }),
 
   getSyncLogs: (id: string, params?: { skip?: number; limit?: number }) =>
     api.get<GatewaySyncLog[]>(`/firewall/gateways/${enc(id)}/sync-logs`, { params }),
@@ -150,7 +168,11 @@ export const gatewayApi = {
   createPortForward: (id: string, data: PortForwardRequest) =>
     api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/port-forwards`, data),
 
-  updatePortForward: (id: string, vendorId: string, data: PortForwardRequest) =>
+  /**
+   * `opened` (D5, stale edits): the row exactly as the list returned it. The gateway writes only while it still holds
+   * that row; changed, gone or doubled answers 409 and nothing is written.
+   */
+  updatePortForward: (id: string, vendorId: string, data: PortForwardRequest & { opened?: Record<string, unknown> }) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/port-forwards/${enc(vendorId)}`, data),
 
   deletePortForward: (id: string, vendorId: string) =>
@@ -352,14 +374,20 @@ export const gatewayApi = {
     api.get(`/firewall/gateways/${enc(id)}/vips`),
 
   // Firewall rule extras (toggle, update)
-  toggleFirewallRule: (id: string, vendorRuleId: string) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}/toggle`),
+  // enabled is the target state: the route defaults to true, so without it
+  // a "toggle" could only ever enable.
+  toggleFirewallRule: (id: string, vendorRuleId: string, enabled: boolean) =>
+    api.post<GatewayWriteResponse>(
+      `/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}/toggle`,
+      null,
+      { params: { enabled } },
+    ),
 
-  updateFirewallRule: (id: string, vendorRuleId: string, data: GatewayRulePushRequest) =>
+  updateFirewallRule: (id: string, vendorRuleId: string, data: GatewayRuleUpdateRequest & { opened?: Record<string, unknown> }) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, data),
 
   // Source NAT update
-  updateSourceNATRule: (id: string, vendorId: string, data: SourceNATRuleRequest) =>
+  updateSourceNATRule: (id: string, vendorId: string, data: Partial<SourceNATRuleRequest> & { opened?: Record<string, unknown> }) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat/${enc(vendorId)}`, data),
 
   // DNS extras (Unbound status)
@@ -377,7 +405,7 @@ export const gatewayApi = {
     api.get(`/firewall/gateways/${enc(id)}/wireguard/handshakes`),
 
   // OpenVPN update + sessions
-  updateOpenVPNInstance: (id: string, vendorId: string, data: OpenVPNInstanceRequest) =>
+  updateOpenVPNInstance: (id: string, vendorId: string, data: Partial<OpenVPNInstanceRequest>) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances/${enc(vendorId)}`, data),
 
   getOpenVPNSessions: (id: string) =>
@@ -401,8 +429,13 @@ export const gatewayApi = {
   getIDSRules: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/ids/rules`),
 
-  toggleIDSRule: (id: string, sid: string) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/ids/rules/${enc(sid)}/toggle`),
+  // enabled: the target state; omitted, OPNsense flips the rule.
+  toggleIDSRule: (id: string, sid: string, enabled?: boolean) =>
+    api.post<GatewayWriteResponse>(
+      `/firewall/gateways/${enc(id)}/ids/rules/${enc(sid)}/toggle`,
+      null,
+      enabled === undefined ? undefined : { params: { enabled } },
+    ),
 
   dropIDSAlertLog: (id: string) =>
     api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/ids/alerts`),
@@ -420,7 +453,7 @@ export const gatewayApi = {
   createShaperQueue: (id: string, data: ShaperQueueRequest) =>
     api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/shaper/queues`, data),
 
-  updateShaperQueue: (id: string, vendorId: string, data: ShaperQueueRequest) =>
+  updateShaperQueue: (id: string, vendorId: string, data: Partial<ShaperQueueRequest>) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/shaper/queues/${enc(vendorId)}`, data),
 
   deleteShaperQueue: (id: string, vendorId: string) =>
@@ -429,7 +462,7 @@ export const gatewayApi = {
   createShaperRule: (id: string, data: ShaperRuleRequest) =>
     api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/shaper/rules`, data),
 
-  updateShaperRule: (id: string, vendorId: string, data: ShaperRuleRequest) =>
+  updateShaperRule: (id: string, vendorId: string, data: Partial<ShaperRuleRequest>) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/shaper/rules/${enc(vendorId)}`, data),
 
   deleteShaperRule: (id: string, vendorId: string) =>
@@ -462,6 +495,10 @@ export const gatewayApi = {
   // Tailscale VPN
   getTailscaleStatus: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/tailscale`),
+
+  // NetBird (OPNsense os-netbird): settings, service and the mesh; pfSense answers 501
+  getNetbirdStatus: (id: string) =>
+    api.get(`/firewall/gateways/${enc(id)}/netbird`),
 
   // VLAN / LAGG / Virtual IP Devices
   getVLANDevices: (id: string) =>
@@ -712,7 +749,8 @@ export const gatewayOrchApi = {
     api.post(`/firewall/reconciliation/${enc(siteId)}/import`, { dry_run: dryRun }),
   checkAlignment: (siteId: string) =>
     api.get(`/firewall/reconciliation/${enc(siteId)}/alignment`),
-  distributeToLimbs: (siteId: string, data: { vlan_ids?: number[]; dry_run?: boolean }) =>
+  /** ``device_ids`` retries only those limb devices (the ``failed_devices`` of an earlier reply). */
+  distributeToLimbs: (siteId: string, data: { vlan_ids?: number[]; dry_run?: boolean; device_ids?: string[] }) =>
     api.post(`/firewall/reconciliation/${enc(siteId)}/distribute`, data),
 
   // VLAN Templates

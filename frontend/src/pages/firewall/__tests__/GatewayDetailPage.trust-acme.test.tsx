@@ -4,23 +4,25 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import GatewayDetailPage from '../GatewayDetailPage';
 import { renderWithProviders } from '@/test-utils';
+import { formatDateTime } from '@/lib/formatLocale';
 
-const state = vi.hoisted(() => ({ trust: vi.fn(), acme: vi.fn() }));
+const state = vi.hoisted(() => ({ trust: vi.fn(), acme: vi.fn(), ha: vi.fn() }));
 const ID = '12345678-1234-4123-8123-123456789abc';
 const emptyTrust = { gateway_id: ID, trust: { certificates: [], certificate_authorities: [], crls: [], cert_count: 0, ca_count: 0, crl_count: 0 } };
 const emptyACME = { gateway_id: ID, acme: { settings: { enabled: false, auto_renewal: true }, certificates: [], accounts: [], validations: [], actions: [], cert_count: 0, account_count: 0 } };
-const panel = (kind: string) => screen.getByText(kind === 'trust' ? 'Certificate Management' : "ACME / Let's Encrypt").closest('[class*="rounded-lg"]') as HTMLElement;
+const panel = (kind: string) => screen.getByText(kind === 'trust' ? 'Certificate management' : "ACME / Let's Encrypt").closest('[class*="rounded-lg"]') as HTMLElement;
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
-  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned trust gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, capabilities: [], settings: {} } }));
+  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned trust gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, settings: {} } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
-  return { ...actual, gatewayApi: new Proxy({ getById, getTrustOverview: state.trust, getACMEOverview: state.acme }, { get: (target, name) => name in target ? target[name as keyof typeof target] : empty }), sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) } };
+  return { ...actual, gatewayApi: new Proxy({ getById, getTrustOverview: state.trust, getACMEOverview: state.acme, getHAStatus: state.ha }, { get: (target, name) => name in target ? target[name as keyof typeof target] : empty }), sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) } };
 });
 
 beforeEach(() => {
   state.trust.mockReset().mockResolvedValue({ data: structuredClone(emptyTrust) });
   state.acme.mockReset().mockResolvedValue({ data: structuredClone(emptyACME) });
+  state.ha.mockReset().mockResolvedValue({ data: { gateway_id: ID, vendor: 'opnsense' } });
 });
 async function show(kind: string) {
   const view = renderWithProviders(<GatewayDetailPage />, { initialPath: `/firewall/gateways/${ID}/system`, routePath: '/firewall/gateways/:id/:tab' });
@@ -101,4 +103,39 @@ it('renders normalized ACME domains and timestamps', async () => {
   await show('acme');
   expect(within(panel('acme')).getByText('owned.example.test')).toBeInTheDocument();
   expect(within(panel('acme')).getByText('owned-last-update')).toBeInTheDocument();
+});
+
+// The OPNsense adapter answers HA under `ha_settings` (get_live_ha_status spreads it into the envelope).
+it('shows the HA settings the gateway returns', async () => {
+  state.ha.mockResolvedValue({ data: { gateway_id: ID, vendor: 'opnsense', ha_settings: { pfsync_enabled: true, pfsync_peer: '10.10.255.2' } } });
+  await show('trust');
+  expect(await screen.findByText('10.10.255.2')).toBeInTheDocument();
+  expect(screen.queryByText(/Config Sync not available/)).not.toBeInTheDocument();
+});
+
+it('formats the epoch seconds OPNsense keeps as the ACME last update', async () => {
+  state.acme.mockResolvedValue({ data: { ...emptyACME, acme: { ...emptyACME.acme, certificates: [{ uuid: 'c1', name: 'Epoch certificate', enabled: true, alt_names: '', last_update: '1779328200' }], cert_count: 1 } } });
+  await show('acme');
+  expect(await screen.findByText(formatDateTime(new Date(1779328200 * 1000)))).toBeInTheDocument();
+  expect(screen.queryByText('1779328200')).not.toBeInTheDocument();
+});
+
+// pfSense (96608d9a) reports valid_to but not in_use: the table shows the expiry and "-", never a made-up "No".
+it('shows pfSense certificate expiry and does not invent in-use', async () => {
+  state.trust.mockResolvedValue({ data: { ...emptyTrust, trust: { ...emptyTrust.trust, certificates: [{ uuid: 'pf1', refid: 'pf1', descr: 'webConfigurator default', type: 'server', caref: '', valid_from: '2026-01-15 10:22:04', valid_to: '2027-02-17 10:22:04', days_remaining: 255 }], cert_count: 1 } } });
+  await show('trust');
+  const row = (await within(panel('trust')).findByText('webConfigurator default')).closest('tr') as HTMLElement;
+  expect(within(row).getByText(formatDateTime(new Date(Date.UTC(2027, 1, 17, 10, 22, 4)), 'date'))).toBeInTheDocument();
+  expect(within(row).queryByText('No')).not.toBeInTheDocument();
+  expect(within(panel('trust')).getByText('Expires')).toBeInTheDocument();
+});
+
+it('shows a CA subject and key length under the names the adapters send', async () => {
+  // OPNsense and pfSense send dn_commonname and key_size; the table read only dn and key_length.
+  const ca = { uuid: 'ca1', refid: 'ca1', descr: 'Lab CA', trust: false, dn_commonname: 'fsdn-lab-ca', key_type: 'RSA', key_size: 2048, valid_from: '2026-12-05 00:00:00', valid_to: '2027-12-05 00:00:00' };
+  state.trust.mockResolvedValue({ data: { gateway_id: ID, trust: { ...emptyTrust.trust, certificate_authorities: [ca], ca_count: 1 } } });
+  await show('trust');
+  const row = (await within(panel('trust')).findByText('Lab CA')).closest('tr') as HTMLElement;
+  expect(within(row).getByText('fsdn-lab-ca')).toBeInTheDocument();
+  expect(within(row).getByText('RSA 2048')).toBeInTheDocument();
 });

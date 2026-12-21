@@ -52,7 +52,7 @@ class GatewayModule(BaseModule):
     def get_manifest(cls) -> ModuleManifest:
         return ModuleManifest(
             id="gateway",
-            name="Gateway Orchestration",
+            name="Gateway orchestration",
             version="1.0.0",
             description=(
                 "Cross-platform orchestration of VLANs, DHCP, DNS, "

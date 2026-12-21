@@ -590,6 +590,9 @@ async def _sync_networks(
     if not raw_vlans:
         return {"synced": 0}
 
+    # Held to this sync's commit: a "manage this VLAN" step does not give a record a
+    # VLAN this import is about to give a new record (D4).
+    await vlan_records.lock_controller(session, controller.id)
     # Index existing
     existing = await session.execute(
         select(Network).where(
@@ -597,9 +600,15 @@ async def _sync_networks(
             Network.deleted_at.is_(None),
         )
     )
-    ext_map: dict[str, Network] = {
-        n.external_id: n for n in existing.scalars().all() if n.external_id
-    }
+    # Of two records with one id (a 26.11.x Distribute kept the id of a VLAN the
+    # controller already had), the sync updates the one that may change it (D4).
+    ext_map: dict[str, Network] = {}
+    for n in existing.scalars().all():
+        if not n.external_id:
+            continue
+        held = ext_map.get(n.external_id)
+        if held is None or (vlan_records.not_created(held) and not vlan_records.not_created(n)):
+            ext_map[n.external_id] = n
 
     synced = 0
     for v in _cap(raw_vlans, _MAX_NETWORKS, "networks"):

@@ -8,8 +8,8 @@
 call said otherwise:
 
   * the module docstring said the capture ran in a REPEATABLE READ transaction.
-    Nothing in ``app/`` sets an isolation level -- the claim only ever existed
-    in that docstring.
+    Nothing on the backup path sets an isolation level -- the claim only ever
+    existed in that docstring.
   * the comment on the include_* flags said "Capture everything ... a complete
     representation of the pre-restore state". Credential secrets, user password
     hashes and MFA secrets are not in it.
@@ -52,6 +52,7 @@ class _Session:
     def __init__(self, source_name: str | None = "Nightly config") -> None:
         self._source = SimpleNamespace(id=uuid4(), name=source_name)
         self.flushed = 0
+        self.committed = 0
 
     async def get(self, _model, _pk):
         return self._source
@@ -59,8 +60,11 @@ class _Session:
     async def flush(self) -> None:
         self.flushed += 1
 
+    async def commit(self) -> None:
+        self.committed += 1
 
-async def _capture(monkeypatch, **overrides):
+
+async def _capture(monkeypatch, omitted=(), **overrides):
     """Run capture_rollback_slot and return (recorded kwargs, slot)."""
     recorded: dict = {}
 
@@ -80,6 +84,7 @@ async def _capture(monkeypatch, **overrides):
                 include_secrets=kwargs.get("include_secrets", False),
                 is_encrypted=kwargs.get("is_encrypted", False),
                 rollback_for_restore_job_id=None,
+                omitted_contributors=None if omitted is None else list(omitted),
             )
 
     import app.services.backup as backup_mod
@@ -100,6 +105,57 @@ async def _capture(monkeypatch, **overrides):
 # ---------------------------------------------------------------------------
 # What the slot actually is
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("omitted", [["core"], ["voip"], None])
+async def test_an_incomplete_slot_is_no_undo_point(monkeypatch, omitted):
+    """A slot that lacks a contributor (or whose completeness is unknown) cannot undo
+    the restore it precedes: capture refuses it, and the restore does not run."""
+    with pytest.raises(rollback_mod.IncompleteRollbackSlot):
+        await _capture(monkeypatch, omitted=omitted)
+
+
+@pytest.mark.parametrize(
+    ("omitted", "lacking"),
+    [(["voip", "cameras"], "voip, cameras"), (None, "its completeness could not be")],
+)
+async def test_a_refused_slot_does_not_offer_itself_as_an_undo(monkeypatch, omitted, lacking):
+    """Gate 01 follow-up: the refused slot stays in the catalog, and its description
+    still read "Restore this snapshot to undo that restore" for a restore that never
+    ran. It now says it is incomplete, what it lacks, and that it is no undo point, and
+    that is committed (the caller rolls back once it refuses the restore)."""
+    recorded: dict = {}
+
+    class _Recorder:
+        def __init__(self, session):
+            pass
+
+        async def create_backup(self, **kwargs):
+            recorded["slot"] = SimpleNamespace(
+                id=uuid4(),
+                description=kwargs["description"],
+                rollback_for_restore_job_id=None,
+                omitted_contributors=omitted,
+            )
+            return recorded["slot"]
+
+    import app.services.backup as backup_mod
+
+    monkeypatch.setattr(backup_mod, "BackupService", _Recorder)
+    session = _Session()
+    with pytest.raises(rollback_mod.IncompleteRollbackSlot):
+        await rollback_mod.capture_rollback_slot(
+            session,
+            organization_id=uuid4(),
+            restore_job=SimpleNamespace(id=uuid4(), backup_id=uuid4()),
+            created_by_id=uuid4(),
+        )
+
+    description = recorded["slot"].description
+    assert "to undo that restore" not in description
+    assert description.startswith('Incomplete snapshot, captured before a restore of "')
+    assert lacking in description and "not an undo point" in description
+    assert session.committed == 1
 
 
 async def test_the_slot_is_a_config_snapshot_and_says_so_explicitly(monkeypatch):
@@ -161,7 +217,7 @@ async def test_the_slot_is_still_linked_to_the_restore_job_it_precedes(monkeypat
 
 
 def test_no_docstring_claims_a_repeatable_read_snapshot():
-    """Nothing in app/ sets a transaction isolation level."""
+    """Nothing on the backup path sets a transaction isolation level."""
     doc = rollback_mod.__doc__ or ""
     src = inspect.getsource(rollback_mod.capture_rollback_slot)
     combined = f"{doc}\n{src}"
@@ -176,13 +232,16 @@ def test_no_docstring_claims_a_repeatable_read_snapshot():
         at = flat.find("repeatable read", at + 1)
 
 
-def test_the_tree_really_has_no_isolation_level_to_back_that_claim():
+def test_the_backup_path_really_has_no_isolation_level_to_back_that_claim():
     """The premise. If someone later implements it, this fails and the
-    docstring can honestly say so again."""
-    app_dir = Path(rollback_mod.__file__).resolve().parents[2]
+    docstring can honestly say so again. Only the backup path counts: the alert
+    worker's anomaly reads take a REPEATABLE READ LogDB session (gate 11), which
+    is not the capture's."""
+    services = Path(rollback_mod.__file__).resolve().parents[1]
     hits = [
-        f"{path.relative_to(app_dir)}:{n}"
-        for path in app_dir.rglob("*.py")
+        f"{path.relative_to(services)}:{n}"
+        for path in services.rglob("*.py")
+        if "backup" in str(path.relative_to(services))
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if "isolation_level" in line
     ]

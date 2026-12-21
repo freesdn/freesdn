@@ -41,7 +41,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 // Writable resource kinds map to a URL segment + a singular feature
@@ -131,8 +133,17 @@ async function stageFirewallChange(
   );
 }
 
+/**
+ * What this name-only form can create. The controller refuses a policy (action, IP version, source, destination,
+ * schedule), a NAT rule (type, IP version, protocol, filters) and a legacy rule made from a name alone, and staging
+ * now refuses them too (422, lab Network 11.1.61); those are made on the UniFi console. A group needs its type.
+ */
+const CREATABLE: ReadonlySet<FirewallKind> = new Set<FirewallKind>(['zones', 'groups']);
+const GROUP_TYPES = ['address-group', 'ipv6-address-group', 'port-group'] as const;
+type GroupType = (typeof GROUP_TYPES)[number];
+
 type FirewallOp =
-  | { kind: 'create'; resource: FirewallKind; name: string }
+  | { kind: 'create'; resource: FirewallKind; name: string; groupType?: GroupType }
   | { kind: 'delete'; resource: FirewallKind; targetId: string; label: string };
 
 interface UniFiFirewallTabProps {
@@ -149,8 +160,9 @@ export function UniFiFirewallTab({
   const { t } = useTranslation('firewall');
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [view, setView] = useState<FirewallView>('policies');
+  const [view, setView] = useRememberedState<FirewallView>('unifiFirewallView', 'policies');
   const [name, setName] = useState('');
+  const [groupType, setGroupType] = useState<GroupType>('address-group');
   const [confirm, setConfirm] = useState<FirewallOp | null>(null);
 
   const isMatrix = view === 'zone-matrix';
@@ -162,14 +174,14 @@ export function UniFiFirewallTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchFirewall(controllerId, site, resource),
     enabled: isActive && !!controllerId && !isMatrix,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const matrixQuery = useQuery({
     queryKey: ['unifi', 'firewall', controllerId, site, 'zone-matrix'] as const,
     queryFn: () => fetchZoneMatrix(controllerId, site),
     enabled: isActive && !!controllerId && isMatrix,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const activeQuery = isMatrix ? matrixQuery : listQuery;
@@ -182,6 +194,7 @@ export function UniFiFirewallTab({
         return stageFirewallChange(controllerId, feature, 'create', {
           site,
           name: op.name.trim(),
+          ...(op.resource === 'groups' ? { group_type: op.groupType } : {}),
         });
       }
       const feature = `unifi.firewall.delete_${noun}`;
@@ -233,7 +246,7 @@ export function UniFiFirewallTab({
             {t('UniFiFirewallTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => activeQuery.refetch()}
@@ -255,7 +268,7 @@ export function UniFiFirewallTab({
             value={view}
             onValueChange={(v) => setView(v as FirewallView)}
           >
-            <SelectTrigger className="w-48 text-sm">
+            <SelectTrigger aria-label={t('UniFiFirewallTab.fields.view')} className="w-48 text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -284,7 +297,14 @@ export function UniFiFirewallTab({
         {/* Stage create form (writable resources only; the zone matrix
             is read-only). Payload is minimal (name); operators refine
             in the drawer payload preview or via a follow-up update. */}
-        {!isMatrix && (
+        {!isMatrix && !CREATABLE.has(resource) && (
+          <p role="note" className="text-xs text-muted-foreground">
+            {t('UniFiFirewallTab.form.createOnConsole', {
+              resource: t(`UniFiFirewallTab.viewsSingular.${resource}`),
+            })}
+          </p>
+        )}
+        {!isMatrix && CREATABLE.has(resource) && (
           <div className="border border-border rounded-lg p-3 space-y-3">
             <Label className="text-sm font-medium">
               {t('UniFiFirewallTab.form.create', {
@@ -304,10 +324,25 @@ export function UniFiFirewallTab({
                   className="text-sm"
                 />
               </div>
+              {resource === 'groups' && (
+                <div className="space-y-1">
+                  <Label className="text-xs">{t('UniFiFirewallTab.fields.groupType')}</Label>
+                  <Select value={groupType} onValueChange={(v) => setGroupType(v as GroupType)}>
+                    <SelectTrigger aria-label={t('UniFiFirewallTab.fields.groupType')} className="w-48 text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GROUP_TYPES.map((g) => (
+                        <SelectItem key={g} value={g}>{t(`UniFiFirewallTab.groupTypes.${g}`)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <Button
                 size="sm"
                 onClick={() =>
-                  setConfirm({ kind: 'create', resource, name })
+                  setConfirm({ kind: 'create', resource, name, groupType: resource === 'groups' ? groupType : undefined })
                 }
                 disabled={!canStage}
               >
@@ -321,8 +356,7 @@ export function UniFiFirewallTab({
         {activeQuery.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiFirewallTab.loadError')}{' '}
-            {(activeQuery.error as Error)?.message ||
-              t('UniFiFirewallTab.unknownError')}
+            {getApiErrorMessage(activeQuery.error, t('UniFiFirewallTab.unknownError'))}
           </div>
         )}
 
@@ -370,7 +404,7 @@ export function UniFiFirewallTab({
           )
         ) : entries.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
-            {t('UniFiFirewallTab.empty')}
+            {t(CREATABLE.has(resource) ? 'UniFiFirewallTab.empty' : 'UniFiFirewallTab.emptyNoCreate')}
           </div>
         ) : (
           <ul className="space-y-2">
@@ -395,7 +429,7 @@ export function UniFiFirewallTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
+                    <Button aria-label={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

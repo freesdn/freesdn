@@ -21,9 +21,19 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.adapters.base import BaseAdapter
+from app.adapters.exceptions import AdapterConnectionError
 from app.adapters.registry import adapter_registry
 
 logger = logging.getLogger(__name__)
+
+#: A retired session is closed this long after its last use: a request that took it
+#: before it was retired can finish with it.
+_RETIRED_GRACE_SECONDS = 60
+
+
+class SettingsChangedError(AdapterConnectionError):
+    """The controller's settings were saved after the caller read them: its session
+    would use the old address or account."""
 
 
 @dataclass
@@ -38,6 +48,10 @@ class PooledConnection:
     adapter_id: str
     controller_id: str
     host: str
+    # The settings it logged in with (``get_or_create_shared``): handed out only for
+    # them. None: a caller that named none, which is handed only sessions that name
+    # none.
+    settings_key: str | None = None
 
     # Connection state
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -48,6 +62,12 @@ class PooledConnection:
     # Acquire state
     is_acquired: bool = False
     acquired_at: datetime | None = None
+    # Logged in after its controller's sessions were closed: it serves its request
+    # alone and is closed when released, never pooled.
+    unpooled: bool = False
+    # How long a retired session (``is_healthy`` False) is kept idle before the cleanup
+    # logs it out.
+    retired_grace_seconds: float = _RETIRED_GRACE_SECONDS
 
     @property
     def idle_time_seconds(self) -> float:
@@ -137,6 +157,14 @@ class AdapterConnectionPool:
         # Connection storage by controller_id
         self._connections: dict[str, list[PooledConnection]] = {}
         self._lock = asyncio.Lock()
+        # One login at a time per controller and vendor, outside ``_lock``: a login
+        # held under it stalled every lookup of this worker, for every controller,
+        # for as long as one console took to answer (tracked Medium, UniFi piece).
+        self._login_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        # Moved each time a controller's sessions are closed or retired (a delete, new
+        # credentials): a login that began before it is not pooled when it ends. A slow
+        # login put its session back after the cleanup (12-17 evening logic review).
+        self._closings: dict[str, int] = {}
 
         # Statistics
         self._stats = PoolStats()
@@ -179,10 +207,12 @@ class AdapterConnectionPool:
                 logger.error("Error in cleanup loop: %s", e)
 
     async def _cleanup_connections(self) -> None:
-        """Remove idle and old connections."""
+        """Remove idle and old connections, and retired ones once a request that
+        still held one has had its time (``_RETIRED_GRACE_SECONDS``). They are taken
+        out under the lock and logged out after it: a console slow to answer a logout
+        held every lookup of the worker meanwhile."""
+        removed: list[PooledConnection] = []
         async with self._lock:
-            datetime.now(UTC)
-
             for controller_id, connections in list(self._connections.items()):
                 # Find connections to remove
                 to_remove = []
@@ -190,6 +220,12 @@ class AdapterConnectionPool:
                 for conn in connections:
                     # Skip acquired connections
                     if conn.is_acquired:
+                        continue
+
+                    # A retired session (other settings, a failed check) is closed
+                    # soon, not kept to the idle limit with the console's session.
+                    if not conn.is_healthy and conn.idle_time_seconds > conn.retired_grace_seconds:
+                        to_remove.append(conn)
                         continue
 
                     # Check idle time
@@ -204,21 +240,22 @@ class AdapterConnectionPool:
 
                 # Remove connections
                 for conn in to_remove:
-                    await self._destroy_connection(conn)
                     connections.remove(conn)
+                    removed.append(conn)
 
                 # Clean up empty controller entries
                 if not connections:
                     del self._connections[controller_id]
+        for conn in removed:
+            await self._destroy_connection(conn)
 
     async def _close_all_connections(self) -> None:
         """Close all connections in the pool."""
         async with self._lock:
-            for _controller_id, connections in self._connections.items():
-                for conn in connections:
-                    await self._destroy_connection(conn)
-
+            removed = [conn for conns in self._connections.values() for conn in conns]
             self._connections.clear()
+        for conn in removed:
+            await self._destroy_connection(conn)
 
     async def _destroy_connection(self, conn: PooledConnection) -> None:
         """Destroy a single connection.
@@ -275,7 +312,16 @@ class AdapterConnectionPool:
         # Passing kwargs here would TypeError on every adapter — verified
         # via integration test against real MikroTik CHR 7.21.3.
         if hasattr(adapter, "connect"):
-            await adapter.connect()
+            connected = await adapter.connect()
+            if connected is False:
+                # A login that did not take is not pooled: it was handed out as a
+                # healthy session, and the next request logged in again on it.
+                with suppress(Exception):
+                    await adapter.disconnect()
+                raise AdapterConnectionError(
+                    f"The {adapter_id} controller at {host} did not accept the login.",
+                    adapter_id=adapter_id,
+                )
 
         conn = PooledConnection(
             adapter=adapter,
@@ -342,56 +388,86 @@ class AdapterConnectionPool:
         password: str,
         **kwargs: Any,
     ) -> PooledConnection:
-        """
-        Acquire a connection, creating if necessary.
-        """
-        async with self._lock:
-            connections = self._connections.get(controller_id, [])
+        """Acquire a connection, creating if necessary.
 
-            # Try to find an available connection
-            for conn in connections:
-                if not conn.is_acquired and conn.is_healthy:
-                    # Health check before reuse
-                    if await self._check_health(conn):
-                        conn.acquire()
-                        self._stats.total_acquisitions += 1
-                        logger.debug("Reusing connection to %s", host)
-                        return conn
-                    else:
-                        conn.is_healthy = False
+        The health check and the login run outside ``_lock``: held across them, a
+        console slow to answer held every lookup of the worker (12-17 evening logic
+        review, Medium). A pooled connection is taken before it is checked, and there
+        is one login at a time per controller and vendor, as for shared sessions.
 
-            # Check if we can create a new connection
-            active_count = sum(1 for c in connections if c.is_acquired)
-            if active_count >= self.max_per_controller:
-                raise RuntimeError(
-                    f"Maximum connections ({self.max_per_controller}) "
-                    f"reached for controller {controller_id}"
+        The controller's closings are read once, as the request comes in: read after
+        waiting for another's login, a request holding the settings from before a
+        credential change pooled a login made with them; and a connection closed while
+        it was checked was handed out (12-18 review, Medium).
+        """
+        entered = self._closings.get(controller_id, 0)
+        while True:
+            async with self._lock:
+                conn = next(
+                    (
+                        c
+                        for c in self._connections.get(controller_id, [])
+                        if not c.is_acquired and c.is_healthy
+                    ),
+                    None,
                 )
+                if conn is not None:
+                    conn.acquire()  # taken while it is checked
+            if conn is None:
+                break
+            try:
+                healthy = await self._check_health(conn)
+            except BaseException:
+                conn.release()
+                raise
+            if (
+                healthy
+                and conn.is_healthy
+                and conn in self._connections.get(controller_id, ())
+                and self._closings.get(controller_id, 0) == entered
+            ):
+                self._stats.total_acquisitions += 1
+                logger.debug("Reusing connection to %s", host)
+                return conn
+            if not healthy:
+                conn.is_healthy = False
+            conn.release()
+            if self._closings.get(controller_id, 0) != entered:
+                break  # closed or retired meanwhile: this request logs in for itself
 
-            # Create new connection
+        login_lock = self._login_locks.setdefault((controller_id, adapter_id), asyncio.Lock())
+        async with login_lock:
+            async with self._lock:
+                connections = self._connections.get(controller_id, [])
+                active_count = sum(1 for c in connections if c.is_acquired)
+                if active_count >= self.max_per_controller:
+                    raise RuntimeError(
+                        f"Maximum connections ({self.max_per_controller}) "
+                        f"reached for controller {controller_id}"
+                    )
             conn = await self._create_connection(
                 adapter_id, controller_id, host, username, password, **kwargs
             )
             conn.acquire()
-
-            # Add to pool
-            if controller_id not in self._connections:
-                self._connections[controller_id] = []
-            self._connections[controller_id].append(conn)
-
-            self._stats.total_acquisitions += 1
-            self._stats.connections_per_controller[controller_id] = len(
-                self._connections[controller_id]
-            )
-
-            return conn
+            async with self._lock:
+                self._stats.total_acquisitions += 1
+                if self._closings.get(controller_id, 0) != entered:
+                    conn.unpooled = True
+                else:
+                    self._connections.setdefault(controller_id, []).append(conn)
+                    self._stats.connections_per_controller[controller_id] = len(
+                        self._connections[controller_id]
+                    )
+        return conn
 
     async def _release_connection(self, conn: PooledConnection) -> None:
-        """Release a connection back to the pool."""
+        """Release a connection back to the pool; one never pooled is closed."""
         async with self._lock:
             conn.release()
             self._stats.total_releases += 1
             logger.debug("Released connection to %s", conn.host)
+        if conn.unpooled:
+            await self._destroy_connection(conn)
 
     def get_stats(self) -> PoolStats:
         """Get pool statistics."""
@@ -435,11 +511,10 @@ class AdapterConnectionPool:
         """
         async with self._lock:
             connections = self._connections.pop(controller_id, [])
-
-            for conn in connections:
-                await self._destroy_connection(conn)
-
-            return len(connections)
+            self._closings[controller_id] = self._closings.get(controller_id, 0) + 1
+        for conn in connections:
+            await self._destroy_connection(conn)
+        return len(connections)
 
     # ─── Shared-singleton lookup (single-conn-per-controller reuse) ─────
     #
@@ -463,9 +538,19 @@ class AdapterConnectionPool:
         host: str,
         username: str,
         password: str,
+        settings_key: str | None = None,
         **kwargs: Any,
     ) -> BaseAdapter:
         """Return a reusable adapter for a ``(controller_id, vendor)`` pair.
+
+        ``settings_key`` names the settings the caller connects with (address, account,
+        mode, site). A session is handed out only for the key it logged in with; a
+        caller that names none gets only a session that names none; a caller with
+        other settings retires it.
+        Whether the caller's settings are the saved ones is the caller's to ask, of the
+        database, before and after (``unifi_deps.shared_unifi_adapter``): the pool
+        keeps no time, as one API worker's pool never sees another's save and
+        overlapping saves commit out of the order of their times.
 
         Unlike :meth:`_acquire_connection`, this does NOT mark the
         connection ``is_acquired`` — multiple callers can share the same
@@ -484,59 +569,146 @@ class AdapterConnectionPool:
 
         Eviction: cleanup loop closes connections idle > ``max_idle_seconds``
         (default 300s) and older than ``max_age_seconds`` (default 3600s).
+
+        A new session logs in outside the pool's lock, one login at a time per
+        controller and vendor: a request that waited for it is handed the session it
+        made.
+
+        The controller's closings are read once, as the request comes in (see
+        :meth:`_acquire_connection`): a request that waited for another's login across
+        a credential change takes no pooled session and pools none (12-18 review).
         """
+        entered = self._closings.get(controller_id, 0)
         async with self._lock:
-            connections = self._connections.get(controller_id, [])
-            # Reuse first connection that matches our adapter type.
-            for conn in connections:
-                if conn.adapter_id == adapter_id and conn.is_healthy:
-                    conn.mark_used()
-                    self._stats.total_acquisitions += 1
-                    logger.debug(
-                        "Reusing shared connection to %s (use_count=%d)",
-                        host,
-                        conn.use_count,
-                    )
-                    # Mark the adapter as pool-managed so endpoint-level
-                    # ``finally: await adapter.disconnect()`` clauses
-                    # don't tear down the shared session. Without this,
-                    # every ``async with adapter`` exit ran a disconnect that
-                    # invalidated the pooled TOKEN cookie — defeating
-                    # the pool and re-triggering the login rate-limit
-                    # cascade. The cleanup loop still evicts via
-                    # ``_destroy_connection`` which calls the real
-                    # disconnect path.
-                    try:
-                        conn.adapter._pool_managed = True  # noqa: SLF001
-                    except Exception:
-                        pass
-                    return conn.adapter
-
-            # Cap: respect the per-controller limit even for shared
-            # connections — though for shared mode this is effectively
-            # a "max distinct adapter types" cap, not a concurrency cap.
-            if len(connections) >= self.max_per_controller:
-                # Should never happen in practice (a controller has one
-                # vendor type), but defend against pool runaway.
-                logger.warning(
-                    "Controller %s already has %d pooled connections; refusing to add another",
-                    controller_id,
-                    len(connections),
-                )
-                # Fall through to creating a fresh, untracked adapter so
-                # the request still succeeds.
-                fresh = adapter_registry.create_adapter(
-                    adapter_id, host, username, password, **kwargs
-                )
-                if hasattr(fresh, "connect"):
-                    await fresh.connect(host=host, username=username, password=password, **kwargs)
-                return fresh
-
-            # Create + register.
-            conn = await self._create_connection(
-                adapter_id, controller_id, host, username, password, **kwargs
+            found = self._reuse_shared(adapter_id, controller_id, host, settings_key)
+        if found is not None:
+            return found
+        login_lock = self._login_locks.setdefault((controller_id, adapter_id), asyncio.Lock())
+        async with login_lock:
+            async with self._lock:
+                found = None
+                if self._closings.get(controller_id, 0) == entered:
+                    found = self._reuse_shared(adapter_id, controller_id, host, settings_key)
+                connections = self._connections.get(controller_id, [])
+                at_cap = sum(1 for c in connections if c.is_healthy) >= self.max_per_controller
+            closings = entered
+            if found is not None:
+                return found
+            return await self._log_in_shared(
+                at_cap,
+                adapter_id,
+                controller_id,
+                host,
+                username,
+                password,
+                settings_key,
+                closings,
+                **kwargs,
             )
-            # Mark pool-managed on first creation too (see comment above).
+
+    def _reuse_shared(
+        self, adapter_id: str, controller_id: str, host: str, settings_key: str | None
+    ) -> BaseAdapter | None:
+        """The pooled session ``get_or_create_shared`` hands out for these settings, or
+        None; one logged in with other settings is retired. Called under ``_lock``."""
+        connections = self._connections.get(controller_id, [])
+        # Reuse first connection that matches our adapter type.
+        for conn in connections:
+            if conn.adapter_id != adapter_id or not conn.is_healthy:
+                continue
+            if conn.settings_key != settings_key:
+                if settings_key is None or conn.settings_key is None:
+                    continue  # bound and unbound sessions are never shared
+                # Logged in with other settings: retired (the cleanup loop closes
+                # it soon), never handed out for these.
+                conn.is_healthy = False
+                continue
+            conn.mark_used()
+            self._stats.total_acquisitions += 1
+            logger.debug(
+                "Reusing shared connection to %s (use_count=%d)",
+                host,
+                conn.use_count,
+            )
+            # Mark the adapter as pool-managed so endpoint-level
+            # ``finally: await adapter.disconnect()`` clauses
+            # don't tear down the shared session. Without this,
+            # every ``async with adapter`` exit ran a disconnect that
+            # invalidated the pooled TOKEN cookie — defeating
+            # the pool and re-triggering the login rate-limit
+            # cascade. The cleanup loop still evicts via
+            # ``_destroy_connection`` which calls the real
+            # disconnect path.
+            try:
+                conn.adapter._pool_managed = True  # noqa: SLF001
+            except Exception:
+                pass
+            return conn.adapter
+
+        return None
+
+    async def _log_in_shared(
+        self,
+        at_cap: bool,
+        adapter_id: str,
+        controller_id: str,
+        host: str,
+        username: str,
+        password: str,
+        settings_key: str | None,
+        closings: int,
+        **kwargs: Any,
+    ) -> BaseAdapter:
+        """Log a new shared session in, outside ``_lock``, and pool it (under it). One
+        whose controller's sessions were closed or retired while it logged in serves
+        this request alone, as one past the cap does, and is not pooled."""
+        # Cap: respect the per-controller limit even for shared
+        # connections — though for shared mode this is effectively
+        # a "max distinct adapter types" cap, not a concurrency cap.
+        # Retired sessions wait for the cleanup loop and do not count.
+        if at_cap:
+            # Should never happen in practice (a controller has one
+            # vendor type), but defend against pool runaway.
+            logger.warning(
+                "Controller %s already has %d pooled connections; refusing to add another",
+                controller_id,
+                self.max_per_controller,
+            )
+            # Fall through to creating a fresh, untracked adapter so
+            # the request still succeeds.
+            fresh = adapter_registry.create_adapter(adapter_id, host, username, password, **kwargs)
+            if hasattr(fresh, "connect"):
+                await fresh.connect(host=host, username=username, password=password, **kwargs)
+            return fresh
+
+        # Create + register.
+        conn = await self._create_connection(
+            adapter_id, controller_id, host, username, password, **kwargs
+        )
+        conn.settings_key = settings_key
+        async with self._lock:
+            if self._closings.get(controller_id, 0) != closings:
+                # It serves this request alone, kept retired: never handed out again,
+                # and logged out by the cleanup loop once the request has had its time.
+                # Returned untracked, a caller that keeps only its client (the Omada
+                # system service) never logged it out (12-18 review, Medium).
+                logger.info(
+                    "Controller %s was closed while a session logged in; it is not pooled",
+                    controller_id,
+                )
+                conn.is_healthy = False
+                # A shared session counts no borrowers: its caller may read with it for
+                # as long as a pooled one's (a long paginated read), so it keeps that
+                # idle limit, not the retired grace; logged out under the caller, its
+                # client logged in again, untracked (12-18 recheck).
+                conn.retired_grace_seconds = self.max_idle_seconds
+                try:
+                    conn.adapter._pool_managed = True  # noqa: SLF001
+                except Exception:
+                    pass
+                self._connections.setdefault(controller_id, []).append(conn)
+                return conn.adapter
+            # Mark pool-managed on first creation too (see ``_reuse_shared``).
             try:
                 conn.adapter._pool_managed = True  # noqa: SLF001
             except Exception:
@@ -548,7 +720,7 @@ class AdapterConnectionPool:
             self._stats.connections_per_controller[controller_id] = len(
                 self._connections[controller_id]
             )
-            return conn.adapter
+        return conn.adapter
 
     async def adopt(
         self,
@@ -556,9 +728,14 @@ class AdapterConnectionPool:
         adapter_id: str,
         controller_id: str,
         host: str,
+        settings_key: str | None = None,
     ) -> BaseAdapter:
         """Register an already-connected adapter into the pool so the cleanup
         loop owns its teardown.
+
+        ``settings_key`` is what the adapter was built with, as for
+        ``get_or_create_shared``: an adopted connection without it was never handed
+        out for a keyed lookup, which logged in again beside it.
 
         Used by the ``_get_client`` / ``_get_adapter`` fallback path in
         adapter_base: when ``get_or_create_shared`` itself raises, the caller
@@ -582,6 +759,7 @@ class AdapterConnectionPool:
                 adapter_id=adapter_id,
                 controller_id=controller_id,
                 host=host,
+                settings_key=settings_key,
             )
             if controller_id not in self._connections:
                 self._connections[controller_id] = []
@@ -600,6 +778,7 @@ class AdapterConnectionPool:
         (≤ ``cleanup_interval`` seconds, default 30s). Synchronous so the
         controllers endpoint can call it from non-async sites or hooks.
         """
+        self._closings[controller_id] = self._closings.get(controller_id, 0) + 1
         connections = self._connections.get(controller_id, [])
         count = 0
         for conn in connections:
@@ -607,6 +786,16 @@ class AdapterConnectionPool:
                 conn.is_healthy = False
                 count += 1
         return count
+
+    def retire(self, controller_id: str, adapter: Any) -> bool:
+        """Retire the one pooled session that holds ``adapter`` (logging in again on it
+        failed). Another session for the controller, newer, is left alone.
+        """
+        for conn in self._connections.get(controller_id, []):
+            if conn.adapter is adapter and conn.is_healthy:
+                conn.is_healthy = False
+                return True
+        return False
 
 
 # Global connection pool instance

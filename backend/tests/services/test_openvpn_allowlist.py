@@ -208,6 +208,27 @@ def test_refusal_names_the_directive_and_says_why() -> None:
         _assert_openvpn_config_safe("client\nca /etc/shadow\n")
 
 
+def test_a_remote_line_with_a_protocol_for_its_port_is_refused() -> None:
+    """OPNsense's export API writes ``remote <host>  udp`` when the call leaves out the
+    port (its own page always sends it). FreeSDN took that config on the lab, and the
+    tunnel said "connecting" for good while openvpn logged "Cannot resolve host
+    address: 10.250.0.11:udp". Not a safety rule, so only the Python check has it."""
+    with pytest.raises(
+        ValueError, match="'remote' has no port: 'udp'.*remote 10.250.0.11 <port> udp"
+    ):
+        _assert_openvpn_config_safe("client\ndev tun\nremote 10.250.0.11  udp\n" + CA)
+    with pytest.raises(ValueError, match="'tcp-client' stands where the port goes"):
+        _assert_openvpn_config_safe(
+            "client\n<connection>\nremote vpn.example.net tcp-client\n</connection>\n"
+        )
+    for fine in (
+        "remote 10.250.0.11 11946 udp",
+        "remote vpn.example.net",
+        "remote 192.0.2.10 1194",
+    ):
+        assert _assert_openvpn_config_safe(f"client\n{fine}\n" + CA)
+
+
 def test_import_path_uses_the_same_check_and_still_reads_metadata() -> None:
     from app.services.brain_vpn import BrainVPNService
 

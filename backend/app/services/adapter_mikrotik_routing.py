@@ -23,8 +23,12 @@ Supported features::
     mikrotik.routing.ospf_area                create | update | delete
     mikrotik.routing.ospf_area_range          create |        | delete
     mikrotik.routing.ospf_interface_template  create | update | delete
+    mikrotik.routing.bgp_instance             create | update | delete
     mikrotik.routing.bgp_connection           create | update | delete
     mikrotik.routing.bgp_template             create | update | delete
+
+Newer RouterOS 7 releases refuse a BGP connection that names no BGP instance, so an
+instance comes first there.
 
 Production safety: every write is staged. The applier passes
 ``force=True`` to the MikroTik client so the read-only gate lets the
@@ -41,6 +45,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_redaction import redact_secrets
 
 # RouterOS routing tables surface ``auth-key``/``md5-auth-key`` for
@@ -99,6 +104,10 @@ _APPLY: dict[tuple[str, str], str] = {
     ("mikrotik.routing.ospf_interface_template", "create"): "add_ospf_interface_template",
     ("mikrotik.routing.ospf_interface_template", "update"): "update_ospf_interface_template",
     ("mikrotik.routing.ospf_interface_template", "delete"): "delete_ospf_interface_template",
+    # BGP — instance (a connection names one on newer RouterOS 7 releases)
+    ("mikrotik.routing.bgp_instance", "create"): "add_bgp_instance",
+    ("mikrotik.routing.bgp_instance", "update"): "update_bgp_instance",
+    ("mikrotik.routing.bgp_instance", "delete"): "delete_bgp_instance",
     # BGP — connection
     ("mikrotik.routing.bgp_connection", "create"): "add_bgp_connection",
     ("mikrotik.routing.bgp_connection", "update"): "update_bgp_connection",
@@ -114,6 +123,22 @@ class GatewayMikrotikRoutingService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik routing config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse an edit emptying a field RouterOS cannot clear (adapter_mikrotik_clears)."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        refuse_emptied_fields(feature, operation, payload, staged=True)
+        return payload, target_id
 
     # ── Live reads ─ static routes ────────────────────────────────────
 
@@ -240,6 +265,23 @@ class GatewayMikrotikRoutingService(GatewayServiceBase):
             "fetched_at": datetime.now(UTC),
         }
 
+    async def list_bgp_instances(
+        self,
+        controller_id: UUID,
+        organization_id: UUID | None,
+        *,
+        is_superuser: bool = False,
+    ) -> dict[str, Any]:
+        ctrl = await self._resolve_controller_or_gateway(
+            controller_id, organization_id, is_superuser=is_superuser
+        )
+        client = await self._get_client(ctrl)
+        return {
+            "controller_id": controller_id,
+            "items": _redact_items(await client.get_bgp_instances()),
+            "fetched_at": datetime.now(UTC),
+        }
+
     async def list_bgp_templates(
         self,
         controller_id: UUID,
@@ -288,6 +330,8 @@ class GatewayMikrotikRoutingService(GatewayServiceBase):
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # A change staged before the stage-time check (adapter_mikrotik_clears).
+            refuse_emptied_fields(c.feature, c.operation, payload, staged=False)
             target_id = c.target_id
 
             method_name = _APPLY.get((c.feature, c.operation))

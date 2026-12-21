@@ -4,6 +4,8 @@
  * DiscoveredDeviceCard - Card showing a discovered device with status & actions.
  */
 
+import { hostUrl } from '@/lib/hostUrl';
+import { typeLabel, vendorLabel } from '@/components/ui/type-badge';
 import {
   Router,
   Camera,
@@ -89,22 +91,22 @@ interface DiscoveredDeviceCardProps {
 }
 
 function getConfidenceLabel(conf: number) {
-  if (conf >= 80) return { labelKey: 'confidence.high', color: 'bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20' };
-  if (conf >= 50) return { labelKey: 'confidence.good', color: 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400 border-yellow-500/20' };
-  return { labelKey: 'confidence.low', color: 'bg-orange-500/10 text-orange-700 dark:text-orange-400 border-orange-500/20' };
+  if (conf >= 80) return { labelKey: 'confidence.high', color: 'bg-success/10 text-success border-success/20' };
+  if (conf >= 50) return { labelKey: 'confidence.good', color: 'bg-warning/10 text-warning border-warning/20' };
+  return { labelKey: 'confidence.low', color: 'bg-muted text-muted-foreground border-border' };
 }
 
 function getStatusInfo(device: DiscoveredDevice) {
   if (device.is_adopted || device.status === 'adopted') {
-    return { icon: CheckCircle2, color: 'text-green-500', labelKey: 'status.adopted' };
+    return { icon: CheckCircle2, color: 'text-success', labelKey: 'status.adopted' };
   }
   if (device.driver_match || device.status === 'matched') {
-    return { icon: AlertCircle, color: 'text-blue-500', labelKey: 'status.matched' };
+    return { icon: AlertCircle, color: 'text-info', labelKey: 'status.matched' };
   }
   if (device.status === 'ignored') {
     return { icon: Circle, color: 'text-muted-foreground', labelKey: 'status.ignored' };
   }
-  return { icon: Circle, color: 'text-yellow-500', labelKey: 'status.discovered' };
+  return { icon: Circle, color: 'text-warning', labelKey: 'status.discovered' };
 }
 
 export default function DiscoveredDeviceCard({
@@ -138,13 +140,13 @@ export default function DiscoveredDeviceCard({
     <Card className={cn(
       'transition-all hover:shadow-md group',
       selected && 'ring-2 ring-primary',
-      isAdopted && 'opacity-70',
+      isAdopted && 'border-dashed bg-muted/30',
     )}>
       <CardContent noOffset className="p-4">
         {/* Top row: selection + icon + identity */}
         <div className="flex items-start gap-3 mb-3">
           {selectionMode && (
-            <Checkbox
+            <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: device.hostname || device.ip })}
               checked={selected}
               onCheckedChange={(v) => onSelectionChange?.(device, !!v)}
               className="mt-1"
@@ -152,18 +154,18 @@ export default function DiscoveredDeviceCard({
           )}
           <div className={cn(
             'w-10 h-10 rounded-lg flex items-center justify-center shrink-0',
-            isAdopted ? 'bg-green-500/10' : 'bg-primary/10',
+            isAdopted ? 'bg-success/10' : 'bg-primary/10',
           )}>
-            <DeviceIcon className={cn('h-5 w-5', isAdopted ? 'text-green-500' : 'text-primary')} />
+            <DeviceIcon className={cn('h-5 w-5', isAdopted ? 'text-success' : 'text-primary')} />
           </div>
 
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-0.5">
-              <span className="font-mono text-sm font-semibold truncate">{device.ip}</span>
+              <span title={device.ip} className="font-mono text-sm font-semibold truncate">{device.ip}</span>
               <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', statusInfo.color)} />
             </div>
             {device.hostname && (
-              <p className="text-xs text-muted-foreground truncate">{device.hostname}</p>
+              <p title={device.hostname} className="text-xs text-muted-foreground truncate">{device.hostname}</p>
             )}
             {device.mac && (
               <p className="text-[10px] text-muted-foreground/70 font-mono">{device.mac}</p>
@@ -173,7 +175,7 @@ export default function DiscoveredDeviceCard({
           {/* Dropdown menu */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity">
+              <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
                 <MoreVertical className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -187,7 +189,8 @@ export default function DiscoveredDeviceCard({
               {device.open_ports?.includes(80) || device.open_ports?.includes(443) ? (
                 <DropdownMenuItem onClick={() => {
                   const proto = device.open_ports?.includes(443) ? 'https' : 'http';
-                  window.open(`${proto}://${device.ip}`, '_blank', 'noopener,noreferrer');
+                  const url = hostUrl(proto, device.ip);
+                  if (url) window.open(url, '_blank', 'noopener,noreferrer');
                 }}>
                   <ExternalLink className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.openInBrowser')}
                 </DropdownMenuItem>
@@ -206,10 +209,10 @@ export default function DiscoveredDeviceCard({
         {/* Badges row: vendor + device type + confidence */}
         <div className="flex flex-wrap gap-1.5 mb-3">
           {device.vendor && (
-            <Badge variant="secondary" className="text-[10px]">{device.vendor}</Badge>
+            <Badge variant="secondary" className="text-[10px]">{vendorLabel(device.vendor)}</Badge>
           )}
           {device.device_type && (
-            <Badge variant="outline" className="text-[10px] capitalize">{device.device_type.replace('_', ' ')}</Badge>
+            <Badge variant="outline" className="text-[10px]">{typeLabel(device.device_type)}</Badge>
           )}
           {confInfo && (
             <Badge variant="outline" className={cn('text-[10px]', confInfo.color)}>{t(`DiscoveredDeviceCard.${confInfo.labelKey}`)}</Badge>
@@ -265,7 +268,7 @@ export default function DiscoveredDeviceCard({
               </Button>
             </>
           ) : (
-            <div className="flex items-center gap-2 text-xs text-green-600 dark:text-green-400 w-full">
+            <div className="flex items-center gap-2 text-xs text-success w-full">
               <CheckCircle2 className="h-3.5 w-3.5" />
               <span>{t('DiscoveredDeviceCard.deviceAdopted')}</span>
             </div>

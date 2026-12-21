@@ -52,7 +52,7 @@ Trade-offs (documented for ops + the audit trail):
   before back the way they were.
 - **No DB-level snapshot**: an earlier version of this docstring
   claimed the capture ran in a REPEATABLE READ transaction. It never
-  did — nothing in the tree sets an isolation level. The capture
+  did — nothing on the backup path sets an isolation level. The capture
   reads through the caller's own session immediately before the
   restore loop runs on that same session, so it is ordered ahead of
   every restore write, but it is not isolated from unrelated
@@ -88,6 +88,10 @@ logger = logging.getLogger(__name__)
 # Operators see them in a "Pre-restore snapshots" tab, NOT mixed in
 # with their named backups.
 ROLLBACK_BACKUP_TYPE = "rollback_slot"
+
+
+class IncompleteRollbackSlot(RuntimeError):
+    """The pre-restore snapshot lacks a contributor, so it cannot undo the restore."""
 
 
 async def capture_rollback_slot(
@@ -197,6 +201,29 @@ async def capture_rollback_slot(
     # without an extra query.
     slot.rollback_for_restore_job_id = restore_job.id
     await session.flush()
+    if slot.omitted_contributors != []:
+        # A snapshot that lacks a module's (or the core's) configuration cannot undo
+        # the restore's overwrite of it. The caller refuses the restore, as for a
+        # failed capture; the slot stays in the catalog, marked incomplete, and its
+        # description says so: it read "Restore this snapshot to undo that restore"
+        # for a restore that never ran (gate 01 follow-up). Committed here because
+        # the caller rolls back once the restore is refused; create_backup already
+        # committed this session.
+        lacking = (
+            ", ".join(slot.omitted_contributors)
+            if slot.omitted_contributors
+            else "its completeness could not be confirmed"
+        )
+        slot.description = (
+            f'Incomplete snapshot, captured before a restore of "{source_name}" that '
+            f"was refused because this snapshot lacks: {lacking}. The restore did not "
+            f"run, so there is nothing to undo; this is not an undo point. Retention: "
+            f"{retention_days} days."
+        )
+        await session.commit()
+        raise IncompleteRollbackSlot(
+            f"the pre-restore snapshot is incomplete: {slot.omitted_contributors}"
+        )
 
     logger.info(
         "rollback slot captured: backup_id=%s for restore_job=%s (retention %dd)",
@@ -209,5 +236,6 @@ async def capture_rollback_slot(
 
 __all__ = [
     "ROLLBACK_BACKUP_TYPE",
+    "IncompleteRollbackSlot",
     "capture_rollback_slot",
 ]

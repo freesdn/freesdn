@@ -120,7 +120,7 @@
     "title": "访问模式",
     "subtitle": "选择 FreeSDN 如何与您的设备交互。您可以稍后在“设置”中更改。",
     "defaultBadge": "默认",
-    "hint": "对于全新安装，“仅监控”是安全的选择——FreeSDN 读取设备状态，但绝不写入更改。准备就绪后可随时切换到“管理”。",
+    "hint": "对于全新安装，“仅监控”是安全的选择，FreeSDN 读取设备状态，但绝不写入更改。准备就绪后可随时切换到“管理”。",
     "modes": {
       "manage": {
         "title": "管理（读写）",
@@ -138,11 +138,11 @@
   },
   "CompleteStep": {
     "progress": {
-      "finalizing": "正在完成配置...",
-      "installingSampleData": "正在安装示例数据（可能需要一些时间）...",
-      "installingAndDiscovery": "正在安装示例数据并启动发现...",
-      "startingDiscovery": "正在启动设备发现...",
-      "enablingMonitorOnly": "正在启用仅监控（只读）模式..."
+      "finalizing": "正在完成配置…",
+      "installingSampleData": "正在安装示例数据（可能需要一些时间）…",
+      "installingAndDiscovery": "正在安装示例数据并启动发现…",
+      "startingDiscovery": "正在启动设备发现…",
+      "enablingMonitorOnly": "正在启用仅监控（只读）模式…"
     },
     "errors": {
       "failed": "无法完成设置",
@@ -168,7 +168,7 @@
       "administrator": "管理员",
       "enabledModules": "已启用模块",
       "controllers": "控制器",
-      "controllersFound": "已找到 {{controllers}} 个控制器，{{devices}} 台设备",
+      "controllersFound": "控制器：{{controllers}} · 设备：{{devices}}",
       "noControllers": "未添加（您可以稍后添加）",
       "accessMode": "访问模式",
       "accessModeManage": "管理（读写）",
@@ -183,7 +183,7 @@
     },
     "actions": {
       "goToLogin": "前往登录",
-      "completing": "正在完成设置...",
+      "completing": "正在完成设置…",
       "complete": "完成设置"
     }
   },
@@ -229,9 +229,9 @@
       "regionUsEast": "美国东部 (use1)",
       "regionEuWest": "欧洲西部 (euw1)",
       "regionAsiaPacific": "亚太地区 (aps1)",
-      "clientId": "Client ID *",
+      "clientId": "客户端 ID *",
       "clientIdPlaceholder": "来自 Omada → 平台集成 → OpenAPI",
-      "clientSecret": "Client Secret *",
+      "clientSecret": "客户端密钥 *",
       "omadaId": "Omada 控制器 ID (omadacId) *",
       "omadaIdPlaceholder": "例如：7f1346dcd01b17a65ad23024e55effe5",
       "omadaIdHintBefore": "在您的 Omada Cloud URL 中以 ",
@@ -242,7 +242,7 @@
     },
     "actions": {
       "testConnection": "测试连接",
-      "probingSites": "正在探测站点...",
+      "probingSites": "正在探测站点…",
       "nextBindSites": "下一步：绑定站点",
       "addController": "添加控制器",
       "cancel": "取消",
@@ -303,9 +303,9 @@
       "label": "迁移",
       "upToDate": "架构已是最新",
       "countDetail": "已应用 {{applied}} 个，待处理 {{pending}} 个",
-      "running": "正在运行...",
+      "running": "正在运行…",
       "runningBanner": {
-        "title": "正在运行数据库迁移...",
+        "title": "正在运行数据库迁移…",
         "description": "此操作将创建所有架构和表，最长可能需要一分钟。"
       }
     },
@@ -425,12 +425,12 @@
     },
     "restore": {
       "toggle": "改为从备份还原",
-      "help": "已有来自其他实例的完整备份（.fsdnvault）？在此还原以重建本实例——站点、设备、账户和凭据都会恢复，并可用现有密码登录。（配置快照 .fsdn 不能在此使用——它不含账户。）",
+      "help": "已有来自其他实例的完整备份（.fsdnvault）？在此还原以重建本实例，站点、设备、账户和凭据都会恢复，并可用现有密码登录。（配置快照 .fsdn 不能在此使用，它不含账户。）",
       "fileLabel": "备份文件（.fsdnvault）",
       "passLabel": "备份口令",
       "passPlaceholder": "创建该备份时使用的口令",
       "submit": "还原此实例",
-      "failed": "还原失败——请检查文件和口令。",
+      "failed": "还原失败，请检查文件和口令。",
       "unconfirmed": "恢复尚未确认。请在重试前查看服务器状态。"
     },
     "hero": {

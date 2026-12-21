@@ -51,8 +51,8 @@ describe('maturity badge fallback copy', () => {
   });
 
   it.each<[AdapterWriteMaturity, string, string]>([
-    ['disabled', 'Writes: Off by design', 'Writes are intentionally disabled; this integration runs read-only.'],
-    ['experimental', 'Writes: Experimental', 'Experimental adapter: writes are not verified.'],
+    ['disabled', 'Writes: off by design', 'Writes are intentionally disabled; this integration runs read-only.'],
+    ['experimental', 'Writes: experimental', 'Experimental adapter: writes are not verified.'],
   ])('adapter write badge %s', async (writeMaturity, label, expected) => {
     render(
       <MaturityBadge info={{ maturity: 'verified', notes: '', write_maturity: writeMaturity }} />,
@@ -92,5 +92,16 @@ describe('maturity badges are translated', () => {
     expect(screen.getByText('Escrituras: probadas con simulaciones')).toBeInTheDocument();
     expect(screen.getByText('Estable')).toBeInTheDocument();
   });
-});
 
+  // Owner decision 2026-12-08: the badge reads "Writes: mock-tested", not "Writes: Mock-tested" (display text only;
+  // the grades come from maturity.py).
+  it.each(['en', 'es'])('%s badge labels are lowercase after the colon', (lng) => {
+    const common = JSON.parse(readFileSync(resolve(process.cwd(), `public/locales/${lng}/common.json`), 'utf8'));
+    const labels: string[] = [
+      common.MaturityBadge.readsVerified,
+      ...Object.values(common.MaturityBadge.write as Record<string, { label: string }>).map((w) => w.label),
+    ];
+    const capitalised = labels.filter((label) => /:\s*\p{Lu}/u.test(label));
+    expect(capitalised).toEqual([]);
+  });
+});

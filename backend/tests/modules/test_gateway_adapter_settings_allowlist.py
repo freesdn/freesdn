@@ -97,6 +97,9 @@ def test_a_key_that_collides_with_an_explicit_argument_no_longer_breaks_the_buil
     [
         ("pfsense", "api_version", "../../diag_command.php?x="),
         ("pfsense", "api_version", "v3"),
+        # REST API v1 is gone: the client speaks v2 only, so v1 is never kept.
+        ("pfsense", "api_version", "v1"),
+        ("pfsense", "api_version", "V2"),
         ("opnsense", "timeout", 86400),
         ("mikrotik", "timeout", 0),
         ("mikrotik", "timeout", True),
@@ -119,5 +122,21 @@ def test_a_real_pfsense_adapter_keeps_its_own_api_version(caplog):
     assert "../../evil" not in caplog.text  # the key is logged, never the value
 
 
+def test_a_stored_v1_pfsense_gateway_builds_a_v2_adapter():
+    """A gateway saved when ``v1`` was offered still builds and speaks v2."""
+    adapter = build_adapter(_gateway("pfsense", {"api_version": "v1"}))
+    assert adapter._api.api_version == "v2"
+    assert gateway_adapter_settings("pfsense", {"api_version": "v2"}) == {"api_version": "v2"}
+
+
 def test_an_unknown_vendor_gets_no_options():
     assert gateway_adapter_settings("someday-vendor", {"timeout": 10}) == {}
+
+
+@pytest.mark.parametrize("vendor", ["pfsense", "mikrotik"])
+def test_a_parent_interface_reaches_every_gateway_that_makes_vlans(vendor):
+    """12-17 evening logic review (Medium): pfSense and RouterOS dropped it."""
+    assert gateway_adapter_settings(vendor, {"parent_interface": "igb2"}) == {
+        "parent_interface": "igb2"
+    }
+    assert gateway_adapter_settings(vendor, {"parent_interface": "igb2; reboot"}) == {}

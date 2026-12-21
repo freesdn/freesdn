@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { SLAReportsPanel } from './SLAReportsPanel';
 import { ComplianceGauge, complianceVariant, formatCompliance } from './SLACompliance';
 import { useTranslation } from 'react-i18next';
@@ -20,7 +20,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -43,6 +43,12 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { cn } from '@/lib/utils';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { keyLabel } from '@/lib/statusText';
 
 const SEVERITY_VARIANT: Record<string, StatusVariant> = {
   critical: 'severity_critical',
@@ -65,10 +71,42 @@ const BREACH_STATUS_VARIANT: Record<string, StatusVariant> = {
 
 const SLA_TABS = ['overview', 'policies', 'breaches', 'reports'] as const;
 
+/** Threshold keys sla.py evaluates (its metric map); each has a label under SLAPage.metrics. */
+const SLA_METRIC_KEYS = new Set([
+  'health_score_min', 'uptime_percent_min', 'latency_ms_max', 'packet_loss_percent_max', 'client_satisfaction_min',
+  'error_rate_max',
+]);
+
 export default function SLAPage() {
   const { t } = useTranslation('enterprise');
+  // A breach names the policy threshold it crossed (sla.py: the threshold key, e.g. latency_ms_max); unknown keys show
+  // as sent.
+  const metricLabel = useCallback(
+    (key: string) => (SLA_METRIC_KEYS.has(key) ? t(`SLAPage.metrics.${key}`) : key),
+    [t],
+  );
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const POLICY_STATUS: Record<string, string> = {
+    active: t('SLAPage.policyStatus.active'),
+    disabled: t('SLAPage.policyStatus.disabled'),
+    draft: t('SLAPage.policyStatus.draft'),
+  };
+  const BREACH_STATUS: Record<string, string> = {
+    active: t('SLAPage.breaches.statusActive'),
+    acknowledged: t('SLAPage.breaches.statusAcknowledged'),
+    resolved: t('SLAPage.breaches.statusResolved'),
+  };
+  const policyStatusLabel = (s: string) => POLICY_STATUS[s] ?? s;
+  const breachStatusLabel = (s: string) => BREACH_STATUS[s] ?? s;
+  const SCOPE: Record<string, string> = {
+    organization: t('SLAPage.form.scopeOptions.organization'),
+    site: t('SLAPage.form.scopeOptions.site'),
+    site_group: t('SLAPage.form.scopeOptions.siteGroup'),
+    device_group: t('SLAPage.form.scopeOptions.deviceGroup'),
+    ssid: t('SLAPage.form.scopeOptions.ssid'),
+  };
+  const scopeLabel = (s: string) => SCOPE[s] ?? s;
   const confirm = useConfirm();
   const navigate = useNavigate();
   const { tab: urlTab } = useParams<{ tab?: string }>();
@@ -82,7 +120,7 @@ export default function SLAPage() {
   const [selectedBreaches, setSelectedBreaches] = useState<SLABreach[]>([]);
   const [policySearch, setPolicySearch] = useState('');
   const [breachSearch, setBreachSearch] = useState('');
-  const [breachStatus, setBreachStatus] = useState('all');
+  const [breachStatus, setBreachStatus] = useRememberedState<string>('breachStatus', 'all');
 
   const summaryQuery = useQuery({
     queryKey: ['sla-summary', { siteId: selectedSiteId }],
@@ -263,10 +301,11 @@ export default function SLAPage() {
     if (breachStatus !== 'all') list = list.filter((b) => b.status === breachStatus);
     if (breachSearch) {
       const q = breachSearch.toLowerCase();
-      list = list.filter((b) => b.violated_metric.toLowerCase().includes(q));
+      list = list.filter((b) => b.violated_metric.toLowerCase().includes(q)
+        || metricLabel(b.violated_metric).toLowerCase().includes(q));
     }
     return list;
-  }, [allBreaches, breachSearch, breachStatus]);
+  }, [allBreaches, breachSearch, breachStatus, metricLabel]);
 
   const hasQueryError = summaryQuery.isError || policiesQuery.isError || breachesQuery.isError;
 
@@ -278,7 +317,7 @@ export default function SLAPage() {
       accessorKey: 'status',
       cell: (row) => (
         <StatusBadge variant={row.status === 'active' ? 'success' : 'neutral'}>
-          {row.status}
+          {policyStatusLabel(row.status)}
         </StatusBadge>
       ),
     },
@@ -286,7 +325,7 @@ export default function SLAPage() {
       id: 'scope',
       header: t('SLAPage.columns.scope'),
       accessorKey: 'scope',
-      cell: (row) => <TypeBadge type={row.scope} />,
+      cell: (row) => <TypeBadge type={row.scope}>{scopeLabel(row.scope)}</TypeBadge>,
     },
     { id: 'scope_name', header: t('SLAPage.columns.target'), accessorKey: 'scope_name', cell: (row) => row.scope_name || '-' },
     {
@@ -300,7 +339,7 @@ export default function SLAPage() {
       header: t('SLAPage.columns.lastEvaluated'),
       accessorKey: 'last_evaluated_at',
       cell: (row) => row.last_evaluated_at
-        ? new Date(row.last_evaluated_at).toLocaleString()
+        ? formatDateTime(new Date(row.last_evaluated_at))
         : t('SLAPage.columns.never'),
     },
     {
@@ -308,7 +347,7 @@ export default function SLAPage() {
       header: '',
       sortable: false,
       cell: (row) => (
-        <Button variant="ghost" size="sm" onClick={() => setSelectedPolicy(row)}>
+        <Button aria-label={t('common:viewNamed', { name: row.name })} variant="ghost" size="sm" onClick={() => setSelectedPolicy(row)}>
           <Eye className="h-4 w-4" />
         </Button>
       ),
@@ -324,7 +363,10 @@ export default function SLAPage() {
         <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'} />
       ),
     },
-    { id: 'violated_metric', header: t('SLAPage.columns.metric'), accessorKey: 'violated_metric' },
+    {
+      id: 'violated_metric', header: t('SLAPage.columns.metric'), accessorKey: 'violated_metric',
+      cell: (b) => <span title={b.violated_metric}>{metricLabel(b.violated_metric)}</span>,
+    },
     {
       id: 'threshold',
       header: t('SLAPage.columns.threshold'),
@@ -337,7 +379,7 @@ export default function SLAPage() {
       accessorKey: 'actual_value',
       cell: (row) => (
         <span className="font-mono text-destructive">
-          {row.actual_value.toFixed(2)}
+          {formatDecimal(row.actual_value, 2)}
         </span>
       ),
     },
@@ -345,7 +387,7 @@ export default function SLAPage() {
       id: 'deviation',
       header: t('SLAPage.columns.deviation'),
       accessorKey: 'deviation_percent',
-      cell: (row) => <span className="font-mono">{row.deviation_percent.toFixed(1)}%</span>,
+      cell: (row) => <span className="font-mono">{formatPercent(row.deviation_percent, 1)}</span>,
     },
     {
       id: 'status',
@@ -353,7 +395,7 @@ export default function SLAPage() {
       accessorKey: 'status',
       cell: (row) => (
         <StatusBadge variant={BREACH_STATUS_VARIANT[row.status] || 'neutral'}>
-          {row.status}
+          {breachStatusLabel(row.status)}
         </StatusBadge>
       ),
     },
@@ -361,7 +403,7 @@ export default function SLAPage() {
       id: 'started_at',
       header: t('SLAPage.columns.started'),
       accessorKey: 'started_at',
-      cell: (row) => new Date(row.started_at).toLocaleString(),
+      cell: (row) => formatDateTime(new Date(row.started_at)),
     },
     {
       id: 'actions',
@@ -369,7 +411,7 @@ export default function SLAPage() {
       sortable: false,
       cell: (row) =>
         row.status === 'active' ? (
-          <Button
+          <Button disabled={acknowledgeBreachMutation.isPending}
             variant="ghost"
             size="sm"
             onClick={() => acknowledgeBreachMutation.mutate(row.id)}
@@ -436,8 +478,8 @@ export default function SLAPage() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="overview">{t('SLAPage.tabs.overview')}</TabsTrigger>
-          <TabsTrigger value="policies">{t('SLAPage.tabs.policies', { count: allPolicies.length })}</TabsTrigger>
-          <TabsTrigger value="breaches">{t('SLAPage.tabs.breaches', { count: allBreaches.length })}</TabsTrigger>
+          <TabsTrigger value="policies">{t('SLAPage.tabs.policiesLabel')}<TabCount>{allPolicies.length}</TabCount></TabsTrigger>
+          <TabsTrigger value="breaches">{t('SLAPage.tabs.breaches')}<TabCount>{allBreaches.length}</TabCount></TabsTrigger>
           <TabsTrigger value="reports">{t('SLAPage.tabs.reports')}</TabsTrigger>
         </TabsList>
 
@@ -464,7 +506,7 @@ export default function SLAPage() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="font-medium">{summary.worst_policy.name}</p>
-                    <p className="text-sm text-muted-foreground">{summary.worst_policy.scope}: {summary.worst_policy.scope_name || '-'}</p>
+                    <p className="text-sm text-muted-foreground">{scopeLabel(summary.worst_policy.scope)}: {summary.worst_policy.scope_name || '-'}</p>
                   </div>
                   <ComplianceGauge value={summary.worst_policy.current_compliance_percent} unavailable={t('SLAPage.stats.notAvailable')} />
                 </div>
@@ -473,14 +515,14 @@ export default function SLAPage() {
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {allPolicies.filter(p => p.status === 'active').slice(0, 6).map(policy => (
-              <Card key={policy.id} className="cursor-pointer hover:border-primary/50 transition-colors" onClick={() => setSelectedPolicy(policy)}>
+              <Card key={policy.id} className={cn('cursor-pointer hover:border-primary/50 transition-colors', PRESSABLE_FOCUS)} onClick={() => setSelectedPolicy(policy)} {...pressable(() => setSelectedPolicy(policy), { role: null })}>
                 <CardContent noOffset>
                   <div className="flex justify-between items-start mb-2">
                     <div>
                       <p className="font-medium">{policy.name}</p>
-                      <p className="text-xs text-muted-foreground">{policy.scope}: {policy.scope_name || '-'}</p>
+                      <p className="text-xs text-muted-foreground">{scopeLabel(policy.scope)}: {policy.scope_name || '-'}</p>
                     </div>
-                    <StatusBadge variant={policy.status === 'active' ? 'success' : 'neutral'}>{policy.status}</StatusBadge>
+                    <StatusBadge variant={policy.status === 'active' ? 'success' : 'neutral'}>{policyStatusLabel(policy.status)}</StatusBadge>
                   </div>
                   <ComplianceGauge value={policy.current_compliance_percent} unavailable={t('SLAPage.stats.notAvailable')} />
                 </CardContent>
@@ -493,6 +535,7 @@ export default function SLAPage() {
           <PageToolbar>
             <SearchBar
               value={policySearch}
+              resultCount={policies.length}
               onChange={setPolicySearch}
               placeholder={t('SLAPage.policies.searchPlaceholder')}
               className="w-full sm:w-auto"
@@ -505,7 +548,7 @@ export default function SLAPage() {
           </PageToolbar>
           <DataTable
             columns={policyColumns}
-            data={policies}
+            data={policies} searchQuery={policySearch}
             isLoading={policiesQuery.isLoading}
             selectable
             onSelectionChange={setSelectedPolicies}
@@ -539,12 +582,13 @@ export default function SLAPage() {
           <PageToolbar>
             <SearchBar
               value={breachSearch}
+              resultCount={breaches.length}
               onChange={setBreachSearch}
               placeholder={t('SLAPage.breaches.searchPlaceholder')}
               className="w-full sm:w-auto"
             />
             <Select value={breachStatus} onValueChange={setBreachStatus}>
-              <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder={t('SLAPage.breaches.allStatuses')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('SLAPage.breaches.allStatuses')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('SLAPage.breaches.allStatuses')}</SelectItem>
                 <SelectItem value="active">{t('SLAPage.breaches.statusActive')}</SelectItem>
@@ -560,7 +604,7 @@ export default function SLAPage() {
           </PageToolbar>
           <DataTable
             columns={breachColumns}
-            data={breaches}
+            data={breaches} searchQuery={breachSearch}
             isLoading={breachesQuery.isLoading}
             selectable
             onSelectionChange={setSelectedBreaches}
@@ -594,7 +638,7 @@ export default function SLAPage() {
             <div className="space-y-4 text-sm">
               <ComplianceGauge value={selectedPolicy.current_compliance_percent} unavailable={t('SLAPage.stats.notAvailable')} />
               <div className="grid grid-cols-2 gap-3">
-                <div><span className="text-muted-foreground">{t('SLAPage.detail.scope')}</span> {selectedPolicy.scope}</div>
+                <div><span className="text-muted-foreground">{t('SLAPage.detail.scope')}</span> {scopeLabel(selectedPolicy.scope)}</div>
                 <div><span className="text-muted-foreground">{t('SLAPage.detail.target')}</span> {selectedPolicy.scope_name || '-'}</div>
                 <div><span className="text-muted-foreground">{t('SLAPage.detail.evalWindow')}</span> {t('SLAPage.detail.minutes', { count: selectedPolicy.evaluation_window_minutes })}</div>
                 <div><span className="text-muted-foreground">{t('SLAPage.detail.consecutive')}</span> {selectedPolicy.breach_after_consecutive}</div>
@@ -604,7 +648,7 @@ export default function SLAPage() {
                 <div className="bg-muted rounded-md p-3 space-y-1">
                   {Object.entries(selectedPolicy.thresholds || {}).map(([key, val]) => (
                     <div key={key} className="flex justify-between">
-                      <span className="text-muted-foreground">{key.replace(/_/g, ' ')}</span>
+                      <span className="text-muted-foreground">{keyLabel(key)}</span>
                       <span className="font-mono">{String(val)}</span>
                     </div>
                   ))}
@@ -612,7 +656,7 @@ export default function SLAPage() {
               </div>
               {selectedPolicy.last_evaluated_at && (
                 <p className="text-xs text-muted-foreground">
-                  {t('SLAPage.detail.lastEvaluated', { date: new Date(selectedPolicy.last_evaluated_at).toLocaleString() })}
+                  {t('SLAPage.detail.lastEvaluated', { date: formatDateTime(new Date(selectedPolicy.last_evaluated_at)) })}
                 </p>
               )}
             </div>
@@ -708,7 +752,7 @@ export default function SLAPage() {
                     <FormItem>
                       <FormLabel>{t('SLAPage.form.evalWindow')}</FormLabel>
                       <FormControl>
-                        <Input type="number" {...field} />
+                        <Input type="number" min={1} {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -755,7 +799,7 @@ export default function SLAPage() {
                       <FormItem className="flex items-center gap-2 space-y-0">
                         <FormLabel className="w-40 text-xs">{t('SLAPage.form.healthScoreMin')}</FormLabel>
                         <FormControl>
-                          <Input type="number" className="flex-1" {...field} />
+                          <Input type="number" min={0} max={100} className="flex-1" {...field} />
                         </FormControl>
                       </FormItem>
                     )}
@@ -767,7 +811,7 @@ export default function SLAPage() {
                       <FormItem className="flex items-center gap-2 space-y-0">
                         <FormLabel className="w-40 text-xs">{t('SLAPage.form.uptimePercentMin')}</FormLabel>
                         <FormControl>
-                          <Input type="number" className="flex-1" {...field} />
+                          <Input type="number" min={0} max={100} className="flex-1" {...field} />
                         </FormControl>
                       </FormItem>
                     )}
@@ -779,7 +823,7 @@ export default function SLAPage() {
                       <FormItem className="flex items-center gap-2 space-y-0">
                         <FormLabel className="w-40 text-xs">{t('SLAPage.form.latencyMsMax')}</FormLabel>
                         <FormControl>
-                          <Input type="number" placeholder={t('SLAPage.form.optional')} className="flex-1" {...field} />
+                          <Input type="number" min={0} placeholder={t('SLAPage.form.optional')} className="flex-1" {...field} />
                         </FormControl>
                       </FormItem>
                     )}
@@ -836,7 +880,7 @@ export default function SLAPage() {
                 <FormItem>
                   <FormLabel>{t('SLAPage.form.evalWindow')}</FormLabel>
                   <FormControl>
-                    <Input type="number" {...field} />
+                    <Input type="number" min={1} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -852,7 +896,7 @@ export default function SLAPage() {
                     <FormItem className="flex items-center gap-2 space-y-0">
                       <FormLabel className="w-40 text-xs">{t('SLAPage.form.healthScoreMin')}</FormLabel>
                       <FormControl>
-                        <Input type="number" className="flex-1" {...field} />
+                        <Input type="number" min={0} max={100} className="flex-1" {...field} />
                       </FormControl>
                     </FormItem>
                   )}
@@ -864,7 +908,7 @@ export default function SLAPage() {
                     <FormItem className="flex items-center gap-2 space-y-0">
                       <FormLabel className="w-40 text-xs">{t('SLAPage.form.uptimePercentMin')}</FormLabel>
                       <FormControl>
-                        <Input type="number" className="flex-1" {...field} />
+                        <Input type="number" min={0} max={100} className="flex-1" {...field} />
                       </FormControl>
                     </FormItem>
                   )}
@@ -876,7 +920,7 @@ export default function SLAPage() {
                     <FormItem className="flex items-center gap-2 space-y-0">
                       <FormLabel className="w-40 text-xs">{t('SLAPage.form.latencyMsMax')}</FormLabel>
                       <FormControl>
-                        <Input type="number" placeholder={t('SLAPage.form.optional')} className="flex-1" {...field} />
+                        <Input type="number" min={0} placeholder={t('SLAPage.form.optional')} className="flex-1" {...field} />
                       </FormControl>
                     </FormItem>
                   )}

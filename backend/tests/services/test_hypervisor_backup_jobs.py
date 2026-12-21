@@ -170,6 +170,7 @@ async def test_durable_replay_and_configuration_readback(system, action):
     body = await reviewed(c, action)
     receipt = await submit(c, body)
     assert receipt.status == "applied" and receipt.provider_task.status == "pending"
+    assert receipt.failure_reason is None
     assert (await submit(c, body)).change_id == receipt.change_id
     assert len(c.state.writes) == 1 and len(await rows(c)) == 1
     await tracking.poll_due_tasks()
@@ -205,11 +206,22 @@ async def test_acknowledgement_without_matching_configuration_remains_unknown(sy
 
 @pytest.mark.parametrize(
     "changed",
-    ["retention", "enabled", "schedule", "guest_node", "storage", "defaults", "permissions"],
+    [
+        "retention",
+        "enabled",
+        "schedule",
+        "guest_node",
+        "storage",
+        "content_types",
+        "defaults",
+        "permissions",
+    ],
 )
 async def test_stale_review_never_writes(system, changed):
     c = system
     body = await reviewed(c, "update")
+    if changed == "content_types":
+        c.state.config["content"] = "backup"
     if changed == "retention":
         c.state.jobs[0]["prune-backups"] = {"keep-last": 1}
     elif changed in ("enabled", "schedule"):
@@ -224,6 +236,7 @@ async def test_stale_review_never_writes(system, changed):
         c.state.permissions["/vms/101"]["VM.Backup"] = 0
     receipt = await submit(c, body)
     assert receipt.status == "failed" and not c.state.writes
+    assert receipt.failure_reason  # why, on the receipt itself
 
 
 @pytest.mark.parametrize(
@@ -282,6 +295,41 @@ async def test_review_refusals_are_fail_closed(system, problem):
                 c.controller, BackupJobReviewRequest(**body.model_dump(exclude=jobs._CONTROL))
             )
     assert not c.state.writes and not await rows(c)
+
+
+@pytest.mark.parametrize(
+    "fleecing",
+    [
+        "enabled=1,storage=unchecked",
+        {"enabled": 1, "storage": "unchecked"},
+        {"enabled": "1"},
+        {"enabled": "yes"},
+        ["enabled"],
+    ],
+)
+async def test_enabled_or_unreadable_fleecing_refuses_review(system, fleecing):
+    c = system
+    body = await reviewed(c, "update")
+    c.state.defaults["fleecing"] = fleecing
+    async with c.sessions() as db:
+        with pytest.raises(HTTPException) as refused:
+            await jobs.HypervisorBackupJobService(db, c.user).review(
+                c.controller, BackupJobReviewRequest(**body.model_dump(exclude=jobs._CONTROL))
+            )
+    assert refused.value.status_code == 409
+    assert not c.state.writes and not await rows(c)
+
+
+@pytest.mark.parametrize("action", ["create", "update"])
+@pytest.mark.parametrize("fleecing", [{"enabled": 0}, "0", "enabled=0,storage=x", {}])
+async def test_fleecing_off_as_proxmox_ve_9_lists_it_is_reviewed(system, action, fleecing):
+    """A VE 9 node lists ``fleecing: {"enabled": 0}`` in its vzdump defaults even with
+    fleecing off; that refused every backup job review (lab PVE 9.3.1)."""
+    c = system
+    c.state.defaults["fleecing"] = fleecing
+    body = await reviewed(c, action)
+    assert (await submit(c, body)).status == "applied"
+    assert len(c.state.writes) == 1
 
 
 @pytest.mark.parametrize("mode", ["timeout", "reject", "unexpected_ack"])
@@ -688,3 +736,15 @@ async def test_nonpropagating_backup_grant_revoked_after_review_blocks_write(
     c.state.permissions[path].pop(privilege)
     assert (await submit(c, body)).status == "failed"
     assert not c.state.writes
+
+
+async def test_backup_storage_listed_in_another_order_is_the_same_storage(system):
+    """Proxmox lists a storage's content types and nodes in a different order on each read
+    (lab PVE 9.3.1, 2026-12-08); a review must not see that as a changed storage."""
+    c = system
+    c.state.config["nodes"] = "pve1,pve2"
+    body = await reviewed(c, "update")
+    c.state.config["content"] = "iso,backup"
+    c.state.config["nodes"] = "pve2,pve1"
+    receipt = await submit(c, body)
+    assert receipt.status == "applied" and len(c.state.writes) == 1

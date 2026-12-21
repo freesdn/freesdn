@@ -117,6 +117,66 @@ async def test_tunnel_health_history_reads_the_logdb() -> None:
     assert "vpn.vpn_health_checks" in sql
 
 
+def _event_record_readers() -> set[str]:
+    """EventService methods that query EventRecord, directly or through another."""
+    from app.services import event_service
+
+    tree = ast.parse(Path(event_service.__file__).read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EventService")
+    methods = {
+        fn.name: fn for fn in cls.body if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    readers = {
+        name
+        for name, fn in methods.items()
+        if any(isinstance(n, ast.Name) and n.id == "EventRecord" for n in ast.walk(fn))
+    }
+    while True:
+        more = {
+            name
+            for name, fn in methods.items()
+            if name not in readers
+            and any(
+                isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == "self"
+                and n.attr in readers
+                for n in ast.walk(fn)
+            )
+        }
+        if not more:
+            return readers
+        readers |= more
+
+
+def test_every_event_route_reading_event_records_takes_a_logdb_session() -> None:
+    """The ORM side of the rule above: ``POST /events/replay`` read EventRecord through
+    the main session, a 500 ("relation does not exist") on every install (fsdn-lab,
+    2026-12-11), while the suite, whose LogDB is the main database, passed."""
+    import inspect
+
+    from fastapi.routing import APIRoute
+
+    from app.api.v1.endpoints import events
+    from app.db import get_logdb_session, get_session
+
+    readers = _event_record_readers()
+    assert {"get_events", "replay_and_publish"} <= readers
+    checked, wrong = 0, []
+    for route in events.router.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        source = inspect.getsource(route.endpoint)
+        if not any(f"service.{name}(" in source for name in readers):
+            continue
+        checked += 1
+        calls = {dep.call for dep in route.dependant.dependencies}
+        if get_logdb_session not in calls or get_session in calls:
+            wrong.append(f"{sorted(route.methods)} {route.path}")
+    assert checked >= 5
+    assert wrong == []
+
+
 @pytest.mark.parametrize(
     "snippet", ["SELECT 1 FROM vpn.vpn_health_checks", "DELETE FROM events.event_records"]
 )

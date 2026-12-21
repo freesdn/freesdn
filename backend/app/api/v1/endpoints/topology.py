@@ -16,8 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db
-from app.core.dependencies import CurrentUser, require_permissions
-from app.core.site_access import assert_can_access_site
+from app.core.dependencies import CurrentUser, changes_nothing, require_permissions
+from app.core.site_access import assert_can_access_site, reachable_site_ids
 from app.models.core import Site
 from app.schemas.topology import (
     TopologyGraphResponse,
@@ -72,7 +72,7 @@ async def get_topology_graph(
         site_id=site_id,
         user_id=user.id,
         include_health=include_health,
-        accessible_site_ids=(user.accessible_site_ids if user.is_site_limited else None),
+        accessible_site_ids=reachable_site_ids(user),
     )
     return graph
 
@@ -134,7 +134,7 @@ async def save_topology_layout(
     return layout
 
 
-@router.post("/auto-layout/{site_id}")
+@router.post("/auto-layout/{site_id}", dependencies=[Depends(changes_nothing)])
 async def auto_layout(
     site_id: UUID,
     algorithm: str = Query("auto", pattern="^(auto|hierarchical|force_directed)$"),

@@ -40,6 +40,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { SwitchPortProfile } from '@/lib/api';
+import { humanizeValue } from '@/lib/statusText';
 
 const getProfileIcon = (type: string): LucideIcon => {
   switch (type) {
@@ -147,7 +148,7 @@ export function ProfilesTab({
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">{t('ProfilesTab.fields.profileType')}</span>
-                  <span className="capitalize">{profile.profile_type}</span>
+                  <span>{humanizeValue(String(profile.profile_type))}</span>
                 </div>
                 {profile.native_vlan != null && (
                   <div className="flex justify-between">

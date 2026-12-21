@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
+from app.core.url_secrets import reply_text
 from app.db.session import get_session
 from app.schemas.gateway_vpn import (
     PendingChangeRequest,
@@ -116,7 +117,7 @@ async def stage_unifi_clients_change(
         except Exception as exc:
             raise HTTPException(
                 400,
-                detail=(f"unifi.clients.* target_id must be a MAC address: {exc}"),
+                detail=(reply_text(f"unifi.clients.* target_id must be a MAC address: {exc}")),
             ) from exc
     svc = GatewayUniFiClientsService(session)
     change = await svc.stage_change(

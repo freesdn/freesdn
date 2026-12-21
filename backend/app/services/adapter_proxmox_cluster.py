@@ -45,6 +45,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.validation import validate_id, validate_upid
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter
@@ -97,6 +98,10 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox cluster-wide config."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     # ── Adapter helper ──────────────────────────────────────────────
 
@@ -124,13 +129,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "data": redact_secrets(result.data),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -150,13 +155,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -176,13 +181,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -197,13 +202,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "data": redact_secrets(result.data) if result.success else {},
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -218,13 +223,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -239,13 +244,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -264,7 +269,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             await adapter.disconnect()
         if not result.success:
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
 
         # Multi-tenant filter. On a
@@ -288,7 +293,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             "node": node,
             "ok": result.success,
             "items": items,
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -314,7 +319,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
@@ -322,7 +327,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             "upid": upid,
             "ok": result.success,
             "data": redact_secrets(result.data),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -347,7 +352,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
@@ -355,7 +360,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             "upid": upid,
             "ok": result.success,
             "items": redact_list(result.data) if result.success else [],
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -372,13 +377,13 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "ok": result.success,
             "data": redact_secrets(result.data) if result.success else {},
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -401,14 +406,14 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
             raise HTTPException(
-                status_code=502, detail=result.error or "Proxmox cluster query failed"
+                status_code=502, detail=reply_text(result.error) or "Proxmox cluster query failed"
             )
         return {
             "controller_id": controller_id,
             "node": node,
             "ok": result.success,
             "data": redact_secrets(result.data) if result.success else {},
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 

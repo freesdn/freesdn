@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.adapters.mesh_status import parse_netbird_status
+from app.core.url_secrets import reply_text
 from app.schemas.vpn import _assert_openvpn_config_safe, _assert_wireguard_config_safe
 
 if TYPE_CHECKING:
@@ -181,6 +183,37 @@ async def _communicate_or_kill(
 _HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._:-]{0,253})$")
 
 
+async def icmp_ping(target: str, timeout: float = 5.0) -> float | None:
+    """One ICMP echo to ``target`` from FreeSDN's own network namespace, which the VPN
+    sidecar's tunnels share (its routes are FreeSDN's): the round trip in ms, or None.
+    For what no daemon of its own pings: an OpenVPN or WireGuard far side, a NetBird
+    peer, a host a tunnel routes."""
+    if not _is_safe_host_token(target):
+        logger.warning("VPN ping: rejecting unsafe target %r", target)
+        return None
+    try:
+        result = await asyncio.create_subprocess_exec(
+            "ping",
+            "-c",
+            "1",
+            "-W",
+            str(int(timeout)),
+            "--",
+            target,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await asyncio.wait_for(result.communicate(), timeout=timeout + 1)
+        if result.returncode == 0:
+            output = stdout.decode()
+            if "time=" in output:
+                return float(output.split("time=")[-1].split(" ")[0])
+        return None
+    except Exception as e:
+        logger.debug("VPN ping failed: %s", e)
+        return None
+
+
 def _is_safe_host_token(value: str) -> bool:
     """Return True if ``value`` is safe to pass as a positional host arg.
 
@@ -225,6 +258,83 @@ def _is_safe_unit_instance(value: str) -> bool:
     if not value or not isinstance(value, str):
         return False
     return bool(_UNIT_INSTANCE_RE.match(value))
+
+
+# Why an OpenVPN tunnel is not up: the last line of openvpn's log that is one of
+# these messages (other log text never passes), without its timestamp. The VPN
+# sidecar applies the same pattern (OVPN_REASON_RE in vpn-sidecar-entrypoint.sh,
+# compared by a test) and publishes the line, since only it can read the log.
+OPENVPN_REASON_RE = (
+    "RESOLVE: Cannot resolve|TLS Error|TLS key negotiation failed|VERIFY ERROR|AUTH_FAILED"
+    "|Options error|Exiting due to fatal error|Cannot open TUN|Connection refused"
+    "|Network is unreachable|No route to host"
+)
+_OPENVPN_REASON = re.compile(OPENVPN_REASON_RE)
+_OPENVPN_LOG_TIME = re.compile(r"^\d{4}-\d{2}-\d{2} [0-9:]{8} ")
+OPENVPN_REASON_MAX = 240
+
+# Given to every openvpn FreeSDN starts, before ``--config`` (the sidecar passes the
+# same, compared by a test): on a UDP tunnel the server learns of a disconnect at once.
+OPENVPN_EXIT_NOTIFY_ARGS = ("--explicit-exit-notify", "1")
+
+
+def openvpn_reason(log_tail: str) -> str | None:
+    """The last line of an openvpn log tail that says why the tunnel is not up."""
+    lines = [ln for ln in log_tail.replace("\r", "").split("\n") if _OPENVPN_REASON.search(ln)]
+    if not lines:
+        return None
+    return _OPENVPN_LOG_TIME.sub("", lines[-1])[:OPENVPN_REASON_MAX] or None
+
+
+# Why `wg-quick up` failed, as one fixed sentence. wg quotes what it could not read
+# ("Key is not the correct length or format: `<text>'", "Line unrecognized: `<line>'")
+# and that text can be key material, so wg's own words stay in the host's log. The VPN
+# sidecar has the same table (_wg_up_reason in vpn-sidecar-entrypoint.sh; a test runs
+# both over the same outputs). The first match wins: wg ends every parse failure with
+# "Configuration parsing error", so the specific causes come first.
+WIREGUARD_UP_REASONS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("Key is not the correct length or format",),
+        "A key in the configuration is not a valid WireGuard key",
+    ),
+    (
+        ("Name does not resolve", "Name or service not known", "Temporary failure in name"),
+        "The peer's endpoint host name does not resolve",
+    ),
+    (("Unable to find port of endpoint",), "The peer's endpoint has no port"),
+    (
+        ("Line unrecognized", "Unable to parse", "Configuration parsing error"),
+        "The configuration could not be parsed",
+    ),
+    (
+        ("Address in use", "Address already in use"),
+        "The listen port is already in use on this host",
+    ),
+    (("File exists",), "An address or route of this tunnel already exists on this host"),
+    (("resolvconf: ",), "The DNS setting could not be applied on this host"),
+    (
+        ("Operation not supported", "Protocol not supported", "Operation not permitted"),
+        "This host could not create the WireGuard interface",
+    ),
+)
+WIREGUARD_UP_FAILED = "wg-quick could not bring the tunnel up"
+# Published by the sidecar when it will not run a config (defense in depth: the api
+# refuses these keys before a config reaches the disk).
+WIREGUARD_REFUSED = (
+    "The configuration runs commands (PreUp, PostUp, PreDown or PostDown), which FreeSDN refuses"
+)
+WIREGUARD_REASONS = frozenset(
+    [message for _, message in WIREGUARD_UP_REASONS] + [WIREGUARD_UP_FAILED, WIREGUARD_REFUSED]
+)
+
+
+def wireguard_up_reason(output: str) -> str:
+    """The fixed sentence for what `wg-quick up` printed when it failed."""
+    text = output.replace("\r", "")
+    for needles, message in WIREGUARD_UP_REASONS:
+        if any(needle in text for needle in needles):
+            return message
+    return WIREGUARD_UP_FAILED
 
 
 # =============================================================================
@@ -787,6 +897,16 @@ def _launch_tailscaled_supervisor() -> bool:
         return False
 
 
+def _login_server_args(login_server: str | None) -> list[str]:
+    """``tailscale up`` flags for a self-hosted control server (Headscale), none for
+    Tailscale's own. A node logged in to one server refuses another without
+    ``--force-reauth`` ("can't change --login-server without --force-reauth"); the
+    caller asked to log in to this server, so the node logs in again."""
+    if not login_server:
+        return []
+    return [f"--login-server={login_server}", "--force-reauth"]
+
+
 class TailscaleSetupService:
     """
     Enterprise-grade Tailscale agent setup and lifecycle management.
@@ -1026,8 +1146,9 @@ class TailscaleSetupService:
                 "success": False,
                 "message": (
                     "Could not ask the Tailscale runtime container to start "
-                    f"({exc.strerror or exc}). The api needs the tailscale_run volume "
-                    "at /var/run/tailscale, as docker-compose.yml mounts it."
+                    f"({reply_text(exc.strerror or str(exc))}). The api needs the "
+                    "tailscale_run volume at /var/run/tailscale, as docker-compose.yml "
+                    "mounts it."
                 ),
                 "state": "daemon_stopped",
             }
@@ -1139,7 +1260,7 @@ class TailscaleSetupService:
             }
         except Exception as e:
             logger.error("Failed to start tailscaled: %s", e)
-            return {"success": False, "message": str(e), "state": "error"}
+            return {"success": False, "message": reply_text(e), "state": "error"}
 
     # ── authentication ───────────────────────────────────────────────────
 
@@ -1152,6 +1273,7 @@ class TailscaleSetupService:
         advertise_exit_node: bool = False,
         shields_up: bool = False,
         netfilter_mode: str | None = None,
+        login_server: str | None = None,
     ) -> dict[str, Any]:
         """
         Authenticate and connect using a pre-authenticated key.
@@ -1164,11 +1286,14 @@ class TailscaleSetupService:
         otherwise fight over the shared 100.64.0.0/10 range (Tailscale's daemon
         aggressively grabs the packets). The endpoint passes "off" automatically
         when a NetBird connection is also configured.
+
+        ``login_server`` is a self-hosted control server (Headscale); see
+        ``_login_server_args``.
         """
         if not auth_key:
             return {"success": False, "message": "Auth key is required.", "state": "needs_login"}
 
-        cmd = ["tailscale", "up", "--reset"]
+        cmd = ["tailscale", "up", "--reset", *_login_server_args(login_server)]
         if hostname:
             cmd.append(f"--hostname={hostname}")
         if accept_routes:
@@ -1182,11 +1307,20 @@ class TailscaleSetupService:
         if netfilter_mode in ("off", "nodivert", "on"):
             cmd.append(f"--netfilter-mode={netfilter_mode}")
 
-        # Pass auth key via env var to avoid exposure in process listing
-        import os
-
-        env = {**os.environ, "TS_AUTHKEY": auth_key}
-        rc, stdout, stderr = await self._run_cmd(*cmd, timeout=60.0, env=env)
+        # The CLI takes the key only from --auth-key (tailscale 1.104: TS_AUTHKEY is read
+        # by containerboot, never by `tailscale up`, so the key this method used to put in
+        # the environment was ignored and the node kept its old login or waited for a
+        # browser). ``file:<path>`` keeps the key out of the process list; /tmp is each
+        # backend container's private tmpfs, and the file is gone when the call returns.
+        fd, key_path = tempfile.mkstemp(prefix="ts-authkey-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(auth_key)
+            cmd.append(f"--auth-key=file:{key_path}")
+            rc, stdout, stderr = await self._run_cmd(*cmd, timeout=60.0)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(key_path)
 
         if rc == 0:
             # Wait for connection to stabilize
@@ -1212,15 +1346,17 @@ class TailscaleSetupService:
         hostname: str | None = None,
         accept_routes: bool = True,
         netfilter_mode: str | None = None,
+        login_server: str | None = None,
     ) -> dict[str, Any]:
         """
         Start interactive (browser-based) login.
 
         Returns a URL the admin opens in their browser to authorize this node.
         ``netfilter_mode="off"`` lets Tailscale coexist with NetBird on the shared
-        100.64.0.0/10 range (see login_with_authkey).
+        100.64.0.0/10 range (see login_with_authkey). A ``login_server`` (Headscale)
+        may answer with an http:// URL.
         """
-        cmd = ["tailscale", "up", "--reset"]
+        cmd = ["tailscale", "up", "--reset", *_login_server_args(login_server)]
         if hostname:
             cmd.append(f"--hostname={hostname}")
         if accept_routes:
@@ -1247,10 +1383,10 @@ class TailscaleSetupService:
                             timeout=2.0,  # type: ignore[union-attr]
                         )
                         text = line.decode().strip()
-                        if "https://" in text:
+                        if "https://" in text or "http://" in text:
                             # Extract URL
                             for word in text.split():
-                                if word.startswith("https://"):
+                                if word.startswith(("https://", "http://")):
                                     login_url = word
                                     break
                             if login_url:
@@ -1296,7 +1432,12 @@ class TailscaleSetupService:
 
         except Exception as e:
             logger.error("Interactive login failed: %s", e)
-            return {"success": False, "message": str(e), "login_url": None, "state": "error"}
+            return {
+                "success": False,
+                "message": reply_text(e),
+                "login_url": None,
+                "state": "error",
+            }
 
     # ── configuration ────────────────────────────────────────────────────
 
@@ -1445,6 +1586,41 @@ def get_tailscale_setup() -> TailscaleSetupService:
 # =============================================================================
 
 
+def _apply_peer_stats(conn: VPNConnection, rows: list[list[str]]) -> None:
+    """``conn``'s endpoint, allowed IPs, latest handshake and bytes from its peers'
+    rows (endpoint, allowed IPs, handshake in unix seconds with 0 for never, rx, tx).
+
+    The bytes add up over the peers and the handshake is the latest: each peer's
+    used to overwrite the one before, so a second peer hid the first one's traffic.
+    A row that does not read as one is skipped."""
+    endpoint: str | None = None
+    allowed: list[str] = []
+    latest = 0
+    rx = tx = 0
+    seen = False
+    for row in rows:
+        if len(row) != 5 or not all(p.isdigit() for p in row[2:5]):
+            continue
+        seen = True
+        if endpoint is None and row[0] not in ("", "(none)"):
+            endpoint = row[0]
+        if row[1] not in ("", "(none)"):
+            allowed += [a for a in row[1].split(",") if a and a not in allowed]
+        latest = max(latest, int(row[2]))
+        rx += int(row[3])
+        tx += int(row[4])
+    if not seen:
+        return
+    conn.extra_data["peer_count"] = sum(
+        1 for row in rows if len(row) == 5 and all(p.isdigit() for p in row[2:5])
+    )
+    conn.endpoint = endpoint
+    conn.allowed_ips = allowed
+    conn.last_handshake = datetime.fromtimestamp(latest, tz=UTC) if latest else None
+    conn.rx_bytes = rx
+    conn.tx_bytes = tx
+
+
 class WireGuardService:
     """
     Service for managing WireGuard VPN connections.
@@ -1509,9 +1685,12 @@ class WireGuardService:
             try:
                 self._materialize_config(interface, config_content)
             except ValueError as e:
-                return {"success": False, "message": f"Rejected WireGuard config: {e}"}
+                return {"success": False, "message": f"Rejected WireGuard config: {reply_text(e)}"}
             except OSError as e:
-                return {"success": False, "message": f"Could not write WireGuard config: {e}"}
+                return {
+                    "success": False,
+                    "message": f"Could not write WireGuard config: {reply_text(e)}",
+                }
         if not os.path.exists(cfg):
             return {"success": False, "message": f"No WireGuard config found at {cfg}"}
         if self.sidecar:
@@ -1520,7 +1699,10 @@ class WireGuardService:
                 with open(os.path.join(self.desired_dir, interface), "w"):
                     pass
             except OSError as e:
-                return {"success": False, "message": f"Could not request connection: {e}"}
+                return {
+                    "success": False,
+                    "message": f"Could not request connection: {reply_text(e)}",
+                }
             return {
                 "success": True,
                 "message": f"WireGuard {interface} requested (the VPN sidecar will bring it up)",
@@ -1537,7 +1719,10 @@ class WireGuardService:
             except FileNotFoundError:
                 pass
             except OSError as e:
-                return {"success": False, "message": f"Could not request disconnect: {e}"}
+                return {
+                    "success": False,
+                    "message": f"Could not request disconnect: {reply_text(e)}",
+                }
             return {
                 "success": True,
                 "message": f"WireGuard {interface} stop requested (sidecar will take it down)",
@@ -1553,11 +1738,31 @@ class WireGuardService:
             await self.disconnect(interface)
         except Exception:
             logger.debug("WireGuard cleanup disconnect failed", exc_info=True)
-        for p in (self._conf_path(interface), os.path.join(self.run_dir, f"{interface}.status")):
+        for p in (
+            self._conf_path(interface),
+            *(
+                os.path.join(self.run_dir, f"{interface}.{ext}")
+                for ext in ("status", "reason", "uperr", "upat", "peers")
+            ),
+        ):
             try:
                 os.remove(p)
             except OSError:
                 pass
+
+    async def get_reason(self, interface: str) -> str | None:
+        """Why the tunnel is not up: the fixed sentence the VPN sidecar published after
+        `wg-quick up` failed (never wg's own words, which can quote a key). Anything
+        else in the file is ignored. Without the sidecar, connect returns the sentence."""
+        if not self.sidecar or not _is_safe_iface_name(interface):
+            return None
+        path = os.path.join(self.run_dir, f"{interface}.reason")
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(512).strip()
+        except OSError:
+            return None
+        return text if text in WIREGUARD_REASONS else None
 
     async def _wg_quick(self, interface: str, cmd: str) -> dict[str, Any]:
         """Run `wg-quick up|down <iface>` (single-container path; needs NET_ADMIN)."""
@@ -1572,7 +1777,14 @@ class WireGuardService:
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
             if proc.returncode == 0:
                 return {"success": True, "message": f"WireGuard interface {cmd}"}
-            return {"success": False, "message": stderr.decode(errors="replace")[:500]}
+            if cmd == "up":
+                # wg quotes the text it could not read, which can be a key
+                return {
+                    "success": False,
+                    "message": wireguard_up_reason(stderr.decode(errors="replace")),
+                }
+            # wg-quick quotes the config line it could not use, which can hold a key.
+            return {"success": False, "message": reply_text(stderr.decode(errors="replace"))}
         except TimeoutError:
             return {"success": False, "message": "WireGuard command timed out"}
         except FileNotFoundError:
@@ -1661,15 +1873,22 @@ class WireGuardService:
             logger.warning("WireGuard: rejecting unsafe interface name %r", interface)
             return None
         if self.sidecar:
-            # Detailed peer stats need `wg show <iface> dump` (NET_ADMIN); the api
-            # doesn't have it. Report status from the sidecar-published status file;
-            # rx/tx/handshake are unavailable from here (left at defaults).
+            # `wg show <iface> dump` needs NET_ADMIN, which only the sidecar has: it
+            # publishes the status and each peer's stats (no keys). These were
+            # left at defaults, so every connection showed no handshake and 0 bytes.
             st = await self._get_connection_status(interface)
             if st == VPNStatus.NOT_CONFIGURED:
                 return None
-            return VPNConnection(
+            conn = VPNConnection(
                 id=interface, name=interface, vpn_type=VPNType.WIREGUARD, status=st
             )
+            try:
+                with open(os.path.join(self.run_dir, f"{interface}.peers")) as f:
+                    rows = [line.split("\t") for line in f.read().splitlines()]
+            except OSError:
+                rows = []
+            _apply_peer_stats(conn, rows)
+            return conn
         try:
             result = await asyncio.create_subprocess_exec(
                 "wg",
@@ -1696,21 +1915,10 @@ class WireGuardService:
                 status=VPNStatus.CONNECTED,
             )
 
-            for line in lines[1:]:  # Skip interface line
-                parts = line.split("\t")
-                if len(parts) >= 7:
-                    # public_key, psk, endpoint, allowed_ips, latest_handshake, rx, tx
-                    conn.endpoint = parts[2] if parts[2] != "(none)" else None
-                    conn.allowed_ips = parts[3].split(",") if parts[3] != "(none)" else []
-
-                    # Parse handshake timestamp
-                    handshake_ts = int(parts[4]) if parts[4] != "0" else 0
-                    if handshake_ts:
-                        conn.last_handshake = datetime.fromtimestamp(handshake_ts, tz=UTC)
-
-                    conn.rx_bytes = int(parts[5])
-                    conn.tx_bytes = int(parts[6])
-
+            # Peer lines (skip the interface line): public_key, psk, endpoint,
+            # allowed_ips, latest_handshake, rx, tx, keepalive.
+            rows = [line.split("\t") for line in lines[1:]]
+            _apply_peer_stats(conn, [r[2:7] for r in rows if len(r) >= 7])
             return conn
 
         except Exception as e:
@@ -2041,6 +2249,26 @@ class OpenVPNService:
             pass
         return VPNStatus.CONNECTING
 
+    async def get_reason(self, connection_name: str) -> str | None:
+        """Why the tunnel is not up, from openvpn's own log ("RESOLVE: Cannot resolve
+        host address: ...", "TLS Error: ..."); None when its log says nothing. In
+        sidecar mode the sidecar publishes the line (only it can read the log)."""
+        if not _is_safe_unit_instance(connection_name):
+            return None
+        if self.sidecar:
+            path = os.path.join(self.run_dir, f"{connection_name}.reason")
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read(OPENVPN_REASON_MAX + 2).strip()
+            except OSError:
+                return None
+            return text[:OPENVPN_REASON_MAX] or None
+        try:
+            with open(self._paths(connection_name)[2], encoding="utf-8", errors="ignore") as f:
+                return openvpn_reason(f.read()[-8000:])
+        except OSError:
+            return None
+
     async def get_status(self, connection_name: str) -> dict[str, Any]:
         """Get detailed status of OpenVPN connection."""
         status = await self._get_connection_status(connection_name)
@@ -2127,9 +2355,12 @@ class OpenVPNService:
             try:
                 self._materialize_config(connection_name, config_content)
             except ValueError as e:
-                return {"success": False, "message": f"Rejected OpenVPN config: {e}"}
+                return {"success": False, "message": f"Rejected OpenVPN config: {reply_text(e)}"}
             except OSError as e:
-                return {"success": False, "message": f"Could not write OpenVPN config: {e}"}
+                return {
+                    "success": False,
+                    "message": f"Could not write OpenVPN config: {reply_text(e)}",
+                }
         if not os.path.exists(cfg):
             return {"success": False, "message": f"No OpenVPN config found at {cfg}"}
         if self.sidecar:
@@ -2139,7 +2370,10 @@ class OpenVPNService:
                 with open(os.path.join(self.desired_dir, connection_name), "w"):
                     pass
             except OSError as e:
-                return {"success": False, "message": f"Could not request connection: {e}"}
+                return {
+                    "success": False,
+                    "message": f"Could not request connection: {reply_text(e)}",
+                }
             return {
                 "success": True,
                 "message": f"OpenVPN {connection_name} requested (the VPN sidecar will bring it up)",
@@ -2151,6 +2385,11 @@ class OpenVPNService:
             os.makedirs(self.log_dir, exist_ok=True)
             result = await asyncio.create_subprocess_exec(
                 "openvpn",
+                # On a UDP tunnel, tell the server when we disconnect, so it ends the
+                # session at once instead of waiting out its keepalive (OPNsense listed
+                # it 30 s later). Before --config: a config's own value wins. OpenVPN
+                # ignores it for TCP (a NOTICE in the log, not an error).
+                *OPENVPN_EXIT_NOTIFY_ARGS,
                 "--config",
                 cfg,
                 "--cd",
@@ -2170,7 +2409,9 @@ class OpenVPNService:
             if result.returncode not in (0, None):
                 return {
                     "success": False,
-                    "message": stderr.decode().strip() or "openvpn failed to start",
+                    # OpenVPN quotes the config line it refused, which can hold a login.
+                    "message": reply_text(stderr.decode(errors="replace").strip())
+                    or "openvpn failed to start",
                 }
             await asyncio.sleep(1.0)  # let the daemon write its pidfile + begin negotiating
             status = await self._get_connection_status(connection_name)
@@ -2186,7 +2427,7 @@ class OpenVPNService:
         except FileNotFoundError:
             return {"success": False, "message": "openvpn is not installed in this container"}
         except Exception as e:
-            return {"success": False, "message": str(e)}
+            return {"success": False, "message": reply_text(e)}
 
     async def disconnect(self, connection_name: str) -> dict[str, Any]:
         """Stop the managed OpenVPN process (SIGTERM, then SIGKILL if it lingers).
@@ -2201,7 +2442,10 @@ class OpenVPNService:
             except FileNotFoundError:
                 pass
             except OSError as e:
-                return {"success": False, "message": f"Could not request disconnect: {e}"}
+                return {
+                    "success": False,
+                    "message": f"Could not request disconnect: {reply_text(e)}",
+                }
             return {
                 "success": True,
                 "message": f"OpenVPN {connection_name} stop requested (sidecar will take it down)",
@@ -2228,7 +2472,7 @@ class OpenVPNService:
             self._remove_pidfile(pidfile)
             return {"success": True, "message": f"OpenVPN {connection_name} already stopped"}
         except Exception as e:
-            return {"success": False, "message": str(e)}
+            return {"success": False, "message": reply_text(e)}
 
     async def cleanup(self, connection_name: str) -> None:
         """Disconnect AND remove the materialized config (used on connection delete)
@@ -2242,6 +2486,7 @@ class OpenVPNService:
         for p in (
             self._paths(connection_name)[0],
             os.path.join(self.run_dir, f"{connection_name}.status"),
+            os.path.join(self.run_dir, f"{connection_name}.reason"),
         ):
             try:
                 os.remove(p)
@@ -2453,44 +2698,8 @@ class NetbirdService:
             return self._remember({"connected": False, "management_state": "Error", "peers": []})
 
     def _parse_status(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Parse Netbird status JSON output."""
-        # `or {}` / `or []` guard the NeedsLogin state: a reachable-but-not-yet-
-        # authenticated daemon emits `"peers": null` (and null management/signal),
-        # so `.get(k, {})` returns None and the parse would crash — reporting
-        # management_state="Error" for a correctly-wired daemon.
-        peers = []
-        for peer in (data.get("peers") or {}).get("details") or []:
-            peers.append(
-                {
-                    "id": peer.get("fqdn", peer.get("ip", "")),
-                    "name": peer.get("fqdn", "").split(".")[0],
-                    "hostname": peer.get("fqdn", ""),
-                    "ip": peer.get("ip", ""),
-                    "status": peer.get("connStatus", "disconnected"),
-                    "direct": peer.get("direct", False),
-                    "relay": peer.get("relayAddress", ""),
-                    "last_handshake": peer.get("lastWireguardHandshake", ""),
-                    "routes": peer.get("routes", []),
-                }
-            )
-
-        mgmt = data.get("management") or {}
-        signal = data.get("signal") or {}
-        management_connected = mgmt.get("connected", False)
-        signal_connected = signal.get("connected", False)
-
-        return {
-            "connected": management_connected and signal_connected,
-            "management_state": "Running" if management_connected else "Disconnected",
-            "signal_state": "Running" if signal_connected else "Disconnected",
-            "management_url": mgmt.get("url", ""),
-            "self_ip": data.get("ip", ""),
-            "fqdn": data.get("fqdn", ""),
-            "interface": data.get("interfaceName", ""),
-            "peers": peers,
-            "peer_count": len(peers),
-            "connected_peers": sum(1 for p in peers if p["status"] == "connected"),
-        }
+        """Parse ``netbird status --json`` (``app/adapters/mesh_status.py``)."""
+        return parse_netbird_status(data)
 
     async def list_peers(self) -> list[dict[str, Any]]:
         """List all Netbird peers (including self)."""
@@ -2510,36 +2719,8 @@ class NetbirdService:
         return None
 
     async def ping(self, target: str, timeout: float = 5.0) -> float | None:
-        """Ping a Netbird peer."""
-        if not _is_safe_host_token(target):
-            logger.warning("Netbird ping: rejecting unsafe target %r", target)
-            return None
-        try:
-            result = await asyncio.create_subprocess_exec(
-                "ping",
-                "-c",
-                "1",
-                "-W",
-                str(int(timeout)),
-                "--",
-                target,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await asyncio.wait_for(
-                result.communicate(),
-                timeout=timeout + 1,
-            )
-
-            if result.returncode == 0:
-                output = stdout.decode()
-                if "time=" in output:
-                    latency_str = output.split("time=")[-1].split(" ")[0]
-                    return float(latency_str)
-            return None
-        except Exception as e:
-            logger.debug("Netbird ping failed: %s", e)
-            return None
+        """Ping a Netbird peer (a plain ping: NetBird routes it)."""
+        return await icmp_ping(target, timeout)
 
     async def connect(
         self, setup_key: str | None = None, management_url: str | None = None
@@ -2603,9 +2784,10 @@ class NetbirdService:
             # failed: …") to stdout, not stderr — fall back to stdout so the
             # failure is never reported with an empty message.
             msg = stderr.decode(errors="replace").strip() or stdout.decode(errors="replace").strip()
-            return {"success": False, "message": msg or "netbird up failed"}
+            # The CLI can quote the management URL it could not reach, with a login.
+            return {"success": False, "message": reply_text(msg) or "netbird up failed"}
         except Exception as e:
-            return {"success": False, "message": str(e) or repr(e)}
+            return {"success": False, "message": reply_text(str(e) or repr(e))}
         finally:
             if key_file:
                 try:
@@ -2624,9 +2806,13 @@ class NetbirdService:
             stdout, stderr = await asyncio.wait_for(result.communicate(), timeout=30)
             if result.returncode == 0:
                 return {"success": True, "message": "Netbird disconnected"}
-            return {"success": False, "message": stderr.decode().strip()}
+            return {
+                "success": False,
+                "message": reply_text(stderr.decode(errors="replace").strip())
+                or "netbird down failed",
+            }
         except Exception as e:
-            return {"success": False, "message": str(e)}
+            return {"success": False, "message": reply_text(e)}
 
     async def discover_site_devices(self, subnet: str) -> list[dict[str, Any]]:
         """Discover devices accessible via Netbird routes."""
@@ -2877,6 +3063,67 @@ def get_vpn_manager() -> VPNManagerService:
 # =============================================================================
 
 
+def openvpn_connection_name(record_id: UUID) -> str:
+    """The name of a saved OpenVPN connection's config file and daemon process."""
+    return f"ovpn-{record_id.hex}"
+
+
+def wireguard_interface_name(record_id: UUID) -> str:
+    """A saved WireGuard connection's interface: `wg` + 12 hex of the id, 14 characters
+    (Linux caps interface names at 15)."""
+    return f"wg{record_id.hex[:12]}"
+
+
+# Only the tunnel daemon can say whether one of these is up: the endpoint answering a
+# ping says nothing about the tunnel. sync_live_connections sets their status.
+DAEMON_STATUS_VPN_TYPES = frozenset({"openvpn", "wireguard", "tailscale", "netbird"})
+
+
+async def daemon_status(
+    manager: VPNManagerService,
+    vpn_type: str,
+    record_id: UUID,
+    shared: dict[str, str | None] | None = None,
+) -> str | None:
+    """A saved connection's state as its daemon reports it: "connected", "connecting",
+    "disconnected" or "not_configured"; None when the daemon could not be asked.
+
+    Tailscale and NetBird each run one daemon for every connection of their type;
+    ``shared`` keeps their answer for the rest of a sweep."""
+    try:
+        if vpn_type == "openvpn":
+            name = openvpn_connection_name(record_id)
+            return str((await manager.openvpn.get_status(name))["status"])
+        if vpn_type == "wireguard":
+            iface = wireguard_interface_name(record_id)
+            return str((await manager.wireguard.get_status(iface))["status"])
+        if shared is not None and vpn_type in shared:
+            return shared[vpn_type]
+        state: str | None = None
+        if vpn_type == "tailscale":
+            backend = (await manager.tailscale.get_status(refresh=True)).backend_state
+            if backend == "Running":
+                state = "connected"
+            elif backend == "Starting":
+                state = "connecting"
+            elif backend not in ("Error", "NotInstalled"):
+                state = "disconnected"
+        elif vpn_type == "netbird":
+            nb = await manager.netbird.get_status(refresh=True)
+            if nb.get("connected"):
+                state = "connected"
+            elif nb.get("management_state") != "Error":
+                state = "disconnected"
+        else:
+            return None
+    except Exception:
+        logger.debug("Could not ask the %s daemon", vpn_type, exc_info=True)
+        return None
+    if shared is not None:
+        shared[vpn_type] = state
+    return state
+
+
 class PersistentVPNService:
     """
     DB-backed VPN service that persists connection state, site configs,
@@ -2907,72 +3154,88 @@ class PersistentVPNService:
         return list(result.scalars().all())
 
     @staticmethod
-    async def upsert_connection(
-        session: "AsyncSession",
-        name: str,
-        vpn_type: str,
-        status: str,
-        **kwargs: Any,
-    ) -> "VPNConnectionRecord":
-        """Create or update a VPN connection record."""
+    async def sync_live_connections(session: "AsyncSession") -> int:
+        """Copy each saved tunnel's state, as its daemon reports it, onto its record.
+
+        Called every two minutes by the ``vpn.sync_vpn_connections`` task. Each
+        OpenVPN, WireGuard, Tailscale and NetBird connection the user wants up is
+        asked about by the name FreeSDN gave its daemon (``daemon_status``). This
+        used to write the daemons' list into the table BY DISPLAY NAME: those names
+        ("OpenVPN (ovpn-<id>)", the wg interface, "Tailscale (<tailnet>)") never
+        equal the name the user chose, so each live tunnel got a record with no
+        organization, which nobody sees, and the user's record kept what its
+        connect action wrote: "connecting", with the tunnel up (lab, 2026-12-06).
+
+        A disconnected record is the user's choice and is left alone. A tunnel
+        that stops while the user wants it up becomes "error" (or "connecting"
+        while its daemon retries) and fires the down alert; its return fires the
+        restored alert. The health check's ping cannot do this for these types.
+        Returns how many records got an answer from their daemon.
+        """
         from sqlalchemy import select
 
         from app.models.vpn import VPNConnectionRecord
+        from app.services.vpn_alerts import VPNAlertService
 
-        org_id = kwargs.get("organization_id")
-        q = select(VPNConnectionRecord).where(VPNConnectionRecord.name == name)
-        if org_id:
-            q = q.where(VPNConnectionRecord.organization_id == org_id)
-        result = await session.execute(q)
-        record = result.scalar_one_or_none()
-        if record:
-            record.vpn_type = vpn_type
-            record.status = status
-            for k, v in kwargs.items():
-                if hasattr(record, k) and v is not None:
-                    setattr(record, k, v)
-        else:
-            record = VPNConnectionRecord(
-                name=name,
-                vpn_type=vpn_type,
-                status=status,
-                **kwargs,
-            )
-            session.add(record)
-        await session.flush()
-        return record
-
-    @staticmethod
-    async def sync_live_connections(session: "AsyncSession") -> int:
-        """
-        Sync live VPN state (from Tailscale/WireGuard CLI) into the database.
-        Called periodically by Celery task.
-        """
-        manager = get_vpn_manager()
-        synced = 0
-
-        try:
-            connections = await manager.get_all_connections()
-            for conn in connections:
-                await PersistentVPNService.upsert_connection(
-                    session,
-                    name=conn.name,
-                    vpn_type=conn.vpn_type.value
-                    if hasattr(conn.vpn_type, "value")
-                    else conn.vpn_type,
-                    status=conn.status.value if hasattr(conn.status, "value") else conn.status,
-                    endpoint=conn.endpoint,
-                    rx_bytes=conn.rx_bytes,
-                    tx_bytes=conn.tx_bytes,
-                    latency_ms=conn.latency_ms,
-                    connected_at=conn.connected_at,
-                    last_handshake=conn.last_handshake,
-                    extra_data=conn.extra_data,
+        records = (
+            (
+                await session.execute(
+                    select(VPNConnectionRecord).where(
+                        VPNConnectionRecord.organization_id.isnot(None),
+                        VPNConnectionRecord.vpn_type.in_(DAEMON_STATUS_VPN_TYPES),
+                        VPNConnectionRecord.status.in_(("connected", "connecting", "error")),
+                    )
                 )
-                synced += 1
-        except Exception as e:
-            logger.debug("Error syncing live connections: %s", e)
-
+            )
+            .scalars()
+            .all()
+        )
+        manager = get_vpn_manager()
+        alerts = VPNAlertService(session)
+        shared: dict[str, str | None] = {}
+        now = datetime.now(UTC)
+        synced = 0
+        for record in records:
+            live = await daemon_status(manager, record.vpn_type, record.id, shared)
+            if live is None:
+                continue
+            synced += 1
+            status = live if live in ("connected", "connecting") else "error"
+            reason = None
+            if status != "connected" and record.vpn_type == "openvpn":
+                reason = await manager.openvpn.get_reason(openvpn_connection_name(record.id))
+            elif status != "connected" and record.vpn_type == "wireguard":
+                reason = await manager.wireguard.get_reason(wireguard_interface_name(record.id))
+            if record.vpn_type == "wireguard" and live in ("connected", "connecting"):
+                # The handshake and bytes the page shows: nothing wrote them, so every
+                # connection read no handshake and 0 bytes with traffic flowing.
+                wg = await manager.wireguard.get_interface_status(
+                    wireguard_interface_name(record.id)
+                )
+                if wg is not None:
+                    record.last_handshake = wg.last_handshake
+                    record.rx_bytes = wg.rx_bytes
+                    record.tx_bytes = wg.tx_bytes
+            extra = dict(record.extra_data or {})
+            if reason:
+                extra["tunnel_reason"] = reason
+            else:
+                extra.pop("tunnel_reason", None)
+            if status == record.status:
+                if extra != (record.extra_data or {}):
+                    record.extra_data = extra
+                continue
+            if record.status == "connected":
+                await alerts.on_connection_down(
+                    record, f"The {record.vpn_type} tunnel is {live}", source="tunnel_status"
+                )
+                extra["down_alert_at"] = now.isoformat()
+            elif status == "connected" and extra.pop("down_alert_at", None):
+                await alerts.on_connection_restored(record, source="tunnel_status")
+            record.extra_data = extra
+            record.status = status
+            record.connected_at = (record.connected_at or now) if status == "connected" else None
+        await session.flush()
         return synced
 
     # ------- Site VPN Config -------

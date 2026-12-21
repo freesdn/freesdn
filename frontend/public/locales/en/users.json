@@ -4,17 +4,18 @@
       "title": "Users",
       "description": "Manage user accounts, roles, and access permissions.",
       "export": "Export",
-      "addUser": "Add User"
+      "addUser": "Add user"
     },
     "loadError": "Failed to load users",
     "itemNameSingular": "user",
     "itemNamePlural": "users",
     "roles": {
-      "super_admin": "Super Admin",
-      "org_admin": "Org Admin",
+      "super_admin": "Super admin",
+      "org_admin": "Org admin",
+      "site_admin": "Site admin",
       "operator": "Operator",
       "viewer": "Viewer",
-      "api_key": "API Key"
+      "api_key": "API key"
     },
     "status": {
       "active": "Active",
@@ -37,44 +38,44 @@
       "role": "Role",
       "status": "Status",
       "mfa": "MFA",
-      "lastLogin": "Last Login"
+      "lastLogin": "Last login"
     },
     "stats": {
-      "totalUsers": "Total Users",
+      "totalUsers": "Total users",
       "registeredAccounts": "Registered accounts",
       "active": "Active",
       "percentActive": "{{percent}}% active",
       "administrators": "Administrators",
       "orgSuperAdmins": "Org/super admins",
-      "mfaEnabled": "MFA Enabled",
+      "mfaEnabled": "MFA enabled",
       "percentSecured": "{{percent}}% secured",
       "noUsers": "No users"
     },
     "toolbar": {
       "searchPlaceholder": "Search users by name, email, or username…",
-      "allRoles": "All Roles",
+      "allRoles": "All roles",
       "allStatuses": "All statuses",
       "clearFilters": "Clear filters"
     },
     "actions": {
       "menuLabel": "Actions for {{name}}",
-      "edit": "Edit User",
-      "manageSiteAccess": "Manage Site Access",
-      "sendPasswordReset": "Send Password Reset",
-      "enableAccount": "Enable Account",
-      "disableAccount": "Disable Account",
-      "delete": "Delete User",
+      "edit": "Edit user",
+      "manageSiteAccess": "Manage site access",
+      "sendPasswordReset": "Send password reset",
+      "enableAccount": "Enable account",
+      "disableAccount": "Disable account",
+      "delete": "Delete user",
       "deleteConfirm": "Delete user \"{{name}}\"? This action cannot be undone."
     },
     "bulk": {
-      "sendInvite": "Send Invite",
-      "inviteTitle": "Bulk Invite",
+      "sendInvite": "Send invite",
+      "inviteTitle": "Bulk invite",
       "inviteDescription": "Bulk invite: not yet implemented.",
       "disable": "Disable",
-      "disableTitle": "Bulk Disable",
+      "disableTitle": "Bulk disable",
       "disableDescription": "Bulk disable: not yet implemented.",
       "delete": "Delete",
-      "deleteTitle": "Bulk Delete",
+      "deleteTitle": "Bulk delete",
       "deleteDescription": "Please delete users individually for safety."
     },
     "toast": {
@@ -84,7 +85,7 @@
       "updateError": "Failed to update user"
     },
     "siteAccess": {
-      "title": "Site Access · {{name}}",
+      "title": "Site access · {{name}}",
       "adminDescription": "Admins have implicit access to all sites. These selections are informational only.",
       "userDescription": "Select which sites this user can access. If no sites are selected, the user has no site-level restrictions (legacy open access).",
       "noSites": "No sites available.",
@@ -93,18 +94,18 @@
       "clear": "Clear",
       "cancel": "Cancel",
       "saving": "Saving…",
-      "save": "Save Access",
+      "save": "Save access",
       "saveError": "Failed to save site access",
       "loadError": "Failed to load sites. Please try again."
     },
     "addUser": {
-      "title": "Add New User",
+      "title": "Add new user",
       "description": "Create a new user account. They will receive an email to set their password.",
-      "submit": "Create User",
+      "submit": "Create user",
       "fields": {
         "email": "Email",
         "username": "Username",
-        "fullName": "Full Name",
+        "fullName": "Full name",
         "password": "Password",
         "passwordPlaceholder": "Min 12 characters",
         "role": "Role",

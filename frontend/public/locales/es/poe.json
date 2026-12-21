@@ -57,7 +57,8 @@
         "description": "Agregue controladores con switches compatibles con PoE para verlos aquí. Los presupuestos de PoE y el consumo por puerto aparecerán cuando los dispositivos reporten."
       },
       "card": {
-        "portsSummary": "{{total}} puertos PoE • {{active}} activos",
+        "portsSummary": "{{count}} puertos PoE • activos: {{active}}",
+        "portsSummary_one": "{{count}} puerto PoE • activos: {{active}}",
         "powerUsage": "Uso de energía",
         "active": "Activos",
         "disabled": "Deshabilitados",
@@ -67,7 +68,8 @@
       }
     },
     "ports": {
-      "searchPlaceholder": "Buscar puertos...",
+      "searchPlaceholder": "Buscar puertos…",
+      "itemName": "puertos",
       "allDevicesPlaceholder": "Todos los dispositivos",
       "allDevices": "Todos los dispositivos",
       "bulk": {
@@ -121,6 +123,7 @@
         "days": "Días:",
         "affects": "Afecta:",
         "affectsValue": "{{count}} puertos",
+        "affectsValue_one": "{{count}} puerto",
         "nextRun": "Próxima ejecución: {{time}}"
       },
       "dayNames": {
@@ -172,7 +175,7 @@
       "devicePlaceholder": "Selecciona un switch",
       "ports": "Puertos",
       "portsSelectDeviceFirst": "Selecciona un switch para elegir puertos",
-      "portsLoading": "Cargando puertos...",
+      "portsLoading": "Cargando puertos…",
       "portsEmpty": "No se encontraron puertos PoE en este switch",
       "portsRequired": "Selecciona al menos un puerto para que esta programación tenga efecto",
       "action": "Acción",

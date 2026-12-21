@@ -62,7 +62,8 @@
       "keepMonthly": "保留每月",
       "keepYearly": "保留每年",
       "vmidFilter": "VMID 筛选（可选）",
-      "allVMs": "所有虚拟机"
+      "allVMs": "所有虚拟机",
+      "keepRange": "每个保留值必须是 1 到 365 之间的整数。"
     },
     "dialog": {
       "title": "清理备份",
@@ -286,7 +287,7 @@
       "heading": "连接测试",
       "hint": "添加前验证连通性",
       "button": "测试连接",
-      "testing": "测试中...",
+      "testing": "测试中…",
       "successful": "连接成功",
       "failedLabel": "连接失败",
       "failed": "连接测试失败",
@@ -401,7 +402,8 @@
     "results": {
       "title": "批量操作结果",
       "close": "关闭",
-      "tracked": "已记录到待处理更改"
+      "tracked": "已记录到待处理更改",
+      "description": "每个所选虚拟机的结果。"
     },
     "migrate": {
       "title": "批量迁移 {{count}} 个 VM/CT",
@@ -424,7 +426,7 @@
     "ct": "CT",
     "dialogDescription": "在 {{node}} 上编辑配置。更改可能需要重启才能生效。",
     "submit": {
-      "saving": "保存中...",
+      "saving": "保存中…",
       "save": "保存更改"
     },
     "toast": {
@@ -434,8 +436,8 @@
     },
     "tabs": {
       "general": "常规",
-      "disks": "磁盘 ({{count}})",
-      "network": "网络 ({{count}})",
+      "disks": "磁盘",
+      "network": "网络",
       "guestAgent": "客户机代理"
     },
     "fields": {
@@ -447,7 +449,7 @@
       "tags": "标签",
       "tagsHelp": "以分号分隔的标签",
       "description": "描述",
-      "descriptionPlaceholder": "VM 描述...",
+      "descriptionPlaceholder": "VM 描述…",
       "startOnBoot": "开机启动"
     },
     "disks": {
@@ -479,7 +481,7 @@
     },
     "submit": {
       "upload": "上传",
-      "uploading": "上传中..."
+      "uploading": "上传中…"
     },
     "errors": {
       "noFileSelected": "未选择文件"
@@ -525,7 +527,7 @@
     },
     "overview": {
       "cpu": "CPU",
-      "cpuValue": "{{percent}}%，共 {{cores}} 个核心",
+      "cpuValue": "{{percent}}%，共 {{count}} 个核心",
       "memory": "内存",
       "memoryValue": "{{used}} MB / {{total}} MB",
       "disk": "磁盘",
@@ -603,7 +605,7 @@
     },
     "error": {
       "connectionLost": "连接已断开 · 仪表板数据不可用",
-      "autoRetrying": "每 10 秒自动重试..."
+      "autoRetrying": "每 10 秒自动重试…"
     },
     "metrics": {
       "cpuUsage": "CPU 使用率",
@@ -702,7 +704,8 @@
     "summary": {
       "totalBackups": "备份总数",
       "keep": "保留",
-      "remove": "移除"
+      "remove": "移除",
+      "storageRetention": "这些计数遵循存储自身的保留设置。“清理备份”会预览你选择的值。"
     },
     "empty": {
       "noStorage": {
@@ -715,7 +718,8 @@
         "noPbsConfigured": "此节点上未配置 PBS 存储。"
       },
       "noStorageOnNode": "此节点上未找到支持备份的存储。",
-      "noSnapshots": "此存储中未找到备份快照。"
+      "noSnapshots": "此存储中未找到备份快照。",
+      "noSnapshotsForVmid": "此存储中没有 VMID {{vmid}} 的备份快照。"
     },
     "pruneError": "加载清理预览失败。该存储可能不支持清理操作。",
     "table": {
@@ -738,7 +742,15 @@
       "keepDaily": "保留每日",
       "keepWeekly": "保留每周",
       "keepMonthly": "保留每月",
-      "filteringToVmid": "筛选 VMID："
+      "filteringToVmid": "筛选 VMID：",
+      "previewNeedsKeep": "请至少输入一个保留值。",
+      "previewLoading": "正在检查这些值会删除哪些备份…",
+      "previewFailed": "预览失败：{{reason}}",
+      "previewNothing_one": "按这些值，{{count}} 个备份中不会删除任何备份。",
+      "previewNothing_other": "按这些值，{{count}} 个备份中不会删除任何备份。",
+      "previewResult_one": "按这些值，将删除 {{count}} 个备份中的 {{remove}} 个。",
+      "previewResult_other": "按这些值，将删除 {{count}} 个备份中的 {{remove}} 个。",
+      "keepRange": "每个保留值必须是 1 到 365 之间的整数。"
     }
   },
   "ReplicationTab": {
@@ -922,7 +934,7 @@
   "TemplatesTab": {
     "actions": {
       "deploy": "部署",
-      "deploying": "正在部署...",
+      "deploying": "正在部署…",
       "cancel": "取消"
     },
     "error": {
@@ -1026,7 +1038,7 @@
       "delete": "删除",
       "cancel": "取消",
       "close": "关闭",
-      "creating": "正在创建..."
+      "creating": "正在创建…"
     },
     "tabs": {
       "fleet": "集群总览",
@@ -1161,7 +1173,19 @@
       "active": "活动",
       "noGuestsOnNode": "此节点上没有{{type}}",
       "noSensors": "此节点无可用传感器数据。",
-      "sensorIndex": "传感器 {{index}}"
+      "sensorIndex": "传感器 {{index}}",
+      "sensorLabels": {
+        "cpuTemp": "CPU 温度",
+        "load1": "平均负载（1 分钟）",
+        "load5": "平均负载（5 分钟）",
+        "load15": "平均负载（15 分钟）",
+        "cpuCores": "CPU 核心数",
+        "cpuSockets": "CPU 插槽数",
+        "cpuFrequency": "CPU 频率",
+        "cpuModel": "CPU 型号",
+        "pveVersion": "PVE 版本",
+        "kernel": "内核"
+      }
     },
     "vmTable": {
       "loadError": "加载{{label}}失败",
@@ -1305,6 +1329,30 @@
         "title": "删除 HA 组 {{group}}",
         "description": "删除 HA 组“{{group}}”。任何引用此组的 HA 托管 VM/CT 将失去其首选节点/优先级配置，可能无法在正确的主机上迁移或重启。删除前请确认没有 HA 资源引用此组。",
         "confirmLabel": "删除组"
+      },
+      "rulesHeading": "HA 规则",
+      "noRules": "未配置 HA 规则。",
+      "rule": "规则",
+      "ruleType": "类型",
+      "ruleResources": "资源",
+      "ruleTarget": "节点或亲和性",
+      "strict": "严格",
+      "ruleEnabled": "已启用",
+      "ruleDisabled": "已禁用",
+      "ruleTypes": {
+        "node-affinity": "节点亲和性",
+        "resource-affinity": "资源亲和性"
+      },
+      "affinities": {
+        "positive": "保持在一起",
+        "negative": "保持分开"
+      },
+      "groupsLoadError": "无法加载 HA 组和规则",
+      "rulesIntro": "Proxmox VE 9 用 HA 规则取代了 HA 组。规则只能包含 HA 资源，因此请先将虚拟机加入 HA。",
+      "addRule": "添加 HA 规则",
+      "nodeAffinities": {
+        "positive": "在这些节点上运行",
+        "negative": "避开这些节点"
       }
     },
     "pools": {
@@ -1360,6 +1408,8 @@
       "restoreFailed": "恢复失败",
       "consoleOpened": "控制台已在新窗口中打开",
       "consoleFailed": "控制台失败",
+      "consolePopupBlocked": "浏览器阻止了控制台窗口。请允许此站点的弹出窗口后重试。",
+      "consoleNoTicket": "Proxmox 未返回此客户机的控制台票据。",
       "restoreStaged": {
         "title": "还原已暂存",
         "description": "请在“待处理更改”中查看并应用。还原会覆盖目标虚拟机。"
@@ -1381,7 +1431,8 @@
       "description": "为 {{node}} 上的 VM {{vmid}} 创建时间点快照",
       "nameLabel": "快照名称",
       "descLabel": "描述（可选）",
-      "descPlaceholder": "升级前..."
+      "descPlaceholder": "升级前…",
+      "nameRule": "以字母开头，后接字母、数字、\"-\" 或 \"_\"（至少 2 个字符）。"
     },
     "snapshotListDialog": {
       "title": "快照 · VM {{vmid}}",
@@ -1390,7 +1441,7 @@
       "created": "创建时间",
       "rollbackConfirm": {
         "title": "回滚到快照 {{name}}",
-        "description": "将节点 {{node}} 上的 {{kind}} {{vmid}} 还原到快照“{{name}}”所捕获的状态。当前运行状态--包括自拍摄此快照以来的所有更改--将被丢弃。操作员应先停止 VM 以避免文件系统损坏。"
+        "description": "将节点 {{node}} 上的 {{kind}} {{vmid}} 还原到快照“{{name}}”所捕获的状态。当前运行状态--包括自拍摄此快照以来的所有更改--将被丢弃。操作员应先停止 VM 以避免文件系统损坏。Proxmox 会保留虚拟机当前的描述；其余配置都会恢复为快照时的状态。"
       },
       "deleteConfirm": {
         "title": "删除快照 {{name}}",
@@ -1402,9 +1453,9 @@
       "title": "克隆 VM {{vmid}}",
       "description": "从 {{node}} 克隆“{{name}}”",
       "newVmid": "新 VMID",
-      "vmidPlaceholder": "例如 200",
+      "vmidPlaceholder": "例如：200",
       "fullClone": "完整克隆（独立副本）",
-      "cloning": "正在克隆..."
+      "cloning": "正在克隆…"
     },
     "migrateDialog": {
       "title": "迁移 VM {{vmid}}",
@@ -1412,7 +1463,7 @@
       "targetNode": "目标节点",
       "selectTargetNode": "选择目标节点",
       "onlineMigration": "在线迁移（实时）",
-      "migrating": "正在迁移...",
+      "migrating": "正在迁移…",
       "restartMigration": "允许容器关机并重启",
       "restartWarning": "容器迁移不支持实时迁移。迁移运行中的容器需启用重启迁移并允许停机；否则只能迁移已停止的容器。"
     },
@@ -1420,7 +1471,7 @@
       "title": "调整磁盘大小 · VM {{vmid}}",
       "description": "扩展 {{node}} 上的磁盘大小",
       "sizeHint": "使用 +10G 增加 10GB，或使用 50G 设置绝对大小",
-      "resizing": "正在调整大小...",
+      "resizing": "正在调整大小…",
       "resize": "调整大小",
       "reviewedSize": "已审阅的磁盘大小：{{size}} GiB。来宾文件系统可能需要单独扩容。"
     },
@@ -1432,7 +1483,7 @@
       "modeSuspend": "挂起",
       "modeStop": "停止",
       "compressNone": "无",
-      "starting": "正在启动...",
+      "starting": "正在启动…",
       "startBackup": "开始备份"
     },
     "firewallDialog": {
@@ -1467,7 +1518,7 @@
       "rootDiskSize": "根磁盘大小",
       "diskSize": "磁盘大小",
       "diskHintCt": "大小（GB，仅数字）",
-      "diskHintVm": "例如 32G、100G",
+      "diskHintVm": "例如：32G、100G",
       "startAfterCreation": "创建后启动",
       "createVm": "创建 VM",
       "createCt": "创建容器"
@@ -1480,7 +1531,8 @@
       "noneAnyNode": "无（任意节点）",
       "none": "无",
       "emptyForNoGroup": "留空表示无组",
-      "adding": "正在添加..."
+      "adding": "正在添加…",
+      "rulesPlacement": "Proxmox VE 9 通过 HA 规则（而非 HA 组）放置 HA 资源。如需为此资源指定首选或固定节点，请在 Proxmox VE 中将其加入规则。"
     },
     "haGroupDialog": {
       "title": "创建 HA 组",
@@ -1500,6 +1552,26 @@
       "targetStorage": "目标存储",
       "startAfterRestore": "恢复后启动",
       "uniqueMac": "唯一 MAC 地址"
+    },
+    "haRuleDialog": {
+      "createTitle": "添加 HA 规则",
+      "editTitle": "编辑 HA 规则 {{name}}",
+      "description": "设置 HA 将这些虚拟机放在何处。审核会先读取集群；在您确认之前不会发送任何内容。",
+      "name": "规则名称",
+      "nameHint": "以字母开头；可含字母、数字、- 和 _；2 到 63 个字符。",
+      "nameTaken": "已存在同名规则。",
+      "typeFixed": "规则类型无法更改。如需更改，请删除该规则并新建一条。",
+      "nodeAffinityHint": "将虚拟机与您选择的节点绑定。",
+      "resourceAffinityHint": "让这些虚拟机运行在同一节点或不同节点上。",
+      "noResources": "尚无虚拟机加入 HA。请先在 HA 资源中添加。",
+      "resourcesHint": "只能选择 HA 资源。",
+      "twoResourcesHint": "至少选择两个 HA 资源。",
+      "affinity": "亲和性",
+      "priorityFor": "{{node}} 上的优先级",
+      "priorityPlaceholder": "优先级",
+      "priorityHint": "可选，0 到 {{max}}；数值越大优先。",
+      "strict": "严格：绝不在其他节点上运行这些虚拟机",
+      "disabled": "禁用：Proxmox 保留该规则但不应用"
     }
   },
   "DeleteGuestDialog": {
@@ -1523,7 +1595,7 @@
     "submit": "提交创建",
     "frozen": "本次审核已固定。如响应丢失，请重新提交同一请求；检查待处理更改后再发起新的创建请求。",
     "receipt": "已记录创建回执。接受请求并不表示客户机或应用程序已就绪。请在待处理更改中跟踪此操作。",
-    "invalid": "审核前请输入有效的 VMID、节点、名称、磁盘大小以及容器模板。",
+    "invalid": "审核前请输入有效的 VMID、节点、名称、磁盘大小以及容器模板。虚拟机可设置 1 到 512 个 CPU 核心，容器可设置 1 到 128 个。名称只能包含字母、数字和连字符，各部分之间用点分隔。",
     "suggestFailed": "无法获取建议 ID。请输入并审核明确的 ID。",
     "changed": "控制器已更改。请关闭对话框并在目标控制器上重新审核。",
     "password": "容器 root 密码（可选）",
@@ -1534,7 +1606,7 @@
     "review": "审核影响",
     "warning": "节点电源操作可能中断所有客户机及集群访问。HA 更改可能启动、停止或迁移工作负载。请先确认维护计划、备份及恢复访问。",
     "limits": "此审核不能证明操作后的仲裁、存储可用性、隔离安全性或所有 ACL 下的完整客户机可见性。外部更改可能与最终检查同时发生。",
-    "manual": "节点电源命令没有提供方任务 ID。在通过独立管理通道验证主机并在待处理更改中解决回执之前，完成状态保持未知。",
+    "manual": "FreeSDN 会从集群监视该节点，最长 15 分钟：节点以新的启动时间应答即视为重启完成，集群报告节点离线即视为关机完成。单节点或 FreeSDN 连接的节点无法这样监视：请通过独立管理通道进行验证，并在待处理更改中解决回执。在更改被确认或解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的后续写入。",
     "ha": "HA 回读仅验证配置，不验证工作负载健康或故障转移。组操作需要旧版组 API。删除资源不会清除 HA 规则。",
     "failed": "无法审核影响。未发送命令。请关闭对话框并重新审核。",
     "loading": "正在读取集群影响…",
@@ -1547,7 +1619,32 @@
     "resources": "HA 配置",
     "options": "已固定的操作参数",
     "quorum": "当前仲裁",
-    "retry": "响应丢失或被拒绝。请检查待处理更改。在此手动重试会复用相同请求 ID 和已审核参数。"
+    "retry": "响应丢失或被拒绝。请检查待处理更改。在此手动重试会复用相同请求 ID 和已审核参数。",
+    "ruleMoves": "启用的规则会立即生效：Proxmox 可能会迁移正在运行的虚拟机以符合该规则。",
+    "actions": {
+      "node": {
+        "reboot": "重启节点",
+        "shutdown": "关闭节点"
+      },
+      "ha": {
+        "resource": {
+          "create": "添加 HA 资源",
+          "delete": "移除 HA 资源"
+        },
+        "group": {
+          "create": "添加 HA 组",
+          "delete": "删除 HA 组"
+        },
+        "rule": {
+          "create": "添加 HA 规则",
+          "update": "更改 HA 规则",
+          "delete": "删除 HA 规则"
+        }
+      }
+    },
+    "standalone": "独立节点，无集群",
+    "quorate": "是",
+    "notQuorate": "否"
   },
   "CertificateOperationDialog": {
     "title": "审核证书操作",
@@ -1568,7 +1665,9 @@
     "retry": "未收到响应。请先检查待处理更改。此处重试会保留请求 ID 和审核内容；请勿盲目创建新操作。",
     "receipt": "请求已记录。接受请求不代表证书已生效。请在待处理更改中跟踪操作，并独立核实不确定的结果。",
     "submit": "提交已审核的证书更改",
-    "remove": "移除自定义证书"
+    "remove": "移除自定义证书",
+    "offEndpoint": "{{node}} 不是 FreeSDN 连接的节点（{{endpoint}}），因此 FreeSDN 无法自行检查结果。该更改将以\"结果尚未验证\"结束，之后的 Proxmox 写入会等待，直到您检查 {{node}} 并在待处理更改中将其标记为已解决。",
+    "afterOffEndpoint": "更改后最多一分钟内，Proxmox 在获取新证书期间可能拒绝读取 {{node}}。请检查 {{node}}，然后在待处理更改中将该更改标记为已解决。"
   },
   "StorageOperationDialog": {
     "upload": "审核存储上传",
@@ -1582,7 +1681,8 @@
     "changed": "目标已更改。请关闭对话框并重新审核。",
     "failed": "未收到已验证的回执。发起新请求前请检查待处理更改。在此重试会保留相同请求 ID 和文件。",
     "cancel": "取消",
-    "submit": "提交已审核操作"
+    "submit": "提交已审核操作",
+    "sizeLine": "{{size}}（{{bytes}} 字节）· {{type}}"
   },
   "ReviewedBackupJob": {
     "create": "创建经审核的备份计划",
@@ -1687,7 +1787,7 @@
     "frr": "FRR 路由",
     "changed": "报告了差异",
     "unchanged": "未报告差异",
-    "lines": "新增 {{added}} 行，删除 {{removed}} 行"
+    "lines": "{{added}}，{{removed}}"
   },
   "SdnDependencies": {
     "title": "SDN 依赖覆盖情况",
@@ -1844,5 +1944,13 @@
     },
     "haServices": "可见 HA 服务",
     "haBoundary": "可见条目不能证明 HA 健康或故障转移就绪。"
+  },
+  "RefusedReceipt": {
+    "title": "此更改失败。",
+    "loading": "正在从“待处理更改”读取原因。",
+    "seePending": "“待处理更改”中显示了原因。重试前请重新读取配置并再次审核该更改。"
+  },
+  "GuestName": {
+    "invalid": "名称只能包含字母、数字和连字符，各部分之间用点分隔，不能有空格，这是 Proxmox 的要求。"
   }
 }

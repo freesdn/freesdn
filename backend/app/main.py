@@ -55,7 +55,11 @@ logger = logging.getLogger(__name__)
 # Populated during lifespan startup.  Consumed by the /health endpoint to
 # report degraded subsystems so operators get actionable signals instead of
 # silent failures.  Defined in app.core.startup to avoid circular imports.
-from app.core.startup import SUBSYSTEM_STATUS  # noqa: E402
+from app.core.startup import (  # noqa: E402
+    MODULE_FAILURES,
+    MODULE_FAILURES_ENABLED,
+    SUBSYSTEM_STATUS,
+)
 
 
 async def _rehydrate_enabled_modules(db) -> int:
@@ -87,12 +91,19 @@ async def _rehydrate_enabled_modules(db) -> int:
     ).all()
     started = 0
     for module_id, org_id in enabled:
-        if org_id not in active_orgs or module_id not in module_registry.modules:
+        if org_id not in active_orgs:
+            continue
+        if module_id in MODULE_FAILURES:
+            # Turned on, and lost at startup (B24): named by the health endpoint.
+            MODULE_FAILURES_ENABLED.add(module_id)
+        if module_id not in module_registry.modules:
             continue
         try:
             await module_registry.start_module_for_org(module_id, org_id, db)
             started += 1
         except Exception as exc:
+            MODULE_FAILURES.setdefault(module_id, "start")
+            MODULE_FAILURES_ENABLED.add(module_id)
             logger.warning(
                 "Module %s failed to re-hydrate for org %s at startup: %s",
                 module_id,
@@ -101,6 +112,73 @@ async def _rehydrate_enabled_modules(db) -> int:
                 exc_info=True,
             )
     return started
+
+
+#: The subsystems that subscribe to the announcements another process must receive
+#: (``alert.resolved``): this process listens only once they are all running.
+BUS_SUBSCRIBERS = ("automation", "webhooks")
+
+
+def _bus_listen_ready(status: dict[str, Any]) -> bool:
+    """Whether this process may listen to the bus: connected, and every subscriber of
+    the announcements started."""
+    return status.get("event_bus") == "healthy" and all(
+        status.get(name) == "healthy" for name in BUS_SUBSCRIBERS
+    )
+
+
+#: How long the bus waits before it tries again to listen after a try failed; doubled
+#: after each failure, up to :data:`_BUS_RETRY_MAX_SECONDS`.
+_BUS_RETRY_SECONDS = 5.0
+_BUS_RETRY_MAX_SECONDS = 60.0
+
+
+async def _listen_when_valkey_answers() -> None:
+    """Try again to listen to the bus until Valkey answers, then mark it healthy.
+
+    A subscription that failed at startup (Valkey passed its health check, then did not
+    answer the subscription moments later) left the API degraded for good: the
+    listener, whose loop reconnects after a loss, is created only by a subscription
+    that worked, and readiness counts the bus as critical (baseline review B23)."""
+    import asyncio
+
+    delay = _BUS_RETRY_SECONDS
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            await event_bus.start_listening()
+        except Exception:
+            logger.debug("Event bus still cannot listen", exc_info=True)
+            delay = min(delay * 2, _BUS_RETRY_MAX_SECONDS)
+            continue
+        SUBSYSTEM_STATUS["event_bus"] = "healthy"
+        logger.info("Event bus listening after its first try failed")
+        return
+
+
+async def _start_bus_listening(app: Any) -> None:
+    """Listen to the bus once its subscribers run. A failure is fatal on a strict
+    startup; otherwise the bus is degraded and tried again in the background
+    (:func:`_listen_when_valkey_answers`) until it listens."""
+    import asyncio
+
+    try:
+        await event_bus.start_listening()
+    except Exception as exc:
+        SUBSYSTEM_STATUS["event_bus"] = "degraded"
+        logger.warning("Event bus failed to listen: %s", exc, exc_info=True)
+        if settings.STRICT_STARTUP:
+            raise RuntimeError("Critical subsystem failed: event_bus") from exc
+        app.state._bus_listen_retry = asyncio.create_task(_listen_when_valkey_answers())
+
+
+async def _after(first: Any, then: Any) -> None:
+    """Await ``then()`` once ``first`` (a task, or None) has ended, however it ended."""
+    import asyncio
+
+    if first is not None:
+        await asyncio.wait({first})
+    await then()
 
 
 @asynccontextmanager
@@ -197,8 +275,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     # Connect event bus (critical when STRICT_STARTUP — API works without Redis pub/sub)
     try:
-        await event_bus.connect()
-        await event_bus.start_listening()
+        # Connected to publish; it listens below, once its subscribers run.
+        await event_bus.connect(listen=False)
         SUBSYSTEM_STATUS["event_bus"] = "healthy"
     except Exception as exc:
         SUBSYSTEM_STATUS["event_bus"] = "degraded"
@@ -313,6 +391,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         SUBSYSTEM_STATUS["webhooks"] = "degraded"
         logger.warning("Webhook event forwarder failed to start: %s", exc, exc_info=True)
 
+    # This process listens to the other processes' events only once its subscribers
+    # (automation, webhooks) are in place: listening earlier, it counted as a receiver
+    # of a publish that must reach another process (an ``alert.resolved``), and had no
+    # handler for it yet. Until then Valkey counts no
+    # subscription here, and such a publish is retried.
+    if not _bus_listen_ready(SUBSYSTEM_STATUS):
+        # A subscriber of the announcements failed to start: listening, this process
+        # would count as their receiver with no handler.
+        # It does not listen; a publish that must reach another process is
+        # retried until one that can take it does.
+        if SUBSYSTEM_STATUS.get("event_bus") == "healthy":
+            SUBSYSTEM_STATUS["event_bus"] = "degraded"
+            logger.warning("Event bus not listening: a subscriber failed to start")
+        elif all(SUBSYSTEM_STATUS.get(name) == "healthy" for name in BUS_SUBSCRIBERS):
+            # Only the bus's connect failed (a strict startup stopped there): tried again
+            # like a failed subscription (B23).
+            import asyncio as _asyncio
+
+            app.state._bus_listen_retry = _asyncio.create_task(_listen_when_valkey_answers())
+    else:
+        await _start_bus_listening(app)
+
     # Load third-party plugins from PLUGIN_DIR (non-critical)
     try:
         from app.db import async_session_factory
@@ -390,6 +490,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         SUBSYSTEM_STATUS["plugin_scheduler"] = "degraded"
         logger.warning("Plugin scheduler failed to start: %s", exc, exc_info=True)
 
+    # Each worker brings its running plugins in line with the database: a plugin
+    # turned on or off on another worker was otherwise changed only there until a
+    # restart (12-18).
+    try:
+        import asyncio as _asyncio
+
+        from app.plugins.reconcile import run_plugin_reconciler
+
+        app.state._plugin_reconcile_task = _asyncio.create_task(run_plugin_reconciler(app))
+        SUBSYSTEM_STATUS["plugin_reconcile"] = "healthy"
+    except Exception as exc:
+        SUBSYSTEM_STATUS["plugin_reconcile"] = "degraded"
+        logger.warning("Plugin reconciler failed to start: %s", exc, exc_info=True)
+
     # Sync module-managed devices (NVRs, phones, firewalls) into core devices
     # table AND create firmware status records so Device Inventory, Topology,
     # and Firmware Management pages all show every device type immediately.
@@ -466,6 +580,43 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     yield
 
     # Shutdown
+    # Durable automation takes no new work first: a delayed run waking during the
+    # teardown entered its handler only to be cancelled.
+    # Its stop starts here too, beside the rest of the teardown: its drivers' last
+    # steps (an action's result) are bounded to fit gunicorn's graceful timeout from
+    # here; started after the plugin scheduler and the camera streams (up to fifteen
+    # seconds), they ran past it. Nothing is awaited before this.
+    # No longer a receiver of the other processes' events once its subscribers stop
+    # (gate 11, High 1): a publish that must reach a handler is retried. It
+    # stops first, and automation leaves the bus only after it: an event received
+    # meanwhile reaches automation, which records its run for the next start (
+    # High 1).
+    import asyncio as _asyncio
+
+    automation_stopping: Any = None
+    listening_stopped: Any = None
+    # A retry of a failed first subscription would start listening during the stop.
+    bus_retry = getattr(app.state, "_bus_listen_retry", None)
+    if bus_retry is not None:
+        bus_retry.cancel()
+    try:
+        listening_stopped = _asyncio.ensure_future(
+            _asyncio.wait_for(event_bus.stop_listening(), timeout=2)
+        )
+    except Exception:
+        logger.debug("Error stopping the event bus listener", exc_info=True)
+    try:
+        from app.services.automation import automation_engine as _automation
+
+        _automation.begin_stop()
+        automation_stopping = _asyncio.ensure_future(_after(listening_stopped, _automation.stop))
+    except Exception:
+        logger.debug("Error stopping automation intake", exc_info=True)
+    if listening_stopped is not None:
+        try:
+            await listening_stopped
+        except Exception:
+            logger.debug("Error stopping the event bus listener", exc_info=True)
     app.state.agent_release_startup = None
     # Stop the scheduler FIRST, before plugins are stopped below. The other
     # order lets a run that is already in flight call into a runtime whose
@@ -510,6 +661,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception:
             logger.debug("Error unloading module %s", module_id, exc_info=True)
 
+    reconcile_task = getattr(app.state, "_plugin_reconcile_task", None)
+    if reconcile_task is not None:
+        import asyncio as _asyncio
+        import contextlib as _contextlib
+
+        reconcile_task.cancel()
+        with _contextlib.suppress(Exception, _asyncio.CancelledError):
+            await reconcile_task
+
     try:
         from app.db import async_session_factory
 
@@ -529,9 +689,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         logger.debug("Error stopping plugins", exc_info=True)
 
     try:
-        from app.services.automation import automation_engine
-
-        await automation_engine.stop()
+        if automation_stopping is not None:
+            await automation_stopping
     except Exception:
         logger.debug("Error stopping automation engine", exc_info=True)
 

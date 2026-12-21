@@ -8,19 +8,29 @@
  * whose media server emits valid parameter sets (e.g. Hikvision DeepinMind);
  * on devices that can't (classic NVR / non-Hikvision) the backend returns 501
  * and ``onUnavailable`` fires so the parent can fall back to the per-frame
- * snapshot playback path.
+ * snapshot playback path. A 503 on start means the video relay (go2rtc, shipped
+ * with the ``cameras`` profile) is not running: the player says so, and the
+ * parent may still fall back to snapshots, which do not need the relay.
+ *
+ * Not every recorded session ends: the backend ends the stream after the window
+ * only when the NVR has footage for all of it. A window that reaches past "now"
+ * or ends in a gap replays until the viewer leaves, so nothing here waits for an end.
  */
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { hlsStreamApi } from '@/lib/api/cameras';
 import { API_URL } from '@/lib/api/client';
+import { parseApiError } from '@/lib/api/errors';
+import { recorderClockNote, type RecorderClockInfo } from '@/lib/recorderClockNote';
 import { isDemoMode } from '@/demo/mode';
 import { cn } from '@/lib/utils';
 import { HLSPlayer } from './HLSPlayer';
 
 interface RecordedHlsPlayerProps {
   cameraId: string;
+  /** The video's accessible name (the camera or channel it shows); without one a screen reader says only "video". */
+  label?: string;
   /** ISO 8601 instant to begin playback from. */
   startTime: string;
   quality?: 'low' | 'medium' | 'high' | 'source';
@@ -48,6 +58,7 @@ export function RecordedHlsPlayer({
   paused = false,
   onUnavailable,
   onPlayheadTime,
+  label,
 }: RecordedHlsPlayerProps) {
   const { t } = useTranslation('cameras');
   const tRef = useRef(t);
@@ -61,6 +72,7 @@ export function RecordedHlsPlayer({
   const [playback, setPlayback] = useState<{ url: string; onError: (reason: string) => void } | null>(null);
   const [starting, setStarting] = useState(true);
   const [failed, setFailed] = useState<string | null>(null);
+  const [clock, setClock] = useState<RecorderClockInfo | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -127,6 +139,7 @@ export function RecordedHlsPlayer({
           return;
         }
         sessionId = data.session_id;
+        setClock((data as { recorder_clock?: RecorderClockInfo | null }).recorder_clock ?? null);
         const url = `${API_URL}${data.playlist_url}`;
         heartbeat = setInterval(() => {
           const sid = sessionId;
@@ -177,9 +190,17 @@ export function RecordedHlsPlayer({
           fail(tRef.current('RecordedHlsPlayer.notDecodable'), false);
           return;
         }
+        if (status === 409) {
+          // The recorder's own clock has not reached this window yet; the backend's detail names both clocks.
+          const detail = parseApiError(err).message;
+          fail([tRef.current('RecordedHlsPlayer.recorderBehind'), detail].filter(Boolean).join('\n'), false);
+          return;
+        }
         const reason = status === 501
           ? tRef.current('RecordedHlsPlayer.notSupported')
-          : tRef.current('RecordedHlsPlayer.startFailed');
+          : status === 503
+            ? tRef.current('RecordedHlsPlayer.relayMissing')
+            : tRef.current('RecordedHlsPlayer.startFailed');
         fail(reason, status !== 401 && status !== 403);
       }
     })();
@@ -189,15 +210,15 @@ export function RecordedHlsPlayer({
 
   if (failed) {
     return (
-      <div className={cn('relative flex items-center justify-center bg-black', className)}>
-        <p className="px-4 text-center text-sm text-white/60">{failed}</p>
+      <div className={cn('relative flex items-center justify-center on-dark bg-black', className)}>
+        <p className="whitespace-pre-line px-4 text-center text-sm text-white/60">{failed}</p>
       </div>
     );
   }
 
   if (starting || !playback) {
     return (
-      <div className={cn('relative flex items-center justify-center bg-black', className)}>
+      <div className={cn('relative flex items-center justify-center on-dark bg-black', className)}>
         <div className="text-center text-white/60">
           <Loader2 className="mx-auto mb-2 h-8 w-8 animate-spin" />
           <p className="text-sm">{t('RecordedHlsPlayer.starting')}</p>
@@ -206,10 +227,12 @@ export function RecordedHlsPlayer({
     );
   }
 
-  return (
+  const clockNote = recorderClockNote(clock, t);
+  const player = (
     <HLSPlayer
       src={playback.url}
-      className={className}
+      label={label}
+      className={clockNote ? 'h-full w-full' : className}
       autoPlay
       muted={muted}
       paused={paused}
@@ -217,6 +240,16 @@ export function RecordedHlsPlayer({
       onError={playback.onError}
       onProgress={(sec) => onPlayheadTimeRef.current?.(startMs + sec * 1000)}
     />
+  );
+  if (!clockNote) return player;
+  // The recorder's clock correction stays on the video, never silent (owner decision 2026-12-07).
+  return (
+    <div className={cn('relative', className)}>
+      {player}
+      <p className="pointer-events-none absolute bottom-2 left-2 right-2 rounded bg-black/60 px-2 py-1 text-[11px] leading-snug text-white/80">
+        {clockNote}
+      </p>
+    </div>
   );
 }
 

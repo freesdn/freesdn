@@ -25,7 +25,7 @@
 #   -h, --help           Show this message.
 #
 # Exit codes:
-#   0  success - stack is running and the edge /healthz returns 200
+#   0  success - the edge answers /healthz and the API answers ready through it
 #   1  generic failure
 #   2  prerequisite missing (docker, python3)
 #   3  configuration invalid (bad --tier, --ha without --tier max)
@@ -119,7 +119,19 @@ fi
 
 # ── Build + run ──────────────────────────────────────────────────────────────
 hdr "Building images"
-docker compose "${COMPOSE_ARGS[@]}" build
+# A plain build reuses each image's cached OS-upgrade layer, so Debian and
+# Alpine fixes published since the last build never reached an upgraded
+# install. Every Dockerfile declares FREESDN_OS_REFRESH right before its
+# upgrade step: a new FreeSDN version re-runs that step (and what follows it in
+# that image) while a rerun on the same version stays cached. --pull fetches
+# the current base images for the pinned tags.
+OS_REFRESH="unversioned"
+if [[ -f backend/pyproject.toml ]]; then
+    OS_REFRESH="$(awk -F'"' '/^version = "/ { print $2; exit }' backend/pyproject.toml)"
+    OS_REFRESH="${OS_REFRESH:-unversioned}"
+fi
+info "Refreshing OS packages for FreeSDN $OS_REFRESH (first build of a version takes longer)"
+docker compose "${COMPOSE_ARGS[@]}" build --pull --build-arg "FREESDN_OS_REFRESH=$OS_REFRESH"
 ok "Images built"
 
 if ! $START; then
@@ -143,13 +155,18 @@ ok "Stack started"
 # caller already did; two did not -- they used `get_env X || echo D`, whose
 # branch this `|| true` makes unreachable. Both were converted to value
 # fallbacks. If you add a caller, use ${VAR:-default}, never `||`.)
-# But `grep` exits 1 when it matches nothing, `pipefail` propagates that through
-# the pipeline, and `set -e` then kills the script AT THE ASSIGNMENT, before any
+# But a reader that fails (grep exited 1 when it matched nothing; the reader below
+# exits 3 for a value it cannot read) makes `set -e` kill the script AT THE
+# ASSIGNMENT, before any
 # fallback can run. That is not theoretical: .env.dev.example has no
 # CADDY_SITE_ADDRESS, so `./install.sh --dev` exited 1 after starting the
 # containers -- no health check, no completion instructions. Trailing `|| true`
 # makes "not found" mean empty, for every caller, which is what they all assume.
-get_env() { grep -E "^$1=" "$ENV_NAME" 2>/dev/null | tail -1 | cut -d= -f2- || true ; }
+# Each value is read as Docker Compose reads it, through the installer's reader (the
+# shell's first, then the file's: a quoted value across lines, an inline comment,
+# references); a line-by-line grep took a line inside a multiline quoted value for an
+# assignment.
+get_env() { python3 "$SCRIPT_DIR/scripts/env_value.py" "$ENV_NAME" "$1" || true ; }
 SITE_ADDR="$(get_env CADDY_SITE_ADDRESS)"
 CURL_RESOLVE=()
 # Which URL actually serves the app depends on CADDY_SITE_ADDRESS, and probing
@@ -162,11 +179,13 @@ CURL_RESOLVE=()
 if $DEV; then
     HEALTH_PORT="$(get_env API_HOST_PORT)"; HEALTH_PORT="${HEALTH_PORT:-8000}"
     URL_HEALTH="http://127.0.0.1:${HEALTH_PORT}/api/v1/health"
+    URL_READY="http://127.0.0.1:${HEALTH_PORT}/api/v1/health/ready"
     APP_URL="http://localhost:${HEALTH_PORT}"
 elif [[ -z "$SITE_ADDR" || "$SITE_ADDR" == :* ]]; then
     # ":80" style -> plain HTTP on the mapped edge port (the lite default)
     HEALTH_PORT="$(get_env EDGE_HTTP_PORT)"; HEALTH_PORT="${HEALTH_PORT:-8080}"
     URL_HEALTH="http://127.0.0.1:${HEALTH_PORT}/healthz"
+    URL_READY="http://127.0.0.1:${HEALTH_PORT}/api/v1/health/ready"
     APP_URL="http://localhost:${HEALTH_PORT}"
 else
     # a hostname -> Caddy serves HTTPS there and redirects plain HTTP to it.
@@ -180,6 +199,7 @@ else
     # unaffected either way; this is the omitted-key path.
     HEALTH_PORT="$(get_env EDGE_HTTPS_PORT)"; HEALTH_PORT="${HEALTH_PORT:-8443}"
     URL_HEALTH="https://${SITE_ADDR}:${HEALTH_PORT}/healthz"
+    URL_READY="https://${SITE_ADDR}:${HEALTH_PORT}/api/v1/health/ready"
     CURL_RESOLVE=(--resolve "${SITE_ADDR}:${HEALTH_PORT}:127.0.0.1")
     if [[ "$HEALTH_PORT" == "443" ]]; then
         APP_URL="https://${SITE_ADDR}"
@@ -188,22 +208,39 @@ else
     fi
 fi
 
-hdr "Waiting for the edge to answer ($URL_HEALTH)"
-DEADLINE=$(( $(date +%s) + 240 ))
-while true; do
-    # Require a real 200. See the note above on why `curl -sf` is not enough.
-    HEALTH_CODE="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10         ${CURL_RESOLVE[@]+"${CURL_RESOLVE[@]}"} "$URL_HEALTH" 2>/dev/null || echo 000)"
-    if [[ "$HEALTH_CODE" == "200" ]]; then
-        ok "Healthy at $URL_HEALTH"
-        break
-    fi
-    if (( $(date +%s) > DEADLINE )); then
-        err "Timed out waiting for $URL_HEALTH (4 min; last status: $HEALTH_CODE)"
-        docker compose "${COMPOSE_ARGS[@]}" ps
-        exit 4
-    fi
-    printf "."; sleep 3
-done
+# The edge's /healthz is Caddy's own reply, not the API's: it passed with the API
+# behind it gone. So the edge, then the API's readiness through the edge, each
+# reported apart (scripts/wait-for-stack.sh; a real 200 only, see the note above).
+hdr "Waiting for the edge and the API behind it ($URL_HEALTH, $URL_READY)"
+if bash "$SCRIPT_DIR/scripts/wait-for-stack.sh" "$URL_HEALTH" "$URL_READY" \
+        ${CURL_RESOLVE[@]+"${CURL_RESOLVE[@]}"}; then
+    ok "The edge and the API behind it are ready"
+else
+    err "The stack did not become ready within 4 minutes (see the line above)."
+    docker compose "${COMPOSE_ARGS[@]}" ps
+    exit 4
+fi
+
+# Replication is reported on its own line: the API serves from the primary whether
+# the standby follows it or not, and a standby that answers need not be following.
+if $HA; then
+    hdr "Checking the PostgreSQL standby"
+    STANDBY_DEADLINE=$(( $(date +%s) + 180 ))
+    while true; do
+        if STANDBY_STATE="$(docker compose "${COMPOSE_ARGS[@]}" exec -T postgres-standby \
+                bash /standby-health.sh 2>&1)"; then
+            ok "Standby: ${STANDBY_STATE##*$'\n'}"
+            break
+        fi
+        if (( $(date +%s) > STANDBY_DEADLINE )); then
+            echo
+            warn "The standby is not following the primary: ${STANDBY_STATE##*$'\n'}"
+            echo "  The stack serves from the primary meanwhile. See High Availability in the docs."
+            break
+        fi
+        printf "."; sleep 5
+    done
+fi
 echo
 
 # ── Final report ─────────────────────────────────────────────────────────────
@@ -267,6 +304,16 @@ if ! $DEV && [[ -n "$KEY_PATH" && ! -s "$KEY_PATH" ]]; then
     echo "    ./scripts/backup-keygen.sh --env-file $ENV_NAME > /path/off/this/host/freesdn-backup-private.asc"
     echo "  pg-backup picks the public key up within a minute, no restart needed."
     echo
+fi
+# Without hidepid on /proc every host user can read every process's command line,
+# those in FreeSDN's containers included. The installer leaves the host's mounts
+# alone and says how to hide them (docs: security/hardening-checklist).
+if ! $DEV; then
+    PROC_NOTE="$("$SCRIPT_DIR/scripts/check-proc-hidepid.sh" 2>/dev/null || true)"
+    if [[ -n "$PROC_NOTE" ]]; then
+        warn "${PROC_NOTE%%$'\n'*}"
+        printf '%s\n\n' "${PROC_NOTE#*$'\n'}"
+    fi
 fi
 echo "  Useful commands:"
 echo "    docker compose ${COMPOSE_ARGS[*]} logs -f      # tail logs"

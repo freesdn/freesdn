@@ -57,7 +57,8 @@ describe('SDN inspection boundary', () => {
     await screen.findByText(/draft-zone/);
     await userEvent.type(screen.getByLabelText('Exact Proxmox node name'), 'pve1');
     await userEvent.click(screen.getByRole('button', { name: 'Read dry-run' }));
-    await screen.findByText(/2 added lines, 1 removed lines/);
+    // One removed line reads in the singular: the string counted two nouns and said "1 removed lines".
+    await screen.findByText(/\(2 added lines, 1 removed line\)/);
     expect(hypervisorApi.getSdnDryRun).toHaveBeenCalledWith('controller', 'pve1');
     expect(screen.getByText(/Raw content is withheld/)).toBeInTheDocument();
     await userEvent.clear(screen.getByLabelText('Exact Proxmox node name'));

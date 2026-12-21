@@ -83,4 +83,39 @@ describe('MikroTikSystemTab', () => {
       expect(mockNtp).toHaveBeenCalledWith('c1', '0.pool.ntp.org', '1.pool.ntp.org'),
     );
   });
+
+  it('reads RouterOS string numbers for RAM used (REST answers every value as a string)', async () => {
+    mockGet.mockResolvedValue({
+      data: { ...ok.data, resource: { ...ok.data.resource, 'total-memory': '4294967296', 'free-memory': '3120000000' } },
+    });
+    renderWithProviders(<MikroTikSystemTab controllerId="c1" isActive={true} gatewayName="edge-rtr-1" />);
+    expect(await screen.findByText(/^1.1 GiB$/)).toBeInTheDocument();
+  });
+
+  it('reads daylight saving as RouterOS sends it, "false" as not in effect', async () => {
+    mockGet.mockResolvedValue({ data: { ...ok.data, clock: { date: '2026-06-07', time: '14:29:41', 'time-zone-name': 'UTC', 'dst-active': 'false' } } });
+    renderWithProviders(<MikroTikSystemTab controllerId="c1" isActive={true} gatewayName="edge-rtr-1" />);
+    expect(await screen.findByText('Not in effect')).toBeInTheDocument();
+    expect(screen.queryByText('false')).not.toBeInTheDocument();
+  });
+});
+
+// Until 2026-12-08 the identity field was seeded once from the read, so a cancelled edit came back on the next open
+// as if it were the router's name. Each open now starts from the current name.
+describe('MikroTikSystemTab identity dialog', () => {
+  it('reopens with the router name, not a cancelled edit', async () => {
+    const user = userEvent.setup();
+    mockGet.mockResolvedValue(ok);
+    renderWithProviders(<MikroTikSystemTab controllerId="c1" isActive={true} gatewayName="edge-rtr-1" />);
+    await user.click(await screen.findByRole('button', { name: 'Edit name' }));
+    const name = await screen.findByLabelText('Name');
+    expect(name).toHaveValue('edge-rtr-1');
+    await user.clear(name);
+    await user.type(name, 'typo-name');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByLabelText('Name')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Edit name' }));
+    expect(await screen.findByLabelText('Name')).toHaveValue('edge-rtr-1');
+    expect(mockIdentity).not.toHaveBeenCalled();
+  });
 });

@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -22,12 +23,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import AdapterResult
-from app.adapters.proxmox.adapter import ProxmoxAdapter
+from app.adapters.proxmox.adapter import (
+    HA_GROUPS_REPLACED,
+    HA_RULES_ABSENT,
+    MISSING_PRIVILEGE,
+    ProxmoxAdapter,
+)
 from app.adapters.proxmox.models import (
     ProxmoxClusterStatus,
     ProxmoxNodeInfo,
     ProxmoxVM,
 )
+from app.core.url_secrets import reply_text
 from app.modules.hypervisor import dashboard_metrics
 from app.modules.hypervisor.models import ProxmoxNode
 from app.modules.hypervisor.schemas import (
@@ -47,6 +54,8 @@ from app.modules.hypervisor.schemas import (
     FleetTaskStatistics,
     HAGroupResponse,
     HAResourceResponse,
+    HARuleNodeResponse,
+    HARuleResponse,
     HypervisorDashboardResponse,
     HysteresisState,
     NetworkInterfaceResponse,
@@ -256,6 +265,17 @@ _DIRECT_BLOCKED_OPS: dict[str, str] = {
 }
 
 
+def _unavailable(result: AdapterResult, message: str) -> ConnectionError:
+    """A failed read's error: Proxmox's missing privilege when it named one, else ``message``.
+
+    The adapter's other failure text stays out of the answer; a missing privilege is what
+    the operator has to grant, so it is said.
+    """
+    if isinstance(result.error, str) and result.error.startswith(MISSING_PRIVILEGE):
+        return ConnectionError(result.error)
+    return ConnectionError(message)
+
+
 def _refuse_direct_catastrophic(op: str) -> None:
     """Block an irreversible/catastrophic op on the un-staged direct path.
 
@@ -272,6 +292,78 @@ def _refuse_direct_catastrophic(op: str) -> None:
         "stage it via the staged adapter endpoints (which run the pre-flight "
         "and require confirmed=true) to proceed."
     )
+
+
+_TOKEN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z][A-Za-z0-9._-]*$")
+_TOKEN_SECRET_RE = re.compile(r"^[A-Za-z0-9-]{1,512}$")
+_FINGERPRINT_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$")
+
+
+def _remote_endpoint(request: Any) -> str:
+    """Proxmox's ``target-endpoint`` for a remote migration.
+
+    ``apitoken=PVEAPIToken=<user@realm!name>=<secret>,host=<h>,port=<p>``, plus
+    ``fingerprint=<sha256>`` (``pvesh usage .../remote_migrate``, VE 9.3). FreeSDN
+    sent ``apitoken=<user>:<secret>@<host>:<port>``, which Proxmox cannot parse, so
+    no remote migration ever started. ``target_user`` is the API token's id: a
+    remote migration logs in with a token only. Each value is checked so that no
+    comma or ``=`` can add a key to the property string; a target bridge is
+    required, as Proxmox requires one (``1`` maps each bridge to itself).
+    """
+    from fastapi import HTTPException
+
+    token_id = str(request.target_user or "").strip()
+    if not _TOKEN_ID_RE.match(token_id):
+        raise HTTPException(
+            400,
+            detail=(
+                "target_user must be the target cluster's API token id, user@realm!name "
+                "(a remote migration logs in with an API token, not a password)"
+            ),
+        )
+    secret = str(request.target_token or "").strip()
+    if not _TOKEN_SECRET_RE.match(secret):
+        raise HTTPException(400, detail="target_token must be the API token's secret")
+    fingerprint = str(request.target_fingerprint or "").strip()
+    if fingerprint and not _FINGERPRINT_RE.match(fingerprint):
+        raise HTTPException(
+            400, detail="target_fingerprint must be a SHA-256 fingerprint (32 hex pairs)"
+        )
+    if not str(request.target_bridge or "").strip():
+        raise HTTPException(
+            400,
+            detail=(
+                "target_bridge is required: name the target bridge, or 1 to map each "
+                "bridge to the one of the same name"
+            ),
+        )
+    endpoint = (
+        f"apitoken=PVEAPIToken={token_id}={secret},"
+        f"host={request.target_host},port={int(request.target_port)}"
+    )
+    if fingerprint:
+        endpoint += f",fingerprint={fingerprint}"
+    return endpoint
+
+
+def _remote_migration_record(node: str, vmid: int, request: Any) -> dict[str, Any]:
+    """What the ledger keeps of a remote migration: never the target's API token."""
+    return {
+        "node": node,
+        "vmid": vmid,
+        "target_host": request.target_host,
+        "target_port": request.target_port,
+        "target_user": request.target_user,
+        "target_storage": request.target_storage,
+        "target_bridge": request.target_bridge,
+        "online": request.online,
+        "delete_source": request.delete_source,
+    }
+
+
+#: A node a complete cluster read no longer lists is marked offline once it has not
+#: been listed for this long (the stale sweep's window for its device).
+NODE_ABSENT_GRACE = timedelta(minutes=30)
 
 
 class HypervisorService:
@@ -793,7 +885,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_tasks(node, limit)
             if not result.success:
-                raise ConnectionError("Task inventory unavailable")
+                raise _unavailable(result, "Task inventory unavailable")
             return [
                 TaskResponse(
                     upid=t.upid,
@@ -888,7 +980,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_backup_jobs()
             if not result.success:
-                raise ConnectionError("Proxmox backup schedule inventory is unavailable")
+                raise _unavailable(result, "Proxmox backup schedule inventory is unavailable")
             return [
                 BackupJobResponse(
                     id=b.id,
@@ -1132,7 +1224,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_task_log(node, upid, start, limit)
             if not result.success:
-                raise ConnectionError("Task log unavailable")
+                raise _unavailable(result, "Task log unavailable")
             return [TaskLogEntry(n=l.n, t=l.t) for l in (result.data or [])]
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1150,7 +1242,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_firewall_rules(node, vmid, vm_type)
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                raise _unavailable(result, "Firewall rules unavailable")
             return [
                 FirewallRuleResponse(
                     pos=r.pos,
@@ -1181,7 +1273,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_guest_firewall_rules(node, vm_type, vmid)
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                raise _unavailable(result, "Firewall rules unavailable")
             return result.data or []
 
     async def get_guest_firewall_options(
@@ -1191,7 +1283,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_guest_firewall_options(node, vm_type, vmid)
             if not result.success:
-                raise ConnectionError("Firewall options unavailable")
+                raise _unavailable(result, "Firewall options unavailable")
             return result.data or {}
 
     async def get_cluster_firewall_options(self, controller: Any) -> dict:
@@ -1199,7 +1291,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_cluster_firewall_options()
             if not result.success:
-                raise ConnectionError("Firewall options unavailable")
+                raise _unavailable(result, "Firewall options unavailable")
             return result.data or {}
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1211,7 +1303,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_services(node)
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                raise _unavailable(result, "Node services unavailable")
             return [
                 NodeServiceResponse(
                     service=s.service,
@@ -1227,7 +1319,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_disks(node)
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                raise _unavailable(result, "Node disks unavailable")
             return [
                 DiskInfoResponse(
                     devpath=d.devpath,
@@ -1251,7 +1343,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_syslog(node, limit, start)
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                raise _unavailable(result, "Node syslog unavailable")
             return [
                 SyslogEntry(n=int(e.get("n", 0)), t=e.get("t", ""))
                 for e in (result.data or [])
@@ -1267,7 +1359,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_ha_resources()
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                raise _unavailable(result, "HA resources unavailable")
             return [
                 HAResourceResponse(
                     sid=r.sid,
@@ -1289,7 +1381,11 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_ha_groups()
             if not result.success:
-                raise ConnectionError("Firewall rules unavailable")
+                # Proxmox VE 9 has no HA groups (they became HA rules); say so
+                # rather than a bare failure. Other errors stay generic.
+                if result.error == HA_GROUPS_REPLACED:
+                    raise ConnectionError(HA_GROUPS_REPLACED)
+                raise _unavailable(result, "HA groups unavailable")
             return [
                 HAGroupResponse(
                     group=g.group,
@@ -1299,6 +1395,28 @@ class HypervisorService:
                     comment=g.comment,
                 )
                 for g in (result.data or [])
+            ]
+
+    async def get_ha_rules(self, controller: Any) -> list[HARuleResponse]:
+        """Get HA rules (Proxmox VE 9)."""
+        async with await self._get_adapter(controller) as adapter:
+            result = await adapter.get_ha_rules()
+            if not result.success:
+                if result.error == HA_RULES_ABSENT:
+                    raise ConnectionError(HA_RULES_ABSENT)
+                raise _unavailable(result, "HA rules unavailable")
+            return [
+                HARuleResponse(
+                    rule=r.rule,
+                    type=r.type,
+                    resources=r.resources,
+                    nodes=[HARuleNodeResponse(node=n.node, priority=n.priority) for n in r.nodes],
+                    affinity=r.affinity,
+                    strict=r.strict,
+                    disabled=r.disabled,
+                    comment=r.comment,
+                )
+                for r in (result.data or [])
             ]
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1613,7 +1731,7 @@ class HypervisorService:
                         "node": target["node"],
                         "success": False,
                         "request_id": target.get("request_id"),
-                        "error": str(exc.detail),
+                        "error": reply_text(str(exc.detail)),
                     }
                 )
         return results
@@ -1661,7 +1779,7 @@ class HypervisorService:
                         "node": target["node"],
                         "request_id": target.get("request_id"),
                         "success": False,
-                        "error": str(exc.detail),
+                        "error": reply_text(str(exc.detail)),
                     }
                 )
         return results
@@ -1753,23 +1871,40 @@ class HypervisorService:
         vmid: int,
         request: Any,
     ) -> AdapterResult:
-        """Remote-migrate a QEMU VM to another cluster."""
-        async with await self._get_adapter(controller) as adapter:
-            target_endpoint = (
-                f"apitoken={request.target_user}:{request.target_token}"
-                f"@{request.target_host}:{request.target_port}"
-            )
-            if request.target_fingerprint:
-                target_endpoint += f",fingerprint={request.target_fingerprint}"
-            return await adapter.remote_migrate_vm(
-                node=node,
-                vmid=vmid,
-                target_endpoint=target_endpoint,
-                target_storage=request.target_storage,
-                target_bridge=request.target_bridge,
-                online=request.online,
-                delete_source=request.delete_source,
-            )
+        """Remote-migrate a QEMU VM to another cluster.
+
+        Staged and applied in this request (a ``direct.hypervisor.remote_migrate``
+        ledger row without the API token): refused in read-only mode before the
+        cluster is contacted, and run in its turn. It called the adapter straight
+        from the request, so a migration left no record of who sent which guest
+        where.
+        """
+        from app.services.device_writes import request_actor_id, write_controller_config
+
+        target_endpoint = _remote_endpoint(request)
+
+        async def _migrate() -> Any:
+            async with await self._get_adapter(controller) as adapter:
+                return await adapter.remote_migrate_vm(
+                    node=node,
+                    vmid=vmid,
+                    target_endpoint=target_endpoint,
+                    target_storage=request.target_storage,
+                    target_bridge=request.target_bridge,
+                    online=request.online,
+                    delete_source=request.delete_source,
+                )
+
+        return await write_controller_config(
+            self.db,
+            controller.id,
+            actor_id=request_actor_id(),
+            feature="hypervisor.vm.remote_migrate",
+            operation="create",
+            target_id=f"{node}/{vmid}",
+            payload=_remote_migration_record(node, vmid, request),
+            perform=_migrate,
+        )
 
     async def remote_migrate_container(
         self,
@@ -1778,23 +1913,40 @@ class HypervisorService:
         vmid: int,
         request: Any,
     ) -> AdapterResult:
-        """Remote-migrate an LXC container to another cluster."""
-        async with await self._get_adapter(controller) as adapter:
-            target_endpoint = (
-                f"apitoken={request.target_user}:{request.target_token}"
-                f"@{request.target_host}:{request.target_port}"
-            )
-            if request.target_fingerprint:
-                target_endpoint += f",fingerprint={request.target_fingerprint}"
-            return await adapter.remote_migrate_container(
-                node=node,
-                vmid=vmid,
-                target_endpoint=target_endpoint,
-                target_storage=request.target_storage,
-                target_bridge=request.target_bridge,
-                online=request.online,
-                delete_source=request.delete_source,
-            )
+        """Remote-migrate an LXC container to another cluster.
+
+        Staged and applied in this request (a ``direct.hypervisor.remote_migrate``
+        ledger row without the API token): refused in read-only mode before the
+        cluster is contacted, and run in its turn. It called the adapter straight
+        from the request, so a migration left no record of who sent which guest
+        where.
+        """
+        from app.services.device_writes import request_actor_id, write_controller_config
+
+        target_endpoint = _remote_endpoint(request)
+
+        async def _migrate() -> Any:
+            async with await self._get_adapter(controller) as adapter:
+                return await adapter.remote_migrate_container(
+                    node=node,
+                    vmid=vmid,
+                    target_endpoint=target_endpoint,
+                    target_storage=request.target_storage,
+                    target_bridge=request.target_bridge,
+                    online=request.online,
+                    delete_source=request.delete_source,
+                )
+
+        return await write_controller_config(
+            self.db,
+            controller.id,
+            actor_id=request_actor_id(),
+            feature="hypervisor.container.remote_migrate",
+            operation="create",
+            target_id=f"{node}/{vmid}",
+            payload=_remote_migration_record(node, vmid, request),
+            perform=_migrate,
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # SDN
@@ -1831,12 +1983,46 @@ class HypervisorService:
     ) -> AdapterResult:
         """Execute a command inside a VM via the QEMU guest agent.
 
-        ``confirmed`` is the second factor (the operator acknowledging the exec);
-        we never pass force, so the read-only gate still applies (no guest commands
-        in monitor-only mode → 403).
+        ``confirmed`` is the second factor (the operator acknowledging the exec).
+        Staged and applied in this request: a ``direct.hypervisor.guest_agent.exec``
+        ledger row names who ran which command on which guest (its stdin only by
+        size), read-only mode refuses before the cluster is contacted, and the
+        command passes the staged path's checks. It called the adapter straight
+        from the request, so a guest command left no record at all.
         """
-        async with await self._get_adapter(controller) as adapter:
-            return await adapter.agent_exec(node, vmid, command, input_data, confirmed=confirmed)
+        from app.adapters.exceptions import AdapterConfirmationRequiredError
+        from app.services.adapter_proxmox_vm import _validate_guest_command
+        from app.services.device_writes import request_actor_id, write_controller_config
+
+        if not confirmed:
+            raise AdapterConfirmationRequiredError(
+                "Guest-agent exec runs arbitrary code inside the guest — resubmit "
+                "with confirmed=true to proceed.",
+                adapter_id="proxmox",
+            )
+        command = _validate_guest_command(command)
+
+        async def _exec() -> Any:
+            async with await self._get_adapter(controller) as adapter:
+                return await adapter.agent_exec(
+                    node, vmid, command, input_data, confirmed=confirmed
+                )
+
+        return await write_controller_config(
+            self.db,
+            controller.id,
+            actor_id=request_actor_id(),
+            feature="hypervisor.guest_agent.exec",
+            operation="create",
+            target_id=f"{node}/{vmid}",
+            payload={
+                "node": node,
+                "vmid": vmid,
+                "command": command,
+                "input_data_bytes": len((input_data or "").encode("utf-8", "surrogatepass")),
+            },
+            perform=_exec,
+        )
 
     async def agent_exec_status(
         self, controller: Any, node: str, vmid: int, pid: int
@@ -1864,11 +2050,46 @@ class HypervisorService:
     ) -> AdapterResult:
         """Write a file inside a VM via the QEMU guest agent.
 
-        ``confirmed`` is the second factor; force is never passed, so the read-only
-        gate still applies (no guest writes in monitor-only mode → 403).
+        ``confirmed`` is the second factor. Staged and applied in this request: a
+        ``direct.hypervisor.guest_agent.file_write`` ledger row names who wrote
+        which file on which guest (its content only by size), read-only mode
+        refuses before the cluster is contacted, and the path passes the staged
+        path's checks (no ``/etc/shadow``, ``/root/.ssh/``, traversal...). It
+        called the adapter straight from the request, past those checks.
         """
-        async with await self._get_adapter(controller) as adapter:
-            return await adapter.agent_file_write(node, vmid, file, content, confirmed=confirmed)
+        from app.adapters.exceptions import AdapterConfirmationRequiredError
+        from app.services.adapter_proxmox_vm import _validate_guest_file_path
+        from app.services.device_writes import request_actor_id, write_controller_config
+
+        if not confirmed:
+            raise AdapterConfirmationRequiredError(
+                "Guest-agent file-write modifies the guest filesystem — resubmit "
+                "with confirmed=true to proceed.",
+                adapter_id="proxmox",
+            )
+        _validate_guest_file_path(file)
+
+        async def _write() -> Any:
+            async with await self._get_adapter(controller) as adapter:
+                return await adapter.agent_file_write(
+                    node, vmid, file, content, confirmed=confirmed
+                )
+
+        return await write_controller_config(
+            self.db,
+            controller.id,
+            actor_id=request_actor_id(),
+            feature="hypervisor.guest_agent.file_write",
+            operation="create",
+            target_id=f"{node}/{vmid}",
+            payload={
+                "node": node,
+                "vmid": vmid,
+                "file": file,
+                "content_bytes": len(content.encode("utf-8", "surrogatepass")),
+            },
+            perform=_write,
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # PENDING CONFIG
@@ -1948,10 +2169,12 @@ class HypervisorService:
                     pass
                 return n
 
-            enriched = await asyncio.gather(
-                *[_enrich(n) for n in (result.data or [])], return_exceptions=True
-            )
+            listed = list(result.data or [])
+            enriched = await asyncio.gather(*[_enrich(n) for n in listed], return_exceptions=True)
             result.data = [n for n in enriched if not isinstance(n, BaseException)]
+            # Only a complete read says which nodes the cluster has: the list came back
+            # with nodes and none was lost on the way.
+            complete = bool(listed) and len(result.data) == len(listed)
 
             now = datetime.now(UTC)
 
@@ -2002,6 +2225,19 @@ class HypervisorService:
                     if len(nodes) == 1 and ctrl_host:
                         row.ip_address = ctrl_host
                 count += 1
+
+            # A node the cluster no longer lists kept its last status: nothing aged it,
+            # the stale sweep marked its device offline and the next module import
+            # put the stored online back (baseline review B27). On a complete read, a
+            # node unlisted for NODE_ABSENT_GRACE is offline; its row and last_seen
+            # stay as its history. A failed or partial read ages nothing.
+            if complete:
+                listed_names = {n.node for n in result.data}
+                for row in existing_rows:
+                    if row.node_name in listed_names or row.status == "offline":
+                        continue
+                    if row.last_seen is None or row.last_seen < now - NODE_ABSENT_GRACE:
+                        row.status = "offline"
 
             await self.db.flush()
             return count
@@ -2091,10 +2327,11 @@ class HypervisorService:
         node: str,
         storage: str,
         vmid: int | None = None,
+        **keeps: int | None,
     ) -> list:
-        """Get prune preview for backup storage."""
+        """Proxmox's dry run of a prune; with keep options, what a prune with them deletes."""
         async with await self._get_adapter(controller) as adapter:
-            result = await adapter.get_storage_prune_backups(node, storage, vmid)
+            result = await adapter.get_storage_prune_backups(node, storage, vmid, **keeps)
             if not result.success:
                 raise ValueError(result.error or "Failed to get prune preview")
             return result.data if isinstance(result.data, list) else []

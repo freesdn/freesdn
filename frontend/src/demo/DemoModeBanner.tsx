@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { BookOpen, ExternalLink } from 'lucide-react';
 import { useToastHelpers } from '@/components/ui/toast';
-import { demoWriteMessage, isDemoMode } from './mode';
+import { isDemoMode } from './mode';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 /**
  * Persistent demo chrome for demo.freesdn.org.
@@ -20,6 +22,7 @@ import { demoWriteMessage, isDemoMode } from './mode';
  */
 export function DemoModeBanner() {
   const toast = useToastHelpers();
+  const { t } = useTranslation('common');
 
   useEffect(() => {
     if (!isDemoMode) return;
@@ -30,11 +33,11 @@ export function DemoModeBanner() {
   useEffect(() => {
     if (!isDemoMode) return;
     const handler = () => {
-      toast.warning('Read-only demo', demoWriteMessage);
+      toast.warning(t('DemoBanner.blockedTitle'), t('DemoBanner.blockedMessage'));
     };
     window.addEventListener('freesdn-demo-write-blocked', handler);
     return () => window.removeEventListener('freesdn-demo-write-blocked', handler);
-  }, [toast]);
+  }, [toast, t]);
 
   if (!isDemoMode) return null;
 
@@ -48,7 +51,7 @@ export function DemoModeBanner() {
     <div className="fixed inset-x-0 bottom-0 z-[10000] border-t border-warning/30 bg-warning text-warning-foreground shadow-sm">
       <div className="mx-auto flex min-h-10 max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 py-2 text-xs sm:px-6 lg:px-8">
         <span className="font-medium">
-          Demo - read-only, sample data.
+          {t('DemoBanner.text')}
         </span>
 
         <div className="flex items-center gap-2">
@@ -60,7 +63,8 @@ export function DemoModeBanner() {
             className={`${base} border border-warning-foreground/35 hover:bg-warning-foreground/10`}
           >
             <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            Docs
+            {t('DemoBanner.docs')}
+            <NewTabHint />
           </a>
 
           {/* Conversion action: same tab, this is a deliberate exit. */}
@@ -68,7 +72,7 @@ export function DemoModeBanner() {
             href="https://freesdn.org"
             className={`${base} border border-warning-foreground/45 bg-warning-foreground/15 hover:bg-warning-foreground/25`}
           >
-            Get FreeSDN
+            {t('DemoBanner.getFreeSDN')}
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>

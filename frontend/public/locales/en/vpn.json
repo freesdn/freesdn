@@ -1,17 +1,17 @@
 {
   "TailscaleSetupWizard": {
-    "adminConsole": "Tailscale Admin Console",
+    "adminConsole": "Tailscale admin console",
     "states": {
       "not_installed": {
-        "label": "Not Installed",
+        "label": "Not installed",
         "description": "Tailscale is not installed in this container."
       },
       "daemon_stopped": {
-        "label": "Daemon Stopped",
+        "label": "Daemon stopped",
         "description": "The Tailscale daemon is not running. Start it to continue."
       },
       "needs_login": {
-        "label": "Needs Authentication",
+        "label": "Needs authentication",
         "description": "Tailscale daemon is running but not authenticated. Log in to join your tailnet."
       },
       "disconnected": {
@@ -19,7 +19,7 @@
         "description": "Tailscale is running and logged in, but this node is disconnected from the tailnet."
       },
       "awaiting_auth": {
-        "label": "Awaiting Authorization",
+        "label": "Awaiting authorization",
         "description": "Open the authorization URL in your browser to complete login."
       },
       "connected": {
@@ -32,7 +32,7 @@
       }
     },
     "nodeInfo": {
-      "title": "Tailscale Node Info",
+      "title": "Tailscale node info",
       "hostname": "Hostname",
       "tailscaleIp": "Tailscale IP",
       "tailnet": "Tailnet",
@@ -41,37 +41,41 @@
       "disabled": "Disabled",
       "peers": "Peers",
       "peerCount": "{{count}} devices",
+      "peerCount_one": "{{count}} device",
       "ipv6": "IPv6",
       "notAvailable": "N/A"
     },
     "fields": {
       "hostname": "Hostname",
-      "hostnameHelp": "The name this node will appear as in your tailnet."
+      "hostnameHelp": "The name this node will appear as in your tailnet.",
+      "controlServer": "Control server (optional)",
+      "controlServerHelp": "Only for a self-hosted control server such as Headscale. Leave empty to use Tailscale. Setting it logs this node in again.",
+      "controlServerInvalid": "Enter an http:// or https:// address with a host, and no login, query or fragment, such as https://headscale.example.com"
     },
     "authKeyForm": {
-      "authKeyLabel": "Auth Key",
+      "authKeyLabel": "Auth key",
       "authKeyHelpPrefix": "Generate an auth key from",
       "authKeyHelpSuffix": ". Use a reusable or single-use key.",
-      "authenticating": "Authenticating...",
-      "connect": "Connect with Auth Key"
+      "authenticating": "Authenticating…",
+      "connect": "Connect with auth key"
     },
     "advanced": {
       "show": "Show",
       "hide": "Hide",
-      "label": "Advanced Options"
+      "label": "Advanced options"
     },
     "options": {
       "acceptRoutes": {
-        "label": "Accept Routes",
+        "label": "Accept routes",
         "description": "Accept subnet routes advertised by peers",
         "descriptionLogin": "Accept subnet routes from other nodes (--accept-routes)"
       },
       "advertiseRoutes": {
-        "label": "Advertise Routes",
+        "label": "Advertise routes",
         "description": "Comma-separated CIDR subnets to expose to your tailnet."
       },
       "exitNode": {
-        "label": "Advertise as Exit Node",
+        "label": "Advertise as exit node",
         "description": "Route all peer traffic through this node"
       },
       "shieldsUp": {
@@ -85,60 +89,60 @@
       }
     },
     "interactive": {
-      "generating": "Generating Login URL...",
-      "loginViaBrowser": "Login via Browser",
+      "generating": "Generating login URL…",
+      "loginViaBrowser": "Log in via browser",
       "openUrlInstruction": "Open the URL below in your browser to authorize this node on your tailnet.",
-      "openInBrowser": "Open in Browser",
+      "openInBrowser": "Open in browser",
       "autoUpdateNote": "After authorizing, the status will update automatically."
     },
     "configure": {
       "title": "Configuration",
       "description": "Modify Tailscale agent settings without re-authenticating.",
-      "applying": "Applying...",
-      "apply": "Apply Configuration"
+      "applying": "Applying…",
+      "apply": "Apply configuration"
     },
     "authenticate": {
       "title": "Authenticate Tailscale",
       "description": "Choose how to authenticate this FreeSDN node with your Tailscale account.",
-      "authKeyTab": "Auth Key",
-      "browserTab": "Browser Login"
+      "authKeyTab": "Auth key",
+      "browserTab": "Browser login"
     },
     "authKeyTip": {
-      "label": "Auth Key (Recommended):",
+      "label": "Auth key (recommended):",
       "prefix": "Generate a pre-auth key from the",
       "suffix": ". This allows headless enrollment without browser interaction · ideal for production deployments."
     },
     "loading": {
-      "title": "Checking Tailscale Status...",
+      "title": "Checking Tailscale status…",
       "description": "Querying the Tailscale agent setup status."
     },
     "statusError": {
-      "title": "Unable to Check Setup Status",
+      "title": "Unable to check setup status",
       "description": "Could not reach the Tailscale setup endpoint. Ensure the backend is running."
     },
     "notInstalled": {
-      "title": "Tailscale Not Installed",
+      "title": "Tailscale not installed",
       "description": "The API container does not have Tailscale installed. Rebuild the container with the updated Dockerfile to install Tailscale."
     },
     "daemonStopped": {
-      "title": "Start Tailscale Daemon",
+      "title": "Start Tailscale daemon",
       "descriptionPrefix": "Tailscale is installed but the",
       "descriptionSuffix": "daemon is not running. Start it to begin the authentication process.",
-      "starting": "Starting Daemon...",
-      "start": "Start Tailscale Daemon"
+      "starting": "Starting daemon…",
+      "start": "Start Tailscale daemon"
     },
     "disconnected": {
-      "title": "Tailscale Is Disconnected",
+      "title": "Tailscale is disconnected",
       "description": "This node was disconnected from the tailnet. Reconnect to bring it back with its saved name, routes and settings. No new login is needed.",
-      "reconnecting": "Reconnecting..."
+      "reconnecting": "Reconnecting…"
     },
     "unexpectedState": {
-      "title": "Unexpected State",
+      "title": "Unexpected state",
       "descriptionPrefix": "Tailscale is in state"
     },
     "quickActions": {
-      "title": "Quick Actions",
-      "refreshStatus": "Refresh Status",
+      "title": "Quick actions",
+      "refreshStatus": "Refresh status",
       "disconnect": "Disconnect",
       "logout": "Logout"
     },
@@ -167,13 +171,13 @@
       },
       "loginUrlCopied": "Login URL copied to clipboard",
       "warning": "Warning",
-      "daemonStarted": "Daemon Started",
+      "daemonStarted": "Daemon started",
       "startDaemonFailed": "Failed to start daemon",
       "connected": "Connected!",
       "joinedTailnet": "Joined tailnet as {{hostname}}",
-      "loginFailed": "Login Failed",
+      "loginFailed": "Login failed",
       "authFailed": "Authentication failed",
-      "loginUrlReady": "Login URL Ready",
+      "loginUrlReady": "Login URL ready",
       "loginUrlReadyDescription": "Open the URL in your browser to authorize this node.",
       "interactiveLoginFailed": "Interactive login failed",
       "configured": "Configured",
@@ -182,7 +186,7 @@
       "disconnectFailed": "Disconnect failed",
       "reconnected": "Reconnected",
       "reconnectFailed": "Reconnect failed",
-      "loggedOut": "Logged Out",
+      "loggedOut": "Logged out",
       "logoutFailed": "Logout failed"
     }
   },
@@ -191,24 +195,26 @@
       "error": "Error",
       "cancel": "Cancel",
       "delete": "Delete",
-      "saving": "Saving...",
+      "saving": "Saving…",
       "ping": "Ping",
       "connected": "Connected",
       "offline": "Offline",
       "online": "Online",
       "na": "N/A",
       "enabled": "Enabled",
-      "disabled": "Disabled"
+      "disabled": "Disabled",
+      "unknown": "Unknown",
+      "checking": "Checking…"
     },
     "reconnect": {
       "resetToast": "Reconnect reset",
       "resetFailed": "Failed to reset reconnect",
-      "retrying": "Reconnecting... attempt {{attempt}}/{{max}} (next retry in {{seconds}}s)",
+      "retrying": "Reconnecting… attempt {{attempt}}/{{max}} (next retry in {{seconds}}s)",
       "exhausted": "Auto-reconnect exhausted",
       "reset": "Reset"
     },
     "health": {
-      "title": "Health History",
+      "title": "Health history",
       "uptime": "Uptime:",
       "avg": "Avg: {{value}}ms",
       "max": "Max: {{value}}ms",
@@ -224,13 +230,14 @@
       "latency": "Latency:",
       "traffic": "Traffic:",
       "uptime": "Uptime:",
+      "tunnelReason": "Tunnel error:",
       "disconnectConfirm": "Disconnect VPN connection \"{{name}}\"?",
       "disconnect": "Disconnect",
       "connect": "Connect",
       "editAria": "Edit connection",
       "deleteAria": "Delete connection",
-      "hideHealth": "Hide Health History",
-      "showHealth": "Show Health History",
+      "hideHealth": "Hide health history",
+      "showHealth": "Show health history",
       "disconnectBody": "This takes the tunnel down on the FreeSDN server right away. Sites and devices reached through it stop responding until you connect it again. If you reach FreeSDN itself through this tunnel, you will lose access to it."
     },
     "connectionForm": {
@@ -239,59 +246,59 @@
       "updatedDesc": "{{name}} has been updated successfully.",
       "createdDesc": "{{name}} has been created successfully.",
       "saveFailed": "Failed to save connection",
-      "editTitle": "Edit VPN Connection",
-      "newTitle": "New VPN Connection",
+      "editTitle": "Edit VPN connection",
+      "newTitle": "New VPN connection",
       "editDescription": "Update the connection settings below.",
       "newDescription": "Configure a new VPN connection to a remote network.",
-      "connectionName": "Connection Name",
-      "connectionNamePlaceholder": "e.g., Office WireGuard",
-      "vpnProvider": "VPN Provider",
+      "connectionName": "Connection name",
+      "connectionNamePlaceholder": "e.g. Office WireGuard",
+      "vpnProvider": "VPN provider",
       "endpoint": "Endpoint",
       "port": "Port",
       "localIp": "Local IP",
       "remoteIp": "Remote IP",
       "allowedIps": "Allowed IPs",
       "allowedIpsHelp": "Comma-separated list of CIDRs routed through this tunnel.",
-      "dnsServers": "DNS Servers",
-      "openvpnSettings": "OpenVPN Settings",
-      "configFilePath": "Config File Path",
-      "ovpnConfigContent": "OpenVPN Config (.ovpn)",
+      "dnsServers": "DNS servers",
+      "openvpnSettings": "OpenVPN settings",
+      "configFilePath": "Config file path",
+      "ovpnConfigContent": "OpenVPN config (.ovpn)",
       "ovpnConfigContentHelp": "Paste the full .ovpn client config (inline ca/cert/key). Required to connect. Script/management directives are rejected.",
-      "wireguardSettings": "WireGuard Settings",
-      "wgConfigContent": "WireGuard Config",
+      "wireguardSettings": "WireGuard settings",
+      "wgConfigContent": "WireGuard config",
       "wgConfigContentHelp": "Paste the full wg-quick config (Interface + Peer). Required to connect. PostUp/PreUp/PostDown/PreDown are rejected.",
       "protocol": "Protocol",
-      "netbirdSettings": "Netbird Settings",
-      "setupKey": "Setup Key",
-      "setupKeyPlaceholder": "Setup key from Netbird dashboard",
+      "netbirdSettings": "NetBird settings",
+      "setupKey": "Setup key",
+      "setupKeyPlaceholder": "Setup key from NetBird dashboard",
       "managementUrl": "Management URL",
-      "updateConnection": "Update Connection",
-      "createConnection": "Create Connection"
+      "updateConnection": "Update connection",
+      "createConnection": "Create connection"
     },
     "deleteDialog": {
       "deletedToast": "Connection deleted",
       "deletedDesc": "{{name}} has been removed.",
       "deleteFailed": "Failed to delete connection",
-      "title": "Delete VPN Connection",
+      "title": "Delete VPN connection",
       "confirmPrefix": "Are you sure you want to delete",
       "confirmSuffix": "? This action cannot be undone.",
-      "deleting": "Deleting..."
+      "deleting": "Deleting…"
     },
     "tailscaleNode": {
       "tailscaleIp": "Tailscale IP",
       "publicIp": "Public IP",
       "os": "OS",
       "relay": "Relay",
-      "advertisedRoutes": "Advertised Routes:",
+      "advertisedRoutes": "Advertised routes:",
       "tags": "Tags:"
     },
     "netbirdPeer": {
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "connection": "Connection",
       "directP2P": "Direct (P2P)",
       "relay": "Relay",
       "relayWith": "Relay ({{relay}})",
-      "lastHandshake": "Last Handshake",
+      "lastHandshake": "Last handshake",
       "routes": "Routes:"
     },
     "siteConfig": {
@@ -300,41 +307,41 @@
       "saveFailed": "Failed to save site VPN config",
       "title": "Configure VPN for {{name}}",
       "description": "Set up VPN access to reach devices on this site's network.",
-      "vpnType": "VPN Type",
-      "directNoVpn": "Direct (No VPN)",
-      "tailscaleHostname": "Tailscale Hostname",
-      "tailscaleHostnamePlaceholder": "e.g., branch-office-router",
+      "vpnType": "VPN type",
+      "directNoVpn": "Direct (no VPN)",
+      "tailscaleHostname": "Tailscale hostname",
+      "tailscaleHostnamePlaceholder": "e.g. branch-office-router",
       "tailscaleHostnameHelp": "The Tailscale machine name that provides access to this site's network.",
-      "wireguardInterface": "WireGuard Interface",
+      "wireguardInterface": "WireGuard interface",
       "peerId": "Peer ID",
-      "peerIdPlaceholder": "Netbird peer ID for this site",
-      "networkGroup": "Network Group",
-      "remoteSubnets": "Remote Subnets",
+      "peerIdPlaceholder": "NetBird peer ID for this site",
+      "networkGroup": "Network group",
+      "remoteSubnets": "Remote subnets",
       "remoteSubnetsHelp": "Comma-separated list of subnets accessible through this VPN connection.",
-      "healthCheckIp": "Health Check IP",
+      "healthCheckIp": "Health check IP",
       "healthCheckIpHelp": "IP address to ping for VPN health monitoring.",
-      "saveConfiguration": "Save Configuration"
+      "saveConfiguration": "Save configuration"
     },
     "templateDialog": {
       "createdToast": "Template created",
       "createdDesc": "{{name}} has been created.",
       "createFailed": "Failed to create template",
-      "title": "New Tunnel Template",
+      "title": "New tunnel template",
       "description": "Create a reusable template for site-to-site VPN tunnels.",
-      "templateName": "Template Name",
-      "templateNamePlaceholder": "e.g., Branch WireGuard S2S",
-      "vpnType": "VPN Type",
+      "templateName": "Template name",
+      "templateNamePlaceholder": "e.g. Branch WireGuard S2S",
+      "vpnType": "VPN type",
       "topology": "Topology",
       "topologyPointToPoint": "Point-to-Point",
-      "topologyHubSpoke": "Hub & Spoke",
-      "topologyFullMesh": "Full Mesh",
-      "defaultSubnets": "Default Subnets",
+      "topologyHubSpoke": "Hub & spoke",
+      "topologyFullMesh": "Full mesh",
+      "defaultSubnets": "Default subnets",
       "defaultSubnetsHelp": "Comma-separated CIDRs to include by default.",
-      "creating": "Creating...",
-      "createTemplate": "Create Template"
+      "creating": "Creating…",
+      "createTemplate": "Create template"
     },
     "toasts": {
-      "pingResult": "Ping Result",
+      "pingResult": "Ping result",
       "reachable": "Reachable ({{latency}}ms)",
       "unreachable": "Unreachable",
       "operationFailed": "Operation failed",
@@ -350,22 +357,22 @@
       "certScanFailed": "Certificate scan failed"
     },
     "wsEvents": {
-      "connectionDown": "VPN Connection Down",
+      "connectionDown": "VPN connection down",
       "connectionDownNamed": "{{name}} has disconnected.",
       "connectionDownGeneric": "A VPN connection went down.",
-      "connectionRestored": "VPN Connection Restored",
+      "connectionRestored": "VPN connection restored",
       "connectionRestoredNamed": "{{name}} is back online.",
       "connectionRestoredGeneric": "A VPN connection was restored.",
-      "healthDegraded": "VPN Health Degraded",
+      "healthDegraded": "VPN health degraded",
       "healthDegradedGeneric": "VPN health has degraded.",
-      "tunnelStatusChanged": "Tunnel Status Changed",
+      "tunnelStatusChanged": "Tunnel status changed",
       "tunnelStatusChangedNamed": "{{name}} is now {{status}}.",
       "tunnelStatusChangedGeneric": "A VPN tunnel status has changed.",
       "updated": "updated",
-      "reconnectStarted": "Reconnection Started",
-      "reconnectStartedNamed": "Attempting to reconnect {{name}}...",
+      "reconnectStarted": "Reconnection started",
+      "reconnectStartedNamed": "Attempting to reconnect {{name}}…",
       "reconnectStartedGeneric": "VPN reconnection attempt started.",
-      "reconnectFailed": "Reconnection Failed",
+      "reconnectFailed": "Reconnection failed",
       "reconnectFailedNamed": "All reconnection attempts for {{name}} have been exhausted.",
       "reconnectFailedGeneric": "VPN reconnection attempts exhausted."
     },
@@ -378,7 +385,7 @@
     },
     "header": {
       "title": "VPN Management",
-      "description": "Manage VPN tunnels across Tailscale, WireGuard, OpenVPN, and Netbird for remote site access"
+      "description": "Manage VPN tunnels across Tailscale, WireGuard, OpenVPN, and NetBird for remote site access"
     },
     "errors": {
       "someDataFailed": "Some data failed to load. Results may be incomplete."
@@ -388,69 +395,75 @@
       "body": "Both overlays use the 100.64.0.0/10 range and can conflict on one host. FreeSDN automatically runs Tailscale with --netfilter-mode=off so they coexist. Trade-off: with netfilter off, Tailscale exit-node and subnet routing stop working. If you need those, set FREESDN_TAILSCALE_NETFILTER_MODE=on and accept the NetBird conflict risk. If a device on one overlay is unreachable, reconnect Tailscale and avoid overlapping peer IPs across the two networks."
     },
     "stats": {
-      "activeConnections": "Active Connections",
+      "activeConnections": "Active connections",
       "activeConnectionsDesc": "of {{total}} configured",
+      "tailscalePeers": "Tailscale peers online",
+      "netbirdPeers": "NetBird peers connected",
       "peersOnline": "{{count}} peers online",
+      "peersOnline_one": "{{count}} peer online",
       "peersConnected": "{{count}} peers connected",
-      "onlinePeers": "Online Peers",
+      "peersConnected_one": "{{count}} peer connected",
+      "onlinePeers": "Online peers",
       "onlinePeersDesc": "Across all providers",
       "sitesWithVpn": "Sites with VPN",
       "sitesWithVpnDesc": "Configured sites"
     },
     "providers": {
       "tailscale": "Tailscale",
-      "netbird": "Netbird",
+      "netbird": "NetBird",
       "wireguard": "WireGuard",
       "openvpn": "OpenVPN",
       "meshVpn": "Mesh VPN",
-      "p2pMesh": "P2P Mesh",
+      "p2pMesh": "P2P mesh",
       "tunnelVpn": "Tunnel VPN",
       "classicVpn": "Classic VPN",
       "activeCount": "{{count}} active",
       "tunnelsConfigured": "{{count}} tunnels configured",
-      "connectionsConfigured": "{{count}} connections configured"
+      "tunnelsConfigured_one": "{{count}} tunnel configured",
+      "connectionsConfigured": "{{count}} connections configured",
+      "connectionsConfigured_one": "{{count}} connection configured"
     },
     "overview": {
-      "tailscaleNetwork": "Tailscale Network",
+      "tailscaleNetwork": "Tailscale network",
       "hostname": "Hostname:",
       "tailscaleIp": "Tailscale IP:",
       "tailnet": "Tailnet:",
       "magicDns": "Magic DNS:",
-      "netbirdNetwork": "Netbird Network",
+      "netbirdNetwork": "NetBird network",
       "ip": "IP:",
       "fqdn": "FQDN:",
       "interface": "Interface:",
       "peers": "Peers:",
-      "allConnections": "All VPN Connections",
-      "emptyTitle": "No VPN Connections",
+      "allConnections": "All VPN connections",
+      "emptyTitle": "No VPN connections",
       "emptyDescription": "No VPN connections configured yet. Create your first connection to start managing remote network access.",
-      "emptyAction": "Create First Connection",
+      "emptyAction": "Create first connection",
       "disconnectedHint": "This node is disconnected from the tailnet.",
       "reconnect": "Reconnect",
       "reconnected": "Tailscale reconnected",
       "reconnectFailed": "Could not reconnect Tailscale"
     },
     "actions": {
-      "newConnection": "New Connection",
-      "createTemplate": "Create Template"
+      "newConnection": "New connection",
+      "createTemplate": "Create template"
     },
     "connections": {
-      "heading": "VPN Connections",
+      "heading": "VPN connections",
       "subtitle": "Create, edit, and manage all VPN connections across providers.",
-      "emptyTitle": "No VPN Connections",
-      "emptyDescription": "Add VPN connections to manage Tailscale, WireGuard, OpenVPN, or Netbird tunnels for remote network access.",
-      "emptyAction": "Create Connection"
+      "emptyTitle": "No VPN connections",
+      "emptyDescription": "Add VPN connections to manage Tailscale, WireGuard, OpenVPN, or NetBird tunnels for remote network access.",
+      "emptyAction": "Create connection"
     },
     "tabs": {
       "overview": "Overview",
       "connections": "Connections",
       "discovery": "Discovery",
-      "sites": "Site Config",
+      "sites": "Site config",
       "events": "Events",
       "metrics": "Metrics",
       "tunnels": "Tunnels",
       "topology": "Topology",
-      "conflicts": "Route Conflicts",
+      "conflicts": "Route conflicts",
       "certificates": "Certificates"
     },
     "overlayDiscovery": {
@@ -466,32 +479,32 @@
       "ignoredTitle": "Device ignored"
     },
     "tailscaleTab": {
-      "tailnetPeers": "Tailnet Peers",
-      "emptyTitle": "No Tailscale Peers",
+      "tailnetPeers": "Tailnet peers",
+      "emptyTitle": "No Tailscale peers",
       "emptyDescription": "No other devices are connected to your Tailscale network. Install Tailscale on remote site devices to enable secure mesh networking."
     },
     "netbirdTab": {
-      "connectedNoPeersTitle": "Netbird Connected · No Peers",
-      "connectedNoPeersDescription": "Your Netbird client is connected but no peers are available. Add machines to your Netbird network to see them here.",
-      "notConnectedTitle": "Netbird Not Connected",
-      "notConnectedDescription": "Install and connect Netbird to enable peer-to-peer mesh networking. Netbird provides WireGuard-based connectivity with zero-config networking.",
-      "getNetbird": "Get Netbird"
+      "connectedNoPeersTitle": "NetBird connected · no peers",
+      "connectedNoPeersDescription": "Your NetBird client is connected but no peers are available. Add machines to your NetBird network to see them here.",
+      "notConnectedTitle": "NetBird not connected",
+      "notConnectedDescription": "Install and connect NetBird to enable peer-to-peer mesh networking. NetBird provides WireGuard-based connectivity with zero-config networking.",
+      "getNetbird": "Get NetBird"
     },
     "sitesTab": {
-      "heading": "Site VPN Configuration",
+      "heading": "Site VPN configuration",
       "subtitle": "Configure VPN access for each site to enable remote device discovery and management.",
       "noAddress": "No address configured",
       "configureVpn": "Configure VPN",
-      "emptyTitle": "No Sites Configured",
+      "emptyTitle": "No sites configured",
       "emptyDescription": "Create sites first, then configure VPN access for each site's network."
     },
     "eventsTab": {
-      "heading": "VPN Events",
+      "heading": "VPN events",
       "subtitle": "Real-time event log for all VPN connections and tunnels.",
       "severityLabel": "Severity:",
       "loadError": "Failed to load VPN events.",
-      "searchPlaceholder": "Search events...",
-      "emptyTitle": "No VPN Events",
+      "searchPlaceholder": "Search events…",
+      "emptyTitle": "No VPN events",
       "emptyDescription": "No events recorded. Events will appear as VPN connections change state.",
       "emptyDescriptionFiltered": "No events recorded with severity \"{{severity}}\". Events will appear as VPN connections change state."
     },
@@ -503,34 +516,36 @@
       "critical": "critical"
     },
     "metricsTab": {
-      "heading": "VPN Metrics",
+      "heading": "VPN metrics",
       "subtitle": "Aggregate traffic and latency metrics across all VPN connections.",
       "loadError": "Failed to load VPN metrics.",
       "totalRx": "Total RX",
       "totalRxDesc": "Total data received",
       "totalTx": "Total TX",
       "totalTxDesc": "Total data transmitted",
-      "avgLatency": "Avg Latency",
+      "avgLatency": "Avg latency",
       "avgLatencyDesc": "Across all connections",
       "connections": "Connections",
       "connectionsDesc": "Active connections tracked",
-      "connectionsByProvider": "Connections by Provider",
+      "connectionsByProvider": "Connections by provider",
       "connectionCount": "{{count}} connections",
+      "connectionCount_one": "{{count}} connection",
       "rx": "RX: {{value}}",
       "tx": "TX: {{value}}",
       "latency": "Latency: {{value}}",
-      "emptyTitle": "No Metrics Available",
+      "emptyTitle": "No metrics available",
       "emptyDescription": "VPN metrics will appear once connections are active and transmitting data."
     },
     "tunnelsTab": {
-      "heading": "Site-to-Site Tunnels",
+      "heading": "Site-to-Site tunnels",
       "subtitle": "Orchestrate and manage site-to-site VPN tunnels from templates.",
       "loadError": "Failed to load tunnel data.",
       "templates": "Templates",
       "created": "Created {{date}}",
       "subnetCount": "{{count}} subnets",
+      "subnetCount_one": "{{count}} subnet",
       "noTemplates": "No tunnel templates yet. Create a template to get started.",
-      "activeTunnels": "Active Tunnels",
+      "activeTunnels": "Active tunnels",
       "enable": "Enable",
       "disable": "Disable",
       "disableConfirm": "Mark this tunnel disabled? FreeSDN stops health-checking it. The gateways keep its configuration, so traffic keeps flowing until you tear the tunnel down.",
@@ -540,39 +555,56 @@
       "teardownAria": "Tear down tunnel",
       "provisioned": "Provisioned {{date}}",
       "lastCheck": "Last check {{date}}",
-      "emptyTitle": "No Site-to-Site Tunnels",
+      "emptyTitle": "No site-to-site tunnels",
       "emptyDescription": "Create a tunnel template first, then provision tunnels between your sites.",
       "disableTitle": "Disable the tunnel between {{siteA}} and {{siteB}}?",
       "disableBody": "FreeSDN stops health-checking it. The gateways keep its configuration, so traffic keeps flowing until you tear the tunnel down.",
       "disableAction": "Disable tunnel",
       "teardownBody": "FreeSDN asks both gateways to remove this tunnel's configuration right away, then deletes the tunnel. If a gateway cannot remove it, the tunnel is still deleted here and its configuration stays on that gateway, so check both gateways afterwards.",
-      "teardownAction": "Tear down tunnel"
+      "teardownAction": "Tear down tunnel",
+      "healthNotChecked": "Health not checked: FreeSDN cannot tell whether this tunnel carries traffic."
     },
     "conflictsTab": {
       "loadError": "Failed to load route conflict data.",
-      "heading": "Route Conflict Analysis",
+      "heading": "Route conflict analysis",
       "sourcesScanned": "{{count}} sources scanned",
+      "sourcesScanned_one": "{{count}} source scanned",
       "noConflictsTitle": "No route conflicts detected",
       "noConflictsDescription": "All VPN routes are clean with no overlapping subnets.",
       "colSubnet": "Subnet",
       "colSourceA": "Source A",
       "colSourceB": "Source B",
       "colSeverity": "Severity",
-      "colOverlapType": "Overlap Type"
+      "colOverlapType": "Overlap type",
+      "itemName": "route conflicts"
     },
     "certsTab": {
       "loadError": "Failed to load certificate data.",
-      "heading": "Certificate Expiry Tracking",
-      "scanning": "Scanning...",
-      "scanCertificates": "Scan Certificates",
-      "emptyTitle": "No Certificates Found",
+      "heading": "Certificate expiry tracking",
+      "scanning": "Scanning…",
+      "scanCertificates": "Scan certificates",
+      "emptyTitle": "No certificates found",
       "emptyDescription": "Run a certificate scan to discover and track VPN certificate expiry dates.",
       "colSite": "Site",
-      "colVpnType": "VPN Type",
+      "colVpnType": "VPN type",
       "colSubject": "Subject",
-      "colExpiresAt": "Expires At",
-      "colDaysRemaining": "Days Remaining",
-      "colSeverity": "Severity"
+      "colExpiresAt": "Expires at",
+      "colDaysRemaining": "Days remaining",
+      "colSeverity": "Severity",
+      "itemName": "certificates"
+    },
+    "statusLabel": {
+      "connected": "Connected",
+      "active": "Active",
+      "online": "Online",
+      "disconnected": "Disconnected",
+      "offline": "Offline",
+      "error": "Error",
+      "connecting": "Connecting",
+      "idle": "Idle",
+      "pending": "Pending",
+      "provisioning": "Provisioning",
+      "disabled": "Disabled"
     }
   },
   "VPNTopologyTab": {
@@ -585,7 +617,7 @@
       "description": "Check that the VPN and Sites APIs are reachable, then try refreshing."
     },
     "empty": {
-      "title": "No S2S Tunnels Configured",
+      "title": "No S2S tunnels configured",
       "description": "Create a tunnel template and provision site-to-site tunnels to see the network topology here."
     },
     "summary": {

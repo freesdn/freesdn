@@ -54,7 +54,13 @@ class _CapturingAsyncClient:
     calls: list[dict[str, object]] = []
 
     def __init__(
-        self, *, verify: ssl.SSLContext, timeout: int, trust_env: bool, transport: object = None
+        self,
+        *,
+        verify: ssl.SSLContext,
+        timeout: int,
+        trust_env: bool,
+        transport: object = None,
+        event_hooks: object = None,
     ) -> None:
         # ``transport``: FreeSDN's connect-time address check (26.11.3).
         assert isinstance(verify, ssl.SSLContext)

@@ -9,6 +9,7 @@
  */
 import { Edit, Link2, MoreVertical, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -87,11 +88,11 @@ export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsT
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant={lag.status === 'up' ? 'default' : 'secondary'}>
-                    {lag.status}
+                    {statusText(t, lag.status)}
                   </Badge>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon">
+                      <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
                         <MoreVertical className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>

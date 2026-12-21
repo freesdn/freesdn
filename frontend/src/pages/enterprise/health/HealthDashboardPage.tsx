@@ -30,7 +30,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Skeleton } from '@/components/ui/skeleton';
-import { enterpriseApi, type SiteHealthSummary } from '@/lib/api';
+import { devicesApi, enterpriseApi, type SiteHealthSummary } from '@/lib/api';
 import {
   HealthGauge,
   HealthStatusBadge,
@@ -46,6 +46,7 @@ import {
   SiteRankingTable,
 } from './components';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDecimal } from '@/lib/number';
 
 // ─── Site Card ───────────────────────────────────────────────────────────────
 
@@ -63,12 +64,12 @@ function SiteCard({ site }: { site: SiteHealthSummary }) {
             {site.uptime_percent != null && (
               <p className={`text-xs ${
                 site.uptime_percent >= 99.5
-                  ? 'text-green-600 dark:text-green-400'
+                  ? 'text-success'
                   : site.uptime_percent >= 99
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-red-600 dark:text-red-400'
+                    ? 'text-warning'
+                    : 'text-destructive'
               }`}>
-                &#8593; {t('HealthDashboardPage.siteCard.uptime', { percent: site.uptime_percent.toFixed(1) })}
+                &#8593; {t('HealthDashboardPage.siteCard.uptime', { percent: formatDecimal(site.uptime_percent, 1) })}
               </p>
             )}
           </div>
@@ -76,26 +77,26 @@ function SiteCard({ site }: { site: SiteHealthSummary }) {
             <HealthGauge score={site.avg_health_score} size="sm" />
             {site.measured_device_count != null && (
               <p className="text-xs text-muted-foreground">
-                {t('HealthDashboardPage.measurementCoverage', { measured: site.measured_device_count, total: site.device_count })}
+                {t('HealthDashboardPage.measurementCoverage', { count: site.device_count, measured: site.measured_device_count, total: site.device_count })}
               </p>
             )}
           </div>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
           <div className="text-center">
-            <div className="text-lg font-semibold text-green-500">{site.healthy}</div>
+            <div className="text-lg font-semibold text-success">{site.healthy}</div>
             <div className="text-[10px] text-muted-foreground">{t('HealthDashboardPage.status.healthy')}</div>
           </div>
           <div className="text-center">
-            <div className="text-lg font-semibold text-amber-500">{site.warning}</div>
+            <div className="text-lg font-semibold text-warning">{site.warning}</div>
             <div className="text-[10px] text-muted-foreground">{t('HealthDashboardPage.status.warning')}</div>
           </div>
           <div className="text-center">
-            <div className="text-lg font-semibold text-orange-500">{site.degraded}</div>
+            <div className="text-lg font-semibold text-degraded">{site.degraded}</div>
             <div className="text-[10px] text-muted-foreground">{t('HealthDashboardPage.status.degraded')}</div>
           </div>
           <div className="text-center">
-            <div className="text-lg font-semibold text-red-500">{site.critical}</div>
+            <div className="text-lg font-semibold text-destructive">{site.critical}</div>
             <div className="text-[10px] text-muted-foreground">{t('HealthDashboardPage.status.critical')}</div>
           </div>
         </div>
@@ -128,6 +129,18 @@ export default function HealthDashboardPage() {
         .then((r) => r.data),
     refetchInterval: 60000,
   });
+
+  // Health rows exist only for managed (or updating) devices, written every few minutes; the device total also counts
+  // discovered, adopting, offline, error and other devices, and ones adopted minutes ago. The lab showed "8 devices" here and 9 everywhere else with no word why (SORT E91).
+  const { data: deviceTotal } = useQuery({
+    queryKey: ['health-device-total', selectedSiteId],
+    queryFn: () => devicesApi.getStats(selectedSiteId ?? undefined).then((r) => r.data as { total_devices?: number }),
+    refetchInterval: 60000,
+  });
+  const unmeasuredDevices =
+    orgHealth && typeof deviceTotal?.total_devices === 'number' && typeof orgHealth.device_count === 'number'
+      ? Math.max(0, deviceTotal.total_devices - orgHealth.device_count)
+      : 0;
 
   const reconcileMutation = useMutation({
     // scope_id is optional for ``scope=organization`` (backend ignores it
@@ -172,7 +185,7 @@ export default function HealthDashboardPage() {
   const stats = [
     {
       title: t('HealthDashboardPage.stats.overallScore'),
-      value: isLoading ? '-' : score ?? 'N/A',
+      value: isLoading ? '-' : score ?? t('common:Value.notAvailable'),
       icon: Heart,
       variant: (score == null ? 'default' : score >= 90 ? 'success' : score >= 70 ? 'warning' : 'destructive') as 'default' | 'success' | 'warning' | 'destructive',
     },
@@ -187,8 +200,10 @@ export default function HealthDashboardPage() {
         icon={Activity}
         title={t('HealthDashboardPage.title')}
         description={selectedSiteId
-          ? t('HealthDashboardPage.description.site', { devices: totalDevices })
-          : t('HealthDashboardPage.description.org', { sites: totalSites, devices: totalDevices })
+          ? t('HealthDashboardPage.description.site', isLoading || (isError && !orgHealth) ? { devices: '-' } : { count: totalDevices, devices: totalDevices })
+          : t('HealthDashboardPage.description.org', isLoading || (isError && !orgHealth)
+            ? { sites: '-', devices: '-' } // a plural form of '-' has no key: it printed 'Counted.sites'
+            : { sites: t('common:Counted.sites', { count: totalSites }), devices: t('common:Counted.devices', { count: totalDevices }) })
         }
         onRefresh={() => {
           // Org gauge keys on ['enterprise','health',...]; the 11 sub-panels key
@@ -204,7 +219,7 @@ export default function HealthDashboardPage() {
         </div>
       )}
 
-      <StatsGrid stats={stats} isLoading={isLoading} />
+      <StatsGrid stats={stats} isLoading={isLoading} unavailable={isError && !orgHealth} />
 
       {/* Org-level gauge + summary */}
       {!isLoading && orgHealth && (
@@ -214,7 +229,15 @@ export default function HealthDashboardPage() {
               <HealthGauge score={score} size="lg" />
               {orgHealth.measured_device_count != null && (
                 <p className="text-xs text-muted-foreground">
-                  {t('HealthDashboardPage.measurementCoverage', { measured: orgHealth.measured_device_count, total: orgHealth.device_count })}
+                  {t('HealthDashboardPage.measurementCoverage', { count: orgHealth.device_count, measured: orgHealth.measured_device_count, total: orgHealth.device_count })}
+                </p>
+              )}
+              {unmeasuredDevices > 0 && (
+                <p className="mt-1 max-w-[16rem] text-xs text-muted-foreground">
+                  {t('HealthDashboardPage.unmeasured', { count: unmeasuredDevices })}{' '}
+                  <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => navigate('/devices')}>
+                    {t('HealthDashboardPage.unmeasuredLink')}
+                  </button>
                 </p>
               )}
             </div>
@@ -224,7 +247,7 @@ export default function HealthDashboardPage() {
                 <HealthStatusBadge status={orgHealth.health_status} />
               </div>
               <p className="text-sm text-muted-foreground">
-                {t('HealthDashboardPage.orgHealth.summary', { sites: totalSites, devices: totalDevices })}
+                {t('HealthDashboardPage.orgHealth.summary', { sites: t('common:Counted.sites', { count: totalSites }), devices: t('common:Counted.devices', { count: totalDevices }) })}
               </p>
               <div className="flex gap-2">
                 <Button
@@ -280,7 +303,7 @@ export default function HealthDashboardPage() {
                     </Card>
                   ))}
                 </div>
-              ) : orgHealth?.sites.length ? (
+              ) : !orgHealth && isError ? null : orgHealth?.sites.length ? (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   {orgHealth.sites
                     .sort((a, b) => (a.avg_health_score ?? Infinity) - (b.avg_health_score ?? Infinity))
@@ -337,9 +360,9 @@ export default function HealthDashboardPage() {
             <CardContent className="space-y-6">
               <div className="grid gap-6 md:grid-cols-2">
                 <div className="space-y-4">
-                  <h4 className="text-sm font-medium text-foreground">
+                  <h3 className="text-sm font-medium text-foreground">
                     {t('HealthDashboardPage.scoreInfo.weightsHeading')}
-                  </h4>
+                  </h3>
                   {/* Honesty pass: only reachability +
                       config-drift are computed today; latency / utilization /
                       error-rate / firmware are wired in the score formula but
@@ -357,24 +380,24 @@ export default function HealthDashboardPage() {
                   </p>
                 </div>
                 <div className="space-y-4">
-                  <h4 className="text-sm font-medium text-foreground">
+                  <h3 className="text-sm font-medium text-foreground">
                     {t('HealthDashboardPage.scoreInfo.thresholdsHeading')}
-                  </h4>
+                  </h3>
                   <div className="space-y-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-3 h-3 rounded-full bg-green-500" />
+                      <div className="w-3 h-3 rounded-full bg-success" />
                       <span className="text-sm">{t('HealthDashboardPage.scoreInfo.thresholds.healthy')}</span>
                     </div>
                     <div className="flex items-center gap-3">
-                      <div className="w-3 h-3 rounded-full bg-amber-500" />
+                      <div className="w-3 h-3 rounded-full bg-warning" />
                       <span className="text-sm">{t('HealthDashboardPage.scoreInfo.thresholds.warning')}</span>
                     </div>
                     <div className="flex items-center gap-3">
-                      <div className="w-3 h-3 rounded-full bg-orange-500" />
+                      <div className="w-3 h-3 rounded-full bg-degraded" />
                       <span className="text-sm">{t('HealthDashboardPage.scoreInfo.thresholds.degraded')}</span>
                     </div>
                     <div className="flex items-center gap-3">
-                      <div className="w-3 h-3 rounded-full bg-red-500" />
+                      <div className="w-3 h-3 rounded-full bg-destructive" />
                       <span className="text-sm">{t('HealthDashboardPage.scoreInfo.thresholds.critical')}</span>
                     </div>
                   </div>

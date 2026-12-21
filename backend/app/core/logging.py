@@ -98,7 +98,11 @@ class JSONLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         log_entry: dict[str, Any] = {
-            "timestamp": datetime.now(UTC).isoformat() + "Z",
+            # When the record was made, in RFC 3339 ("...+00:00" plus "Z" was neither,
+            # and it was the time of formatting).
+            "timestamp": datetime.fromtimestamp(record.created, UTC)
+            .isoformat()
+            .replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
             "message": _redact_message(record.getMessage()),

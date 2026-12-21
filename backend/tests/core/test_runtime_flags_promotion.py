@@ -143,9 +143,11 @@ async def test_a_save_whose_cache_update_failed_holds_on_a_cold_worker(
     valkey = real_stores
     async with AsyncSession(rf._get_db_engine()) as session:
         await rf.store_adapter_read_only(session, False)
-        assert valkey.mget(list(_KEYS)) == ["false", "1"]
+        # A save is numbered from the clock in milliseconds (12-17 evening), not 1.
+        saved = valkey.mget(list(_KEYS))
+        assert saved[0] == "false" and int(saved[1]) > 1
 
-        def _valkey_write_fails(_stored: rf.StoredSwitch) -> bool:
+        def _valkey_write_fails(_stored: rf.StoredSwitch, **_kwargs: Any) -> bool:
             raise ConnectionError("valkey unreachable")
 
         write_cache = rf._write_cache
@@ -153,7 +155,7 @@ async def test_a_save_whose_cache_update_failed_holds_on_a_cold_worker(
         result = await rf.store_adapter_read_only(session, True)
         assert result.propagated is False
         monkeypatch.setattr(rf, "_write_cache", write_cache)
-    assert valkey.mget(list(_KEYS)) == ["false", "1"]  # stale
+    assert valkey.mget(list(_KEYS)) == saved  # stale
 
     _cold_process()
     assert rf.is_adapter_read_only() is True

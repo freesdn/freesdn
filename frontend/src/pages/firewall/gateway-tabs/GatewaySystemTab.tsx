@@ -16,14 +16,23 @@ import { Activity, Archive, Lock, Power, RefreshCw, ScrollText, Search, Shield }
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ObjectView } from '@/components/object-view/ObjectView';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useConfirm } from '@/hooks';
+import { useGatewayNotSupported, useGatewayReadNotice, useGatewayTableEmpty } from './useGatewayNotSupported';
+import { formatDateTime } from '@/lib/formatLocale';
+import { flagOn } from '@/lib/vendorFlag';
+import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { keyLabel } from '@/lib/statusText';
 
 export interface GatewaySystemTabProps {
   gatewayId: string;
   packagesData: any;
   packagesLoading: boolean;
+  /** OPNsense's firmware changelogs (`GET firmware/changelog`); the card shows only with `showChangelog`. */
+  changelogData?: any;
+  showChangelog?: boolean;
   pluginsData: any;
   cronData: any;
   cronLoading: boolean;
@@ -43,8 +52,9 @@ export interface GatewaySystemTabProps {
   certExpiryLoading: boolean;
   certExpiryError: boolean;
   onRetryCertificateExpiry: () => void;
-  onCheckUpdates: () => void;
-  onDownloadConfig: () => void;
+  /** Each left out for a vendor whose adapter has no such action (pfSense). */
+  onCheckUpdates?: () => void;
+  onDownloadConfig?: () => void;
   isDownloadingConfig?: boolean;
   onHaltGateway: () => void;
 }
@@ -68,6 +78,20 @@ function validTrustInventory(data: any, gatewayId: string, kind: 'trust' | 'acme
   );
 }
 
+/** pfSense writes certificate dates as "YYYY-MM-DD HH:MM:SS" in UTC; anything unparseable is shown as given. */
+function certDate(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '-';
+  const parsed = Date.parse(value.trim().replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(value.trim()) ? '' : 'Z'));
+  return Number.isFinite(parsed) ? formatDateTime(new Date(parsed), 'date') : value;
+}
+
+/** OPNsense keeps the ACME last-update time as epoch seconds in a string; anything else is shown as given. */
+function acmeTime(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '-';
+  if (!/^\d{9,11}$/.test(value.trim())) return value;
+  return formatDateTime(new Date(Number(value) * 1000));
+}
+
 function validCertificateSummary(data: any, gatewayId: string): boolean {
   if (!data || data.gateway_id !== gatewayId || data.days_threshold !== 30) return false;
   const counts = [data.total_certificates, data.valid_count, data.unknown_count];
@@ -89,6 +113,8 @@ export function GatewaySystemTab({
   gatewayId,
   packagesData,
   packagesLoading,
+  changelogData,
+  showChangelog = false,
   pluginsData,
   cronData,
   cronLoading,
@@ -114,16 +140,23 @@ export function GatewaySystemTab({
   onHaltGateway,
 }: GatewaySystemTabProps) {
   const { t } = useTranslation('firewall');
+  const notSupported = useGatewayNotSupported();
+  const readNotice = useGatewayReadNotice();
+  const tableEmpty = useGatewayTableEmpty();
   const confirm = useConfirm();
   return (
     <>
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onCheckUpdates}>
-          <Search className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.checkUpdates')}
-        </Button>
-        <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={isDownloadingConfig} aria-busy={isDownloadingConfig}>
-          <Archive className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.downloadConfig')}
-        </Button>
+        {onCheckUpdates && (
+          <Button variant="outline" size="sm" onClick={onCheckUpdates}>
+            <Search className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.checkUpdates')}
+          </Button>
+        )}
+        {onDownloadConfig && (
+          <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={isDownloadingConfig} aria-busy={isDownloadingConfig}>
+            <Archive className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.downloadConfig')}
+          </Button>
+        )}
         <Button variant="destructive" size="sm" onClick={async () => {
           const ok = await confirm({
             title: t('GatewaySystemTab.actions.haltTitle'),
@@ -149,12 +182,35 @@ export function GatewaySystemTab({
                 </div>
               ))}
               {(!packagesData?.data?.packages || packagesData.data.packages.length === 0) && (
-                <p className="text-sm text-muted-foreground col-span-full">{t('GatewaySystemTab.packages.empty')}</p>
+                readNotice('packages') ?? <p className="text-sm text-muted-foreground col-span-full">{t('GatewaySystemTab.packages.empty')}</p>
               )}
             </div>
           )}
         </CardContent>
       </Card>
+
+      {showChangelog && (() => {
+        // The rows come as the firewall gives them (version and date known; any other key stays as OPNsense names it).
+        const rows = changelogData?.data?.changelog?.changelog;
+        return (
+          <Card className="border-border/50">
+            <CardHeader className="pb-4">
+              <CardTitle>{t('GatewaySystemTab.changelog.title')}</CardTitle>
+              <CardDescription>{t('GatewaySystemTab.changelog.description')}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {Array.isArray(rows) && rows.length > 0 ? (
+                <ObjectView
+                  value={rows}
+                  labels={{ version: t('GatewaySystemTab.changelog.fields.version'), date: t('GatewaySystemTab.changelog.fields.date') }}
+                />
+              ) : (
+                readNotice('firmware-changelog') ?? <p className="text-sm text-muted-foreground">{t('GatewaySystemTab.changelog.empty')}</p>
+              )}
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       <Card className="border-border/50">
         <CardHeader className="pb-4"><CardTitle>{t('GatewaySystemTab.plugins.title')}</CardTitle></CardHeader>
@@ -167,7 +223,7 @@ export function GatewaySystemTab({
               </div>
             ))}
             {(!pluginsData?.data?.plugins || pluginsData.data.plugins.length === 0) && (
-              <p className="text-sm text-muted-foreground col-span-full">{t('GatewaySystemTab.plugins.empty')}</p>
+              readNotice('plugins') ?? <p className="text-sm text-muted-foreground col-span-full">{t('GatewaySystemTab.plugins.empty')}</p>
             )}
           </div>
         </CardContent>
@@ -176,13 +232,13 @@ export function GatewaySystemTab({
       <Card className="border-border/50">
         <CardHeader className="pb-4"><CardTitle>{t('GatewaySystemTab.cron.title')}</CardTitle></CardHeader>
         <DataTable
-          data={cronData?.data?.cron_jobs || []}
+          data={cronData?.data?.cron_jobs || []} emptyState={tableEmpty('cron-jobs')}
           isLoading={cronLoading}
           columns={[
-            { id: 'description', header: t('GatewaySystemTab.cron.columns.description'), accessorKey: 'description' },
+            { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewaySystemTab.cron.columns.description'), accessorKey: 'description' },
             { id: 'schedule', header: t('GatewaySystemTab.cron.columns.schedule'), accessorFn: (r: any) => r.schedule || `${r.minutes || '*'} ${r.hours || '*'} ${r.days || '*'} ${r.months || '*'} ${r.weekdays || '*'}`, cell: (r: any) => <code>{r.schedule || `${r.minutes || '*'} ${r.hours || '*'} ${r.days || '*'} ${r.months || '*'} ${r.weekdays || '*'}`}</code> },
             { id: 'command', header: t('GatewaySystemTab.cron.columns.command'), accessorKey: 'command' },
-            { id: 'enabled', header: t('GatewaySystemTab.cron.columns.enabled'), cell: (r: any) => <Badge variant={r.enabled !== false ? 'default' : 'secondary'}>{r.enabled !== false ? t('GatewaySystemTab.common.yes') : t('GatewaySystemTab.common.no')}</Badge> },
+            { id: 'enabled', header: t('GatewaySystemTab.cron.columns.enabled'), cell: (r: any) => <Badge variant={flagOn(r.enabled, true) ? 'default' : 'secondary'}>{flagOn(r.enabled, true) ? t('GatewaySystemTab.common.yes') : t('GatewaySystemTab.common.no')}</Badge> },
           ] as DataTableColumn<any>[]}
           embedded
         />
@@ -196,6 +252,8 @@ export function GatewaySystemTab({
         </CardHeader>
         {trustLoading ? (
           <CardContent><Skeleton className="h-24" /></CardContent>
+        ) : notSupported('trust-overview') ? (
+          <CardContent>{notSupported('trust-overview')}</CardContent>
         ) : trustError || !validTrustInventory(trustData?.data, gatewayId, 'trust') ? (
           <CardContent className="space-y-3" role="status">
             <p className="text-sm text-muted-foreground">{t('GatewaySystemTab.trust.unavailable')}</p>
@@ -204,7 +262,25 @@ export function GatewaySystemTab({
         ) : (() => {
           const trust = trustData?.data?.trust;
           const certs = trust?.certificates || [];
+          // pfSense reports each certificate's valid_to; OPNsense does not, so the column shows only when present.
+          const certsHaveExpiry = certs.some((c: any) => typeof c.valid_to === 'string' && c.valid_to.trim());
+          // A gateway that does not say whether a certificate is in use gets "-", not "No". OPNsense says it as a string.
+          const usedFlag = (v: unknown): boolean | undefined =>
+            typeof v === 'boolean' ? v : typeof v === 'string' && /^(1|0|yes|no|true|false)$/i.test(v.trim()) ? flagOn(v) : undefined;
+          const inUseBadge = (inUse: unknown) => {
+            const used = usedFlag(inUse);
+            return used === undefined ? '-' : <Badge variant={used ? 'default' : 'secondary'}>{used ? t('GatewaySystemTab.common.yes') : t('GatewaySystemTab.common.no')}</Badge>;
+          };
+          // Both adapters send key_type and key_size ("RSA", 2048); the table read key_length, so it showed "-".
+          const keyText = (r: any): string => [r.key_type, r.key_size || r.key_length].filter((v) => v !== undefined && v !== null && String(v).trim() !== '').join(' ');
           const cas = trust?.certificate_authorities || [];
+          // A certificate names its CA by refid (caref); show the CA's name where the gateway lists it.
+          const caName = (c: any): string => c.ca || cas.find((a: any) => a.refid && a.refid === c.caref)?.descr || c.caref || '-';
+          // A column no row reports (pfSense sends no key or in-use for a certificate) is left out, not filled with "-".
+          const certsHaveKey = certs.some((c: any) => keyText(c) !== '');
+          const certsHaveInUse = certs.some((c: any) => usedFlag(c.in_use) !== undefined);
+          const casHaveKey = cas.some((c: any) => keyText(c) !== '');
+          const casHaveInUse = cas.some((c: any) => usedFlag(c.in_use) !== undefined);
           const crls = trust.crls;
           return (
             <CardContent noOffset className="space-y-4">
@@ -231,16 +307,16 @@ export function GatewaySystemTab({
                       <thead><tr className="border-b text-left text-muted-foreground">
                         <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.name')}</th>
                         <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.dn')}</th>
-                        <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.keyLength')}</th>
-                        <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.inUse')}</th>
+                        {casHaveKey && <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.keyLength')}</th>}
+                        {casHaveInUse && <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.inUse')}</th>}
                       </tr></thead>
                       <tbody>
                         {cas.map((ca: any, i: number) => (
                           <tr key={i} className="border-b last:border-0">
                             <td className="px-3 py-2 font-medium">{ca.descr || ca.name}</td>
-                            <td className="px-3 py-2 text-xs font-mono truncate max-w-[250px]">{ca.dn || ca.distinguished_name || '-'}</td>
-                            <td className="px-3 py-2">{ca.key_length || '-'}</td>
-                            <td className="px-3 py-2"><Badge variant={ca.in_use ? 'default' : 'secondary'}>{ca.in_use ? t('GatewaySystemTab.common.yes') : t('GatewaySystemTab.common.no')}</Badge></td>
+                            <td title={ca.dn || ca.distinguished_name || ca.dn_commonname || '-'} className="px-3 py-2 text-xs font-mono truncate max-w-[250px]">{ca.dn || ca.distinguished_name || ca.dn_commonname || '-'}</td>
+                            {casHaveKey && <td className="px-3 py-2 whitespace-nowrap">{keyText(ca) || '-'}</td>}
+                            {casHaveInUse && <td className="px-3 py-2">{inUseBadge(ca.in_use)}</td>}
                           </tr>
                         ))}
                       </tbody>
@@ -257,18 +333,20 @@ export function GatewaySystemTab({
                       <thead><tr className="border-b text-left text-muted-foreground">
                         <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.name')}</th>
                         <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.ca')}</th>
-                        <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.keyLength')}</th>
+                        {certsHaveKey && <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.keyLength')}</th>}
                         <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.type')}</th>
-                        <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.inUse')}</th>
+                        {certsHaveExpiry && <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.expires')}</th>}
+                        {certsHaveInUse && <th className="px-3 py-2 font-medium">{t('GatewaySystemTab.trust.columns.inUse')}</th>}
                       </tr></thead>
                       <tbody>
                         {certs.map((c: any, i: number) => (
                           <tr key={i} className="border-b last:border-0">
                             <td className="px-3 py-2 font-medium">{c.descr || c.name}</td>
-                            <td className="px-3 py-2">{c.ca || c.caref || '-'}</td>
-                            <td className="px-3 py-2">{c.key_length || '-'}</td>
+                            <td className="px-3 py-2">{caName(c)}</td>
+                            {certsHaveKey && <td className="px-3 py-2 whitespace-nowrap">{keyText(c) || '-'}</td>}
                             <td className="px-3 py-2">{c.type || '-'}</td>
-                            <td className="px-3 py-2"><Badge variant={c.in_use ? 'default' : 'secondary'}>{c.in_use ? t('GatewaySystemTab.common.yes') : t('GatewaySystemTab.common.no')}</Badge></td>
+                            {certsHaveExpiry && <td className="px-3 py-2 whitespace-nowrap">{certDate(c.valid_to)}</td>}
+                            {certsHaveInUse && <td className="px-3 py-2">{inUseBadge(c.in_use)}</td>}
                           </tr>
                         ))}
                       </tbody>
@@ -278,7 +356,7 @@ export function GatewaySystemTab({
               )}
 
               {certs.length === 0 && cas.length === 0 && crls.length === 0 && (
-                <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.trust.empty')}</p>
+                notSupported('trust-overview') ?? <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.trust.empty')}</p>
               )}
             </CardContent>
           );
@@ -293,6 +371,8 @@ export function GatewaySystemTab({
         </CardHeader>
         {acmeLoading ? (
           <CardContent><Skeleton className="h-24" /></CardContent>
+        ) : notSupported('acme-overview') ? (
+          <CardContent>{notSupported('acme-overview')}</CardContent>
         ) : acmeError || !validTrustInventory(acmeData?.data, gatewayId, 'acme') ? (
           <CardContent className="space-y-3" role="status">
             <p className="text-sm text-muted-foreground">{t('GatewaySystemTab.acme.unavailable')}</p>
@@ -343,8 +423,8 @@ export function GatewaySystemTab({
                             <td className="px-3 py-2 font-medium">{c.name || c.description}</td>
                             <td className="px-3 py-2 font-mono text-xs">{c.alt_names || '-'}</td>
                             <td className="px-3 py-2">{c.account || '-'}</td>
-                            <td className="px-3 py-2 text-xs">{c.last_update || '-'}</td>
-                            <td className="px-3 py-2"><Badge variant={c.enabled ? 'default' : 'secondary'}>{c.enabled ? t('GatewaySystemTab.acme.enabled') : t('GatewaySystemTab.acme.disabled')}</Badge></td>
+                            <td className="px-3 py-2 text-xs">{acmeTime(c.last_update)}</td>
+                            <td className="px-3 py-2"><Badge variant={flagOn(c.enabled) ? 'default' : 'secondary'}>{flagOn(c.enabled) ? t('GatewaySystemTab.acme.enabled') : t('GatewaySystemTab.acme.disabled')}</Badge></td>
                           </tr>
                         ))}
                       </tbody>
@@ -370,7 +450,7 @@ export function GatewaySystemTab({
                             <td className="px-3 py-2 font-medium">{a.name || a.description}</td>
                             <td className="px-3 py-2">{a.email || '-'}</td>
                             <td className="px-3 py-2">{a.ca || a.certificateAuthority || '-'}</td>
-                            <td className="px-3 py-2"><Badge variant={a.enabled ? 'default' : 'secondary'}>{a.enabled ? t('GatewaySystemTab.acme.enabled') : t('GatewaySystemTab.acme.disabled')}</Badge></td>
+                            <td className="px-3 py-2"><Badge variant={flagOn(a.enabled) ? 'default' : 'secondary'}>{flagOn(a.enabled) ? t('GatewaySystemTab.acme.enabled') : t('GatewaySystemTab.acme.disabled')}</Badge></td>
                           </tr>
                         ))}
                       </tbody>
@@ -380,7 +460,7 @@ export function GatewaySystemTab({
               )}
 
               {acmeCerts.length === 0 && accounts.length === 0 && validations.length === 0 && actions.length === 0 && (
-                <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.acme.empty')}</p>
+                notSupported('acme-overview') ?? <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.acme.empty')}</p>
               )}
             </CardContent>
           );
@@ -418,14 +498,14 @@ export function GatewaySystemTab({
                           <td className="px-3 py-2 font-mono text-xs">{d.hostname || '-'}</td>
                           <td className="px-3 py-2">{d.port || '-'}</td>
                           <td className="px-3 py-2">{d.level || '-'}</td>
-                          <td className="px-3 py-2"><Badge variant={d.enabled ? 'default' : 'secondary'}>{d.enabled ? t('GatewaySystemTab.common.enabled') : t('GatewaySystemTab.common.disabled')}</Badge></td>
+                          <td className="px-3 py-2"><Badge variant={flagOn(d.enabled) ? 'default' : 'secondary'}>{flagOn(d.enabled) ? t('GatewaySystemTab.common.enabled') : t('GatewaySystemTab.common.disabled')}</Badge></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.syslog.empty')}</p>
+                readNotice('syslog') ?? <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.syslog.empty')}</p>
               )}
             </CardContent>
           );
@@ -441,8 +521,10 @@ export function GatewaySystemTab({
         {haStatusLoading ? (
           <CardContent><Skeleton className="h-16" /></CardContent>
         ) : (() => {
-          const ha = haStatusData?.data?.ha_status;
-          if (!ha) return (
+          // The OPNsense adapter (the only one with an HA read) answers `ha_settings`; reading `ha_status`
+          // left this card saying HA was not available on every real OPNsense.
+          const ha = haStatusData?.data?.ha_settings;
+          if (!ha) return readNotice('ha-status') ? <CardContent>{readNotice('ha-status')}</CardContent> : (
             <CardContent>
               <p className="text-sm text-muted-foreground text-center py-4">{t('GatewaySystemTab.ha.empty')}</p>
             </CardContent>
@@ -454,7 +536,7 @@ export function GatewaySystemTab({
                   .filter(([, val]) => val !== null && val !== undefined && typeof val !== 'object')
                   .map(([key, val]) => (
                   <div key={key}>
-                    <dt className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</dt>
+                    <dt className="text-muted-foreground">{t(`GatewaySystemTab.ha.fields.${key}`, { defaultValue: keyLabel(key) })}</dt>
                     <dd className="font-medium">{typeof val === 'boolean' ? (val ? t('GatewaySystemTab.common.yes') : t('GatewaySystemTab.common.no')) : String(val ?? '-')}</dd>
                   </div>
                 ))}
@@ -474,6 +556,7 @@ export function GatewaySystemTab({
           <CardContent><div className="flex items-center gap-2 text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" /> {t('GatewaySystemTab.lifecycle.checking')}</div></CardContent>
         ) : (() => {
           const ce = certExpiryData?.data;
+          if (notSupported('cert-expiry')) return <CardContent>{notSupported('cert-expiry')}</CardContent>;
           if (certExpiryError || !validCertificateSummary(ce, gatewayId)) return (
             <CardContent className="space-y-3">
               <p role="alert" className="text-sm text-muted-foreground">{t('GatewaySystemTab.lifecycle.unavailable')}</p>
@@ -491,19 +574,19 @@ export function GatewaySystemTab({
                   <p className="text-xs text-muted-foreground">{t('GatewaySystemTab.lifecycle.totalCertificates')}</p>
                 </div>
                 <div className="text-center p-3 rounded-lg border">
-                  <p className="text-2xl font-bold text-green-600">{ce.valid_count || 0}</p>
+                  <p className="text-2xl font-bold text-success">{ce.valid_count || 0}</p>
                   <p className="text-xs text-muted-foreground">{t('GatewaySystemTab.lifecycle.valid')}</p>
                 </div>
                 <div className="text-center p-3 rounded-lg border">
-                  <p className="text-2xl font-bold text-yellow-600">{expiring.length}</p>
+                  <p className="text-2xl font-bold text-warning">{expiring.length}</p>
                   <p className="text-xs text-muted-foreground">{t('GatewaySystemTab.lifecycle.expiringSoon')}</p>
                 </div>
                 <div className="text-center p-3 rounded-lg border">
-                  <p className="text-2xl font-bold text-red-600">{expired.length}</p>
+                  <p className="text-2xl font-bold text-destructive">{expired.length}</p>
                   <p className="text-xs text-muted-foreground">{t('GatewaySystemTab.lifecycle.expired')}</p>
                 </div>
                 <div className="text-center p-3 rounded-lg border">
-                  <p className="text-2xl font-bold text-yellow-600">{ce.unknown_count}</p>
+                  <p className="text-2xl font-bold text-warning">{ce.unknown_count}</p>
                   <p className="text-xs text-muted-foreground">{t('GatewaySystemTab.lifecycle.unknown')}</p>
                 </div>
               </div>
@@ -518,8 +601,8 @@ export function GatewaySystemTab({
                           <td className="px-3 py-1.5 font-medium">{c.name}</td>
                           <td className="px-3 py-1.5 font-mono">{c.common_name}</td>
                           <td className="px-3 py-1.5"><Badge variant={c.status === 'expired' ? 'destructive' : 'outline'}>{c.status === 'expired' ? t('GatewaySystemTab.lifecycle.expired') : c.status === 'unknown' ? t('GatewaySystemTab.lifecycle.unknown') : t('GatewaySystemTab.lifecycle.expiringSoon')}</Badge></td>
-                          <td className="px-3 py-1.5 font-mono">{c.days_remaining ?? '—'}</td>
-                          <td className="px-3 py-1.5">{c.expires === null ? '—' : new Date(c.expires).toLocaleDateString()}</td>
+                          <td className="px-3 py-1.5 font-mono">{c.days_remaining ?? '-'}</td>
+                          <td className="px-3 py-1.5">{c.expires === null ? '-' : formatDateTime(new Date(c.expires), 'date')}</td>
                         </tr>
                       ))}
                     </tbody>

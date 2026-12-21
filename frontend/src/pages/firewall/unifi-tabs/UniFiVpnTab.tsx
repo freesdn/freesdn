@@ -3,7 +3,9 @@
 /**
  * FreeSDN, UniFi VPN tab
  *
- * Stages VPN-network create / update / delete against gateway-unifi-vpn.
+ * Stages VPN-network deletes against gateway-unifi-vpn. No create: the controller needs a VPN's purpose and its
+ * own type names (ipsec-vpn, openvpn-server, wireguard-server ...), and a create from a name and type is refused
+ * when staged (422, lab Network 11.1.61); the form offered types the controller does not have. Made on the console.
  * UniFi models VPNs (site-to-site, client, server, Teleport, WireGuard)
  * as ``networks`` rows with a vpn-flavoured purpose, so the read lists
  * the VPN networks for context. Like the other UniFi domain tabs, writes
@@ -14,19 +16,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Loader2, Lock, RefreshCw, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { api, getApiErrorMessage } from '@/lib/api/client';
 import {
@@ -39,7 +32,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { vpnTypeLabel } from '@/lib/vpnType';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiVpnNetwork {
@@ -79,19 +74,7 @@ async function stageVpnChange(
   );
 }
 
-interface CreateForm {
-  name: string;
-  vpn_type: string;
-}
-
-const BLANK: CreateForm = {
-  name: '',
-  vpn_type: 'site-to-site',
-};
-
-type VpnOp =
-  | { kind: 'create'; form: CreateForm }
-  | { kind: 'delete'; targetId: string; label: string };
+type VpnOp = { kind: 'delete'; targetId: string; label: string };
 
 interface UniFiVpnTabProps {
   controllerId: string;
@@ -103,7 +86,6 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
   const { t } = useTranslation('firewall');
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [form, setForm] = useState<CreateForm>(BLANK);
   const [confirm, setConfirm] = useState<VpnOp | null>(null);
 
   const LIST_KEY = ['unifi', 'vpn', controllerId, site] as const;
@@ -112,19 +94,11 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
     queryKey: LIST_KEY,
     queryFn: () => fetchVpnNetworks(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
     mutationFn: async (op: VpnOp) => {
-      if (op.kind === 'create') {
-        return stageVpnChange(controllerId, 'unifi.vpn.create', 'create', {
-          site,
-          name: op.form.name.trim(),
-          vpn_type: op.form.vpn_type,
-        });
-      }
-      // delete
       return stageVpnChange(
         controllerId,
         'unifi.vpn.delete',
@@ -135,14 +109,10 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
     },
     onSuccess: (_data, vars) => {
       toast({
-        title:
-          vars.kind === 'create'
-            ? t('UniFiVpnTab.toast.created.title')
-            : t('UniFiVpnTab.toast.deleted.title'),
-        description: vars.kind === 'create' ? vars.form.name : vars.label,
+        title: t('UniFiVpnTab.toast.deleted.title'),
+        description: vars.label,
       });
       setConfirm(null);
-      if (vars.kind === 'create') setForm(BLANK);
       queryClient.invalidateQueries({ queryKey: LIST_KEY });
     },
     onError: (err: unknown) => {
@@ -155,7 +125,6 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
   });
 
   const networks = query.data?.data?.items ?? [];
-  const canStage = form.name.trim().length > 0;
 
   return (
     <Card>
@@ -171,7 +140,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
             {t('UniFiVpnTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -186,69 +155,12 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {/* Stage create form. Payload is minimal (name + type); operators
-            refine peer / key details in the drawer payload preview or via
-            a follow-up update. */}
-        <div className="border border-border rounded-lg p-3 space-y-3">
-          <Label className="text-sm font-medium">
-            {t('UniFiVpnTab.form.createVpn')}
-          </Label>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="vpn-name" className="text-xs">
-                {t('UniFiVpnTab.fields.name')}
-              </Label>
-              <Input
-                id="vpn-name"
-                placeholder={t('UniFiVpnTab.fields.namePlaceholder')}
-                value={form.name}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, name: e.target.value }))
-                }
-                className="text-sm"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">{t('UniFiVpnTab.fields.vpnType')}</Label>
-              <Select
-                value={form.vpn_type}
-                onValueChange={(v) =>
-                  setForm((f) => ({ ...f, vpn_type: v }))
-                }
-              >
-                <SelectTrigger className="text-sm">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="site-to-site">site-to-site</SelectItem>
-                  <SelectItem value="vpn-client">vpn-client</SelectItem>
-                  <SelectItem value="vpn-server">vpn-server</SelectItem>
-                  <SelectItem value="wireguard-client">
-                    wireguard-client
-                  </SelectItem>
-                  <SelectItem value="wireguard-server">
-                    wireguard-server
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className="flex justify-end pt-2 border-t border-border">
-            <Button
-              size="sm"
-              onClick={() => setConfirm({ kind: 'create', form })}
-              disabled={!canStage}
-            >
-              <Plus className="h-4 w-4 mr-1" />{' '}
-              {t('UniFiVpnTab.actions.stageCreate')}
-            </Button>
-          </div>
-        </div>
+        <p role="note" className="text-xs text-muted-foreground">{t('UniFiVpnTab.createOnConsole')}</p>
 
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiVpnTab.loadError')}{' '}
-            {(query.error as Error)?.message || t('UniFiVpnTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiVpnTab.unknownError'))}
           </div>
         )}
 
@@ -274,7 +186,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
                     <div className="text-sm font-medium">{label}</div>
                     <div className="text-xs text-muted-foreground font-mono">
                       {n._id}
-                      {n.vpn_type ? ` · ${n.vpn_type}` : ''}
+                      {n.vpn_type ? ` · ${vpnTypeLabel(n.vpn_type)}` : ''}
                       {n.purpose ? ` · ${n.purpose}` : ''}
                       {n.enabled === false
                         ? ` · ${t('UniFiVpnTab.status.disabled')}`
@@ -282,7 +194,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
+                    <Button aria-label={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       onClick={() =>
@@ -311,19 +223,15 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {confirm?.kind === 'delete'
-                ? t('UniFiVpnTab.dialog.deleteTitle')
-                : t('UniFiVpnTab.dialog.createTitle')}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{t('UniFiVpnTab.dialog.deleteTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
               {t('UniFiVpnTab.dialog.stagePrefix')}{' '}
               <code className="font-mono">
-                unifi.vpn.{confirm?.kind === 'delete' ? 'delete' : 'create'}
+                unifi.vpn.delete
               </code>{' '}
               {t('UniFiVpnTab.dialog.against')}{' '}
               <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.form.name}
+                {confirm?.label}
               </code>
               {t('UniFiVpnTab.dialog.suffix')}
             </AlertDialogDescription>

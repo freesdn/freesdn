@@ -8,11 +8,11 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { BellRing, BellOff, Bell, Check, CheckCheck, ShieldAlert, Activity, Loader2, PlayCircle, Search } from 'lucide-react';
+import { BellRing, BellOff, Bell, Check, CheckCheck, ShieldAlert, Activity, Loader2, PlayCircle } from 'lucide-react';
 import { camerasApi } from '@/lib/api';
-import { Input } from '@/components/ui/input';
+import { SearchBar } from '@/components/ui/search-bar';
 import { enablePush, disablePush, getPushStatus, type PushStatus } from '@/lib/push';
 import { useSiteStore } from '@/stores/siteStore';
 import { useToast } from '@/hooks/use-toast';
@@ -20,12 +20,17 @@ import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, SearchEmptyState, ErrorState, NoResultsState } from '@/components/ui/empty-state';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { readAllCameras } from './readAllCameras';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 interface CameraEvent {
   id: string;
   camera_id: string;
@@ -89,25 +94,24 @@ const MAX_EVENT_LIMIT = 500;
 
 export default function CameraEventsPage() {
   const { t } = useTranslation('cameras');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const qc = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
-  const [cameraId, setCameraId] = useState<string>('all');
-  const [category, setCategory] = useState<EventCategory>('all');
+  const [cameraId, setCameraId] = useRememberedState<string>('cameraId', 'all');
+  const [category, setCategory] = useRememberedState<EventCategory>('category', 'all');
   const [search, setSearch] = useState<string>('');
-  const [ackFilter, setAckFilter] = useState<'all' | 'unack' | 'ack'>('unack');
-  const [hours, setHours] = useState<number>(24);
+  const [ackFilter, setAckFilter] = useRememberedState<'all' | 'unack' | 'ack'>('ackFilter', 'unack');
+  const [hours, setHours] = useRememberedState<number>('hours', 24);
   const [limit, setLimit] = useState<number>(100);
 
   const { data: camerasRes } = useQuery({
-    // Backend caps the /cameras list `limit` at 100; 500 → 422 → empty dropdown +
-    // "Unknown Camera" rows. Stay at the cap (site-scoped narrows it further).
+    // Backend caps one /cameras page at 100 (500 → 422 → empty dropdown + "Unknown Camera" rows), so every page is
+    // read in turn: a site with more cameras used to lose the rest from the filter and the names.
     queryKey: ['cameras', 'all-for-events', selectedSiteId],
-    queryFn: () => camerasApi.getAll({ limit: 100, site_id: selectedSiteId || undefined }),
+    queryFn: () => readAllCameras({ site_id: selectedSiteId || undefined }),
   });
-  const cameras = useMemo(() => camerasRes?.data?.items ?? camerasRes?.data ?? [], [camerasRes]);
+  const cameras = useMemo(() => camerasRes?.items ?? [], [camerasRes]);
   const cameraName = useMemo(() => {
     const m = new Map<string, string>();
     // Normalize keys to lowercase so a casing/whitespace difference between the
@@ -133,7 +137,7 @@ export default function CameraEventsPage() {
           limit,
         })
         .then((r) => r.data),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
   const events: CameraEvent[] = useMemo(() => data?.items ?? [], [data]);
   const total: number = data?.total ?? events.length;
@@ -141,7 +145,7 @@ export default function CameraEventsPage() {
   const { data: unackData } = useQuery({
     queryKey: ['camera-events-unack-count'],
     queryFn: () => camerasApi.getUnacknowledgedCount().then((r) => r.data),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const ackMut = useMutation({
@@ -151,7 +155,7 @@ export default function CameraEventsPage() {
       qc.invalidateQueries({ queryKey: ['camera-events-unack-count'] });
     },
     onError: (err: unknown) =>
-      toast({ title: t('CameraEventsPage.toasts.ackFailed'), description: String((err as Error)?.message ?? ''), variant: 'destructive' }),
+      toast({ title: t('CameraEventsPage.toasts.ackFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const bulkAckMut = useMutation({
@@ -162,7 +166,7 @@ export default function CameraEventsPage() {
       toast({ title: t('CameraEventsPage.toasts.bulkAcked', { count: ids.length }) });
     },
     onError: (err: unknown) =>
-      toast({ title: t('CameraEventsPage.toasts.ackFailed'), description: String((err as Error)?.message ?? ''), variant: 'destructive' }),
+      toast({ title: t('CameraEventsPage.toasts.ackFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   // Client-side category + free-text filter over the fetched page.
@@ -213,7 +217,7 @@ export default function CameraEventsPage() {
     } catch (err) {
       toast({
         title: t('CameraEventsPage.push.failed'),
-        description: String((err as Error)?.message ?? ''),
+        description: getApiErrorMessage(err),
         variant: 'destructive',
       });
     } finally {
@@ -264,7 +268,7 @@ export default function CameraEventsPage() {
               disabled={unackIds.length === 0 || bulkAckMut.isPending}
               onClick={() => bulkAckMut.mutate(unackIds)}
             >
-              <CheckCheck className="h-4 w-4 mr-1" />
+              {bulkAckMut.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <CheckCheck className="h-4 w-4 mr-1" />}
               {t('CameraEventsPage.reviewAllShown')}
             </Button>
           </div>
@@ -273,17 +277,15 @@ export default function CameraEventsPage() {
 
       {/* Free-text search + camera / status / range filters */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-60">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t('CameraEventsPage.searchPlaceholder')}
-            className="h-9 pl-8"
-          />
-        </div>
+        <SearchBar
+          className="w-full sm:w-60 sm:flex-none"
+          value={search}
+          onChange={setSearch}
+          placeholder={t('CameraEventsPage.searchPlaceholder')}
+          resultCount={filteredEvents.length}
+        />
         <Select value={cameraId} onValueChange={setCameraId}>
-          <SelectTrigger className="w-48 h-9"><SelectValue placeholder={t('CameraEventsPage.filters.camera')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.camera')} className="w-48 h-9"><SelectValue placeholder={t('CameraEventsPage.filters.camera')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('CameraEventsPage.filters.allCameras')}</SelectItem>
             {(cameras as Array<{ id: string; name: string }>).map((c) => (
@@ -292,7 +294,7 @@ export default function CameraEventsPage() {
           </SelectContent>
         </Select>
         <Select value={ackFilter} onValueChange={(v) => setAckFilter(v as typeof ackFilter)}>
-          <SelectTrigger className="w-40 h-9"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-40 h-9"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="unack">{t('CameraEventsPage.filters.unreviewed')}</SelectItem>
             <SelectItem value="ack">{t('CameraEventsPage.filters.reviewed')}</SelectItem>
@@ -300,7 +302,7 @@ export default function CameraEventsPage() {
           </SelectContent>
         </Select>
         <Select value={String(hours)} onValueChange={(v) => setHours(Number(v))}>
-          <SelectTrigger className="w-36 h-9"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.timeRange')} className="w-36 h-9"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="1">{t('CameraEventsPage.range.h1')}</SelectItem>
             <SelectItem value="24">{t('CameraEventsPage.range.h24')}</SelectItem>
@@ -318,6 +320,7 @@ export default function CameraEventsPage() {
           const active = category === c;
           return (
             <button
+              aria-pressed={active}
               key={c}
               type="button"
               onClick={() => setCategory(c)}
@@ -327,7 +330,7 @@ export default function CameraEventsPage() {
               )}
             >
               {t(`CameraEventsPage.categories.${c}`)}
-              {c !== 'all' && count > 0 && <span className="ml-1 opacity-70">{count}</span>}
+              {c !== 'all' && count > 0 && <span className="ml-1 tabular-nums">{count}</span>}
             </button>
           );
         })}
@@ -342,11 +345,20 @@ export default function CameraEventsPage() {
         </div>
       ) : filteredEvents.length === 0 ? (
         <Card>
-          <EmptyState
-            icon={Activity}
-            title={t('CameraEventsPage.empty.title')}
-            description={t('CameraEventsPage.empty.description')}
-          />
+          {search.trim() ? (
+            <SearchEmptyState query={search} onClear={() => setSearch('')} />
+          ) : cameraId !== 'all' || category !== 'all' || ackFilter !== 'all' ? (
+            // The page opens on unreviewed events: none left is not "no events".
+            <NoResultsState
+              onClear={() => { setCameraId('all'); setCategory('all'); setAckFilter('all'); }}
+            />
+          ) : (
+            <EmptyState
+              icon={Activity}
+              title={t('CameraEventsPage.empty.title')}
+              description={t('CameraEventsPage.empty.description')}
+            />
+          )}
         </Card>
       ) : (
         <div className="space-y-2">
@@ -360,46 +372,42 @@ export default function CameraEventsPage() {
                 <CardContent className="flex items-center gap-3 py-3">
                   <div className={cn(
                     'flex h-10 w-10 shrink-0 items-center justify-center rounded-md',
-                    isAlert ? 'bg-red-500/10 text-red-500' : 'bg-primary/10 text-primary',
+                    isAlert ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary',
                   )}>
                     {isAlert ? <ShieldAlert className="h-5 w-5" /> : <Activity className="h-5 w-5" />}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <Badge variant={isAlert ? 'destructive' : 'secondary'} className="text-xs">{typeLabel}</Badge>
-                      <span className="text-sm font-medium truncate">
+                      <span title={cameraName.get(String(ev.camera_id).trim().toLowerCase()) ?? t('CameraEventsPage.unknownCamera')} className="text-sm font-medium truncate">
                         {cameraName.get(String(ev.camera_id).trim().toLowerCase()) ?? t('CameraEventsPage.unknownCamera')}
                       </span>
                       {!ev.is_acknowledged && (
                         <Badge variant="outline" className="text-[10px] h-5 px-1.5">{t('CameraEventsPage.new')}</Badge>
                       )}
                     </div>
-                    <p className="text-xs text-muted-foreground truncate">
-                      {new Date(ev.timestamp).toLocaleString()}
+                    <p className="text-xs text-muted-foreground truncate" title={[formatDateTime(new Date(ev.timestamp)), ev.description].filter(Boolean).join(' · ')}>
+                      {formatDateTime(new Date(ev.timestamp))}
                       {ev.description ? ` · ${ev.description}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {/* Jump to the recorded playback at this event's instant. */}
-                    <Button
+                    <Button asChild
                       size="sm"
                       variant="ghost"
                       title={t('CameraEventsPage.playAtTime')}
-                      onClick={() =>
-                        navigate(
-                          `/cameras/playback?cameras=${encodeURIComponent(ev.camera_id)}&time=${encodeURIComponent(ev.timestamp)}`,
-                        )
-                      }
-                    >
+
+                    ><Link to={`/cameras/playback?cameras=${encodeURIComponent(ev.camera_id)}&time=${encodeURIComponent(ev.timestamp)}`}>
                       <PlayCircle className="h-4 w-4 mr-1" /> {t('CameraEventsPage.play')}
-                    </Button>
+                    </Link></Button>
                     {ev.is_acknowledged ? (
-                      <span className="flex items-center gap-1 text-xs text-emerald-600">
+                      <span className="flex items-center gap-1 text-xs text-success">
                         <Check className="h-3.5 w-3.5" /> {t('CameraEventsPage.reviewed')}
                       </span>
                     ) : (
                       <Button size="sm" variant="ghost" disabled={ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
-                        <Check className="h-4 w-4 mr-1" /> {t('CameraEventsPage.review')}
+                        {ackMut.isPending && ackMut.variables === ev.id ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Check className="h-4 w-4 mr-1" />} {t('CameraEventsPage.review')}
                       </Button>
                     )}
                   </div>

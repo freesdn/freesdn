@@ -84,11 +84,11 @@ export const IpInput = React.forwardRef<HTMLInputElement, ValidatedInputProps>(
     return (
       <>
         <Input
+          verbatim
           ref={ref}
           type="text"
           value={value}
           pattern={IP_PATTERN.source}
-          inputMode="numeric"
           className={cn(invalid && 'border-destructive', className)}
           aria-invalid={invalid || undefined}
           {...rest}
@@ -112,6 +112,7 @@ export const CidrInput = React.forwardRef<HTMLInputElement, ValidatedInputProps>
     return (
       <>
         <Input
+          verbatim
           ref={ref}
           type="text"
           value={value}
@@ -140,6 +141,7 @@ export const MacInput = React.forwardRef<HTMLInputElement, ValidatedInputProps>(
     return (
       <>
         <Input
+          verbatim
           ref={ref}
           type="text"
           value={value}
@@ -171,6 +173,7 @@ export const VlanInput = React.forwardRef<HTMLInputElement, ValidatedInputProps>
     return (
       <>
         <Input
+          verbatim
           ref={ref}
           type="number"
           min={VLAN_MIN}
@@ -205,6 +208,7 @@ export const PortInput = React.forwardRef<HTMLInputElement, ValidatedInputProps>
     return (
       <>
         <Input
+          verbatim
           ref={ref}
           type="number"
           min={PORT_MIN}

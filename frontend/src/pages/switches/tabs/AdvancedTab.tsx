@@ -21,6 +21,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { switchesApi } from '@/lib/api';
@@ -63,7 +64,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
             <div key={i} className="flex gap-2 items-end">
               <div className="flex-1 space-y-1">
                 <Label className="text-xs">{t('AdvancedTab.oui.prefixLabel')}</Label>
-                <Input
+                <Input verbatim aria-label={t('AdvancedTab.oui.prefixLabel')}
                   placeholder="AA:BB:CC"
                   value={m.oui}
                   onChange={(e) => {
@@ -75,21 +76,20 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
               </div>
               <div className="w-20 space-y-1">
                 <Label className="text-xs">{t('AdvancedTab.oui.vlanLabel')}</Label>
-                <Input
-                  type="number"
+                <IntegerInput aria-label={t('AdvancedTab.oui.vlanLabel')}
                   min={1}
                   max={4094}
                   value={m.vlan}
-                  onChange={(e) => {
+                  onValueChange={(n) => {
                     const updated = [...ouiMappings];
-                    updated[i] = { ...m, vlan: Number(e.target.value) };
+                    updated[i] = { ...m, vlan: n };
                     setOuiMappings(updated);
                   }}
                 />
               </div>
               <div className="flex-1 space-y-1">
                 <Label className="text-xs">{t('AdvancedTab.oui.descriptionLabel')}</Label>
-                <Input
+                <Input aria-label={t('AdvancedTab.oui.descriptionLabel')}
                   placeholder={t('AdvancedTab.oui.descriptionPlaceholder')}
                   value={m.desc}
                   onChange={(e) => {
@@ -99,7 +99,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
                   }}
                 />
               </div>
-              <Button
+              <Button aria-label={t('common:remove')}
                 variant="ghost"
                 size="icon"
                 onClick={() => setOuiMappings(ouiMappings.filter((_, j) => j !== i))}
@@ -179,7 +179,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
         <CardContent className="space-y-3">
           <div className="space-y-2">
             <Label className="text-xs">{t('AdvancedTab.cli.profileNameLabel')}</Label>
-            <Input
+            <Input aria-label={t('AdvancedTab.cli.profileNameLabel')}
               placeholder={t('AdvancedTab.cli.profileNamePlaceholder')}
               value={cliProfileName}
               onChange={(e) => setCliProfileName(e.target.value)}
@@ -187,7 +187,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
           </div>
           <div className="space-y-2">
             <Label className="text-xs">{t('AdvancedTab.cli.portRangeLabel')}</Label>
-            <Input
+            <Input verbatim aria-label={t('AdvancedTab.cli.portRangeLabel')}
               placeholder="e.g. 1,2,3,4,5"
               value={cliPortRange}
               onChange={(e) => setCliPortRange(e.target.value)}
@@ -195,7 +195,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
           </div>
           <div className="space-y-2">
             <Label className="text-xs">{t('AdvancedTab.cli.configLabel')}</Label>
-            <Textarea
+            <Textarea spellCheck={false} aria-label={t('AdvancedTab.cli.configLabel')}
               className="font-mono text-xs"
               rows={6}
               value={cliConfig}
@@ -222,7 +222,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
                   config,
                 });
                 setCliResult(r.data as unknown as Record<string, unknown>);
-                toast({ title: t('AdvancedTab.cli.appliedToast', { succeeded: (r.data as { succeeded?: number })?.succeeded || 0, total: ports.length }) });
+                toast({ title: t('AdvancedTab.cli.appliedToast', { count: ports.length, succeeded: (r.data as { succeeded?: number })?.succeeded || 0, total: ports.length }) });
               } catch (e) {
                 toast({ title: e instanceof SyntaxError ? t('AdvancedTab.cli.invalidJson') : t('AdvancedTab.cli.applyFailed'), variant: 'destructive' });
               }

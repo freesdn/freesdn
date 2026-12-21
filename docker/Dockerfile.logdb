@@ -12,7 +12,7 @@
 # 2.30.2 are installed so an exact logical restore of either is possible.
 # Published 26.09.0 resolves 2.30.2, which this image also selects for fresh
 # databases, so the extension version does not move on upgrade.
-FROM golang:1.27.4-alpine3.24 AS gosu-builder
+FROM golang:1.27.5-alpine3.24 AS gosu-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY gosu-build/go.mod gosu-build/go.sum ./
@@ -66,6 +66,8 @@ COPY --from=gosu-builder /out/gosu /usr/local/bin/gosu
 COPY gosu-build/LICENSE gosu-build/NOTICE /usr/share/licenses/gosu/
 COPY --from=timescale-builder /out/ /
 COPY --from=timescale-current-builder /out/ /
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN . /etc/os-release && test "$VERSION_CODENAME" = trixie \
     && test "$PG_MAJOR" = 18 \
     && apt-get update \
@@ -74,7 +76,7 @@ RUN . /etc/os-release && test "$VERSION_CODENAME" = trixie \
     && gosu nobody true \
     && mv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-entrypoint-upstream.sh \
     && printf '%s\n' 'postgresql-18-debian-trixie-v1' > /usr/local/share/freesdn-database-runtime \
-    && printf "\nshared_preload_libraries = 'timescaledb'\ninclude_if_exists = '/etc/postgresql/conf.d/custom.conf'\n" \
+    && printf "\nshared_preload_libraries = 'timescaledb'\ntimescaledb.telemetry_level = off\ninclude_if_exists = '/etc/postgresql/conf.d/custom.conf'\n" \
        >> /usr/share/postgresql/postgresql.conf.sample
 # Data checksums only; the locale provider stays at the Debian default so a
 # 26.09.0 cluster is adoptable in place.

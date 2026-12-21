@@ -19,6 +19,8 @@ import { Progress } from '@/components/ui/progress';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import type { ScanProgress as ScanProgressType } from '@/lib/api';
+import { humanizeValue } from '@/lib/statusText';
+import { formatPercent } from '@/lib/number';
 
 interface ScanProgressProps {
   progress: ScanProgressType;
@@ -61,11 +63,11 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
       case 'running':
         return <Radar className="h-5 w-5 text-primary animate-pulse" />;
       case 'completed':
-        return <CheckCircle className="h-5 w-5 text-emerald-500" />;
+        return <CheckCircle className="h-5 w-5 text-success" />;
       case 'failed':
-        return <XCircle className="h-5 w-5 text-red-500" />;
+        return <XCircle className="h-5 w-5 text-destructive" />;
       case 'cancelled':
-        return <StopCircle className="h-5 w-5 text-amber-500" />;
+        return <StopCircle className="h-5 w-5 text-warning" />;
       default:
         return <Loader2 className="h-5 w-5 animate-spin" />;
     }
@@ -73,10 +75,10 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
 
   const getStatusBadge = () => {
     const variants: Record<string, string> = {
-      running: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
-      completed: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-      failed: 'bg-red-500/10 text-red-500 border-red-500/20',
-      cancelled: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
+      running: 'bg-info/10 text-info border-info/20',
+      completed: 'bg-success/10 text-success border-success/20',
+      failed: 'bg-destructive/10 text-destructive border-destructive/20',
+      cancelled: 'bg-warning/10 text-warning border-warning/20',
     };
     const statusLabels: Record<string, string> = {
       running: t('ScanProgress.status.running'),
@@ -87,18 +89,17 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
     return (
       <Badge
         variant="outline"
-        className={cn('capitalize', variants[progress.status] || '')}
+        className={cn(variants[progress.status] || '')}
       >
-        {statusLabels[progress.status] || progress.status}
+        {statusLabels[progress.status] || humanizeValue(progress.status)}
       </Badge>
     );
   };
 
   const pct = progress.progress ?? progress.phase_progress ?? 0;
   const totalHosts = progress.total_hosts ?? 0;
-  const scannedHosts = progress.hosts_scanned ?? progress.scanned_hosts ?? 0;
+  const scannedHosts = progress.scanned_hosts ?? 0;
   const devicesFound = progress.devices_found ?? progress.discovered_hosts ?? 0;
-  const devicesIdentified = progress.devices_identified ?? 0;
 
   return (
     <Card className="border-primary/30">
@@ -120,7 +121,7 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
                 ? t(`ScanProgress.phases.${PHASE_LABEL_KEYS[progress.current_phase || '']}`)
                 : progress.current_activity) || t('ScanProgress.scanning')}
             </span>
-            <span>{Math.round(pct)}%</span>
+            <span>{formatPercent(pct, 0)}</span>
           </div>
           <Progress value={pct} className="h-2" />
         </div>
@@ -134,7 +135,7 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
         )}
 
         {/* Stats grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-3 gap-4">
           <div className="text-center">
             <p className="text-2xl font-bold">{scannedHosts}</p>
             <p className="text-xs text-muted-foreground">
@@ -144,12 +145,8 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
             </p>
           </div>
           <div className="text-center">
-            <p className="text-2xl font-bold text-emerald-500">{devicesFound}</p>
+            <p className="text-2xl font-bold text-success">{devicesFound}</p>
             <p className="text-xs text-muted-foreground">{t('ScanProgress.stats.found')}</p>
-          </div>
-          <div className="text-center">
-            <p className="text-2xl font-bold text-blue-500">{devicesIdentified}</p>
-            <p className="text-xs text-muted-foreground">{t('ScanProgress.stats.identified')}</p>
           </div>
           <div className="text-center">
             <p className="text-2xl font-bold">{formatDuration(elapsed)}</p>
@@ -159,15 +156,15 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
 
         {/* Errors */}
         {progress.errors && progress.errors.length > 0 && (
-          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20">
-            <p className="text-sm font-medium text-red-500 mb-1">
+          <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/20">
+            <p className="text-sm font-medium text-destructive mb-1">
               {t('ScanProgress.errors.heading', { count: progress.errors.length })}
             </p>
             {progress.errors.slice(0, 5).map((err, i) => (
-              <p key={i} className="text-xs text-red-400">{err}</p>
+              <p key={i} className="text-xs text-destructive">{err}</p>
             ))}
             {progress.errors.length > 5 && (
-              <p className="text-xs text-red-400">{t('ScanProgress.errors.more', { count: progress.errors.length - 5 })}</p>
+              <p className="text-xs text-destructive">{t('ScanProgress.errors.more', { count: progress.errors.length - 5 })}</p>
             )}
           </div>
         )}

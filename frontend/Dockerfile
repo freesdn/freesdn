@@ -53,7 +53,7 @@ RUN npm run build
 # Rebuild the released Caddy source with a patched Go toolchain and dependency
 # graph. apk upgrade cannot replace libraries compiled into the upstream binary.
 # go.sum verifies downloaded modules; -mod=readonly forbids resolution at build.
-FROM golang:1.27.4-alpine3.24 AS caddy-builder
+FROM golang:1.27.5-alpine3.24 AS caddy-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY caddy-build/go.mod caddy-build/go.sum ./
@@ -77,6 +77,8 @@ RUN go test -mod=readonly . \
 # The patched Alpine variant avoids Debian media/system packages that have
 # unresolved advisories. Preserve UID/GID 999 for existing Compose tmpfs mounts.
 FROM nginx:1.30.7-alpine AS production
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache && apk add --no-cache curl \
     && deluser nginx \
     && delgroup ping \
@@ -133,6 +135,8 @@ FROM caddy:2.11.9-alpine AS caddy
 # top of the pinned caddy base, so a freshly built edge image picks up CVE fixes
 # even before caddy ships a new tag. Replace its compiled binary with the
 # versioned, checksum-locked build above; see caddy-build/README.md.
+# install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
+ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache
 COPY --from=caddy-builder /usr/bin/caddy /usr/bin/caddy
 COPY caddy-build/LICENSE /usr/share/licenses/caddy/LICENSE

@@ -70,12 +70,8 @@ async def test_a_mikrotik_reorder_lands_in_the_order_asked(start, wanted) -> Non
     svc = GatewayMikrotikFirewallService(MagicMock())
     _wire(svc, client)
     change = _change("mikrotik.firewall.filter_reorder", "update", {"order": wanted})
-    # 26.12.0 pauses reordering (stale or partial orders, moves that fail half
-    # way); the last-to-first placement stays for when it comes back.
-    with pytest.raises(HTTPException):
-        await svc.build_applier(change)(change)
-    assert chain == start
-    client.move_firewall_filter_rule.assert_not_awaited()
+    await svc.build_applier(change)(change)
+    assert chain == wanted
 
 
 @pytest.mark.parametrize("operation", ["create", "update"])

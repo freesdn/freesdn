@@ -380,7 +380,7 @@ interface StepperProps<T extends FieldValues> {
 function Stepper<T extends FieldValues>({ steps, currentIndex }: StepperProps<T>) {
   const { t } = useTranslation('common');
   return (
-    <div className="flex items-center gap-2 py-2" role="list" aria-label={t('WizardDialog.ariaLabel.steps')}>
+    <div className="flex min-w-0 items-center gap-2 overflow-hidden py-2" role="list" aria-label={t('WizardDialog.ariaLabel.steps')}>
       {steps.map((step, i) => {
         const isCompleted = i < currentIndex;
         const isActive = i === currentIndex;
@@ -391,7 +391,7 @@ function Stepper<T extends FieldValues>({ steps, currentIndex }: StepperProps<T>
             key={step.id}
             role="listitem"
             aria-current={isActive ? 'step' : undefined}
-            className="flex items-center gap-2 flex-1 min-w-0"
+            className={cn('flex items-center gap-2 min-w-0', isActive ? 'flex-[3] sm:flex-1' : 'flex-1')}
           >
             <div
               className={cn(
@@ -407,7 +407,8 @@ function Stepper<T extends FieldValues>({ steps, currentIndex }: StepperProps<T>
               className={cn(
                 'text-xs font-medium truncate',
                 isActive && 'text-foreground',
-                !isActive && 'text-muted-foreground',
+                // On a phone only the current step is named on screen (screen readers still hear every step).
+                !isActive && 'text-muted-foreground sr-only sm:not-sr-only',
               )}
             >
               {step.label}

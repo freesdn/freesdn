@@ -54,6 +54,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter
@@ -121,6 +122,10 @@ class GatewayProxmoxNodeService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox per-node operations."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     # ── Adapter helper ───────────────────────────────────────────────
 
@@ -175,7 +180,7 @@ class GatewayProxmoxNodeService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         # Adapter returns either a list, a dict, or a dataclass. Pass
         # the raw value through — FastAPI handles serialization for
         # whichever shape the underlying call produced.
@@ -266,11 +271,13 @@ class GatewayProxmoxNodeService(GatewayServiceBase):
         disk = validate_id(disk, label="disk")
         adapter = await self._get_proxmox_adapter(controller_id, organization_id)
         try:
-            result = await adapter.get_disk_smart(node, disk)
+            # Proxmox takes the device path (``/dev/sda``) and refuses a bare name
+            # with 400 "Parameter verification failed" (lab VE 9.3.1, 2026-12-10).
+            result = await adapter.get_disk_smart(node, f"/dev/{disk}")
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,

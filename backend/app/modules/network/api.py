@@ -25,7 +25,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
-from app.core.site_access import assert_can_access_site, site_ids_for_request
+from app.core.site_access import assert_can_access_site, reachable_site_ids, site_ids_for_request
 from app.db import get_session
 from app.modules.network.service import (
     ClientNotFoundError,
@@ -1228,11 +1228,7 @@ async def list_network_devices(
     """List all network devices for the current user's organization."""
     service = NetworkDeviceService(db)
     # a site-limited user only sees their granted sites.
-    site_ids = (
-        current_user.accessible_site_ids
-        if getattr(current_user, "is_site_limited", False)
-        else None
-    )
+    site_ids = reachable_site_ids(current_user)
     devices, total = await service.list(
         organization_id=_org_id(current_user),
         site_id=site_id,
@@ -1259,11 +1255,7 @@ async def get_network_device(
 ) -> NetworkDeviceResponse:
     """Get a specific network device."""
     service = NetworkDeviceService(db)
-    site_ids = (
-        current_user.accessible_site_ids
-        if getattr(current_user, "is_site_limited", False)
-        else None
-    )
+    site_ids = reachable_site_ids(current_user)
     try:
         device = await service.get(device_id, _org_id(current_user), site_ids=site_ids)
         return NetworkDeviceResponse.model_validate(device)

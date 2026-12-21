@@ -101,7 +101,7 @@ describe('WebhooksPage delete confirmation', () => {
     await user.click(screen.getAllByRole('checkbox', { name: 'Select row' })[0]);
     await user.click(screen.getAllByRole('checkbox', { name: 'Select row' })[2]);
 
-    const bar = screen.getByText(/2 webhooks selected/).closest('.fixed') as HTMLElement;
+    const bar = screen.getByText(/^2 selected$/).closest('.fixed') as HTMLElement;
     await user.click(within(bar).getByRole('button', { name: 'Delete' }));
 
     let dialog = await screen.findByRole('alertdialog');

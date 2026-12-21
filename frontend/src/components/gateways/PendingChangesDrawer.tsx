@@ -27,12 +27,12 @@
  */
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { olderChangeFirst } from '@/lib/applyOrder';
 import {
   useMutation,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { formatDistanceToNow } from 'date-fns';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -79,6 +79,12 @@ import {
   type PendingChangeResponse,
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { canResolveUnknownOutcome, payloadForDisplay, stagedOperationKind } from '@/lib/stagedOperation';
+import { formatDateTime } from '@/lib/formatLocale';
+import { relativeTime } from '@/lib/relativeTime';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { ProviderTaskDetailText } from './ProviderTaskDetailText';
 
 // ── Catastrophic feature prefixes ─────────────────────────────────────
 //
@@ -177,6 +183,8 @@ export function PendingChangesDrawer({
   gatewayName,
   onApplied,
 }: PendingChangesDrawerProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -407,6 +415,8 @@ export function PendingChangesDrawer({
     change: PendingChangeResponse,
     kind: 'pending' | 'applied' | 'failed' | 'applying' | 'reconciliation',
   ) {
+    // The backend refuses this apply while an older change to the same object waits (7d2738acb).
+    const heldBy = kind === 'pending' ? olderChangeFirst(change, changes) : null;
     return (
       <li
         key={change.id}
@@ -415,7 +425,7 @@ export function PendingChangesDrawer({
         <div className="flex items-start justify-between gap-2">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <OperationBadge operation={change.operation} />
+              <OperationBadge operation={change.operation} feature={change.feature} />
               <code className="text-xs font-mono text-foreground break-all">
                 {change.feature}
               </code>
@@ -431,9 +441,7 @@ export function PendingChangesDrawer({
               )}
               {' · '}
               <span title={change.created_at}>
-                {formatDistanceToNow(new Date(change.created_at), {
-                  addSuffix: true,
-                })}
+                {relativeTime(new Date(change.created_at), { style: 'long' })}
               </span>
             </div>
           </div>
@@ -449,7 +457,7 @@ export function PendingChangesDrawer({
                 aria-label={t('PendingChangesDrawer.change.applyAria', {
                   feature: change.feature,
                 })}
-                disabled={applyMutation.isPending}
+                disabled={applyMutation.isPending || heldBy !== null}
               >
                 {t('PendingChangesDrawer.actions.apply')}
               </Button>
@@ -468,6 +476,14 @@ export function PendingChangesDrawer({
           )}
         </div>
 
+        {heldBy && (
+          <p className="text-xs text-muted-foreground" role="note">
+            {t('PendingChangesDrawer.change.heldBy', {
+              when: relativeTime(new Date(heldBy.created_at), { style: 'long' }),
+            })}
+          </p>
+        )}
+
         {change.provider_task && (
           <div className="text-xs space-y-1" role="status">
             <Badge variant={change.provider_task.status === 'succeeded' ? 'success' : 'secondary'}>
@@ -475,11 +491,9 @@ export function PendingChangesDrawer({
             </Badge>
             {change.provider_task.id && <p className="font-mono break-all">{change.provider_task.id}</p>}
             {change.provider_task.checked_at && <p>
-              {t('PendingChangesDrawer.provider.checked', { when: new Date(change.provider_task.checked_at).toLocaleString() })}
+              {t('PendingChangesDrawer.provider.checked', { when: formatDateTime(new Date(change.provider_task.checked_at)) })}
             </p>}
-            {change.provider_task.detail && <p className="text-amber-700 dark:text-amber-400">
-              {t(change.provider_task.detail?.startsWith('certificate_') ? (change.provider_task.detail === 'certificate_endpoint_verified' || change.provider_task.detail === 'certificate_fallback_endpoint_verified' ? 'PendingChangesDrawer.provider.certificateVerified' : 'PendingChangesDrawer.provider.certificateVerify') : change.provider_task.detail === 'node_power_requires_manual_verification' ? 'PendingChangesDrawer.provider.nodePowerManual' : change.provider_task.detail === 'ha_configuration_verified' ? 'PendingChangesDrawer.provider.haVerified' : change.provider_task.detail === 'configuration_pending_restart' ? 'PendingChangesDrawer.provider.pendingRestart' : change.provider_task.detail === 'guest_deletion_verified' ? 'PendingChangesDrawer.provider.deletionVerified' : change.provider_task.detail === 'guest_state_verified' ? 'PendingChangesDrawer.provider.stateVerified' : 'PendingChangesDrawer.provider.verify')}
-            </p>}
+            <ProviderTaskDetailText detail={change.provider_task.detail} />
           </div>
         )}
         <details className="text-xs">
@@ -487,7 +501,7 @@ export function PendingChangesDrawer({
             {t('PendingChangesDrawer.change.payload')}
           </summary>
           <pre className="mt-2 p-2 rounded bg-muted text-xs overflow-x-auto whitespace-pre-wrap break-all">
-            {JSON.stringify(change.payload, null, 2)}
+            {JSON.stringify(payloadForDisplay(change.payload), null, 2)}
           </pre>
         </details>
 
@@ -498,7 +512,7 @@ export function PendingChangesDrawer({
           </p>
         )}
 
-        {(kind === 'reconciliation' || (change.status === 'applied' && (change.payload?.guest_change_version === 1 || change.payload?.deletion_version === 1 || change.payload?.creation_version === 1 || change.payload?.cluster_operation_version === 1 || change.payload?.certificate_version === 1 || change.payload?.storage_version === 1 || change.payload?.backup_job_version === 1 || change.payload?.task_stop_version === 1 || change.payload?.firewall_operation_version === 1) && change.provider_task?.status === 'unknown')) && (
+        {(kind === 'reconciliation' || canResolveUnknownOutcome(change)) && (
           <div className="mt-2 flex justify-end">
             {/* The operator's escape hatch. Without it a row whose outcome is
                 unknown sits in the drawer forever: the ordinary apply and
@@ -596,8 +610,7 @@ export function PendingChangesDrawer({
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>{t('PendingChangesDrawer.loadError.title')}</AlertTitle>
               <AlertDescription>
-                {(query.error as Error)?.message ||
-                  t('PendingChangesDrawer.loadError.unknown')}
+                {getApiErrorMessage(query.error, t('PendingChangesDrawer.loadError.unknown'))}
               </AlertDescription>
             </Alert>
           )}
@@ -782,7 +795,7 @@ export function PendingChangesDrawer({
                       <ChevronRight className="h-3.5 w-3.5" />
                     )}
                     <h3 className="text-sm font-semibold flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 text-green-600" />
+                      <CheckCircle2 className="h-4 w-4 text-success" />
                       {t('PendingChangesDrawer.sections.recentlyApplied.heading')}
                       <Badge variant="success">{applied.length}</Badge>
                     </h3>
@@ -827,7 +840,7 @@ export function PendingChangesDrawer({
                 {confirmTarget && (
                   <div className="rounded border border-border p-2 bg-muted">
                     <div className="flex items-center gap-2 mb-1">
-                      <OperationBadge operation={confirmTarget.operation} />
+                      <OperationBadge operation={confirmTarget.operation} feature={confirmTarget.feature} />
                       <code className="text-xs font-mono">
                         {confirmTarget.feature}
                       </code>
@@ -849,7 +862,7 @@ export function PendingChangesDrawer({
                       <code className="font-mono">APPLY</code>
                       {t('PendingChangesDrawer.confirmApply.typedAfter')}
                     </Label>
-                    <Input
+                    <Input verbatim
                       id="apply-confirm-text"
                       autoComplete="off"
                       spellCheck={false}
@@ -1007,8 +1020,8 @@ export function PendingChangesDrawer({
                 >
                   {pending.map((c) => (
                     <li key={c.id} className="flex items-center gap-2">
-                      <OperationBadge operation={c.operation} />
-                      <code className="font-mono truncate">{c.feature}</code>
+                      <OperationBadge operation={c.operation} feature={c.feature} />
+                      <code title={c.feature} className="font-mono truncate">{c.feature}</code>
                     </li>
                   ))}
                 </ul>
@@ -1099,11 +1112,19 @@ export function PendingChangesDrawer({
 
 function OperationBadge({
   operation,
+  feature,
 }: {
   operation: PendingChangeResponse['operation'];
+  feature: string;
 }) {
   const { t } = useTranslation('common');
-  switch (operation) {
+  switch (stagedOperationKind(feature, operation)) {
+    case 'run':
+      return (
+        <Badge variant="secondary">
+          {t('PendingChangesDrawer.operations.run')}
+        </Badge>
+      );
     case 'create':
       return (
         <Badge variant="success">

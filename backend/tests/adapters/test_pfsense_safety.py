@@ -30,7 +30,7 @@ class TestPathValidation:
         [
             "/api/v2/firewall/rule",
             "/firewall/rule",  # without /api prefix (auto-prefixed)
-            "/services/dhcpd",
+            "/services/dhcp_server/static_mappings",
             "/diagnostics/arp_table",
             "interface",  # bare relative
         ],
@@ -97,23 +97,58 @@ class TestReadOnlyGate:
     @pytest.mark.asyncio
     @patch("app.adapters.pfsense.client._is_adapter_read_only", lambda: True)
     async def test_refuses_delete_firewall_rule_by_default(self) -> None:
+        """Refused before ANY request: not even the GET that resolves the
+        rule's current id from its tracker (REST API v2 ids shift)."""
         client = _make_client()
-        with pytest.raises(AdapterError):
+        client._client = AsyncMock()
+        client._client.is_closed = False
+        with pytest.raises(AdapterError, match="ADAPTER_READ_ONLY"):
             await client.delete_firewall_rule(42)
+        client._client.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @patch("app.adapters.pfsense.client._is_adapter_read_only", lambda: False)
+    async def test_put_is_refused_even_when_writes_are_allowed(self) -> None:
+        """REST API v2 PUT replaces EVERY object of a kind: never sent."""
+        client = _make_client()
+        client._client = AsyncMock()
+        client._client.is_closed = False
+        with apply_window(), pytest.raises(AdapterError, match="PUT is refused"):
+            await client._request("PUT", "/firewall/rules", data={}, force=True)
+        client._client.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @patch("app.adapters.pfsense.client._is_adapter_read_only", lambda: False)
+    async def test_delete_without_one_id_is_refused(self) -> None:
+        """A plural DELETE deletes everything its query matches."""
+        client = _make_client()
+        client._client = AsyncMock()
+        client._client.is_closed = False
+        with pytest.raises(AdapterError, match="must name one object"):
+            await client._request("DELETE", "/firewall/rules", force=True)
+        client._client.request.assert_not_awaited()
 
     @pytest.mark.asyncio
     @patch("app.adapters.pfsense.client._is_adapter_read_only", lambda: True)
     async def test_allows_writes_inside_staged_apply_window(self) -> None:
         client = _make_client()
-        mock_response = MagicMock(status_code=200, text='{"data": "ok"}')
-        mock_response.json.return_value = {"data": "ok"}
+        # pfREST answers a write with its whole envelope (code, status, data).
+        mock_response = MagicMock(
+            status_code=200,
+            text='{"code": 200, "status": "ok", "response_id": "SUCCESS", "message": "", "data": "ok"}',
+        )
+        mock_response.json.return_value = {
+            "code": 200,
+            "status": "ok",
+            "response_id": "SUCCESS",
+            "message": "",
+            "data": "ok",
+        }
         client._client = AsyncMock()
         client._client.is_closed = False
         client._client.request = AsyncMock(return_value=mock_response)
         with apply_window():
-            result = await client._request(
-                "POST", "/firewall/rule", data={}, force=True
-            )
+            result = await client._request("POST", "/firewall/rule", data={}, force=True)
         assert result == "ok"
 
     @pytest.mark.asyncio

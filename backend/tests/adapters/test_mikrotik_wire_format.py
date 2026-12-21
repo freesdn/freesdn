@@ -69,6 +69,8 @@ class TestRouterOSWireFormat:
     @pytest.mark.asyncio
     async def test_put_adds_to_menu(self) -> None:
         c, http = _client_with_mocked_http()
+        http.request.return_value.json.return_value = {".id": "*1"}  # the row it made
+        http.request.return_value.text = '{".id": "*1"}'
         await c.put("/ip/firewall/filter", {"chain": "forward", "action": "accept"})
         call = http.request.await_args
         assert call.args[0] == "PUT"
@@ -163,6 +165,8 @@ class TestRouterOSWireFormat:
     @pytest.mark.asyncio
     async def test_put_is_now_separate_from_post(self) -> None:
         c, http = _client_with_mocked_http()
+        http.request.return_value.json.return_value = {".id": "*2"}  # the row it made
+        http.request.return_value.text = '{".id": "*2"}'
         await c.put("/queue/simple", {"name": "guest", "target": "192.168.1.0/24"})
         call = http.request.await_args
         assert call.args[0] == "PUT"

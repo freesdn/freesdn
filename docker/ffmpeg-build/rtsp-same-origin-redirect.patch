@@ -1,0 +1,32 @@
+From: FreeSDN
+Subject: [PATCH] avformat/rtsp: refuse a redirect to another origin
+
+FFmpeg 9.1 follows an RTSP 3xx redirect to any host, port or protocol and
+only drops the stored credentials when the origin changes. FreeSDN reads
+camera and NVR streams from its own servers, so a redirect lets a camera, or
+anything on its network path, make FFmpeg connect to a host of its choosing.
+Refuse a redirect whose protocol, host or port differs from the current URL;
+a redirect to another path on the same origin still works.
+
+diff --git a/libavformat/rtsp.c b/libavformat/rtsp.c
+--- a/libavformat/rtsp.c
++++ b/libavformat/rtsp.c
+@@ -2260,9 +2260,16 @@
+             err = AVERROR(EIO);
+             goto fail2;
+         }
++        /* FreeSDN: a redirect may change the path, never the host, port or
++         * protocol. A camera, or anything on its network path, must not be
++         * able to send FFmpeg to another host from the server it runs on;
++         * upstream only drops the credentials and follows the redirect. */
+         if (!rtsp_url_same_origin(s->url, reply->location)) {
+-            memset(rt->auth, 0, sizeof(rt->auth));
+-            memset(&rt->auth_state, 0, sizeof(rt->auth_state));
++            av_log(s, AV_LOG_ERROR,
++                   "Status %d: RTSP redirect to another host, port or protocol refused\n",
++                   reply->status_code);
++            err = AVERROR(EPERM);
++            goto fail2;
+         }
+         ret = ff_format_check_set_url(s, reply->location);
+         if (ret < 0) {

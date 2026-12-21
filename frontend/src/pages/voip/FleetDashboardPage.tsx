@@ -18,16 +18,21 @@ import {
   XCircle, Download, BarChart3, Cpu, Shield,
   Activity, Server, HardDrive, Plus, Search, AlertTriangle,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatsGrid } from '@/components/ui/stats-grid';
+import { ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { voipApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
 import type { FleetDashboard } from './types';
+import { formatPercent } from '@/lib/number';
+import { vendorLabel } from '@/components/ui/type-badge';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export default function FleetDashboardPage() {
   const { t } = useTranslation('voip');
   const navigate = useNavigate();
@@ -36,7 +41,7 @@ export default function FleetDashboardPage() {
   const { data: dashRes, isLoading, isError, refetch } = useQuery({
     queryKey: ['voip-fleet-dashboard', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getFleetDashboard(selectedSiteId ?? undefined),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     staleTime: 15_000,
   });
 
@@ -91,6 +96,8 @@ export default function FleetDashboardPage() {
       {/* Top metrics row */}
       <StatsGrid
         columns={4}
+        isLoading={isLoading}
+        unavailable={isError && !dash}
         stats={[
           { title: t('FleetDashboardPage.stats.totalPhones'), value: totalPhones, icon: Phone, variant: 'primary' },
           { title: t('FleetDashboardPage.stats.online'), value: online, icon: CheckCircle, variant: 'success' },
@@ -101,6 +108,16 @@ export default function FleetDashboardPage() {
         ]}
       />
 
+      {/* Until the dashboard answers there is nothing to break down: no zeros, no "No data" (error-state sweep,
+          2026-12-19). */}
+      {!dash ? (
+        isLoading ? (
+          <Skeleton className="h-64 w-full rounded-lg" />
+        ) : (
+          <ErrorState onRetry={() => void refetch()} variant="card" />
+        )
+      ) : (
+      <>
       {/* Lifecycle breakdown + Quick Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Lifecycle */}
@@ -114,10 +131,10 @@ export default function FleetDashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
-              <LifecycleBar label={t('FleetDashboardPage.lifecycle.discovered')} value={disco} total={totalPhones} color="bg-blue-500" icon={Radar} />
+              <LifecycleBar label={t('FleetDashboardPage.lifecycle.discovered')} value={disco} total={totalPhones} color="bg-info" icon={Radar} />
               <LifecycleBar label={t('FleetDashboardPage.lifecycle.onboarding')} value={onboarding} total={totalPhones} color="bg-cyan-500" icon={Upload} />
-              <LifecycleBar label={t('FleetDashboardPage.lifecycle.managed')} value={managed} total={totalPhones} color="bg-emerald-500" icon={CheckCircle} />
-              <LifecycleBar label={t('FleetDashboardPage.lifecycle.maintenance')} value={maint} total={totalPhones} color="bg-amber-500" icon={Wrench} />
+              <LifecycleBar label={t('FleetDashboardPage.lifecycle.managed')} value={managed} total={totalPhones} color="bg-success" icon={CheckCircle} />
+              <LifecycleBar label={t('FleetDashboardPage.lifecycle.maintenance')} value={maint} total={totalPhones} color="bg-warning" icon={Wrench} />
               <LifecycleBar label={t('FleetDashboardPage.lifecycle.decommissioned')} value={decomm} total={totalPhones} color="bg-muted-foreground" icon={XCircle} />
             </div>
           </CardContent>
@@ -129,33 +146,33 @@ export default function FleetDashboardPage() {
             <CardTitle>{t('FleetDashboardPage.quickActions.title')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Button className="w-full justify-start gap-2" variant="outline"
-              onClick={() => navigate('/voip/discovery')}>
+            <Button asChild className="w-full justify-start gap-2" variant="outline"
+><Link to="/voip/discovery">
               <Radar className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.runDiscoveryScan')}
-            </Button>
-            <Button className="w-full justify-start gap-2" variant="outline"
-              onClick={() => navigate('/voip/phones?lifecycle=discovered')}>
+            </Link></Button>
+            <Button asChild className="w-full justify-start gap-2" variant="outline"
+><Link to="/voip/phones?lifecycle=discovered">
               <Search className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.reviewDiscovered', { count: disco })}
-            </Button>
-            <Button className="w-full justify-start gap-2" variant="outline"
-              onClick={() => navigate('/voip/templates')}>
+            </Link></Button>
+            <Button asChild className="w-full justify-start gap-2" variant="outline"
+><Link to="/voip/templates">
               <HardDrive className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.configTemplates')}
-            </Button>
-            <Button className="w-full justify-start gap-2" variant="outline"
-              onClick={() => navigate('/voip/firmware')}>
+            </Link></Button>
+            <Button asChild className="w-full justify-start gap-2" variant="outline"
+><Link to="/voip/firmware">
               <Download className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.firmwareCompliance')}
-            </Button>
-            <Button className="w-full justify-start gap-2" variant="outline"
-              onClick={() => navigate('/voip/pbx')}>
+            </Link></Button>
+            <Button asChild className="w-full justify-start gap-2" variant="outline"
+><Link to="/voip/pbx">
               <Server className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.pbxSystems')}
-            </Button>
+            </Link></Button>
           </CardContent>
         </Card>
       </div>
 
       {/* Vendor distribution + Model distribution + Firmware */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <DistributionCard title={t('FleetDashboardPage.distribution.vendor')} icon={Shield} entries={topVendors} total={totalPhones} />
+        <DistributionCard title={t('FleetDashboardPage.distribution.vendor')} icon={Shield} entries={topVendors} total={totalPhones} vendorNames />
         <DistributionCard title={t('FleetDashboardPage.distribution.model')} icon={Cpu} entries={topModels} total={totalPhones} />
         <DistributionCard title={t('FleetDashboardPage.distribution.firmware')} icon={HardDrive} entries={topFW} total={totalPhones} />
       </div>
@@ -172,7 +189,7 @@ export default function FleetDashboardPage() {
           <div className="flex items-center gap-6">
             <div className="flex-1">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium text-emerald-500 flex items-center gap-1">
+                <span className="text-sm font-medium text-success flex items-center gap-1">
                   <Wifi className="h-4 w-4" /> {t('FleetDashboardPage.sip.registered')}
                 </span>
                 <span className="text-sm font-bold">{sipReg}</span>
@@ -182,7 +199,7 @@ export default function FleetDashboardPage() {
             </div>
             <div className="flex-1">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium text-red-500 flex items-center gap-1">
+                <span className="text-sm font-medium text-destructive flex items-center gap-1">
                   <WifiOff className="h-4 w-4" /> {t('FleetDashboardPage.sip.unregistered')}
                 </span>
                 <span className="text-sm font-bold">{sipUnreg}</span>
@@ -193,6 +210,8 @@ export default function FleetDashboardPage() {
           </div>
         </CardContent>
       </Card>
+      </>
+      )}
     </div>
   );
 }
@@ -207,24 +226,26 @@ function LifecycleBar({ label, value, total, color, icon: Icon }: {
   return (
     <div className="flex items-center gap-3">
       <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
-      <span className="w-28 text-sm font-medium truncate">{label}</span>
+      <span title={label} className="w-28 text-sm font-medium truncate">{label}</span>
       <div className="flex-1 bg-muted rounded-full h-5 overflow-hidden">
         <div className={cn('h-full rounded-full transition-all', color)}
           style={{ width: `${Math.max(pct, 1)}%` }} />
       </div>
       <span className="w-12 text-xs text-right text-muted-foreground font-mono">{value}</span>
-      <span className="w-14 text-xs text-right text-muted-foreground">{pct.toFixed(0)}%</span>
+      <span className="w-14 text-xs text-right text-muted-foreground">{formatPercent(pct, 0)}</span>
     </div>
   );
 }
 
-function DistributionCard({ title, icon: Icon, entries, total }: {
+function DistributionCard({ title, icon: Icon, entries, total, vendorNames }: {
   title: string; icon: typeof Shield; entries: [string, number][]; total: number;
+  /** Entries are vendor ids ("grandstream"): shown by name. */
+  vendorNames?: boolean;
 }) {
   const { t } = useTranslation('voip');
   const COLORS = [
-    'bg-blue-500', 'bg-emerald-500', 'bg-amber-500', 'bg-purple-500',
-    'bg-red-500', 'bg-cyan-500', 'bg-pink-500', 'bg-orange-500',
+    'bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4',
+    'bg-chart-5', 'bg-chart-6', 'bg-chart-7', 'bg-chart-8',
   ];
 
   return (
@@ -245,9 +266,9 @@ function DistributionCard({ title, icon: Icon, entries, total }: {
               return (
                 <div key={name} className="flex items-center gap-2">
                   <div className={cn('h-2.5 w-2.5 rounded-full shrink-0', COLORS[idx % COLORS.length])} />
-                  <span className="flex-1 text-sm truncate capitalize">{name || t('FleetDashboardPage.distribution.unknown')}</span>
+                  <span title={name || t('FleetDashboardPage.distribution.unknown')} className="flex-1 text-sm truncate">{name ? (vendorNames ? vendorLabel(name) : name) : t('FleetDashboardPage.distribution.unknown')}</span>
                   <span className="text-xs text-muted-foreground font-mono">{count}</span>
-                  <span className="text-xs text-muted-foreground w-10 text-right">{pct.toFixed(0)}%</span>
+                  <span className="text-xs text-muted-foreground w-10 text-right">{formatPercent(pct, 0)}</span>
                 </div>
               );
             })}

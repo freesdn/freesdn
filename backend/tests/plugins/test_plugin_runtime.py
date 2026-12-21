@@ -35,6 +35,8 @@ def reset_plugin_runtime_state() -> None:
     event_bus._store.events.clear()
     automation_bridge._plugin_triggers.clear()
     automation_bridge._plugin_actions.clear()
+    automation_bridge._triggers_owned.clear()
+    automation_bridge._actions_owned.clear()
 
 
 def _build_plugin_dir(

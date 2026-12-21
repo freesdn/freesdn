@@ -148,6 +148,23 @@ def _custom_to_response(role: CustomRole) -> RoleResponse:
     )
 
 
+def _require_grantable(current_user: CurrentUser, permissions: list[str] | None) -> None:
+    """A custom role may hold only permissions its author holds.
+
+    The API-key scope ceiling, applied to roles: an org admin could save a role
+    with ``*`` or with permissions it lacks (fsdn-lab, 2026-12-11). Nobody can
+    hold a custom role yet, so it granted nothing; it would be an escalation the
+    day roles become assignable.
+    """
+    if not permissions or current_user.has_permission("*"):
+        return
+    if any(p == "*" or not current_user.has_permission(p) for p in permissions):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot give a role permissions beyond your own",
+        )
+
+
 def _require_role_admin(current_user: CurrentUser, write_perm: str) -> None:
     """Authorize a custom-role write (create / update / delete).
 
@@ -280,6 +297,7 @@ async def create_role(
     can issue a precise 403. Admin/super_admin pass via ``role:*``.
     """
     _require_role_admin(current_user, "role:create")
+    _require_grantable(current_user, payload.permissions)
     org_id = _require_org(current_user)
 
     role = await CustomRoleService(session).create(
@@ -315,6 +333,7 @@ async def update_role(
                 detail="System roles cannot be modified",
             )
 
+    _require_grantable(current_user, payload.permissions)
     org_id = _require_org(current_user)
     try:
         role_uuid = UUID(role_id)

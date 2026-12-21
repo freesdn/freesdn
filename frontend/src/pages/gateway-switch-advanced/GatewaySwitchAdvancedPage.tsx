@@ -55,22 +55,35 @@ import {
 import { controllersApi } from '@/lib/api/controllers';
 import { useControllerCapabilities } from '@/hooks/useControllerCapabilities';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { humanizeValue } from '@/lib/statusText';
+
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = ['sflow', 'mirror', 'mstp', 'pending'] as const;
 
 export default function GatewaySwitchAdvancedPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
-  const [switchMacInput, setSwitchMacInput] = useState('');
-  const [switchMac, setSwitchMac] = useState<string | null>(null);
+  const {
+    controllerId,
+    setControllerId,
+    siteId,
+    setSiteId,
+    tab,
+    setTab,
+    device: switchMac,
+    setDevice: setSwitchMac,
+  } = useGatewayScope(SCOPE_TABS);
+  const [switchMacInput, setSwitchMacInput] = useState(switchMac ?? '');
 
   const ready = !!(controllerId && siteId);
   const switchReady = ready && !!switchMac;
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-switch-advanced', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined),
+    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -110,6 +123,9 @@ export default function GatewaySwitchAdvancedPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={
               controllers as Array<{ id: string; name: string; site_id?: string }>
             }
@@ -123,7 +139,8 @@ export default function GatewaySwitchAdvancedPage() {
               {t('GatewaySwitchAdvancedPage.target.switchMacLabel')}
             </label>
             <div className="flex gap-2">
-              <Input
+              <Input verbatim
+                aria-label={t('GatewaySwitchAdvancedPage.target.switchMacLabel')}
                 placeholder="aa-bb-cc-dd-ee-ff"
                 value={switchMacInput}
                 onChange={(e) => setSwitchMacInput(e.target.value)}
@@ -152,7 +169,7 @@ export default function GatewaySwitchAdvancedPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={Network}
           title={t('GatewaySwitchAdvancedPage.empty.pickController.title')}
@@ -171,7 +188,7 @@ export default function GatewaySwitchAdvancedPage() {
       )}
 
       {switchReady && (
-        <Tabs defaultValue="sflow" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList className="flex-wrap">
             {showSflow && (
               <TabsTrigger value="sflow">
@@ -241,7 +258,7 @@ export default function GatewaySwitchAdvancedPage() {
                     {t('GatewaySwitchAdvancedPage.pending.description')}
                   </CardDescription>
                 </div>
-                <Button
+                <Button aria-label={t('common:refresh')}
                   variant="ghost"
                   size="sm"
                   onClick={() => pendingQuery.refetch()}
@@ -332,13 +349,7 @@ function SwitchConfigCard({
             }}
           />
         ) : (
-          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs max-h-96">
-            {JSON.stringify(
-              (query.data?.data as { item?: unknown })?.item ?? {},
-              null,
-              2,
-            )}
-          </pre>
+          <ObjectView value={(query.data?.data as { item?: unknown })?.item ?? {}} />
         )}
       </CardContent>
     </Card>
@@ -485,8 +496,8 @@ function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.feature ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant="outline" className="capitalize">
-                {String(it.operation ?? '-')}
+              <Badge variant="outline">
+                {it.operation ? humanizeValue(String(it.operation)) : '-'}
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">

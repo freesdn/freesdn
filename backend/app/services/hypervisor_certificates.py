@@ -680,5 +680,6 @@ class HypervisorCertificateService:
             provider_task=ProviderTaskResponse.model_validate(change.provider_task)
             if change.provider_task
             else None,
+            failure_reason=change.failure_reason if change.status == "failed" else None,
             message="Request recorded. Stored certificate and configured TLS endpoint require readback; keep console recovery access available.",
         )

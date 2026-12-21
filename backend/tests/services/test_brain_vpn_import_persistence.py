@@ -29,8 +29,9 @@ async def import_fixture(db_session, monkeypatch):
                             host="198.51.100.10", port=443)
     db_session.add(controller)
     await db_session.flush()
-    adapter = SimpleNamespace(get_wireguard_server=AsyncMock(return_value=SimpleNamespace(
-        success=True, data={"name": "wg0", "port": 51820, "pubkey": "synthetic-public-key"},
+    adapter = SimpleNamespace(get_wireguard_servers=AsyncMock(return_value=SimpleNamespace(
+        success=True, data={"servers": [{"uuid": "fixture-wg", "name": "wg0", "listen_port": 51820,
+                                         "public_key": "synthetic-public-key"}]},
     )), close=AsyncMock())
     connect = AsyncMock(return_value=adapter)
     monkeypatch.setattr("app.services.brain_vpn._get_adapter_for_controller", connect)

@@ -255,9 +255,21 @@ async def test_saved_protocol_policy_with_real_HTTP_TLS_peers(
                     else [{"name": "owned-mikrotik"}]
                 )
             else:
-                assert values["authorization"] == "owned-key owned-secret"
-                assert path == "/api/v2/system/version"
-                payload = {"code": 200, "status": "ok", "data": {"version": "fixture"}}
+                # pfSense REST API v2: a stored key + secret pair is a local
+                # user and its password, sent as HTTP Basic (v1's
+                # "<key> <secret>" header is gone).
+                assert (
+                    values["authorization"]
+                    == "Basic " + base64.b64encode(b"owned-key:owned-secret").decode()
+                )
+                # The test reads the version, then the name as a courtesy.
+                assert path in {"/api/v2/system/version", "/api/v2/system/hostname"}
+                data = (
+                    {"version": "fixture"}
+                    if path.endswith("version")
+                    else {"hostname": "owned-pfsense", "domain": "fixture"}
+                )
+                payload = {"code": 200, "status": "ok", "data": data}
             requests.append({"path": path, "TLS": writer.get_extra_info("ssl_object") is not None})
             body = json.dumps(payload).encode()
             writer.write(

@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { getCookie, getWebSocketUrl } from '../lib/api';
 import { useAuthStore } from '../stores/authStore';
 import { isDemoMode } from '@/demo/mode';
+import { refreshAfterPbxSync } from '@/pages/voip/refreshAfterPbxSync';
 
 type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -258,14 +259,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
             }),
           );
           if (eventType === 'pbx.sync.completed' || eventType === 'pbx.sync.failed') {
-            queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
-            queryClient.invalidateQueries({ queryKey: ['voip-extensions'] });
-            queryClient.invalidateQueries({ queryKey: ['voip-trunks'] });
-            queryClient.invalidateQueries({ queryKey: ['voip-ring-groups'] });
-            queryClient.invalidateQueries({ queryKey: ['pbx-dashboard'] });
-            queryClient.invalidateQueries({ queryKey: ['pbx-extensions'] });
-            queryClient.invalidateQueries({ queryKey: ['pbx-ring-groups'] });
-            queryClient.invalidateQueries({ queryKey: ['pbx-trunks'] });
+            void refreshAfterPbxSync(queryClient);
           }
         } else if (eventType.startsWith('camera.alert.')) {
           // NVR smart-detection alert (line-cross/intrusion/tamper/…). The

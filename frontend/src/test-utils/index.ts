@@ -23,3 +23,4 @@ export {
   type SiteFactory,
   type DeviceFactory,
 } from './factories';
+export { fillIn } from './fill';

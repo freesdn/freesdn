@@ -9,7 +9,9 @@ Automation rule management and execution endpoints.
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -19,14 +21,42 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
+from app.core.channel_secrets import (
+    HIDDEN_SETTING_MOVED,
+    HIDDEN_SETTING_UNKNOWN,
+    MASK,
+    MAX_STORED_BYTES,
+    SEALED_TEXT_REFUSED,
+    ChannelsTooLarge,
+    MaskMoved,
+    MaskStale,
+    MaskWithoutValue,
+    SealedText,
+    channels_to_store,
+    holds_mask,
+    holds_sealed_text,
+    is_mask,
+    mask_channels,
+    mask_of,
+    open_channels,
+    open_value,
+    seal_channels,
+    seal_value,
+)
 from app.core.dependencies import is_unscoped_org_admin, is_unscoped_superuser
+from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
 from app.models.automation import AutomationExecutionRecord, AutomationRuleRecord
 from app.services.automation import (
+    AUTHOR_CANNOT_EDIT,
+    AUTHOR_CANNOT_EDIT_TEXT,
     IMPLEMENTED_TRIGGER_TYPES,
     ActionType,
     AutomationService,
+    RuleAuthorCannotEditError,
+    RuleHasUnfinishedRunsError,
     RuleStatus,
     TriggerType,
     automation_engine,
@@ -255,6 +285,10 @@ class AutomationRuleResponse(BaseModel):
     updated_at: str | None
     last_triggered: str | None
     trigger_count: int
+    # Why no event starts the rule and it is not run by hand: its author (whoever
+    # saved it last) may no longer edit automation rules; saving it takes it over.
+    paused_reason: str | None = None
+    paused_reason_code: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -296,16 +330,277 @@ def _paginate(items: list[Any], page: int, per_page: int) -> dict[str, Any]:
     }
 
 
-def _record_to_response(r: AutomationRuleRecord) -> AutomationRuleResponse:
-    """Convert a DB AutomationRuleRecord directly to a response (B-3: avoids loading into engine)."""
+#: The action that posts to an address its parameters name: for most receivers (Slack,
+#: Teams, Discord, n8n) the URL is itself the credential, and replies returned it whole
+#: to every reader of the rule (R19). The handler posts to ``url``, else to ``recipient``.
+_WEBHOOK_ACTION = ActionType.NOTIFY_WEBHOOK.value
+_WEBHOOK_KEYS = ("url", "recipient")
+
+
+def _webhook_params(action: Any) -> dict[str, Any] | None:
+    """A ``notify.webhook`` action's parameters; None for any other action."""
+    if not isinstance(action, dict) or action.get("action_type") != _WEBHOOK_ACTION:
+        return None
+    params = action.get("params")
+    return params if isinstance(params, dict) else None
+
+
+def _address_mask(value: Any, index: int, key: str, rule_id: Any) -> Any:
+    """What a reply shows for the webhook address at ``actions[index].params[key]`` of
+    the rule ``rule_id``: its mask, as alert-rule channels show theirs (a keyed hash of
+    the value as written, its place and the rule). An empty address stays as it is."""
+    if value is None or value == "" or isinstance(value, bool):
+        return value
+    return mask_of(open_value(value), path=(index, "params", key), context=str(rule_id))
+
+
+#: The action that runs the catalogue operation ``operation_id`` with
+#: ``operation_params``: fabric.webhook's name the URL it posts to and its request
+#: headers, fabric.notify's the notification channels (webhook URLs, keys). Replies
+#: returned them whole and they were stored as written (R23): each value the alert-rule
+#: channels would hide is shown as its mask, sealed at rest and opened only where the
+#: operation runs, as alert-rule channels are (``app/core/channel_secrets.py``).
+_FABRIC_ACTION = ActionType.FABRIC_OPERATION.value
+_OPERATION_PARAMS = "operation_params"
+_MASK_TEXT = re.compile(r"\*\*\*REDACTED(?::[0-9a-f]{12})?\*\*\*")
+
+#: The answer to an edit that sent a fabric.operation action's hidden setting back under
+#: another operation than the one it was stored for: that operation may send it
+#: elsewhere. The edit form shows it in its error banner, so it says what to do.
+OPERATION_SETTING_STAYS = (
+    "A fabric operation's hidden setting cannot be carried to another operation. Type "
+    "its value for the new operation, or add the new action instead of changing this "
+    "one's operation."
+)
+OPERATION_PARAMS_TOO_LARGE = f"operation_params exceeds {MAX_STORED_BYTES} bytes"
+#: The answer to an edit that turned a fabric.operation action into another type of
+#: action and sent one of its hidden settings along where the new type reads it: the
+#: new action would send it elsewhere. The edit form shows it in its error banner.
+OPERATION_SETTING_TYPE_STAYS = (
+    "A fabric operation's hidden setting cannot become a setting of another type of "
+    "action. Type the new action's value, or add the new action instead of changing "
+    "this one's type."
+)
+
+
+def _operation_params(action: Any) -> dict[str, Any] | None:
+    """A fabric.operation action's ``operation_params``; None for any other action."""
+    if not isinstance(action, dict) or action.get("action_type") != _FABRIC_ACTION:
+        return None
+    params = action.get("params")
+    inner = params.get(_OPERATION_PARAMS) if isinstance(params, dict) else None
+    return inner if isinstance(inner, dict) else None
+
+
+def _operation_path(index: int) -> tuple[Any, ...]:
+    """Where in its rule the reply shows the ``operation_params`` of ``actions[index]``:
+    part of each mask's tag, so the same value elsewhere masks differently."""
+    return (index, "params", _OPERATION_PARAMS)
+
+
+def _masks_in(value: Any) -> set[str]:
+    """The masks written anywhere in ``value``."""
+    return set(_MASK_TEXT.findall(json.dumps(value, default=str)))
+
+
+def _shown_actions(actions: Any, rule_id: Any) -> list[Any]:
+    """``actions`` as a reply shows them: each webhook address as its mask, and each
+    hidden value of a fabric.operation action's ``operation_params`` (R23)."""
+    shown: list[Any] = []
+    for index, action in enumerate(actions or []):
+        inner = _operation_params(action)
+        if inner is not None:
+            masked = mask_channels(
+                open_channels(inner), context=str(rule_id), path=_operation_path(index)
+            )
+            shown.append({**action, "params": {**action["params"], _OPERATION_PARAMS: masked}})
+            continue
+        params = _webhook_params(action)
+        if params is None:
+            shown.append(action)
+            continue
+        hidden = {
+            key: _address_mask(params[key], index, key, rule_id)
+            for key in _WEBHOOK_KEYS
+            if key in params
+        }
+        shown.append({**action, "params": {**params, **hidden}})
+    return shown
+
+
+def _sealed_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``actions`` as they are stored: each webhook address sealed with the field key, so
+    a database dump or backup does not carry it (R20); opened only where the action
+    posts. An address kept by its mask is sealed already."""
+    sealed: list[dict[str, Any]] = []
+    for action in actions:
+        inner = _operation_params(action)
+        if inner is not None:
+            # Each value a reply hides; one kept by its mask is sealed again (R23).
+            action = {
+                **action,
+                "params": {**action["params"], _OPERATION_PARAMS: seal_channels(inner)},
+            }
+        params = _webhook_params(action)
+        if params is not None:
+            hidden = {key: seal_value(params[key]) for key in _WEBHOOK_KEYS if key in params}
+            action = {**action, "params": {**params, **hidden}}
+        sealed.append(action)
+    return sealed
+
+
+#: The answer to an edit that turned a webhook action into an action that reads
+#: ``recipient`` (email, Slack, in-app) and sent the webhook's hidden target along.
+#: The edit form shows it in its error banner, so it says what to do.
+WEBHOOK_TARGET_STAYS = (
+    "A webhook action's hidden target cannot become the recipient of an email, Slack "
+    "or in-app action. Type the new action's recipient, or add the new action instead "
+    "of changing this one's type."
+)
+
+
+def _mask_refused(value: Any, masks: set[str]) -> HTTPException:
+    """The answer to a mask sent where this rule showed none like it: one it showed at
+    another place was moved or copied, any other hides nothing stored (another rule's,
+    a changed address's, the untagged one). Nothing is stored."""
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=HIDDEN_SETTING_MOVED if value in masks else HIDDEN_SETTING_UNKNOWN,
+    )
+
+
+def _operation_params_to_store(
+    params: dict[str, Any], before: Any, index: int, rule_id: Any, masks: set[str]
+) -> Any:
+    """What an edit stores for the ``operation_params`` of a fabric.operation action that
+    sends masks back: each replaced by the stored value it hides at the very place the
+    reply showed it (R23), as alert-rule channels are. Only under the operation it was
+    stored for: never carried to another operation, which may send it elsewhere."""
+    incoming = params.get(_OPERATION_PARAMS)
+    shown_here = _masks_in(incoming) & masks
+    stored = _operation_params(before)
+    if stored is None or not isinstance(incoming, dict):
+        raise _mask_refused(min(shown_here, default=MASK), masks)
+    if before["params"].get("operation_id") != params.get("operation_id"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=OPERATION_SETTING_STAYS
+        )
+    try:
+        return channels_to_store(
+            incoming, open_channels(stored), context=str(rule_id), path=_operation_path(index)
+        )
+    except MaskWithoutValue:
+        raise _mask_refused(MASK, masks) from None
+    except (MaskMoved, MaskStale):
+        raise _mask_refused(min(shown_here, default=MASK), masks) from None
+    except ChannelsTooLarge:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=OPERATION_PARAMS_TOO_LARGE
+        ) from None
+    except SealedText:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEALED_TEXT_REFUSED
+        ) from None
+
+
+def _type_swapped_params(params: dict[str, Any], shown: Any, masks: set[str]) -> dict[str, Any]:
+    """What an edit stores for the parameters of a fabric.operation action whose type it
+    changed, sent back as they were: ``operation_params`` is dropped, since no other
+    action reads it, when each mask in it is one the reply showed there. One of those
+    masks anywhere else in the parameters, where the new type may read it, is refused.
+    Any other mask is refused as moved or unknown; a mask is never stored."""
+    here = _masks_in(_operation_params(shown))
+    kept = dict(params)
+    sent = _masks_in(kept.get(_OPERATION_PARAMS))
+    if sent:
+        stray = sent - here
+        if stray:
+            raise _mask_refused(min(stray), masks)
+        del kept[_OPERATION_PARAMS]
+    if _masks_in(kept) & here:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=OPERATION_SETTING_TYPE_STAYS,
+        )
+    return kept
+
+
+def _actions_to_store(
+    incoming: list[dict[str, Any]], stored: Any, rule_id: Any
+) -> list[dict[str, Any]]:
+    """What an edit of the rule ``rule_id`` stores for ``incoming``: a webhook address
+    sent back as the mask the reply showed at that very place (same action, same key) is
+    the stored one. An editor that changes only an action's type sends its parameters
+    back as they were: the mask of a ``url`` is then dropped, since no other action
+    reads it, and one of a ``recipient`` is refused, since email, Slack and in-app
+    actions read it. The same holds for a fabric.operation action's ``operation_params``
+    (R23): kept under the same operation, dropped under another action type, refused
+    where the new type reads it. A mask is never stored, nor taken for an address under
+    another action type."""
+    held = stored if isinstance(stored, list) else []
+    shown = _shown_actions(held, rule_id)
+    masks = {
+        value
+        for action in shown
+        for value in (_webhook_params(action) or {}).values()
+        if is_mask(value)
+    }
+    for action in shown:
+        masks |= _masks_in(_operation_params(action))
+    result: list[dict[str, Any]] = []
+    for index, action in enumerate(incoming):
+        params = action.get("params")
+        if not isinstance(params, dict):
+            result.append(action)
+            continue
+        kept = dict(params)
+        if action.get("action_type") != _FABRIC_ACTION:
+            if index < len(shown) and _operation_params(shown[index]) is not None:
+                kept = _type_swapped_params(kept, shown[index], masks)
+        elif holds_mask(kept.get(_OPERATION_PARAMS)):
+            kept[_OPERATION_PARAMS] = _operation_params_to_store(
+                kept, held[index] if index < len(held) else None, index, rule_id, masks
+            )
+        before = _webhook_params(held[index]) if index < len(held) else None
+        seen = _webhook_params(shown[index]) if index < len(shown) else None
+        for key in _WEBHOOK_KEYS:
+            value = kept.get(key)
+            if not is_mask(value):
+                continue
+            if value == MASK or before is None or seen is None or seen.get(key) != value:
+                raise _mask_refused(value, masks)
+            if action.get("action_type") == _WEBHOOK_ACTION:
+                kept[key] = before[key]
+            elif key == "url":
+                del kept[key]
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=WEBHOOK_TARGET_STAYS,
+                )
+        if holds_mask(kept):
+            text = json.dumps(kept, default=str)
+            raise _mask_refused(next((m for m in masks if m in text), MASK), masks)
+        result.append({**action, "params": kept})
+    return result
+
+
+def _record_to_response(
+    r: AutomationRuleRecord, paused: set[Any] | None = None
+) -> AutomationRuleResponse:
+    """Convert a DB AutomationRuleRecord directly to a response (B-3: avoids loading into engine).
+    ``paused``: the ids of rules whose author may no longer edit automation rules."""
+    is_paused = paused is not None and r.id in paused
     return AutomationRuleResponse(
+        paused_reason=AUTHOR_CANNOT_EDIT_TEXT if is_paused else None,
+        paused_reason_code=AUTHOR_CANNOT_EDIT if is_paused else None,
         id=str(r.id),
         name=r.name,
         description=r.description,
         trigger_type=r.trigger_type,
         trigger_config=r.trigger_config or {},
         conditions=r.conditions,
-        actions=r.actions or [],
+        actions=_shown_actions(r.actions, r.id),
         status=r.status,
         priority=r.priority,
         cooldown_seconds=r.cooldown_seconds,
@@ -330,9 +625,12 @@ def _rule_to_response(r: Any) -> AutomationRuleResponse:
         conditions=r.conditions.to_dict()
         if r.conditions and hasattr(r.conditions, "to_dict")
         else r.conditions,
-        actions=[a.to_dict() for a in r.actions]
-        if r.actions and hasattr(r.actions[0], "to_dict")
-        else (r.actions or []),
+        actions=_shown_actions(
+            [a.to_dict() for a in r.actions]
+            if r.actions and hasattr(r.actions[0], "to_dict")
+            else r.actions,
+            r.id,
+        ),
         status=r.status.value if hasattr(r.status, "value") else str(r.status),
         priority=r.priority,
         cooldown_seconds=r.cooldown_seconds,
@@ -358,10 +656,12 @@ def _require_admin(user: User) -> None:
 def _exec_to_dict(r: AutomationExecutionRecord) -> dict[str, Any]:
     return {
         "id": str(r.id),
-        "rule_id": str(r.rule_id),
+        # Null once the rule is deleted; its history is kept with the rule's name.
+        "rule_id": str(r.rule_id) if r.rule_id else None,
+        "rule_name": r.rule_name,
         "triggered_at": r.triggered_at.isoformat() if r.triggered_at else "",
         "success": r.success,
-        "error": r.error,
+        "error": reply_text(r.error),
         "duration_ms": r.duration_ms or 0,
         "actions_executed": r.actions_executed or [],
     }
@@ -588,8 +888,11 @@ async def list_automation_rules(
         .all()
     )
 
+    paused = await AutomationService(db=session, engine=automation_engine).paused_rule_ids(
+        r.id for r in rows
+    )
     return {
-        "items": [_record_to_response(r) for r in rows],
+        "items": [_record_to_response(r, paused) for r in rows],
         "total": total,
         "page": page,
         "per_page": per_page,
@@ -628,13 +931,25 @@ async def create_automation_rule(
                 ),
             )
 
+    # An action's address, recipient or operation setting is opened where it is sent:
+    # text typed with the seal's prefix is refused, never opened (holds_sealed_text).
+    if holds_sealed_text([a.params for a in rule_data.actions]):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEALED_TEXT_REFUSED
+        )
+    # A new rule has no hidden address an edit could send back: a mask is never stored.
+    if holds_mask([a.params for a in rule_data.actions]):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=HIDDEN_SETTING_UNKNOWN
+        )
+
     service = AutomationService(db=session, engine=automation_engine)
     rule = await service.create_rule(
         name=rule_data.name,
         organization_id=current_user.organization_id,  # type: ignore[arg-type]
         trigger_type=rule_data.trigger_type,
         trigger_config=rule_data.trigger_config,
-        actions=[a.model_dump() for a in rule_data.actions],
+        actions=_sealed_actions([a.model_dump() for a in rule_data.actions]),
         conditions=rule_data.conditions.model_dump() if rule_data.conditions else None,
         description=rule_data.description,
         priority=rule_data.priority,
@@ -667,7 +982,10 @@ async def get_automation_rule(
     record = (await session.execute(q)).scalar_one_or_none()
     if not record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
-    return _record_to_response(record)
+    paused = await AutomationService(db=session, engine=automation_engine).paused_rule_ids(
+        [record.id]
+    )
+    return _record_to_response(record, paused)
 
 
 @router.patch("/{rule_id}", response_model=AutomationRuleResponse)
@@ -684,12 +1002,38 @@ async def update_automation_rule(
 
     updates = rule_data.model_dump(exclude_unset=True)
     if "actions" in updates and rule_data.actions:
-        updates["actions"] = [a.model_dump() for a in rule_data.actions]
+        # A webhook address the reply hid comes back as its mask: the stored one is kept.
+        # Read with the row held as the save below holds it (a run's key-share lock does
+        # not wait on it), so an edit committed meanwhile is the one compared with.
+        stored = (
+            await session.execute(
+                select(AutomationRuleRecord.actions)
+                .where(
+                    AutomationRuleRecord.id == rule_id,
+                    tenant_filter(AutomationRuleRecord, current_user),
+                )
+                .with_for_update(key_share=True)
+            )
+        ).scalar_one_or_none()
+        if stored is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
+        if holds_sealed_text([a.params for a in rule_data.actions]):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEALED_TEXT_REFUSED
+            )
+        updates["actions"] = _sealed_actions(
+            _actions_to_store([a.model_dump() for a in rule_data.actions], stored, rule_id)
+        )
     if "conditions" in updates and rule_data.conditions:
         updates["conditions"] = rule_data.conditions.model_dump()
 
+    # Whoever saves the rule is its author from then on: a rule paused because its
+    # author lost the right to edit it runs again as the one who saved it.
     rule = await service.update_rule(
-        rule_id, organization_id=current_user.organization_id, **updates
+        rule_id,
+        organization_id=current_user.organization_id,
+        updated_by=current_user.id,
+        **updates,
     )
     if not rule:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
@@ -707,7 +1051,11 @@ async def delete_automation_rule(
     _require_admin(current_user)
 
     service = AutomationService(db=session, engine=automation_engine)
-    if not await service.delete_rule(rule_id, organization_id=current_user.organization_id):
+    try:
+        deleted = await service.delete_rule(rule_id, organization_id=current_user.organization_id)
+    except RuleHasUnfinishedRunsError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(str(exc)))
+    if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
 
 
@@ -758,9 +1106,12 @@ async def trigger_automation_rule(
     _require_admin(current_user)
 
     service = AutomationService(db=session, engine=automation_engine)
-    execution = await service.trigger_rule(
-        rule_id, trigger_request.data, organization_id=current_user.organization_id
-    )
+    try:
+        execution = await service.trigger_rule(
+            rule_id, trigger_request.data, organization_id=current_user.organization_id
+        )
+    except RuleAuthorCannotEditError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(str(exc))) from exc
 
     if not execution:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
@@ -770,7 +1121,7 @@ async def trigger_automation_rule(
         rule_id=str(execution.rule_id),
         triggered_at=execution.triggered_at.isoformat(),
         success=execution.success,
-        error=execution.error,
+        error=reply_text(execution.error),
         duration_ms=execution.duration_ms,
         actions_executed=[
             {
@@ -778,7 +1129,7 @@ async def trigger_automation_rule(
                 if hasattr(ar.action_type, "value")
                 else str(ar.action_type),
                 "success": ar.success,
-                "error": ar.error,
+                "error": reply_text(ar.error),
                 "execution_time_ms": ar.execution_time_ms,
             }
             for ar in execution.actions_executed

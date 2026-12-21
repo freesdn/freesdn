@@ -95,7 +95,7 @@ def _is_address_allowed(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     return all(addr not in net for net in _BLOCKED_NETWORKS)
 
 
-def _validate_url_not_ssrf(url: str | None) -> str | None:
+def _validate_url_not_ssrf(url: str | None, *, resolve: bool = True) -> str | None:
     """SSRF guard for full URLs (RTSP / HTTP / HTTPS).
 
     Extracts the hostname and runs it through _validate_host_not_ssrf().
@@ -119,7 +119,7 @@ def _validate_url_not_ssrf(url: str | None) -> str | None:
         raise ValueError("URL missing host")
     # Reuse the host-based SSRF guard (respects RFC1918 allowlist for
     # operator-managed camera subnets).
-    _validate_host_not_ssrf(host)
+    _validate_host_not_ssrf(host, resolve=resolve)
     return s
 
 
@@ -132,7 +132,7 @@ _HOSTNAME_RE = re.compile(
 )
 
 
-def _validate_host_not_ssrf(host: str) -> str:
+def _validate_host_not_ssrf(host: str, *, resolve: bool = True) -> str:
     """Block SSRF-dangerous hosts (loopback, metadata, link-local).
 
     Performs DNS resolution for hostnames to prevent DNS rebinding attacks.
@@ -156,7 +156,7 @@ def _validate_host_not_ssrf(host: str) -> str:
             ipaddress.ip_address(inner)
         except ValueError:
             raise ValueError(f"Host '{host}' is not a valid address") from None
-        _validate_host_not_ssrf(inner)
+        _validate_host_not_ssrf(inner, resolve=resolve)
         return host
     # Block common metadata hostnames
     _blocked_hostnames = {
@@ -186,7 +186,11 @@ def _validate_host_not_ssrf(host: str) -> str:
         # Block obvious internal patterns
         if re.match(r"^internal[.-]|^localhost[.-]|^127\.", host, re.IGNORECASE):
             raise ValueError(f"Host '{host}' is not allowed")
-        # Resolve DNS and validate all resolved addresses
+        # Resolve DNS and validate all resolved addresses. ``resolve=False``: the
+        # caller resolves the name once itself and checks every address it gets
+        # (``cameras.api._checked_and_pinned``); two lookups could answer differently.
+        if not resolve:
+            return host
         try:
             addrs = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
             resolved_ips = {ipaddress.ip_address(a[4][0]) for a in addrs}
@@ -438,6 +442,12 @@ class CameraCreateRequest(BaseModel):
     site_id: UUID
     ip_address: str
     port: int = Field(554, ge=1, le=65535)
+    web_port: int | None = Field(
+        None,
+        ge=1,
+        le=65535,
+        description="The camera's web API port (Hikvision ISAPI, ONVIF); `port` is its RTSP port.",
+    )
     camera_type: str = Field("ip_camera", max_length=50)
 
     @field_validator("ip_address")
@@ -475,6 +485,12 @@ class CameraUpdateRequest(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=255)
     ip_address: str | None = None
     port: int | None = Field(None, ge=1, le=65535)
+    web_port: int | None = Field(
+        None,
+        ge=1,
+        le=65535,
+        description="The camera's web API port (Hikvision ISAPI, ONVIF); `port` is its RTSP port.",
+    )
     camera_type: str | None = Field(None, max_length=50)
 
     @field_validator("ip_address")
@@ -519,6 +535,15 @@ class NVRRef(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PTZControls(BaseModel):
+    """The PTZ controls a camera offers, as the camera itself answered (read by the
+    standalone camera poll; ``HikvisionAdapter.get_ptz_controls``)."""
+
+    pan_tilt: bool
+    zoom: bool
+    presets: bool
+
+
 class CameraResponse(BaseModel):
     """Camera detail response."""
 
@@ -528,6 +553,7 @@ class CameraResponse(BaseModel):
     camera_type: str
     ip_address: str
     port: int
+    web_port: int | None = None
     mac_address: str | None = None
     vendor: str | None = None
     model: str | None = None
@@ -554,9 +580,17 @@ class CameraResponse(BaseModel):
     rtsp_main_stream: str | None = None
     rtsp_sub_stream: str | None = None
     stream_encryption_key: bool = False
+    # The main stream's size, stored by the codec sync (None until it has run).
+    resolution_width: int | None = None
+    resolution_height: int | None = None
     settings: dict | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # Which PTZ controls the camera offers (pan and tilt, zoom, presets), from the
+    # camera's own answer; None until it has been read. A camera with a motorized lens
+    # and no pan or tilt (lab .22) reads zoom only. The UI trusts this when it is set
+    # and falls back to has_ptz when it is None.
+    ptz_controls: PTZControls | None = None
 
     @field_validator("rtsp_main_stream", "rtsp_sub_stream", mode="before")
     @classmethod
@@ -647,6 +681,17 @@ class CameraResponse(BaseModel):
             if "nvr" not in data.__dict__:
                 data.__dict__["nvr"] = None
         return data
+
+    @model_validator(mode="after")
+    def _ptz_controls_from_settings(self) -> CameraResponse:
+        """``ptz_controls`` as the camera poll stored it in the row's settings."""
+        stored = (self.settings or {}).get("ptz_controls")
+        if self.ptz_controls is None and isinstance(stored, dict):
+            try:
+                self.ptz_controls = PTZControls.model_validate(stored)
+            except ValueError:
+                pass  # a malformed entry reads as not read yet
+        return self
 
     model_config = {"from_attributes": True}
 
@@ -790,13 +835,19 @@ class NVRListResponse(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+_RECORDING_NOT_TRACKED = (
+    "Not read from recorders yet: FreeSDN does not track whether a camera is recording, "
+    "so this is null rather than a count"
+)
+
+
 class CameraStatsResponse(BaseModel):
     """Camera statistics."""
 
     total: int = 0
     online: int = 0
     offline: int = 0
-    recording: int = 0
+    recording: int | None = Field(None, description=_RECORDING_NOT_TRACKED)
     error: int = 0
 
 
@@ -806,7 +857,7 @@ class NVRStatsResponse(BaseModel):
     total: int = 0
     online: int = 0
     offline: int = 0
-    recording: int = 0
+    recording: int | None = Field(None, description=_RECORDING_NOT_TRACKED)
     error: int = 0
 
 
@@ -992,6 +1043,46 @@ class ViewUpdateRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+_NTP_HOST_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+class CameraNtpRequest(BaseModel):
+    """Point a camera's clock at an NTP server (Hikvision). The camera switches to NTP."""
+
+    server: str = Field(
+        ..., min_length=1, max_length=253, description="NTP server: an IP address or host name"
+    )
+    port: int = Field(123, ge=1, le=65535)
+    interval_minutes: int = Field(
+        60, ge=1, le=10080, description="How often the camera synchronizes, in minutes"
+    )
+
+    @field_validator("server")
+    @classmethod
+    def _server_is_an_address_or_host(cls, value: str) -> str:
+        value = value.strip()
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            if not _NTP_HOST_RE.match(value):
+                raise ValueError("server must be an IP address or a host name") from None
+        return value
+
+
+class CameraNtpResponse(BaseModel):
+    """A camera's clock source as the camera reports it."""
+
+    time_mode: str = ""
+    time_zone: str = ""
+    device_time: str = ""
+    server: str = ""
+    port: int = 123
+    interval_minutes: int = 0
+
+
 class ImageSettingsRequest(BaseModel):
     """Camera image tuning parameters."""
 
@@ -1010,7 +1101,8 @@ class MotionDetectionResponse(BaseModel):
     """Current motion detection configuration from NVR."""
 
     enabled: bool = False
-    sensitivity_level: int = 0
+    # None: the camera reports no level (a made-up 50 used to stand in for it).
+    sensitivity_level: int | None = None
     grid_map: str | None = None
 
 
@@ -1018,7 +1110,9 @@ class MotionDetectionUpdateRequest(BaseModel):
     """Set motion detection configuration on a camera channel."""
 
     enabled: bool
-    sensitivity_level: int = Field(50, ge=0, le=100)
+    # Left out or null: the camera keeps its level. It defaulted to 50, so a save that
+    # did not send the level set every camera to 50.
+    sensitivity_level: int | None = Field(None, ge=0, le=100)
     grid_map: str | None = Field(None, max_length=2000, description="Hex bitstring for 22×18 grid")
 
 
@@ -1359,11 +1453,18 @@ class CameraHealthResponse(BaseModel):
     captured_at: datetime | None = None
 
 
+class CameraHealthSnapshotResponse(CameraHealthResponse):
+    """One stored health snapshot: ``is_online`` is null when the recorder did not report
+    the camera's status at that poll (its stream details may still be there)."""
+
+    is_online: bool | None = None  # type: ignore[assignment]
+
+
 class CameraHealthHistoryResponse(BaseModel):
     """Historical health snapshots for chart display."""
 
     camera_id: UUID
-    snapshots: list[CameraHealthResponse] = Field(default_factory=list)
+    snapshots: list[CameraHealthSnapshotResponse] = Field(default_factory=list)
 
 
 class ChannelStatusItem(BaseModel):
@@ -1499,15 +1600,25 @@ class LockRecordingResponse(BaseModel):
 
 
 class ImageSettingsResponse(BaseModel):
-    """Camera image settings."""
+    """Camera image settings as the camera reports them; null where it reports none."""
+
+    # It declared only the five levels and two ints nothing filled, so the response
+    # model dropped the rest and a real camera's Image tab showed five sliders.
 
     brightness: int | None = None
     contrast: int | None = None
     saturation: int | None = None
     sharpness: int | None = None
     hue: int | None = None
-    wide_dynamic_range: int | None = None
-    backlight_compensation: int | None = None
+    wdr_enabled: bool | None = None
+    # ISAPI's mode: "auto" is neither on nor off, so wdr_enabled is null for it
+    wdr_mode: Literal["open", "close", "auto"] | None = None
+    wdr_level: int | None = None
+    noise_reduce_mode: str | None = None
+    noise_reduce_level: int | None = None
+    ir_cut_filter_type: str | None = None
+    exposure_mode: str | None = None
+    backlight_mode: str | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1810,6 +1921,29 @@ class TimelineSegment(BaseModel):
     type: str = "continuous"
 
 
+class RecorderClockInfo(BaseModel):
+    """How far the recorder's clock was from FreeSDN's when this was asked for, and how
+    far the window was moved for it (a recorder labels its footage with its own clock)."""
+
+    offset_s: int | None = Field(
+        None, description="Recorder clock minus FreeSDN's, seconds; null: it could not be read"
+    )
+    shift_s: int = Field(0, description="Seconds the window was moved to the recorder's clock")
+    measured_at: str | None = Field(None, description="When it was measured (UTC); null: never")
+    note: str = ""
+
+
+class RecorderClockDetails(BaseModel):
+    """What an export or a legal hold records about its window (times in UTC)."""
+
+    requested_window: str = Field(description="start/end as asked for")
+    recorder_clock_window: str = Field(description="start/end on the recorder's clock")
+    recorder_clock_offset_s: int | None = None
+    recorder_clock_shift_s: int = 0
+    recorder_clock_measured_at: str | None = None
+    recorder_clock_note: str = ""
+
+
 class CameraTimelineResponse(BaseModel):
     """Recorded-footage availability for a camera over a time window — the data
     behind the Protect-style scrubber (segments + the gaps between them)."""
@@ -1818,6 +1952,7 @@ class CameraTimelineResponse(BaseModel):
     start: str
     end: str
     supported: bool = True
+    recorder_clock: RecorderClockInfo | None = None
 
 
 class PlaybackHLSStartRequest(BaseModel):
@@ -1838,8 +1973,12 @@ class HLSSessionStartResponse(BaseModel):
     session_id: str
     playlist_url: str
     heartbeat_url: str
-    codec: str  # "h264_copy" or "h264_transcode"
+    # The source's video codec (h264, h265, another ffprobe name, or "unknown"):
+    # "source" quality serves it as it is, the other qualities H.264.
+    codec: str
     quality: str
+    # recorded playback only: the recorder's clock, and how far the window moved for it
+    recorder_clock: RecorderClockInfo | None = None
 
 
 class HLSHeartbeatResponse(BaseModel):

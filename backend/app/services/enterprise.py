@@ -26,6 +26,8 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redaction import redact_secrets
+from app.core.url_secrets import reply_text
+from app.models.core import Site
 from app.models.devices import Device
 from app.models.enterprise import (
     LIFECYCLE_TRANSITIONS,
@@ -356,6 +358,18 @@ class HealthService:
                 site_id=device.site_id,
             )
             self.db.add(health)
+        elif device.site_id is not None and health.site_id != device.site_id:
+            # A device moved to another site kept its health row on the old one, so
+            # the per-site health, site SLA policies and site grants used the old
+            # site (lab, 2026-12-10: lab-opnsense and lab-pfsense counted on Main
+            # Site after moving). The row follows the device. The site's
+            # organization is read even if the site was deleted since.
+            organization_id = await self.db.scalar(
+                select(Site.organization_id).where(Site.id == device.site_id)
+            )  # freesdn:include-deleted
+            if organization_id is not None:
+                health.site_id = device.site_id
+                health.organization_id = organization_id
 
         # Update component scores (keep previous if not provided)
         if replace_components or reachability_score is not None:
@@ -522,7 +536,7 @@ class ReconciliationService:
                 device.id,
                 exc,
             )
-            return {"status": "error", "error": str(exc)}
+            return {"status": "error", "error": reply_text(str(exc))}
 
         dc.running_config = running
         dc.running_synced_at = now
@@ -555,7 +569,7 @@ class ReconciliationService:
         from app.services.device_writes import full_config_push_refusal
 
         refusal = (
-            full_config_push_refusal(adapter, "Drift auto-remediation")
+            full_config_push_refusal(adapter, "Drift auto-remediation", records_only=True)
             if dc.auto_remediate
             else None
         )
@@ -644,7 +658,7 @@ class ReconciliationService:
                         )
                 else:
                     dc.push_result = ConfigPushResult.FAILED
-                    dc.push_error = result.error
+                    dc.push_error = reply_text(result.error)
                     push_result_data["push_status"] = "failed"
                     push_result_data["push_error"] = result.error
 
@@ -653,7 +667,7 @@ class ReconciliationService:
                 # busy device) says why in its detail.
                 reason = str(getattr(exc, "detail", None) or exc)
                 dc.push_result = ConfigPushResult.FAILED
-                dc.push_error = reason
+                dc.push_error = reply_text(reason)
                 push_result_data["push_status"] = "error"
                 push_result_data["push_error"] = reason
 
@@ -701,7 +715,7 @@ class ReconciliationService:
                     {
                         "device_id": str(device.id),
                         "status": "error",
-                        "error": str(exc),
+                        "error": reply_text(str(exc)),
                     }
                 )
                 summary["errors"] += 1

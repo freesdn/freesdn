@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#334155"/>
+    </linearGradient>
+    <pattern id="grid" width="80" height="80" patternUnits="userSpaceOnUse">
+      <path d="M80 0H0V80" fill="none" stroke="#94a3b8" stroke-opacity="0.12" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="720" fill="url(#g)"/>
+  <rect width="1280" height="720" fill="url(#grid)"/>
+  <g fill="none" stroke="#cbd5e1" stroke-opacity="0.55" stroke-width="10" stroke-linejoin="round">
+    <rect x="560" y="300" width="130" height="110" rx="14"/>
+    <path d="M690 335l60-35v110l-60-35z"/>
+  </g>
+  <text x="640" y="470" text-anchor="middle" font-family="system-ui, sans-serif" font-size="30" fill="#cbd5e1" fill-opacity="0.7">Live stream unavailable in demo</text>
+</svg>

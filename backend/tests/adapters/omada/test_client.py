@@ -11,9 +11,9 @@ import pytest
 
 from app.adapters.omada.client import OmadaApiClient, OmadaClientConfig
 from app.adapters.omada.constants import (
-    OMADA_ERROR_INVALID_PARAMS,
     OMADA_ERROR_INVALID_REQUEST,
     OMADA_ERROR_PERMISSION_DENIED,
+    OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS,
 )
 from app.adapters.omada.exceptions import (
     OmadaAuthorizationError,
@@ -122,7 +122,7 @@ class TestOmadaApiClient:
         http.request.side_effect = [
             MockHttpResponse(
                 200,
-                {"errorCode": OMADA_ERROR_INVALID_PARAMS, "msg": "invalid payload"},
+                {"errorCode": OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS, "msg": "invalid payload"},
             )
         ]
 

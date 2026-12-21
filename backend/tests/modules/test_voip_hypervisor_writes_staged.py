@@ -58,6 +58,11 @@ class _Device:
     async def __aexit__(self, *_exc: Any) -> bool:
         return False
 
+    async def get_config(self, keys: list[str]) -> dict[str, str]:
+        """A phone's own values: none set (a fresh account has no outbound proxy)."""
+        self._box.calls.append(("get_config", (keys,)))
+        return {}
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -301,13 +306,58 @@ async def test_a_sip_push_is_staged_and_the_secret_never_reaches_the_ledger(
     out = await voip.svc.push_sip_config_to_phone(voip.phone.id, sip_password="sip-secret-77")
 
     assert out["status"] == "success"
-    ((name, args),) = voip.box.calls
+    # The push reads P48 first: a port there is its own old write, cleared (2026-12-09).
+    (p48, (name, args)) = voip.box.calls
+    assert p48 == ("get_config", (["48"],))
     assert name == "set_config" and args[0]["P34"] == "sip-secret-77"
+    assert "P48" not in args[0]
     (row,) = await _ledger(db_session)
     assert row.feature == "direct.phone.sip_config"
     assert row.status == "applied"
     assert "sip-secret-77" not in str(row.payload)
     assert row.payload["P35"] == "201"
+
+
+async def test_a_sip_push_without_a_secret_sends_the_one_freepbx_made(
+    db_session, voip, mode
+) -> None:
+    """FreePBX makes an extension's SIP secret and its API cannot set one (lab,
+    2026-12-08), so without a secret given the phone gets FreePBX's, read from
+    the PBX for this push only: never in the answer or the ledger."""
+    made = "f" * 32
+    voip.box.answer = made  # FreePBX's secret, and a truthy answer from the phone
+
+    out = await voip.svc.push_sip_config_to_phone(voip.phone.id)
+
+    assert out["status"] == "success" and out["secret_source"] == "pbx"
+    assert made not in str(out)
+    (read, p48, write) = voip.box.calls
+    assert read == ("read_extension_secret", ("201",))
+    assert p48 == ("get_config", (["48"],))
+    assert write[0] == "set_config" and write[1][0]["P34"] == made
+    (row,) = await _ledger(db_session)
+    assert made not in str(row.payload)
+
+
+async def test_a_sip_push_stops_when_freepbx_has_no_secret(db_session, voip, mode) -> None:
+    voip.box.answer = None
+
+    with pytest.raises(VoIPError, match="has no SIP secret for extension 201"):
+        await voip.svc.push_sip_config_to_phone(voip.phone.id)
+
+    assert [name for name, _ in voip.box.calls] == ["read_extension_secret"]
+    assert await _ledger(db_session) == []
+
+
+async def test_a_dry_run_without_a_secret_checks_freepbx_has_one(db_session, voip, mode) -> None:
+    voip.box.answer = "f" * 32
+
+    out = await voip.svc.push_sip_config_to_phone(voip.phone.id, dry_run=True)
+
+    assert out["status"] == "dry_run" and out["secret_source"] == "pbx"
+    assert out["plan"]["P34"] == "********" and "f" * 32 not in str(out)
+    assert [name for name, _ in voip.box.calls] == ["read_extension_secret"]
+    assert await _ledger(db_session) == []
 
 
 async def test_read_only_mode_refuses_phone_writes_before_the_phone_is_contacted(
@@ -394,3 +444,125 @@ async def test_the_direct_backup_restore_never_reaches_proxmox(db_session, proxm
     with pytest.raises(ValueError, match="cannot be applied on the direct path"):
         await proxmox.svc.restore_backup(proxmox.ctrl, "pve1", "qemu", "local:backup/x", 101)
     assert proxmox.box.built == 0
+
+
+# ── guest agent and remote migration (2026-12-10) ───────────────────────────
+#
+# These four called the adapter straight from the request: no ledger row named
+# who ran which command or sent which guest where, and the direct file write
+# skipped the staged path's deny-list. The chokepoint ratchet missed them, as no
+# mutating prefix starts ``agent_exec``, ``agent_file_write`` or ``remote_migrate``.
+
+
+async def test_a_guest_command_is_staged_with_its_stdin_only_by_size(
+    db_session, proxmox, mode
+) -> None:
+    await proxmox.svc.agent_exec(
+        proxmox.ctrl, "pve1", 101, "uname -a", "stdin-secret", confirmed=True
+    )
+
+    assert [c[0] for c in proxmox.box.calls] == ["agent_exec"]
+    (row,) = await _ledger(db_session)
+    assert row.feature == "direct.hypervisor.guest_agent.exec"
+    assert row.status == "applied"
+    assert row.payload["command"] == "uname -a"
+    assert row.payload["input_data_bytes"] == len("stdin-secret")
+    assert "stdin-secret" not in str(row.payload)
+
+
+async def test_an_unconfirmed_guest_write_reaches_nothing(db_session, proxmox, mode) -> None:
+    from app.adapters.exceptions import AdapterConfirmationRequiredError
+
+    with pytest.raises(AdapterConfirmationRequiredError):
+        await proxmox.svc.agent_exec(proxmox.ctrl, "pve1", 101, "uname -a")
+    with pytest.raises(AdapterConfirmationRequiredError):
+        await proxmox.svc.agent_file_write(proxmox.ctrl, "pve1", 101, "/tmp/x", "y")
+    assert proxmox.box.built == 0
+    assert await _ledger(db_session) == []
+
+
+async def test_a_guest_file_write_is_staged_with_its_content_only_by_size(
+    db_session, proxmox, mode
+) -> None:
+    await proxmox.svc.agent_file_write(
+        proxmox.ctrl, "pve1", 101, "/tmp/motd", "file-secret", confirmed=True
+    )
+
+    assert [c[0] for c in proxmox.box.calls] == ["agent_file_write"]
+    (row,) = await _ledger(db_session)
+    assert row.feature == "direct.hypervisor.guest_agent.file_write"
+    assert row.payload["file"] == "/tmp/motd"
+    assert row.payload["content_bytes"] == len("file-secret")
+    assert "file-secret" not in str(row.payload)
+
+
+@pytest.mark.parametrize(
+    "path", ["/etc/shadow", "/root/.ssh/authorized_keys", "/tmp/../etc/sudoers"]
+)
+async def test_the_direct_file_write_keeps_the_staged_paths_deny_list(
+    db_session, proxmox, mode, path
+) -> None:
+    with pytest.raises(HTTPException) as refused:
+        await proxmox.svc.agent_file_write(proxmox.ctrl, "pve1", 101, path, "x", confirmed=True)
+    assert refused.value.status_code == 400
+    assert proxmox.box.built == 0
+    assert await _ledger(db_session) == []
+
+
+async def test_a_guest_command_with_a_null_byte_is_refused(db_session, proxmox, mode) -> None:
+    with pytest.raises(HTTPException) as refused:
+        await proxmox.svc.agent_exec(proxmox.ctrl, "pve1", 101, "ls\x00-la", confirmed=True)
+    assert refused.value.status_code == 400
+    assert proxmox.box.built == 0
+
+
+def _migration() -> Any:
+    from app.modules.hypervisor.schemas import RemoteMigrateRequest
+
+    # model_construct: the host check is not what these tests are about.
+    return RemoteMigrateRequest.model_construct(
+        target_host="pve-b.example.net",
+        target_port=8006,
+        target_user="root@pam!migrate",
+        target_token="token-secret",
+        target_fingerprint=None,
+        target_storage="local-lvm",
+        target_bridge="vmbr0",
+        online=True,
+        delete_source=False,
+        confirmed=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "method"),
+    [("vm", "remote_migrate_vm"), ("container", "remote_migrate_container")],
+)
+async def test_a_remote_migration_is_staged_without_its_token(
+    db_session, proxmox, mode, kind, method
+) -> None:
+    await getattr(proxmox.svc, method)(proxmox.ctrl, "pve1", 101, _migration())
+
+    assert [c[0] for c in proxmox.box.calls] == [method]
+    (row,) = await _ledger(db_session)
+    assert row.feature == f"direct.hypervisor.{kind}.remote_migrate"
+    assert row.payload["target_host"] == "pve-b.example.net"
+    assert "token-secret" not in str(row.payload)
+
+
+async def test_read_only_mode_refuses_guest_writes_and_migrations_first(
+    db_session, proxmox, mode
+) -> None:
+    mode["read_only"] = True
+    calls = [
+        proxmox.svc.agent_exec(proxmox.ctrl, "pve1", 101, "uname -a", confirmed=True),
+        proxmox.svc.agent_file_write(proxmox.ctrl, "pve1", 101, "/tmp/x", "y", confirmed=True),
+        proxmox.svc.remote_migrate_vm(proxmox.ctrl, "pve1", 101, _migration()),
+        proxmox.svc.remote_migrate_container(proxmox.ctrl, "pve1", 101, _migration()),
+    ]
+    for call in calls:
+        with pytest.raises(HTTPException) as refused:
+            await call
+        assert refused.value.status_code == 403
+    assert proxmox.box.built == 0
+    assert await _ledger(db_session) == []

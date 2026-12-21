@@ -28,6 +28,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useGatewayNotSupported, useGatewayReadNotice, useGatewayTableEmpty } from './useGatewayNotSupported';
+import { serviceIsLocked } from './serviceIsLocked';
+import { flagOn } from '@/lib/vendorFlag';
+import { formatBytes } from '@/lib/bytes';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
 
 export interface GatewayServicesTabProps {
   vendorLabel: string;
@@ -37,6 +43,10 @@ export interface GatewayServicesTabProps {
   onRetryHaproxy?: () => void;
   captivePortalData: any;
   captivePortalLoading: boolean;
+  captiveSessionsData?: any;
+  captiveSessionsLoading?: boolean;
+  captiveSessionsError?: boolean;
+  onRetryCaptiveSessions?: () => void;
   services: any[];
   servicesLoading: boolean;
   onServiceAction: (serviceName: string, action: 'start' | 'stop' | 'restart') => void;
@@ -57,6 +67,10 @@ export function GatewayServicesTab({
   onRetryHaproxy,
   captivePortalData,
   captivePortalLoading,
+  captiveSessionsData,
+  captiveSessionsLoading = false,
+  captiveSessionsError = false,
+  onRetryCaptiveSessions,
   services,
   servicesLoading,
   onServiceAction,
@@ -69,6 +83,9 @@ export function GatewayServicesTab({
   proxyBlacklistsLoading,
 }: GatewayServicesTabProps) {
   const { t } = useTranslation('firewall');
+  const notSupported = useGatewayNotSupported();
+  const readNotice = useGatewayReadNotice();
+  const tableEmpty = useGatewayTableEmpty();
   // Stop / restart confirmation, connected clients may drop.
   const [pendingAction, setPendingAction] = useState<{ name: string; action: 'stop' | 'restart' } | null>(null);
 
@@ -83,7 +100,7 @@ export function GatewayServicesTab({
         {haproxyLoading ? (
           <GatewayLiveReadNotice loading />
         ) : haproxyError || !haproxyData ? (
-          <GatewayLiveReadNotice onRetry={onRetryHaproxy} />
+          <GatewayLiveReadNotice read="haproxy" onRetry={onRetryHaproxy} />
         ) : (() => {
           const hp = haproxyData?.data?.haproxy;
           const frontends = hp?.frontends || [];
@@ -127,7 +144,7 @@ export function GatewayServicesTab({
                             <td className="px-3 py-2">{f.mode || 'http'}</td>
                             <td className="px-3 py-2">{f.default_backend || '-'}</td>
                             <td className="px-3 py-2"><Badge variant={f.ssl_enabled ? 'default' : 'secondary'}>{f.ssl_enabled ? t('GatewayServicesTab.common.yes') : t('GatewayServicesTab.common.no')}</Badge></td>
-                            <td className="px-3 py-2"><Badge variant={f.enabled ? 'default' : 'secondary'}>{f.enabled ? t('GatewayServicesTab.common.enabled') : t('GatewayServicesTab.common.disabled')}</Badge></td>
+                            <td className="px-3 py-2"><Badge variant={flagOn(f.enabled) ? 'default' : 'secondary'}>{flagOn(f.enabled) ? t('GatewayServicesTab.common.enabled') : t('GatewayServicesTab.common.disabled')}</Badge></td>
                           </tr>
                         ))}
                       </tbody>
@@ -157,7 +174,7 @@ export function GatewayServicesTab({
                             <td className="px-3 py-2">{b.algorithm || '-'}</td>
                             <td className="px-3 py-2"><Badge variant={b.health_check_enabled ? 'default' : 'secondary'}>{b.health_check_enabled ? t('GatewayServicesTab.common.yes') : t('GatewayServicesTab.common.no')}</Badge></td>
                             <td className="px-3 py-2">{b.persistence || t('GatewayServicesTab.common.none')}</td>
-                            <td className="px-3 py-2"><Badge variant={b.enabled ? 'default' : 'secondary'}>{b.enabled ? t('GatewayServicesTab.common.enabled') : t('GatewayServicesTab.common.disabled')}</Badge></td>
+                            <td className="px-3 py-2"><Badge variant={flagOn(b.enabled) ? 'default' : 'secondary'}>{flagOn(b.enabled) ? t('GatewayServicesTab.common.enabled') : t('GatewayServicesTab.common.disabled')}</Badge></td>
                           </tr>
                         ))}
                       </tbody>
@@ -197,7 +214,7 @@ export function GatewayServicesTab({
               )}
 
               {frontends.length === 0 && backends.length === 0 && servers.length === 0 && (
-                <p className="text-sm text-muted-foreground text-center py-4">{t('GatewayServicesTab.haproxy.empty')}</p>
+                notSupported('haproxy') ?? <p className="text-sm text-muted-foreground text-center py-4">{t('GatewayServicesTab.haproxy.empty')}</p>
               )}
             </CardContent>
           );
@@ -207,7 +224,9 @@ export function GatewayServicesTab({
       {/* Captive Portal */}
       {(() => {
         const zones = captivePortalData?.data?.captive_portal_zones || [];
-        if (zones.length === 0 && !captivePortalLoading) return null;
+        // No zone (or a gateway without a portal, 501): no card. A failed read is not "no portal": the card says so.
+        const zonesNotice = zones.length === 0 && !captivePortalLoading && !notSupported('captive-portal') ? readNotice('captive-portal') : undefined;
+        if (zones.length === 0 && !captivePortalLoading && !zonesNotice) return null;
         return (
           <Card className="border-border/50">
             <CardHeader className="pb-4">
@@ -216,6 +235,8 @@ export function GatewayServicesTab({
             </CardHeader>
             {captivePortalLoading ? (
               <CardContent><Skeleton className="h-20" /></CardContent>
+            ) : zonesNotice ? (
+              <CardContent>{zonesNotice}</CardContent>
             ) : (
               <CardContent>
                 <div className="overflow-x-auto">
@@ -235,15 +256,16 @@ export function GatewayServicesTab({
                           <td className="px-3 py-2 font-medium">{z.zoneid || z.description || t('GatewayServicesTab.captivePortal.zoneFallback', { n: i + 1 })}</td>
                           <td className="px-3 py-2">{z.interfaces || '-'}</td>
                           <td className="px-3 py-2">{z.auth_servers || '-'}</td>
-                          <td className="px-3 py-2">{z.idle_timeout || '-'}m</td>
-                          <td className="px-3 py-2">{z.hard_timeout || '-'}m</td>
+                          <td className="px-3 py-2">{minutes(z.idle_timeout)}</td>
+                          <td className="px-3 py-2">{minutes(z.hard_timeout)}</td>
                           <td className="px-3 py-2">{z.concurrent_logins ? t('GatewayServicesTab.common.yes') : t('GatewayServicesTab.common.no')}</td>
-                          <td className="px-3 py-2"><Badge variant={z.enabled ? 'default' : 'secondary'}>{z.enabled ? t('GatewayServicesTab.common.enabled') : t('GatewayServicesTab.common.disabled')}</Badge></td>
+                          <td className="px-3 py-2"><Badge variant={flagOn(z.enabled) ? 'default' : 'secondary'}>{flagOn(z.enabled) ? t('GatewayServicesTab.common.enabled') : t('GatewayServicesTab.common.disabled')}</Badge></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                <CaptiveSessions zones={zones} data={captiveSessionsData} loading={captiveSessionsLoading} error={captiveSessionsError} onRetry={onRetryCaptiveSessions} />
               </CardContent>
             )}
           </Card>
@@ -264,6 +286,7 @@ export function GatewayServicesTab({
               {(Array.isArray(services) ? services : []).map((svc: any, i: number) => {
                 const running = svc.running || svc.status === 'running';
                 const svcName = svc.id || svc.name || `service-${i}`;
+                const locked = serviceIsLocked(svc);
                 return (
                   <div key={i} className="flex items-center justify-between py-2 px-3 rounded-lg border">
                     <div className="flex items-center gap-3">
@@ -281,7 +304,7 @@ export function GatewayServicesTab({
                           <Play className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.start')}
                         </Button>
                       )}
-                      {running && (
+                      {running && !locked && (
                         <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'stop' })} disabled={serviceActionPending}>
                           <Square className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.stop')}
                         </Button>
@@ -296,7 +319,7 @@ export function GatewayServicesTab({
             </div>
           </CardContent>
         ) : (
-          <CardContent noOffset><p className="text-sm text-muted-foreground py-4 text-center">{t('GatewayServicesTab.services.empty')}</p></CardContent>
+          <CardContent noOffset>{readNotice('services') ?? <p className="text-sm text-muted-foreground py-4 text-center">{t('GatewayServicesTab.services.empty')}</p>}</CardContent>
         )}
       </Card>
 
@@ -309,10 +332,10 @@ export function GatewayServicesTab({
         {proxyLoading ? (
           <GatewayLiveReadNotice loading />
         ) : proxyError || !proxyData ? (
-          <GatewayLiveReadNotice onRetry={onRetryProxy} />
+          <GatewayLiveReadNotice read="proxy" onRetry={onRetryProxy} />
         ) : (() => {
           const proxy = proxyData?.data?.proxy || {};
-          const proxyEnabled = proxy.enabled === true || proxy.enabled === '1';
+          const proxyEnabled = flagOn(proxy.enabled);
           const proxyRunning = proxy.running === true || proxy.running === 'running';
           return (
             <CardContent noOffset>
@@ -340,7 +363,7 @@ export function GatewayServicesTab({
                 {proxy.cache_enabled != null && (
                   <div>
                     <dt className="text-muted-foreground">{t('GatewayServicesTab.proxy.cache')}</dt>
-                    <dd><Badge variant={proxy.cache_enabled === true || proxy.cache_enabled === '1' ? 'default' : 'secondary'}>{proxy.cache_enabled === true || proxy.cache_enabled === '1' ? t('GatewayServicesTab.common.on') : t('GatewayServicesTab.common.off')}</Badge></dd>
+                    <dd><Badge variant={flagOn(proxy.cache_enabled) ? 'default' : 'secondary'}>{flagOn(proxy.cache_enabled) ? t('GatewayServicesTab.common.on') : t('GatewayServicesTab.common.off')}</Badge></dd>
                   </div>
                 )}
               </dl>
@@ -360,15 +383,15 @@ export function GatewayServicesTab({
         ) : (() => {
           const lists = proxyBlacklistsData?.data?.proxy_blacklists || [];
           return lists.length === 0 ? (
-            <CardContent><p className="text-muted-foreground text-sm">{t('GatewayServicesTab.blacklists.empty')}</p></CardContent>
+            <CardContent>{readNotice('proxy-blacklists') ?? <p className="text-muted-foreground text-sm">{t('GatewayServicesTab.blacklists.empty')}</p>}</CardContent>
           ) : (
             <DataTable
-              data={lists}
+              data={lists} emptyState={tableEmpty('proxy-blacklists')}
               isLoading={proxyBlacklistsLoading}
               columns={[
-                { header: t('GatewayServicesTab.columns.enabled'), accessorKey: 'enabled', cell: ({ row }: any) => <Badge variant={String(row.original.enabled) === '1' ? 'default' : 'secondary'}>{String(row.original.enabled) === '1' ? t('GatewayServicesTab.common.yes') : t('GatewayServicesTab.common.no')}</Badge> },
+                { header: t('GatewayServicesTab.columns.enabled'), accessorKey: 'enabled', cell: (r: any) => <Badge variant={flagOn(r.enabled) ? 'default' : 'secondary'}>{flagOn(r.enabled) ? t('GatewayServicesTab.common.yes') : t('GatewayServicesTab.common.no')}</Badge> },
                 { header: t('GatewayServicesTab.columns.filename'), accessorKey: 'filename' },
-                { header: t('GatewayServicesTab.columns.url'), accessorKey: 'url', cell: ({ row }: any) => <span className="font-mono text-xs truncate max-w-[300px] block">{row.original.url}</span> },
+                { header: t('GatewayServicesTab.columns.url'), accessorKey: 'url', cell: (r: any) => <span title={r.url} className="font-mono text-xs truncate max-w-[300px] block">{r.url}</span> },
                 { header: t('GatewayServicesTab.columns.description'), accessorKey: 'description' },
               ] as DataTableColumn<any>[]}
               searchable
@@ -410,5 +433,75 @@ export function GatewayServicesTab({
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** A portal timeout in minutes, as OPNsense keeps it, in the reader's language; none set reads "-". */
+function minutes(value: unknown): string {
+  const v = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
+  if (!v || v === '0') return '-';
+  const n = Number(v);
+  return Number.isFinite(n) ? formatUnit(n, 'minute') : v;
+}
+
+/** OPNsense's session start: epoch seconds (a float), as a number or a string. */
+function sessionStart(value: unknown): string {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? formatDateTime(new Date(n * 1000)) : '-';
+}
+
+function traffic(value: unknown): string {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) && n >= 0 ? formatBytes(n) : '-';
+}
+
+/** The clients signed in to the portal (OPNsense session list), under the zones they belong to. */
+function CaptiveSessions({ zones, data, loading, error, onRetry }: { zones: any[]; data: any; loading: boolean; error: boolean; onRetry?: () => void }) {
+  const { t } = useTranslation('firewall');
+  const sessions: any[] = data?.data?.captive_portal_sessions ?? [];
+  const zoneName = (id: unknown) => {
+    const z = zones.find((x) => String(x.zoneid) === String(id));
+    // The label the zones table above uses.
+    return (z && (z.zoneid || z.description)) || (id === '' || id == null ? '-' : String(id));
+  };
+  return (
+    <div className="mt-6">
+      <h3 className="mb-2 text-sm font-medium">{t('GatewayServicesTab.captivePortal.sessionsTitle')}</h3>
+      {loading ? (
+        <Skeleton className="h-16" />
+      ) : error || !data ? (
+        // A failed read is not "no one signed in" (the session list is not yet proven on a live OPNsense).
+        <GatewayLiveReadNotice read="captive-portal-sessions" onRetry={onRetry} />
+      ) : sessions.length === 0 ? (
+        <p className="py-4 text-sm text-muted-foreground">{t('GatewayServicesTab.captivePortal.sessionsEmpty')}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left text-muted-foreground">
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.user')}</th>
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.ip')}</th>
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.mac')}</th>
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.zone')}</th>
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.since')}</th>
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.in')}</th>
+              <th className="px-3 py-2 font-medium">{t('GatewayServicesTab.captivePortal.col.out')}</th>
+            </tr></thead>
+            <tbody>
+              {sessions.map((s, i) => (
+                <tr key={s.session_id || i} className="border-b last:border-0">
+                  <td className="px-3 py-2 font-medium">{s.username || t('GatewayServicesTab.captivePortal.anonymous')}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{s.ip_address || '-'}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{s.mac_address || '-'}</td>
+                  <td className="px-3 py-2">{zoneName(s.zone)}</td>
+                  <td className="px-3 py-2 whitespace-nowrap">{sessionStart(s.start_time)}</td>
+                  <td className="px-3 py-2 tabular-nums">{traffic(s.bytes_in)}</td>
+                  <td className="px-3 py-2 tabular-nums">{traffic(s.bytes_out)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }

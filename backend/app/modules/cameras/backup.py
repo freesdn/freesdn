@@ -56,6 +56,10 @@ from app.services.backup_contributors import (
     RestoreResult,
     restore_records,
 )
+from app.services.backup_contributors.vault_settings import (
+    open_record_secrets,
+    reseal_record_secrets,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -103,7 +107,8 @@ class CamerasBackupContributor:
     """Backup/restore for the Cameras module's portable configuration."""
 
     contributor_id: str = "cameras"
-    schema_version: str = "1.0.0"
+    # 1.1.0: the vault side field for encrypted settings values (additive).
+    schema_version: str = "1.1.0"
     depends_on: tuple[str, ...] = ("core",)
     default_included: bool = True
 
@@ -319,6 +324,12 @@ class CamerasBackupContributor:
             for t in tmpl_rows
         ]
 
+        if include_secrets:
+            # Encrypted values inside settings (a camera's LPR API key): opened into
+            # the sealed payload, encrypted again under the target's key at restore.
+            for rec in [*nvr_data, *cam_data]:
+                open_record_secrets(rec, ("settings",))
+
         data = {
             "nvrs": nvr_data,
             "cameras": cam_data,
@@ -380,6 +391,8 @@ class CamerasBackupContributor:
                     v = rec.get("password_encrypted")
                     if isinstance(v, str) and v and not is_encrypted(v):
                         rec["password_encrypted"] = encrypt_credential(v)
+                    if isinstance(rec, dict):
+                        reseal_record_secrets(rec)
 
         # Valid id sets for guards (all org-scoped).
         org_site_ids = {

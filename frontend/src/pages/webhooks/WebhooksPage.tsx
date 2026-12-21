@@ -66,9 +66,13 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import type { TFunction } from 'i18next';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 const DELIVERY_STATUS_VARIANT: Record<string, StatusVariant> = {
   delivered: 'success',
@@ -182,6 +186,7 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
                   <FormControl>
                     <Input
                       type="password"
+                      autoComplete="new-password"
                       placeholder={t('WebhooksPage.fields.secret.placeholder')}
                       {...field}
                     />
@@ -193,7 +198,8 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
             <FormItem>
               <FormLabel>{t('WebhooksPage.fields.eventTypes.label')}</FormLabel>
               <div className="flex space-x-2">
-                <Input
+                <Input verbatim
+                  aria-label={t('WebhooksPage.fields.eventTypes.label')}
                   value={eventInput}
                   onChange={(e) => setEventInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -329,14 +335,14 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, onClose })
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <StatusBadge variant={DELIVERY_STATUS_VARIANT[delivery.status] ?? 'unknown'}>
-                        {delivery.status}
+                        {statusText(t, delivery.status)}
                       </StatusBadge>
                       <span className="text-sm text-muted-foreground">
                         {t('WebhooksPage.deliveries.attempt', { n: delivery.attempt_number })}
                       </span>
                     </div>
                     <span className="text-sm text-muted-foreground">
-                      {new Date(delivery.created_at).toLocaleString()}
+                      {formatDateTime(new Date(delivery.created_at))}
                     </span>
                   </div>
                   {delivery.response_code && (
@@ -357,6 +363,16 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, onClose })
   );
 };
 
+/**
+ * Failing now: the latest delivery failed. `failure_count` is lifetime, so a
+ * webhook that failed once months ago and has delivered since is not failing.
+ */
+function isFailing(w: Webhook): boolean {
+  if (!w.last_failure) return false;
+  if (!w.last_success) return true;
+  return Date.parse(w.last_failure) > Date.parse(w.last_success);
+}
+
 export default function WebhooksPage() {
   const { t } = useTranslation('webhooks');
   const { toast } = useToast();
@@ -365,7 +381,7 @@ export default function WebhooksPage() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [viewDeliveriesId, setViewDeliveriesId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedWebhooks, setSelectedWebhooks] = useState<Webhook[]>([]);
 
   // Query webhooks. Request the backend's max page size (per_page caps at
@@ -447,7 +463,7 @@ export default function WebhooksPage() {
     }
     if (statusFilter === 'enabled' && !w.enabled) return false;
     if (statusFilter === 'disabled' && w.enabled) return false;
-    if (statusFilter === 'failing' && w.failure_count === 0) return false;
+    if (statusFilter === 'failing' && !isFailing(w)) return false;
     return true;
   });
 
@@ -455,7 +471,7 @@ export default function WebhooksPage() {
   const stats = {
     total: serverTotal,
     enabled: allWebhooks.filter((w) => w.enabled).length,
-    failing: allWebhooks.filter((w) => w.failure_count > 0).length,
+    failing: allWebhooks.filter(isFailing).length,
     deliveries: allWebhooks.reduce((sum, w) => sum + (w.success_count || 0), 0),
   };
 
@@ -546,13 +562,7 @@ export default function WebhooksPage() {
           .join(','),
       ),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `webhooks-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(`webhooks-${localDate()}.csv`, lines.join('\n'));
   };
 
   // Columns
@@ -567,8 +577,8 @@ export default function WebhooksPage() {
             <WebhookIcon className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="min-w-0">
-            <div className="font-medium truncate">{w.name}</div>
-            <div className="text-xs text-muted-foreground font-mono truncate">{w.url}</div>
+            <div title={w.name} className="font-medium truncate">{w.name}</div>
+            <div title={w.url} className="text-xs text-muted-foreground font-mono truncate">{w.url}</div>
           </div>
         </div>
       ),
@@ -602,7 +612,7 @@ export default function WebhooksPage() {
       header: t('WebhooksPage.columns.successful'),
       accessorFn: (w) => w.success_count,
       cell: (w) => (
-        <span className="text-sm font-medium tabular-nums text-success">{w.success_count}</span>
+        <span className="text-sm font-medium tabular-nums text-success">{w.success_count.toLocaleString(formatLocale())}</span>
       ),
     },
     {
@@ -615,7 +625,7 @@ export default function WebhooksPage() {
             w.failure_count > 0 ? 'text-destructive' : 'text-muted-foreground'
           }`}
         >
-          {w.failure_count}
+          {w.failure_count.toLocaleString(formatLocale())}
         </span>
       ),
     },
@@ -624,8 +634,8 @@ export default function WebhooksPage() {
       header: t('WebhooksPage.columns.lastTriggered'),
       accessorFn: (w) => w.last_triggered ?? '',
       cell: (w) => (
-        <span className="text-xs text-muted-foreground">
-          {w.last_triggered ? new Date(w.last_triggered).toLocaleString() : t('WebhooksPage.never')}
+        <span className="whitespace-nowrap text-xs text-muted-foreground">
+          {w.last_triggered ? formatDateTime(new Date(w.last_triggered)) : t('WebhooksPage.never')}
         </span>
       ),
     },
@@ -634,7 +644,7 @@ export default function WebhooksPage() {
       header: t('WebhooksPage.columns.active'),
       sortable: false,
       cell: (w) => (
-        <Switch
+        <Switch aria-label={t('common:enableNamed', { name: w.name })}
           checked={w.enabled}
           onCheckedChange={(checked) => toggleMutation.mutate({ id: w.id, enabled: checked })}
         />
@@ -653,7 +663,7 @@ export default function WebhooksPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => testMutation.mutate(w.id)}>
+              <DropdownMenuItem disabled={testMutation.isPending} onClick={() => testMutation.mutate(w.id)}>
                 <FlaskConical className="h-4 w-4 mr-2" />
                 {t('WebhooksPage.actions.test')}
               </DropdownMenuItem>
@@ -765,12 +775,13 @@ export default function WebhooksPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={webhooks.length}
           onChange={setSearchQuery}
           placeholder={t('WebhooksPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('WebhooksPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -789,7 +800,7 @@ export default function WebhooksPage() {
 
       {/* Table */}
       <DataTable
-        data={webhooks}
+        data={webhooks} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable

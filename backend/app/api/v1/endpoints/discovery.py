@@ -26,25 +26,33 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.exceptions import AdapterNotFoundError
+from app.adapters.maturity import get_maturity
+from app.adapters.registry import get_adapter_registry
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.dependencies import (
     CurrentUser,
+    changes_nothing,
     is_unscoped_superuser,
     org_scope_or_platform,
     require_permissions,
+    require_unsaved_probe,
 )
 from app.core.site_access import (
     assert_can_access_site,
+    assert_can_probe_unsaved,
     site_ids_for_request,
     site_scope_filter,
 )
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import Controller, Site
 from app.schemas import MessageResponse
 from app.schemas.discovery import (
     DiscoveredHostSchema,
     DriverDetailsSchema,
+    DriverMatchSchema,
     DriverSchema,
     FingerprintRequestSchema,
     FingerprintResultSchema,
@@ -65,6 +73,10 @@ def _task_error_handler(task: asyncio.Task) -> None:  # type: ignore[type-arg]
     if exc:
         logger.error("Background task failed: %s", exc, exc_info=exc)
 
+
+ORG_CREDENTIAL_TEST = (
+    "Testing an organization-level credential needs the settings:write permission."
+)
 
 router = APIRouter()
 
@@ -480,7 +492,7 @@ def _scan_visible_to(entry: dict[str, Any], current_user: Any) -> bool:
 @router.post("/scan", response_model=ScanStartedResponse)
 async def start_scan(
     request: ScanRequestSchema,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("discovery:run"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("discovery:run"))],
     background_tasks: BackgroundTasks,
 ) -> Any:
     """
@@ -490,6 +502,8 @@ async def start_scan(
     4-phase discovery pipeline (protocol discovery -> port scan ->
     service probing -> hostname resolution).
     """
+    # Addresses of the caller's choosing, with no site to check (S3, b3).
+    assert_can_probe_unsaved(current_user)
     # SECURITY: Evict completed scans and enforce max active scan limit
     _evict_completed_scans()
     if len(_active_scans) >= _MAX_ACTIVE_SCANS:
@@ -508,7 +522,7 @@ async def start_scan(
         for _t in list(request.targets) + list(request.exclude_targets or []):
             _validate_scan_target(_t)
     except ValueError as _e:
-        raise HTTPException(status_code=400, detail=str(_e)) from _e
+        raise HTTPException(status_code=400, detail=reply_text(str(_e))) from _e
 
     import asyncio
 
@@ -542,7 +556,7 @@ async def start_scan(
     try:
         total = len(await asyncio.to_thread(expand_targets, config.targets, config.exclude_targets))
     except TargetExpansionLimitError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc)))
 
     # Start scan in background. Stamp the owning org (and user) so the
     # results/progress endpoints can enforce tenant isolation — without
@@ -677,6 +691,35 @@ async def get_scan_results(
     return _results_response(snap)
 
 
+def _adoption_fingerprint(vendor: str | None, hostname: str | None) -> dict[str, Any]:
+    """The fingerprint a scan and an adoption score a host with (the same data, so the
+    scan shows the driver /adopt picks; the scan scored without it, so a host one
+    vendor point short showed no driver and was then adopted with one)."""
+    return {"vendor": vendor, "hostname": hostname}
+
+
+def _scan_driver_match(host: dict[str, Any]) -> DriverMatchSchema | None:
+    """The driver /adopt would pick for a scanned host, or None below the threshold."""
+    matches = _score_drivers(
+        vendor=host.get("vendor"),
+        device_type=host.get("device_type"),
+        open_ports=host.get("open_ports") or [],
+        fingerprint_data=_adoption_fingerprint(host.get("vendor"), host.get("hostname")),
+    )
+    if not matches or matches[0]["match_score"] < _MANAGEABLE_SCORE:
+        return None
+    best = matches[0]
+    driver = next(d for d in DRIVER_REGISTRY if d["id"] == best["driver_id"])
+    return DriverMatchSchema(
+        driver_id=best["driver_id"],
+        driver_name=best["driver_name"],
+        vendor=best["vendor"],
+        confidence=best["match_score"],
+        adapter_type=driver.get("adapter_type"),
+        match_reasons=best["match_reasons"],
+    )
+
+
 def _results_response(snap: dict[str, Any]) -> ScanResultsSchema:
     """Build the results payload from either a local or a mirrored snapshot."""
     scan_id = snap["scan_id"]
@@ -684,6 +727,7 @@ def _results_response(snap: dict[str, Any]) -> ScanResultsSchema:
 
     devices = []
     for d in snap.get("results", []):
+        match = _scan_driver_match(d)
         devices.append(
             DiscoveredHostSchema(
                 ip_address=d["ip_address"],
@@ -701,7 +745,11 @@ def _results_response(snap: dict[str, Any]) -> ScanResultsSchema:
                 likely_device_types=d.get("likely_device_types", []),
                 http_title=d.get("http_title"),
                 http_server=d.get("http_server"),
-                is_manageable=bool(d.get("likely_device_types")),
+                # The driver adoption would pick (the same score and threshold as
+                # /adopt): no scanned host ever had one, so the page showed every host
+                # as new, and a host was "manageable" when it had any likely type.
+                driver_match=match,
+                is_manageable=match is not None,
             )
         )
 
@@ -850,12 +898,13 @@ async def delete_scan(
 @router.post("/fingerprint", response_model=FingerprintResultSchema)
 async def fingerprint_device(
     request: FingerprintRequestSchema,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("discovery:run"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("discovery:run"))],
 ) -> Any:
     """
     Fingerprint a specific device by IP.
     Attempts vendor-specific API probes to identify the device.
     """
+    assert_can_probe_unsaved(current_user)
     ip = request.ip_address
     ports = request.ports
     result = FingerprintResultSchema(ip_address=ip, probes_tried=[], probes_succeeded=[])
@@ -955,7 +1004,8 @@ async def fingerprint_device(
                 if "grandstream" in body:
                     result.probes_tried.append("grandstream")
                     result.vendor = "grandstream"
-                    result.device_type = "voip"
+                    # the driver list's type: "voip" matched no driver
+                    result.device_type = "voip_phone"
                     result.confidence = 0.8
                     result.probes_succeeded.append("grandstream")
 
@@ -966,6 +1016,22 @@ async def fingerprint_device(
                     result.device_type = "unifi_controller"
                     result.confidence = 0.85
                     result.probes_succeeded.append("unifi")
+
+                # A page that names nobody: the vendor's own API (identify_by_api).
+                if result.confidence == 0:
+                    import re
+
+                    from app.services.scanner import identify_by_api
+
+                    title = re.search(r"<title>(.*?)</title>", body, re.DOTALL)
+                    found = await identify_by_api(
+                        client.get, url, ports=set(ports), title=title.group(1) if title else ""
+                    )
+                    if found:
+                        result.probes_tried.append("vendor_api")
+                        result.vendor, result.device_type = found
+                        result.confidence = 0.85
+                        result.probes_succeeded.append("vendor_api")
 
                 if result.confidence > 0:
                     break
@@ -988,6 +1054,11 @@ async def fingerprint_device(
 # Driver Endpoints
 # ===========================================
 
+# One driver per shipped adapter, plus ``generic``. The ids are stored on adopted
+# devices (``devices.driver_id``) and scored by ``_score_drivers``, so they stay
+# fixed; the version and the read/write maturity come from the adapter's manifest
+# and ``app/adapters/maturity.py`` when the list is served (``_driver_view``).
+# tests/api/test_discovery_drivers.py fails when an adapter has no driver.
 DRIVER_REGISTRY: list[dict[str, Any]] = [
     {
         "id": "omada_controller",
@@ -995,7 +1066,6 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
         "vendor": "tp-link",
         "adapter_type": "omada",
         "device_types": ["omada_controller", "access_point", "switch", "gateway"],
-        "version": "1.0.0",
         "description": "TP-Link Omada SDN Controller adapter. Discovers and manages APs, switches, and gateways.",
         "capabilities": ["discovery", "monitoring", "firmware", "configuration", "clients"],
         "supported_models": ["OC200", "OC300", "Software Controller"],
@@ -1006,7 +1076,6 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
         "vendor": "hikvision",
         "adapter_type": "hikvision",
         "device_types": ["camera", "nvr", "dvr"],
-        "version": "1.0.0",
         "description": "Hikvision camera/NVR adapter via ISAPI protocol.",
         "capabilities": ["discovery", "monitoring", "firmware", "streams"],
         "supported_models": ["DS-2CD series", "DS-7600 series", "DS-9600 series"],
@@ -1017,7 +1086,6 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
         "vendor": "deciso",
         "adapter_type": "opnsense",
         "device_types": ["firewall", "router", "gateway"],
-        "version": "1.0.0",
         "description": "OPNsense firewall adapter via REST API.",
         "capabilities": ["discovery", "monitoring", "firewall_rules", "vpn", "dhcp"],
         "supported_models": ["OPNsense 23.x", "OPNsense 24.x"],
@@ -1028,7 +1096,6 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
         "vendor": "netgate",
         "adapter_type": "pfsense",
         "device_types": ["firewall", "router", "gateway"],
-        "version": "1.0.0",
         "description": "pfSense firewall adapter via REST API.",
         "capabilities": ["discovery", "monitoring", "firewall_rules", "vpn", "dhcp"],
         "supported_models": ["pfSense CE", "pfSense Plus"],
@@ -1039,10 +1106,96 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
         "vendor": "mikrotik",
         "adapter_type": "mikrotik",
         "device_types": ["router", "switch", "access_point"],
-        "version": "1.0.0",
         "description": "MikroTik RouterOS adapter via REST API.",
         "capabilities": ["discovery", "monitoring", "configuration", "firmware"],
         "supported_models": ["RB series", "CCR series", "CRS series", "hAP series"],
+    },
+    {
+        "id": "unifi_network",
+        "name": "Ubiquiti UniFi Network",
+        "vendor": "ubiquiti",
+        "adapter_type": "unifi",
+        "device_types": ["unifi_controller", "access_point", "switch", "gateway"],
+        "description": "UniFi Network application adapter. Discovers APs, switches, gateways and clients.",
+        "capabilities": ["discovery", "monitoring", "clients", "configuration"],
+        "supported_models": ["UniFi Network Application", "UniFi OS consoles"],
+    },
+    {
+        "id": "unifi_protect",
+        "name": "UniFi Protect",
+        "vendor": "ubiquiti",
+        "adapter_type": "unifi_protect",
+        "device_types": ["camera", "nvr"],
+        "description": "UniFi Protect adapter. Cameras and their streams through the Protect console.",
+        "capabilities": ["discovery", "monitoring", "streams"],
+        "supported_models": ["UniFi Protect"],
+    },
+    {
+        "id": "openwrt_ubus",
+        "name": "OpenWrt Router",
+        "vendor": "openwrt",
+        "adapter_type": "openwrt",
+        "device_types": ["router", "access_point", "gateway"],
+        "description": "OpenWrt adapter over rpcd/ubus: interfaces, firewall, DHCP, WireGuard.",
+        "capabilities": [
+            "discovery",
+            "monitoring",
+            "configuration",
+            "firewall_rules",
+            "dhcp",
+            "vpn",
+        ],
+        "supported_models": ["OpenWrt with rpcd"],
+    },
+    {
+        "id": "freepbx",
+        "name": "FreePBX / Asterisk",
+        "vendor": "sangoma",
+        "adapter_type": "freepbx",
+        "device_types": ["pbx"],
+        "description": "FreePBX adapter: extensions, trunks and calls.",
+        "capabilities": ["discovery", "monitoring", "configuration"],
+        "supported_models": ["FreePBX", "Asterisk"],
+    },
+    {
+        "id": "grandstream_gxp",
+        "name": "Grandstream IP Phones",
+        "vendor": "grandstream",
+        "adapter_type": "grandstream",
+        "device_types": ["voip_phone"],
+        "description": "Grandstream IP phone adapter over the phone's web API.",
+        "capabilities": ["discovery", "monitoring", "configuration"],
+        "supported_models": ["GXP series"],
+    },
+    {
+        "id": "proxmox_ve",
+        "name": "Proxmox VE",
+        "vendor": "proxmox",
+        "adapter_type": "proxmox",
+        "device_types": ["hypervisor", "server"],
+        "description": "Proxmox VE adapter: nodes, virtual machines and containers.",
+        "capabilities": ["discovery", "monitoring"],
+        "supported_models": ["Proxmox VE"],
+    },
+    {
+        "id": "onvif_camera",
+        "name": "ONVIF Camera",
+        "vendor": "onvif",
+        "adapter_type": "onvif",
+        "device_types": ["camera", "nvr"],
+        "description": "Generic ONVIF adapter for cameras without a vendor adapter.",
+        "capabilities": ["discovery", "monitoring", "streams"],
+        "supported_models": ["ONVIF Profile S devices"],
+    },
+    {
+        "id": "truenas",
+        "name": "TrueNAS Storage",
+        "vendor": "ixsystems",
+        "adapter_type": "truenas",
+        "device_types": ["storage", "server"],
+        "description": "TrueNAS adapter: pools, datasets, shares and replication.",
+        "capabilities": ["discovery", "monitoring", "configuration"],
+        "supported_models": ["TrueNAS"],
     },
     {
         # Catch-all fallback for adopt-with-auto-match when no vendor adapter
@@ -1053,7 +1206,6 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
         "vendor": "generic",
         "adapter_type": "generic",
         "device_types": ["other", "iot_device", "voip_phone", "switch", "router", "camera"],
-        "version": "1.0.0",
         "description": "Inventory-only tracking. No management plane.",
         "capabilities": ["inventory"],
         "supported_models": ["*"],
@@ -1061,12 +1213,78 @@ DRIVER_REGISTRY: list[dict[str, Any]] = [
 ]
 
 
+def _offered(entry: dict[str, Any]) -> bool:
+    """Whether a driver is offered: its adapter is not hidden (``HIDDEN_ADAPTERS``)."""
+    from app.adapters.maturity import HIDDEN_ADAPTERS
+
+    return entry.get("adapter_type") not in HIDDEN_ADAPTERS
+
+
+# The kind of device each known type is. A host's type rules a driver out only when the
+# driver manages no device of that kind. Network gear and video are broad kinds: the
+# registry lists the types a driver is known for, not every type its devices report (a
+# UniFi gateway reports "router", a MikroTik or OpenWrt box "firewall"). Every other known
+# type is its own kind (a PBX is not a phone, a hypervisor not a storage box). A type with
+# no kind here (other, unknown, iot, an intercom) rules nothing out; the score decides.
+_DEVICE_KIND: dict[str, str] = {
+    "switch": "network",
+    "router": "network",
+    "access_point": "network",
+    "gateway": "network",
+    "firewall": "network",
+    "omada_controller": "network",
+    "unifi_controller": "network",
+    "camera": "video",
+    "nvr": "video",
+    "dvr": "video",
+    "voip_phone": "voip_phone",
+    "pbx": "pbx",
+    "hypervisor": "hypervisor",
+    "server": "server",
+    "storage": "storage",
+}
+
+
+def _driver_fits(entry: dict[str, Any], device_type: str | None) -> bool:
+    """Whether a driver can manage a host of this type (see ``_DEVICE_KIND``)."""
+    kind = _DEVICE_KIND.get(device_type or "")
+    if kind is None:
+        return True
+    return any(_DEVICE_KIND.get(t) == kind for t in entry["device_types"])
+
+
+def _type_to_match(requested: str | None, host: Any) -> str | None:
+    """The device type an adoption matches drivers on: the request's, unless it says
+    nothing (empty, ``other`` or ``unknown``); then what discovery stored for the host."""
+    if requested and requested not in ("other", "unknown"):
+        return requested
+    stored = getattr(host, "device_type", None) if host is not None else None
+    return stored or requested
+
+
+def _driver_view(entry: dict[str, Any]) -> dict[str, Any]:
+    """A registry entry with what its adapter declares: the manifest's version
+    and the project's maturity record for reads and writes (never self-claimed)."""
+    view = dict(entry)
+    adapter_type = entry["adapter_type"]
+    if adapter_type == "generic":
+        return view
+    try:
+        view["version"] = get_adapter_registry().get_manifest(adapter_type).version
+    except AdapterNotFoundError:
+        view["version"] = None
+    info = get_maturity(adapter_type)
+    view["read_maturity"] = str(info.maturity)
+    view["write_maturity"] = str(info.write_maturity)
+    return view
+
+
 @router.get("/drivers", response_model=list[DriverSchema])
 async def list_drivers(
     current_user: Annotated[CurrentUser, Depends(require_permissions("discovery:run"))],
 ) -> Any:
-    """List all available device drivers."""
-    return [DriverSchema(**d) for d in DRIVER_REGISTRY]
+    """List all available device drivers (a hidden adapter's are not offered)."""
+    return [DriverSchema(**_driver_view(d)) for d in DRIVER_REGISTRY if _offered(d)]
 
 
 @router.get("/drivers/{driver_id}", response_model=DriverDetailsSchema)
@@ -1076,8 +1294,8 @@ async def get_driver_details(
 ) -> Any:
     """Get details for a specific driver."""
     for d in DRIVER_REGISTRY:
-        if d["id"] == driver_id:
-            return DriverDetailsSchema(**d)
+        if d["id"] == driver_id and _offered(d):
+            return DriverDetailsSchema(**_driver_view(d))
     raise HTTPException(status_code=404, detail="Driver not found")
 
 
@@ -1529,16 +1747,19 @@ async def adopt_device(
     if not request.driver_id:
         request.driver_id = _auto_pick_driver(
             vendor=discovered_host.vendor if discovered_host else None,
-            device_type=request.device_type,
+            device_type=_type_to_match(request.device_type, discovered_host),
             open_ports=list(discovered_host.open_ports or []) if discovered_host else [],
-            fingerprint_data={
-                "vendor": discovered_host.vendor if discovered_host else None,
-                "hostname": discovered_host.hostname if discovered_host else None,
-            },
+            fingerprint_data=_adoption_fingerprint(
+                discovered_host.vendor if discovered_host else None,
+                discovered_host.hostname if discovered_host else None,
+            ),
         )
 
-    # Verify driver exists
-    driver = next((d for d in DRIVER_REGISTRY if d["id"] == request.driver_id), None)
+    # Verify driver exists and is offered: a hidden adapter's driver (UniFi Protect for
+    # 27.01) is refused by its id too (owner decision 2026-12-19, row 129).
+    driver = next(
+        (d for d in DRIVER_REGISTRY if d["id"] == request.driver_id and _offered(d)), None
+    )
     if not driver:
         raise HTTPException(status_code=400, detail=f"Unknown driver: {request.driver_id}")
 
@@ -1714,16 +1935,19 @@ async def bulk_adopt_devices(
             if not device_req.driver_id:
                 device_req.driver_id = _auto_pick_driver(
                     vendor=discovered_host.vendor if discovered_host else None,
-                    device_type=device_req.device_type,
+                    device_type=_type_to_match(device_req.device_type, discovered_host),
                     open_ports=(list(discovered_host.open_ports or []) if discovered_host else []),
-                    fingerprint_data={
-                        "vendor": discovered_host.vendor if discovered_host else None,
-                        "hostname": discovered_host.hostname if discovered_host else None,
-                    },
+                    fingerprint_data=_adoption_fingerprint(
+                        discovered_host.vendor if discovered_host else None,
+                        discovered_host.hostname if discovered_host else None,
+                    ),
                 )
 
-            # Verify driver
-            driver = next((d for d in DRIVER_REGISTRY if d["id"] == device_req.driver_id), None)
+            # Verify driver (offered only, as for a single adoption: row 129)
+            driver = next(
+                (d for d in DRIVER_REGISTRY if d["id"] == device_req.driver_id and _offered(d)),
+                None,
+            )
             if not driver:
                 raise ValueError(f"Unknown driver: {device_req.driver_id}")
 
@@ -1789,7 +2013,7 @@ async def bulk_adopt_devices(
                 {
                     "ip_address": device_req.ip_address,
                     "status": "failed",
-                    "error": str(e),
+                    "error": reply_text(str(e)),
                 }
             )
 
@@ -1803,7 +2027,11 @@ async def bulk_adopt_devices(
     )
 
 
-@router.post("/test-credentials", response_model=TestCredentialResponse)
+@router.post(
+    "/test-credentials",
+    response_model=TestCredentialResponse,
+    dependencies=[Depends(changes_nothing)],
+)
 async def test_credentials(
     request: TestCredentialRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("discovery:run"))],
@@ -1816,6 +2044,11 @@ async def test_credentials(
     inline username/password.
     """
     import httpx
+
+    if not request.credential_id:
+        # Typed-in credentials name no record and no site; a stored one is checked at
+        # its own site, or needs settings:write when it has none (S3-2).
+        assert_can_probe_unsaved(current_user)
 
     username = request.username
     password = request.password
@@ -1843,7 +2076,22 @@ async def test_credentials(
         # to decrypt-and-exfiltrate a SITE-SCOPED credential belonging to a
         # sibling site (same org). NULL site_id (org-level credential) is a
         # no-op via assert_can_access_site's None short-circuit.
-        assert_can_access_site(current_user, cred.site_id, detail="Credential not found")
+        # The route changes nothing (``changes_nothing``), but testing a STORED
+        # credential sends its decrypted secret to the address the caller names, so
+        # it needs a write grant at the credential's site, as POST
+        # /credentials/{id}/test does (S3). Typed-in
+        # credentials expose nothing stored; they need a write grant on some site,
+        # as every test of an unsaved address does (checked above).
+        assert_can_access_site(
+            current_user, cred.site_id, detail="Credential not found", need="write"
+        )
+        if cred.site_id is None and not current_user.has_permission("settings:write"):
+            # An organization-level credential belongs to no site, so no grant covers
+            # it: testing it is for whoever may manage it, as the credential CRUD
+            # (``settings:write``) is (S3-2: a site admin held
+            # ``discovery:run`` and sent its secret to an address of its choosing). It
+            # can list the credential, so a 403 hides nothing.
+            raise HTTPException(status_code=403, detail=ORG_CREDENTIAL_TEST)
         username = cred.username
         password = cred.encrypted_password or ""
         if password and is_encrypted(password):
@@ -1865,7 +2113,7 @@ async def test_credentials(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid target: {e}",
+            detail=reply_text(f"Invalid target: {e}"),
         )
 
     # a STORED credential's decrypted plaintext must NOT egress to a
@@ -1891,7 +2139,7 @@ async def test_credentials(
             target = resolve_and_pin_host(target, allow_private=True)
         except ValueError as e:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid target: {e}"
+                status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(f"Invalid target: {e}")
             )
         if not is_private_ip(target):
             raise HTTPException(
@@ -1904,6 +2152,7 @@ async def test_credentials(
 
     try:
         device_info = {}
+        redirected: int | None = None
         for scheme in ["https", "http"]:
             verify_ssl = request.verify_ssl if scheme == "https" else True
             try:
@@ -1941,7 +2190,14 @@ async def test_credentials(
                 if scheme == "https":
                     device_info["verify_ssl"] = request.verify_ssl
 
-                if resp.status_code < 400:
+                if 300 <= resp.status_code < 400:
+                    # A redirect (a sign-in page, the HTTPS address, another host) is
+                    # not a sign-in: the credentials were not checked, yet any answer
+                    # under 400 read "Authentication successful" (S13 follow-up). The
+                    # next scheme may still answer.
+                    redirected = resp.status_code
+                    continue
+                if 200 <= resp.status_code < 300:
                     return TestCredentialResponse(
                         success=True,
                         message=f"Authentication successful via {scheme.upper()}",
@@ -1959,6 +2215,15 @@ async def test_credentials(
                 # blocked IP; treat like an unreachable target (no SSRF bounce).
                 continue
 
+        if redirected is not None:
+            return TestCredentialResponse(
+                success=False,
+                message=(
+                    f"The device answered with a redirect (HTTP {redirected}); "
+                    "the credentials could not be checked"
+                ),
+                device_info=device_info,
+            )
         return TestCredentialResponse(
             success=False,
             message="Could not connect to target device",
@@ -1974,7 +2239,9 @@ async def test_credentials(
         logger.warning("test_credentials failed: %s", e, exc_info=True)
         return TestCredentialResponse(
             success=False,
-            message=f"Connection failed: {safe_msg}" if safe_msg else "Connection failed",
+            message=reply_text(
+                f"Connection failed: {safe_msg}" if safe_msg else "Connection failed"
+            ),
         )
 
 
@@ -1984,7 +2251,36 @@ _DRIVER_PORT_HINTS: dict[str, set[int]] = {
     "opnsense_api": {443, 80},
     "pfsense_api": {443, 80},
     "mikrotik_routeros": {8728, 8729, 80, 443},
+    "unifi_network": {8443, 443, 8080},
+    "unifi_protect": {7443, 443, 7447},
+    "openwrt_ubus": {80, 443},
+    "freepbx": {80, 443, 5060},
+    "grandstream_gxp": {80, 443, 5060},
+    "proxmox_ve": {8006},
+    "onvif_camera": {80, 554},
+    "truenas": {80, 443},
 }
+
+
+# The score at which a driver manages a host: /match-drivers' is_manageable, the
+# auto-pick in /adopt, and the driver a scan result shows.
+_MANAGEABLE_SCORE = 0.5
+
+
+def _vendor_names_driver(vendor: str, driver: dict[str, Any]) -> bool:
+    """Whether a discovered vendor names the driver's maker or its product.
+
+    Discovery names products ("opnsense", "pfsense", "unifi_controller",
+    "omada_controller"), the registry names makers ("deciso", "netgate", "ubiquiti",
+    "tp-link"): compared with the maker alone, OPNsense, pfSense, UniFi and Omada
+    never scored above the threshold and were adopted as generic devices.
+    """
+    found = vendor.strip().lower()
+    maker = driver["vendor"].lower()
+    product = (driver.get("adapter_type") or "").lower()
+    if found == maker or found in maker:
+        return True
+    return bool(product) and product != "generic" and found.split("_")[0] == product
 
 
 def _score_drivers(
@@ -2004,16 +2300,17 @@ def _score_drivers(
     fp_vendor = (fingerprint_data or {}).get("vendor")
     matches: list[dict[str, Any]] = []
     for driver in DRIVER_REGISTRY:
-        if driver["id"] == "generic":
+        if (
+            driver["id"] == "generic"
+            or not _offered(driver)
+            or not _driver_fits(driver, device_type)
+        ):
             continue
         score = 0.0
         reasons: list[str] = []
-        if vendor:
-            vendor_lower = vendor.lower()
-            driver_vendor = driver["vendor"].lower()
-            if vendor_lower == driver_vendor or vendor_lower in driver_vendor:
-                score += 0.4
-                reasons.append(f"Vendor match: {vendor}")
+        if vendor and _vendor_names_driver(vendor, driver):
+            score += 0.4
+            reasons.append(f"Vendor match: {vendor}")
         if device_type and device_type in driver["device_types"]:
             score += 0.3
             reasons.append(f"Device type match: {device_type}")
@@ -2050,7 +2347,7 @@ def _auto_pick_driver(
     device_type: str | None,
     open_ports: list[int] | None,
     fingerprint_data: dict[str, Any] | None,
-    min_score: float = 0.5,
+    min_score: float = _MANAGEABLE_SCORE,
 ) -> str:
     """Return the best driver_id for a host, or "generic" if no confident match.
 
@@ -2066,7 +2363,7 @@ def _auto_pick_driver(
         fingerprint_data=fingerprint_data,
     )
     if matches and matches[0]["match_score"] >= min_score:
-        return matches[0]["driver_id"]
+        return str(matches[0]["driver_id"])
     return "generic"
 
 
@@ -2089,7 +2386,7 @@ async def match_drivers(
     )
 
     recommended = matches[0] if matches else None
-    is_manageable = bool(recommended and recommended["match_score"] >= 0.5)
+    is_manageable = bool(recommended and recommended["match_score"] >= _MANAGEABLE_SCORE)
 
     suggestions = []
     if not matches:
@@ -2166,8 +2463,8 @@ async def start_agent_scan(
     from app.services.remote_agent import AgentCommand, AgentCommandType
 
     registry = await get_agent_registry(session)
-    connection = registry.get_connection_for_site(agent.site_id)
-    if connection is None or connection.info.agent_id != str(agent.id):
+    connection = registry.find_connection(str(agent.id), agent.site_id, db_status=agent.status)
+    if connection is None:
         raise HTTPException(
             status_code=409,
             detail=f"Agent has no active WebSocket connection (DB status: {agent.status})",
@@ -2211,7 +2508,7 @@ async def start_agent_scan(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = AgentTaskStatus.FAILED
-        task.error_message = f"Dispatch failed: {exc}"
+        task.error_message = reply_text(f"Dispatch failed: {exc}")
         task.completed_at = _dt.now(UTC)
         await session.commit()
         logger.exception("Agent scan dispatch failed for agent %s", agent.id)

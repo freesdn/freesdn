@@ -143,9 +143,8 @@ class PhoneConfig(BaseModel):
     language: str = "en"
     timezone: str = ""
     ntp_server: str = ""
-    ring_volume: int = 5
-    speaker_volume: int = 5
-    lcd_brightness: int = 50
+    ring_volume: int = 5  # 0-7
+    lcd_brightness: int = 50  # 10-100
 
     # Raw P-values override (for anything not modeled above)
     raw_p_values: dict[str, str] = Field(default_factory=dict)

@@ -34,7 +34,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 import app.core.runtime_flags as rf
-import app.modules.firewall.gateway_service as gateway_service_module
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterError
 from app.core.config import settings
@@ -45,14 +44,6 @@ from app.models.security_audit import AuditLogRecord
 from app.models.staging import AdapterPendingChange
 from app.modules.firewall.gateway_service import GatewayService, adapter_registry
 from app.modules.firewall.models import GatewayConnection
-
-
-@pytest.fixture(autouse=True)
-def _paused_writes_lifted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """26.12.0 pauses creating and editing these kinds from the gateway page
-    (tests/modules/test_gateway_writes_paused.py); the staging, ledger and
-    read-only behaviour they share with every gateway write is checked here."""
-    monkeypatch.setattr(gateway_service_module, "_UNTRANSLATED_WRITES", frozenset())
 
 
 class _Gateway:
@@ -418,13 +409,19 @@ async def test_a_refused_action_is_not_audited(db_session, gw, mode) -> None:
 
 
 async def test_secrets_in_a_write_never_reach_the_ledger(db_session, gw, mode) -> None:
-    peer = {"name": "laptop", "pubkey": "pub", "private_key": "wg-private-material", "psk": "x1"}
+    # The API's peer body (WireGuardPeerRequest); OPNsense calls the key ``psk``.
+    peer = {
+        "name": "laptop",
+        "public_key": "pub",
+        "tunnel_address": "10.9.0.2/32",
+        "preshared_key": "wg-psk-material",
+    }
     await gw.svc.create_live_wireguard_peer(gw.row.id, gw.org.id, peer)
 
     sent = gw.box.calls[0][1][0]
-    assert sent["private_key"] == "wg-private-material", "the device must get the real key"
+    assert sent["psk"] == "wg-psk-material", "the device must get the real key"
     (row,) = await _ledger(db_session)
-    assert "wg-private-material" not in str(row.payload)
+    assert "wg-psk-material" not in str(row.payload)
     assert row.payload["name"] == "laptop"
 
 
@@ -472,3 +469,40 @@ async def test_an_unknown_ids_action_contacts_nothing(db_session, gw, mode) -> N
     out = await gw.svc.control_live_ids(gw.row.id, gw.org.id, "explode")
     assert out == {"success": False, "message": "Unknown IDS action: explode"}
     assert gw.box.built == 0
+
+
+@pytest.mark.parametrize(
+    ("enabled", "payload"),
+    [(False, {"enabled": False}), (True, {"enabled": True}), (None, {"toggle": True})],
+)
+async def test_the_ids_rule_toggle_sends_the_target_state(
+    db_session, gw, mode, enabled, payload
+) -> None:
+    """The route used to pass no state: the adapter call raised a TypeError."""
+    await gw.svc.toggle_live_ids_rule(gw.row.id, gw.org.id, "2010935", enabled=enabled)
+
+    assert gw.box.calls == [("toggle_ids_rule", ("2010935", enabled), {})]
+    (row,) = await _ledger(db_session)
+    assert row.payload == {"gateway_id": str(gw.row.id), **payload}
+
+
+async def test_the_firmware_check_is_an_audited_action(db_session, gw, mode) -> None:
+    """The gateway fetches its update mirror: it was a view-permission read, unaudited."""
+    out = await gw.svc.firmware_check(gw.row.id, gw.org.id)
+
+    assert [c[0] for c in gw.box.calls] == ["firmware_check"]
+    assert out["vendor"] == "opnsense" and out["result"] == {"uuid": "v-1"}
+    assert await _ledger(db_session) == []
+    (record,) = await _actions(db_session)
+    assert record.action == "device_action:firmware_check"
+    assert record.actor_id == str(gw.user.id)
+
+
+async def test_read_only_mode_refuses_the_firmware_check(db_session, gw, mode) -> None:
+    mode["read_only"] = True
+
+    with pytest.raises(HTTPException) as refused:
+        await gw.svc.firmware_check(gw.row.id, gw.org.id)
+
+    assert refused.value.status_code == 403
+    assert gw.box.calls == []

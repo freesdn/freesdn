@@ -111,6 +111,7 @@ def _recorder(
     track: dict[str, Any],
     connect_error: Exception | None = None,
     status_list_available: bool = True,
+    reported: bool = True,
 ):
     class Recorder:
         def __init__(self, **_kw: Any) -> None:
@@ -126,7 +127,11 @@ def _recorder(
 
         async def get_channel_status_list(self) -> list[dict[str, Any]]:
             # The real adapter answers [] when the list is refused or fails.
-            return [{"id": 1, "online": online}] if status_list_available else []
+            if not status_list_available:
+                return []
+            if not reported:  # the entry carries no <online>
+                return [{"id": 1, "online": False, "online_reported": False}]
+            return [{"id": 1, "online": online}]
 
         async def get_channel_track_info(self, channel: int) -> dict[str, Any]:
             return track
@@ -251,7 +256,58 @@ async def test_an_unavailable_status_list_keeps_stream_details_and_status(site, 
     assert out["saved"] == 1 and out["online"] == 0 and out["offline"] == 0
     camera, _nvr, (snap,) = await _rows(fleet)
     assert snap.bitrate_kbps == 2048
+    # Gate 08: the snapshot says nothing of the status; it was stored as online.
+    assert snap.is_online is None
     assert camera.status == "offline" and fleet.published == []
+
+
+async def _sla(fleet: Any, site: Any) -> dict[str, dict[str, Any]]:
+    from app.services.sla import SLAMonitoringService
+
+    async with CelerySessionLocal() as db:
+        service = SLAMonitoringService(db)
+        return {
+            scope: await service._gather_health_data(
+                SimpleNamespace(
+                    scope=scope,
+                    scope_id=scope_id,
+                    organization_id=site.org,
+                    evaluation_window_minutes=60,
+                )
+            )
+            for scope, scope_id in (("camera", fleet.camera), ("nvr", fleet.nvr))
+        }
+
+
+async def test_an_unreported_channel_is_no_uptime_in_either_sla(site, monkeypatch):
+    """Gate 08: a recorder whose status list was unavailable stored the channel as
+    online, and the camera and recorder SLAs counted 100% uptime nobody saw."""
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site,
+        monkeypatch,
+        camera_status="offline",
+        recorder=_recorder(online=True, track=DETAILS, status_list_available=False),
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+
+    for scope, data in (await _sla(fleet, site)).items():
+        assert "uptime_percent" not in data, scope
+        assert (data["total_snapshots"], data["online_snapshots"]) == (1, 0), scope
+        assert data["observed_snapshots"] == 0, scope
+
+    # The next poll sees the channel offline: one of two snapshots observed, the
+    # least that measures, and the uptime is over that one.
+    monkeypatch.setattr(
+        "app.adapters.hikvision.adapter.HikvisionAdapter",
+        _recorder(online=False, track=DETAILS),
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+
+    for scope, data in (await _sla(fleet, site)).items():
+        assert data["uptime_percent"] == 0.0, scope
+        assert (data["total_snapshots"], data["observed_snapshots"]) == (2, 1), scope
 
 
 async def test_a_recorder_in_maintenance_stays_in_maintenance(site, monkeypatch):
@@ -288,3 +344,278 @@ def _fresh_refusal_log(monkeypatch):
     from app.tasks import cameras
 
     monkeypatch.setattr(cameras, "_REFUSED_LOGGED", set())
+
+
+@pytest.mark.parametrize(
+    ("total", "online", "observed", "uptime"),
+    [(4, 2, 2, 100.0), (3, 1, 1, None), (3, 1, 2, 50.0), (5, 0, 0, None), (1, 1, 1, 100.0)],
+)
+def test_uptime_is_measured_over_observed_snapshots_once_enough_are(
+    total, online, observed, uptime
+):
+    from app.services.sla import _uptime
+
+    data = _uptime(total, online, observed, devices=1)
+    assert data.get("uptime_percent") == uptime
+    assert (data["total_snapshots"], data["online_snapshots"]) == (total, online)
+    assert data["observed_snapshots"] == observed
+
+
+async def _org_admin(org_id: Any) -> Any:
+    from app.core.dependencies import CurrentUser, _load_user_permissions
+    from app.models.core import User
+
+    user = User(
+        id=uuid4(),
+        email=f"{uuid4().hex[:8]}@example.com",
+        organization_id=org_id,
+        role="org_admin",
+        hashed_password="x",
+        is_active=True,
+    )
+    return CurrentUser(
+        user=user,
+        permissions=await _load_user_permissions(user),
+        accessible_site_ids=set(),
+        scoped=False,
+    )
+
+
+async def test_the_history_reply_says_an_unreported_status_is_unknown(site, monkeypatch):
+    """Gate 08: the history reply gave every snapshot as online or offline. One taken
+    while the recorder did not report the channel is null (the UI's timeline shows it
+    as "No data"); the next, reported online, is true."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.cameras import api as cameras_api
+    from app.modules.cameras.models import Camera
+    from app.modules.cameras.schemas import CameraHealthHistoryResponse
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site,
+        monkeypatch,
+        camera_status="offline",
+        recorder=_recorder(online=True, track=DETAILS, status_list_available=False),
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+    monkeypatch.setattr(
+        "app.adapters.hikvision.adapter.HikvisionAdapter", _recorder(online=True, track=DETAILS)
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+
+    admin = await _org_admin(site.org)
+    async with CelerySessionLocal() as db:
+        camera = await db.get(Camera, fleet.camera)
+        service = MagicMock(get_camera=AsyncMock(return_value=camera))
+        reply = await cameras_api.get_camera_health_history(
+            fleet.camera, admin, service, db, hours=24
+        )
+
+    body = CameraHealthHistoryResponse.model_validate(reply).model_dump(mode="json")
+    assert [each["is_online"] for each in body["snapshots"]] == [None, True]
+    assert all(each["bitrate_kbps"] == 2048 for each in body["snapshots"])
+
+
+@pytest.mark.parametrize("stamped_later", [False, True], ids=["in the period", "one later"])
+async def test_the_daily_report_counts_uptime_over_observed_snapshots(
+    site, monkeypatch, stamped_later
+):
+    """Gate 08: the daily report divided the online snapshots by all of them, so the
+    snapshots stored as online while the recorder did not report the channel counted
+    as uptime. Two observed (one online, one offline) and two unknown: 50%, and the
+    totals keep their meaning. A snapshot stamped after the report's time is no part of
+    its period (the counts read apart could disagree)."""
+    from app.modules.cameras.models import CameraReport
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site,
+        monkeypatch,
+        camera_status="unknown",
+        recorder=_recorder(online=True, track=DETAILS, status_list_available=False),
+    )
+    for recorder in (
+        _recorder(online=True, track=DETAILS, status_list_available=False),
+        _recorder(online=True, track=DETAILS, status_list_available=False),
+        _recorder(online=True, track=DETAILS),
+        _recorder(online=False, track=DETAILS),
+    ):
+        monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", recorder)
+        await cameras._poll_single_nvr_health(fleet.nvr)
+    if stamped_later:
+        from datetime import UTC, datetime, timedelta
+
+        from sqlalchemy import update
+
+        from app.modules.cameras.models import CameraHealthSnapshot
+
+        async with CelerySessionLocal() as db:
+            online = (
+                await db.execute(
+                    select(CameraHealthSnapshot.id)
+                    .where(CameraHealthSnapshot.organization_id == site.org)
+                    .where(CameraHealthSnapshot.is_online.is_(True))
+                )
+            ).scalar_one()
+            await db.execute(
+                update(CameraHealthSnapshot)
+                .where(CameraHealthSnapshot.id == online)
+                .values(captured_at=datetime.now(UTC) + timedelta(hours=1))
+            )
+            await db.commit()
+    try:
+        await cameras._generate_daily_report()
+        async with CelerySessionLocal() as db:
+            (report,) = (
+                (
+                    await db.execute(
+                        select(CameraReport).where(CameraReport.organization_id == site.org)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            data = dict(report.data)
+    finally:
+        async with CelerySessionLocal() as db:
+            await db.execute(delete(CameraReport).where(CameraReport.organization_id == site.org))
+            await db.commit()
+
+    if stamped_later:
+        # One of three observed, under the share that measures (G08-1: it read 0.0).
+        assert data["uptime_pct"] is None
+        assert (data["total_snapshots"], data["online_snapshots"]) == (3, 0)
+        assert data["observed_snapshots"] == 1
+    else:
+        assert data["uptime_pct"] == 50.0
+        assert (data["total_snapshots"], data["online_snapshots"]) == (4, 1)
+        assert data["observed_snapshots"] == 2
+
+
+async def test_a_channel_entry_without_its_online_state_is_unknown_not_offline(site, monkeypatch):
+    """Gate 08 follow-up: a status entry with no ``<online>`` read as offline, so the
+    camera was marked offline, an event went out and the snapshot counted as downtime.
+    It is unknown now, as a channel the list leaves out is."""
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site,
+        monkeypatch,
+        camera_status="online",
+        recorder=_recorder(online=False, track=DETAILS, reported=False),
+    )
+    out = await cameras._poll_single_nvr_health(fleet.nvr)
+    assert out["saved"] == 1 and out["online"] == 0 and out["offline"] == 0
+    camera, _nvr, (snap,) = await _rows(fleet)
+    assert snap.is_online is None and snap.bitrate_kbps == 2048
+    assert camera.status == "online" and fleet.published == []
+
+
+# Gate 08 follow-up: the polls an outage cost left nothing, so coverage and uptime were
+# measured over the snapshots taken before it.
+
+
+async def test_a_failed_poll_leaves_a_snapshot_without_a_reading(site, monkeypatch):
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site,
+        monkeypatch,
+        camera_status="online",
+        nvr_status="online",
+        recorder=_recorder(online=True, track=DETAILS, connect_error=OSError("no route")),
+    )
+    out = await cameras._poll_single_nvr_health(fleet.nvr)
+    assert out["error"] == "Health poll failed" and out["unread"] == 1
+    camera, nvr, (snap,) = await _rows(fleet)
+    assert snap.is_online is None and snap.bitrate_kbps is None
+    assert camera.status == "online" and nvr.status == "online"
+    assert fleet.published == []
+
+
+async def test_polls_lost_to_an_outage_count_against_coverage(site, monkeypatch):
+    """One poll saw the camera online, the next two could not reach the recorder: one
+    of three snapshots observed, under the share that measures. The old poll stored
+    only the first, and both SLAs claimed 100% uptime."""
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site, monkeypatch, camera_status="online", recorder=_recorder(online=True, track=DETAILS)
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+    monkeypatch.setattr(
+        "app.adapters.hikvision.adapter.HikvisionAdapter",
+        _recorder(online=True, track=DETAILS, connect_error=OSError("no route")),
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+    await cameras._poll_single_nvr_health(fleet.nvr)
+
+    for scope, data in (await _sla(fleet, site)).items():
+        assert "uptime_percent" not in data, scope
+        assert (data["total_snapshots"], data["observed_snapshots"]) == (3, 1), scope
+
+
+@pytest.mark.parametrize(("kind", "stored"), [("breaker_open", 1), ("busy", 0)])
+async def test_a_skipped_turn_is_recorded_only_when_the_breaker_is_open(
+    site, monkeypatch, kind, stored
+):
+    from contextlib import asynccontextmanager
+
+    from app.core import device_poll
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site, monkeypatch, camera_status="online", recorder=_recorder(online=True, track=DETAILS)
+    )
+
+    @asynccontextmanager
+    async def skipped_turn(**_kw: Any):
+        yield device_poll.PollTurn(skipped=True, skip_kind=kind, reason="skipped")
+
+    monkeypatch.setattr(device_poll, "device_poll", skipped_turn)
+    out = await cameras._poll_single_nvr_health(fleet.nvr)
+    assert out["skipped"] is True and out.get("unread", 0) == stored
+    camera, _nvr, snaps = await _rows(fleet)
+    assert [s.is_online for s in snaps] == [None] * stored
+    assert camera.status == "online" and fleet.published == []
+
+
+async def test_a_day_nothing_observed_has_no_uptime_in_the_daily_report(site, monkeypatch):
+    """G08-1: a day whose snapshots all said nothing of the status (the recorder's list
+    unavailable, or its polls failed) read 0.0% uptime; it is null now, shown "-"."""
+    from app.modules.cameras.models import CameraReport
+    from app.tasks import cameras
+
+    fleet = await _fleet(
+        site,
+        monkeypatch,
+        camera_status="unknown",
+        recorder=_recorder(online=True, track=DETAILS, status_list_available=False),
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+    monkeypatch.setattr(
+        "app.adapters.hikvision.adapter.HikvisionAdapter",
+        _recorder(online=True, track=DETAILS, connect_error=OSError("no route")),
+    )
+    await cameras._poll_single_nvr_health(fleet.nvr)
+    try:
+        await cameras._generate_daily_report()
+        async with CelerySessionLocal() as db:
+            (report,) = (
+                (
+                    await db.execute(
+                        select(CameraReport).where(CameraReport.organization_id == site.org)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            data = dict(report.data)
+    finally:
+        async with CelerySessionLocal() as db:
+            await db.execute(delete(CameraReport).where(CameraReport.organization_id == site.org))
+            await db.commit()
+
+    assert data["uptime_pct"] is None
+    assert (data["total_snapshots"], data["observed_snapshots"]) == (2, 0)

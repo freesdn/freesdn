@@ -44,6 +44,7 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterError,
     AdapterNotFoundError,
+    AdapterOutcomeUnknownError,
     AdapterRateLimitError,
     AdapterReadOnlyError,
     AdapterTimeoutError,
@@ -74,6 +75,8 @@ _HTTP_STATUS: dict[str, int] = {
     "INVALID_ALIAS_TYPE": 400,
     "INVALID_CONFIG": 400,
     "MISSING_IDENTIFIER": 400,
+    "INVALID_IDENTIFIER": 400,
+    "CONFLICT": 409,
     "NO_PARENT_INTERFACE": 400,
     "SERVICE_NOT_ALLOWED": 403,
 }
@@ -106,6 +109,13 @@ def raise_for_adapter_result(result: Any, *, not_found_ok: bool = False) -> None
 
     if not_found_ok and code == "NOT_FOUND":
         return
+
+    from app.adapters.base import UNSETTLED_RESULT_CODES
+
+    if code in UNSETTLED_RESULT_CODES:
+        # The device may have made it, in whole or in part: answered as such (502,
+        # type outcome_unknown), not as a plain failure (SORT row 109).
+        raise AdapterOutcomeUnknownError(detail)
 
     exc_type = _CANONICAL.get(code) if code else None
     if exc_type is not None:

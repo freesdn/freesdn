@@ -25,6 +25,15 @@ def _writes_unlocked(monkeypatch):
     import app.core.runtime_flags as flags
 
     monkeypatch.setattr(flags, "is_adapter_read_only", lambda: False)
+    from app.core import controller_reach
+
+    async def _nothing_to_hold(*_a, **_k):
+        return None
+
+    # A live action holds the read-only switch's lock through its send (SORT row 73);
+    # with no database behind these cases there is nothing to hold, as for a test
+    # double's bind. The hold is pinned in test_live_action_switch_hold.py.
+    monkeypatch.setattr(controller_reach, "hold_for_write", _nothing_to_hold)
 
 
 CANARY = "qualification-only-handler-private-detail"

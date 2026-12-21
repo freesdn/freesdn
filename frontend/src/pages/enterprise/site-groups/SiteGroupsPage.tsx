@@ -46,6 +46,7 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type SiteGroup, type DeviceGroup } from '@/lib/api';
+import { changedChoice, changedDescription } from '@/lib/changedDescription';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
 const GROUP_TABS = ['site-groups', 'device-groups'] as const;
@@ -69,6 +70,7 @@ export default function SiteGroupsPage() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const knownSites = useSiteStore((s) => s.sites);
 
   // Surface backend 4xx through a toast, none of the 6 mutations below
   // had ``onError``, so destructive failures (delete denied, name
@@ -233,8 +235,8 @@ export default function SiteGroupsPage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditSG(r)}><Pencil className="h-4 w-4" /></Button>
-          <Button
+          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditSG(r)}><Pencil className="h-4 w-4" /></Button>
+          <Button aria-label={t('common:deleteNamed', { name: r.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
@@ -271,7 +273,15 @@ export default function SiteGroupsPage() {
     { id: 'description', header: t('SiteGroupsPage.columns.description'), accessorKey: 'description', cell: (r) => <span className="text-muted-foreground">{r.description || '-'}</span> },
     {
       id: 'site_id', header: t('SiteGroupsPage.columns.site'), accessorKey: 'site_id',
-      cell: (r) => <Badge variant="outline" className="font-mono text-xs">{r.site_id.slice(0, 8)}...</Badge>,
+      cell: (r) => {
+        // The site's name when the app knows it; the short id (full id on hover) otherwise.
+        const site = knownSites.find((s) => s.id === r.site_id);
+        return (
+          <Badge variant="outline" className={site ? 'text-xs' : 'font-mono text-xs'} title={r.site_id}>
+            {site?.name ?? `${r.site_id.slice(0, 8)}…`}
+          </Badge>
+        );
+      },
     },
     {
       id: 'status', header: t('SiteGroupsPage.columns.status'), accessorKey: 'is_active',
@@ -285,8 +295,8 @@ export default function SiteGroupsPage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDG(r)}><Pencil className="h-4 w-4" /></Button>
-          <Button
+          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDG(r)}><Pencil className="h-4 w-4" /></Button>
+          <Button aria-label={t('common:deleteNamed', { name: r.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
@@ -360,6 +370,7 @@ export default function SiteGroupsPage() {
           <PageToolbar>
             <SearchBar
               value={sgSearch}
+              resultCount={filteredSG.length}
               onChange={setSgSearch}
               placeholder={t('SiteGroupsPage.search.siteGroups')}
               className="w-full sm:w-auto"
@@ -371,7 +382,7 @@ export default function SiteGroupsPage() {
             )}
           </PageToolbar>
           <DataTable
-            data={filteredSG}
+            data={filteredSG} searchQuery={sgSearch}
             columns={sgColumns}
             isLoading={sgLoading}
             selectable
@@ -413,6 +424,7 @@ export default function SiteGroupsPage() {
           <PageToolbar>
             <SearchBar
               value={dgSearch}
+              resultCount={filteredDG.length}
               onChange={setDgSearch}
               placeholder={t('SiteGroupsPage.search.deviceGroups')}
               className="w-full sm:w-auto"
@@ -424,7 +436,7 @@ export default function SiteGroupsPage() {
             )}
           </PageToolbar>
           <DataTable
-            data={filteredDG}
+            data={filteredDG} searchQuery={dgSearch}
             columns={dgColumns}
             isLoading={dgLoading}
             selectable
@@ -480,11 +492,17 @@ export default function SiteGroupsPage() {
         onSubmit={async (values) => {
           const payload = {
             name: values.name,
-            description: values.description || undefined,
+            description: editingSG
+              ? changedDescription(values.description, editingSG.description)
+              : values.description || undefined,
             parent_id: values.parent_id || undefined,
           };
           if (editingSG) {
-            await updateSG.mutateAsync({ id: editingSG.id, data: payload });
+            // "No parent" is sent as null (a root group); left out, the server keeps the old parent.
+            await updateSG.mutateAsync({
+              id: editingSG.id,
+              data: { ...payload, parent_id: changedChoice(values.parent_id, editingSG.parent_id) },
+            });
           } else {
             await createSG.mutateAsync(payload);
           }
@@ -567,7 +585,9 @@ export default function SiteGroupsPage() {
           try { matchRules = JSON.parse(values.match_rules); } catch { /* validated by schema */ }
           const payload = {
             name: values.name,
-            description: values.description || undefined,
+            description: editingDG
+              ? changedDescription(values.description, editingDG.description)
+              : values.description || undefined,
             site_id: values.site_id,
             match_rules: matchRules,
           };

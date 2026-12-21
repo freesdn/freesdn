@@ -152,11 +152,11 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
         error_msg: str | None = None
 
         try:
-            from app.services.webhooks import webhook_allowed_hosts
+            from app.services.webhooks import open_url, webhook_allowed_hosts
 
             resp = await safe_http_request(
                 "POST",
-                wh.url,
+                open_url(wh.url),
                 content=body,
                 headers=headers,
                 verify_tls=wh.verify_ssl,

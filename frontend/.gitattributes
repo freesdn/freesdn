@@ -1,2 +1,18 @@
 # Force LF line endings for shell scripts (required for Docker/Linux)
 *.sh text eol=lf
+
+# Source and data are stored and checked out with LF whatever an editor, script or core.autocrlf writes.
+# Without this, git guesses: a stray lone CR makes it treat a file as binary and store CRLF verbatim
+# (a4843f2c rewrote 11 files that way).
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.css text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.svg text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf

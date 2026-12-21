@@ -41,8 +41,17 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
+from app.core.url_secrets import reply_text
 from app.services.adapter_freepbx_base import FreePBXServiceBase
 from app.services.adapter_redaction import redact_list, redact_secrets
+
+# (feature, operation) -> the FreePBX client method the applier calls. The
+# operation is the feature's last part (the PBX page and API stage them so).
+_APPLY: dict[tuple[str, str], str] = {
+    ("pbx.inbound_route.create", "create"): "create_did",
+    ("pbx.inbound_route.update", "update"): "update_did",
+    ("pbx.inbound_route.delete", "delete"): "delete_did",
+}
 
 
 class FreePBXInboundRoutesService(FreePBXServiceBase):
@@ -51,6 +60,10 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
     PBX resolution + controllers auto-pair + adapter construction are
     inherited from :class:`FreePBXServiceBase`.
     """
+
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     @staticmethod
     def _envelope(
@@ -74,7 +87,7 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
         result = await client.list_dids()
         if isinstance(result, AdapterResult):
             if not result.success:
-                raise HTTPException(502, detail=result.error or "list_dids failed")
+                raise HTTPException(502, detail=reply_text(result.error) or "list_dids failed")
             data = result.data or []
         else:
             data = result
@@ -98,11 +111,7 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
         actor_id: UUID | None = None,
     ) -> Any:
         """Record an inbound-route-CRUD intent. Never touches the PBX."""
-        _ALLOWED_FEATURES = {
-            "pbx.inbound_route.create",
-            "pbx.inbound_route.update",
-            "pbx.inbound_route.delete",
-        }
+        _ALLOWED_FEATURES = {feature for feature, _ in _APPLY}
         if feature not in _ALLOWED_FEATURES:
             raise HTTPException(
                 400,
@@ -191,7 +200,9 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
 
             if isinstance(result, AdapterResult):
                 if not result.success:
-                    raise HTTPException(502, detail=result.error or "freepbx rejected the change")
+                    raise HTTPException(
+                        502, detail=reply_text(result.error) or "freepbx rejected the change"
+                    )
                 return (
                     result.data
                     if result.data is not None

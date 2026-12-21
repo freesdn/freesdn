@@ -12,24 +12,39 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
-from app.core.dependencies import org_scope_or_platform
+from app.core.dependencies import (
+    ROLE_HIERARCHY,
+    is_unscoped_superuser,
+    org_scope_or_platform,
+)
+from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
 from app.services.notification import (
+    CredentialNotSealed,
     NotificationCategory,
     NotificationChannel,
     NotificationService,
     NotificationSeverity,
+    ProviderSecretWouldMove,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+#: A provider setting that holds a credential could not be encrypted: nothing is saved.
+_NOT_SEALED = (
+    "A credential in this provider's settings could not be encrypted; nothing was saved. "
+    "Check the server's encryption key and try again."
+)
 
 
 # =============================================================================
@@ -242,6 +257,7 @@ class ProviderResponse(BaseModel):
     rate_limit_per_hour: int
     rate_limit_per_day: int
     config_summary: dict[str, Any] = {}
+    owner_check_pending: bool = False
     created_at: str
     updated_at: str
 
@@ -269,6 +285,21 @@ class TestProviderResponse(BaseModel):
 # =============================================================================
 
 
+def _delivery_org(user: Any) -> UUID | None:
+    """The organization a caller's new provider belongs to, and whose providers the
+    caller's own sends use.
+
+    Every automatic delivery (alert rules, SLA policies, VPN and camera alerts, agent
+    schedules, plugins) loads its organization's providers only. A provider made by
+    the first admin of an install (an unscoped super_admin, whose org filter is
+    platform-wide) belonged to no organization, so it never delivered an alert (lab,
+    2026-12-10). It now belongs to the admin's own organization, as that admin's
+    alert rules and webhooks do; a super_admin with no organization still makes a
+    platform-owned one. Reads, updates and deletes keep the platform-wide filter.
+    """
+    return org_scope_or_platform(user) or getattr(user, "organization_id", None)
+
+
 def _require_admin(user: User) -> None:
     # Scope-aware: a scoped key narrowed below admin must not pass.
     from app.core.dependencies import is_unscoped_org_admin
@@ -278,6 +309,59 @@ def _require_admin(user: User) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin privileges required",
         )
+
+
+def _role_name(role: Any) -> str:
+    return str(getattr(role, "value", role) or "")
+
+
+async def _assert_may_route_reset_mail(session: AsyncSession, user: Any) -> None:
+    """Refuse a change to an email provider unless the caller's role is above that of
+    every other account of the organization (S7).
+
+    Password reset links are mailed through the organization's email provider, so who
+    changes it chooses where every account's link goes: an organization administrator
+    could point it at a mail server they run, request a reset for a peer or a super
+    administrator, and read the link. As for a change to another account (gate S2),
+    the caller must outrank every other account of the organization; an unscoped super
+    administrator may always change it. An account whose role is unknown counts as
+    the highest.
+    """
+    if is_unscoped_superuser(user):
+        return
+    caller_level = ROLE_HIERARCHY.get(_role_name(getattr(user, "role", None)), 0)
+    if caller_level and getattr(user, "organization_id", None) is not None:
+        roles = (
+            (
+                await session.execute(
+                    select(User.role).where(
+                        tenant_filter(User, user),
+                        User.id != user.id,
+                        User.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if all(ROLE_HIERARCHY.get(_role_name(role), 1000) < caller_level for role in roles):
+            return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "Only a super administrator can change this email provider: it carries the "
+            "password reset links of accounts at or above your role"
+        ),
+    )
+
+
+async def _assert_may_change_stored_provider(
+    session: AsyncSession, service: NotificationService, provider_id: UUID, user: Any
+) -> None:
+    """An update or delete of an email provider needs the same caller as its creation."""
+    record = await service.get_provider(provider_id, organization_id=org_scope_or_platform(user))
+    if record is not None and record.channel == NotificationChannel.EMAIL.value:
+        await _assert_may_route_reset_mail(session, user)
 
 
 def _provider_to_response(p: Any, service: NotificationService) -> ProviderResponse:
@@ -295,6 +379,7 @@ def _provider_to_response(p: Any, service: NotificationService) -> ProviderRespo
         rate_limit_per_hour=p.rate_limit_per_hour,
         rate_limit_per_day=p.rate_limit_per_day,
         config_summary=service._safe_config_summary(p.config),
+        owner_check_pending=bool(p.owner_check_pending),
         created_at=p.created_at.isoformat(),
         updated_at=p.updated_at.isoformat(),
     )
@@ -344,6 +429,9 @@ async def create_provider(
 ) -> Any:
     """Create a new notification provider. Requires admin."""
     _require_admin(current_user)
+    channel = NotificationService._channel_for_provider_type(data.provider_type)
+    if channel == NotificationChannel.EMAIL.value:
+        await _assert_may_route_reset_mail(session, current_user)
     service = NotificationService(db=session)
     try:
         record = await service.create_provider(
@@ -354,8 +442,10 @@ async def create_provider(
             is_default=data.is_default,
             rate_limit_per_hour=data.rate_limit_per_hour,
             rate_limit_per_day=data.rate_limit_per_day,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_delivery_org(current_user),
         )
+    except CredentialNotSealed:
+        raise HTTPException(status_code=503, detail=_NOT_SEALED) from None
     except ValueError as exc:
         logger.error("Invalid notification provider configuration: %s", exc, exc_info=True)
         raise HTTPException(status_code=422, detail="Invalid notification provider configuration")
@@ -392,11 +482,17 @@ async def update_provider(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
-    record = await service.update_provider(
-        provider_id,
-        organization_id=org_scope_or_platform(current_user),
-        **updates,
-    )
+    await _assert_may_change_stored_provider(session, service, provider_id, current_user)
+    try:
+        record = await service.update_provider(
+            provider_id,
+            organization_id=org_scope_or_platform(current_user),
+            **updates,
+        )
+    except CredentialNotSealed:
+        raise HTTPException(status_code=503, detail=_NOT_SEALED) from None
+    except ProviderSecretWouldMove as moved:
+        raise HTTPException(status_code=409, detail=reply_text(str(moved))) from None
     if not record:
         raise HTTPException(status_code=404, detail="Provider not found")
     await session.commit()
@@ -412,6 +508,7 @@ async def delete_provider(
     """Delete a notification provider. Requires admin."""
     _require_admin(current_user)
     service = NotificationService(db=session)
+    await _assert_may_change_stored_provider(session, service, provider_id, current_user)
     deleted = await service.delete_provider(
         provider_id,
         organization_id=org_scope_or_platform(current_user),
@@ -419,6 +516,51 @@ async def delete_provider(
     if not deleted:
         raise HTTPException(status_code=404, detail="Provider not found")
     await session.commit()
+
+
+@router.post("/providers/{provider_id}/confirm-owner", response_model=ProviderResponse)
+async def confirm_provider_owner(
+    provider_id: UUID,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_active_user)],
+) -> Any:
+    """Confirm a provider marked for an owner check as a platform provider.
+
+    A provider with no organization at the upgrade may have belonged to a deleted
+    organization; it keeps working until a super administrator confirms it here or
+    deletes it. Requires an unscoped super administrator.
+    """
+    if not is_unscoped_superuser(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a super administrator can confirm a platform provider",
+        )
+    service = NotificationService(db=session)
+    record = await service.get_provider(provider_id, organization_id=None)
+    if record is None or record.organization_id is not None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    if record.owner_check_pending:
+        record.owner_check_pending = False
+        from app.services.audit import AuditService
+
+        await AuditService(session).log(
+            strict=True,
+            action="update",
+            resource_type="notification_provider",
+            resource_id=record.id,
+            resource_name=record.name,
+            actor_id=current_user.id,
+            actor_email=getattr(current_user, "email", None),
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+            request_path=request.url.path,
+            request_method=request.method,
+            changes={"owner_check_pending": [True, False]},
+        )
+        await session.commit()
+        await session.refresh(record)
+    return _provider_to_response(record, service)
 
 
 @router.post("/providers/{provider_id}/verify", response_model=TestProviderResponse)
@@ -471,7 +613,9 @@ async def test_stored_provider(
     await session.commit()
     return TestProviderResponse(
         success=result.success,
-        message="Test sent successfully" if result.success else (result.error or "Test failed"),
+        message="Test sent successfully"
+        if result.success
+        else (reply_text(result.error) or "Test failed"),
         details={"channel": result.channel.value, "status": result.status.value}
         if result.success
         else None,
@@ -499,7 +643,7 @@ async def send_notification(
     service = NotificationService(db=session)
     # Load the org's configured providers before sending — otherwise send() has no
     # provider registered for the channel and returns "No provider configured".
-    await service.load_providers_from_db(organization_id=org_scope_or_platform(current_user))
+    await service.load_providers_from_db(organization_id=_delivery_org(current_user))
 
     result = await service.send(
         channel=notification_data.channel,
@@ -509,7 +653,7 @@ async def send_notification(
         body_html=notification_data.body_html,
         action_url=notification_data.action_url,
         action_text=notification_data.action_text,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_delivery_org(current_user),
     )
 
     return NotificationResponse(
@@ -517,7 +661,7 @@ async def send_notification(
         channel=result.channel.value,
         status=result.status.value,
         message_id=result.message_id,
-        error=result.error,
+        error=reply_text(result.error),
     )
 
 
@@ -535,14 +679,14 @@ async def send_template_notification(
 
     service = NotificationService(db=session)
     # Load the org's configured providers before sending (see /send).
-    await service.load_providers_from_db(organization_id=org_scope_or_platform(current_user))
+    await service.load_providers_from_db(organization_id=_delivery_org(current_user))
 
     result = await service.send_template(
         template_id=template_id,
         channel=channel,
         recipient=recipient,
         variables=variables,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_delivery_org(current_user),
     )
 
     return NotificationResponse(
@@ -550,7 +694,7 @@ async def send_template_notification(
         channel=result.channel.value,
         status=result.status.value,
         message_id=result.message_id,
-        error=result.error,
+        error=reply_text(result.error),
     )
 
 
@@ -777,7 +921,7 @@ async def mute_notification_categories(
             expires_at=payload.expires_at,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=reply_text(str(exc)))
     await session.commit()
     return MuteCategoriesResponse(**out)
 
@@ -810,9 +954,13 @@ async def test_notification_provider(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> Any:
-    """Test an in-memory notification provider by channel."""
+    """Test the caller's organization's provider for a channel."""
     _require_admin(current_user)
     service = NotificationService(db=session)
+    # Load the organization's providers first, as /send does. A service built
+    # without them answered "No provider configured" for every channel, so this
+    # test failed for every configured provider (fsdn-lab, 2026-12-11).
+    await service.load_providers_from_db(organization_id=_delivery_org(current_user))
     result = await service.test_provider(
         channel=test_data.channel,
         recipient=test_data.recipient,
@@ -822,5 +970,5 @@ async def test_notification_provider(
         channel=result.channel.value,
         status=result.status.value,
         message_id=result.message_id,
-        error=result.error,
+        error=reply_text(result.error),
     )

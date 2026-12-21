@@ -22,7 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.dependencies import require_permissions
-from app.core.startup import SUBSYSTEM_STATUS
+from app.core.startup import MODULE_FAILURES, MODULE_FAILURES_ENABLED, SUBSYSTEM_STATUS
+from app.core.url_secrets import reply_text
 from app.db import get_session
 
 router = APIRouter()
@@ -107,7 +108,7 @@ async def check_database(session: AsyncSession) -> ComponentHealth:
     except Exception as e:
         return ComponentHealth(
             status=HealthStatus.UNHEALTHY,
-            error=str(e),
+            error=reply_text(str(e)),
         )
 
 
@@ -143,7 +144,7 @@ async def check_redis() -> ComponentHealth:
     except Exception as e:
         return ComponentHealth(
             status=HealthStatus.UNHEALTHY,
-            error=str(e),
+            error=reply_text(str(e)),
         )
 
 
@@ -292,6 +293,23 @@ class PublicHealthResponse(BaseModel):
     components: dict[str, ComponentStatusOnly] = {}
 
 
+def _modules_component(current: ComponentHealth | None) -> ComponentHealth | None:
+    """The modules that failed at startup, by id and step, and which of them an
+    organization has turned on; ``current`` (the loading's own failure) is kept and
+    told more. None when every module came up (B24)."""
+    if not MODULE_FAILURES:
+        return current
+    details = dict(current.details or {}) if current is not None else {}
+    details.update(
+        {
+            "reason": details.get("reason") or "module(s) failed at startup",
+            "failed": dict(sorted(MODULE_FAILURES.items())),
+            "enabled": sorted(MODULE_FAILURES_ENABLED),
+        }
+    )
+    return ComponentHealth(status=HealthStatus.DEGRADED, details=details)
+
+
 async def _collect_components(session: AsyncSession) -> dict[str, ComponentHealth]:
     """Run all component checks concurrently and assemble the map."""
     db_check, redis_check, celery_check = await asyncio.gather(
@@ -322,6 +340,10 @@ async def _collect_components(session: AsyncSession) -> dict[str, ComponentHealt
                 status=HealthStatus.DEGRADED,
                 details={"reason": "failed during startup"},
             )
+
+    modules = _modules_component(components.get("modules"))
+    if modules is not None:
+        components["modules"] = modules
 
     # SUBSYSTEM_STATUS is a STARTUP snapshot -- it answers "did this come up",
     # not "is it working now". A plugin that starts cleanly and then fails every

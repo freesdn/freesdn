@@ -17,16 +17,19 @@ import re
 from typing import Any
 from uuid import UUID, uuid5
 
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
 
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterOutcomeUnknownError
 from app.adapters.proxmox.permissions import has_privileges
+from app.adapters.proxmox.storage_config import comparable_storage_config
 from app.adapters.validation import validate_id
 from app.core.dependencies import CurrentUser
 from app.core.site_access import assert_site_access_for_request
+from app.core.transaction_keepalive import keep_alive
 from app.models.core import Controller, Site
 from app.modules.hypervisor.schemas import (
     StorageOperationRequest,
@@ -221,7 +224,7 @@ async def _review_state(
         "content": category,
         "size": size,
         "storage_type": config["type"],
-        "storage_digest": _digest(config),
+        "storage_digest": _digest(comparable_storage_config(config)),
         "volume_digest": _digest(selected),
         "references_digest": refs_digest,
         "owner": owner,
@@ -347,15 +350,18 @@ async def apply_storage(domain: Any, change: Any) -> AdapterResult:
             )
         if options["action"] == "upload":
             assert handle is not None
-            result = await adapter.upload_verified_storage_file(
-                plan["node"],
-                plan["storage"],
-                options["filename"],
-                options["content"],
-                handle,
-                plan["checksum"],
-                force=True,
-            )
+            # A large file takes minutes to send: its transactions (the row locks above,
+            # the controller hold) are kept from being closed as idle meanwhile (G20-1).
+            async with keep_alive(domain.db):
+                result = await adapter.upload_verified_storage_file(
+                    plan["node"],
+                    plan["storage"],
+                    options["filename"],
+                    options["content"],
+                    handle,
+                    plan["checksum"],
+                    force=True,
+                )
         else:
             result = await adapter.delete_storage_volume(
                 plan["node"], plan["storage"], options["volume"], force=True
@@ -384,7 +390,7 @@ async def readback(adapter: Any, change: Any, upid: str) -> dict[str, str]:
         return unknown
     baseline, options = plan["baseline"], plan["options"]
     config, items = _state(result.data, plan["storage"], baseline["content"], options["action"])
-    if _digest(config) != baseline["storage_digest"]:
+    if _digest(comparable_storage_config(config)) != baseline["storage_digest"]:
         return unknown
     item = next((i for i in items if i["volid"] == baseline["volume"]), None)
     if options["action"] == "delete":
@@ -405,6 +411,19 @@ class HypervisorStorageOperationService:
     def _authorize(self) -> None:
         if self.ops.user.is_scoped or not self.ops.user.has_min_role("site_admin"):
             raise HTTPException(403, detail="An unscoped site-admin role is required")
+
+    async def check_target(self, controller_id: UUID) -> None:
+        """What an upload is refused for before its body is read: the caller's role,
+        read-only mode, and the controller and its site, as the review checks them. A
+        site-limited admin naming a controller they cannot reach had the whole file
+        read and stored first."""
+        self._authorize()
+        if self.ops.staging.is_read_only():
+            raise HTTPException(
+                403, detail="Storage changes require ADAPTER_READ_ONLY=false and force=true"
+            )
+        _, site = await self.ops._target(controller_id)
+        assert_site_access_for_request(site.id, detail="site not found")
 
     async def review(
         self, controller_id: UUID, node: str, storage: str, body: StorageReviewRequest
@@ -509,5 +528,6 @@ class HypervisorStorageOperationService:
             provider_task=ProviderTaskResponse.model_validate(change.provider_task)
             if change.provider_task
             else None,
+            failure_reason=change.failure_reason if change.status == "failed" else None,
             message="Request recorded. Completion requires the matching provider task and storage readback; inspect Pending Changes.",
         )

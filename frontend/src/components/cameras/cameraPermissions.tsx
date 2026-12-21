@@ -9,11 +9,17 @@
  * deleting presets and tours, auto-tracking, and two-way audio. A control the
  * user cannot use is shown disabled with the reason, rather than left to fail
  * with a 403 (the shared DisabledReason wrapper carries the reason).
+ *
+ * Read-only mode (owner 2026-12-12, S6) refuses live camera control too: a PTZ move, going to a preset, starting a
+ * patrol and two-way audio answer 403 adapter_read_only. Stopping a move or a patrol still goes through (owner
+ * 2026-12-17/18), so a camera is never left turning. `liveBlocked` is that state; Stop and Stop tour ignore it.
  */
 import { useAuthStore } from '@/stores/authStore';
+import { useUIStore } from '@/stores';
 
 export function useCameraControlPermissions() {
   const canPtz = useAuthStore((s) => s.hasPermission('cameras.ptz'));
   const canManagePtz = useAuthStore((s) => s.hasPermission('cameras.manage_ptz'));
-  return { canPtz, canManagePtz };
+  const liveBlocked = useUIStore((s) => s.readOnlyMode);
+  return { canPtz, canManagePtz, liveBlocked };
 }

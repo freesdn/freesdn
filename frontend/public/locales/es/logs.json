@@ -44,7 +44,7 @@
     },
     "charts": {
       "noData": "Sin datos",
-      "eventsErrors": "{{events}} eventos / {{errors}} errores"
+      "eventsErrors": "{{events}} / {{errors}}"
     },
     "metric": {
       "trendVsPrior": "{{pct}}% frente al periodo anterior",
@@ -52,7 +52,7 @@
     },
     "overview": {
       "loadError": "No se pudieron cargar los datos de estado del sistema. Inténtalo de nuevo.",
-      "loading": "Cargando estado del sistema...",
+      "loading": "Cargando estado del sistema…",
       "kpi": {
         "events24h": "Eventos (24 h)",
         "inSevenDays": "{{count}} en 7 días",
@@ -64,7 +64,7 @@
         "failedLogins24h": "Inicios de sesión fallidos (24 h)",
         "ipBlocksActive": "Bloqueos de IP activos",
         "avgResponse": "Respuesta media",
-        "p95Subtitle": "P95: {{ms}} ms"
+        "p95Subtitle": "P95: {{ms}}"
       },
       "activity": {
         "title": "Actividad de 7 días",
@@ -111,8 +111,8 @@
     },
     "allLogs": {
       "loadError": "No se pudieron cargar los registros. Inténtalo de nuevo.",
-      "loading": "Cargando registros...",
-      "searchPlaceholder": "Buscar registros...",
+      "loading": "Cargando registros…",
+      "searchPlaceholder": "Buscar registros…",
       "allSources": "Todas las fuentes",
       "live": "En vivo",
       "exportJson": "JSON",
@@ -141,6 +141,7 @@
       },
       "pagination": {
         "showing": "Mostrando {{from}}-{{to}} de {{total}} entradas",
+        "showing_one": "Mostrando {{from}}-{{to}} de {{total}} entrada",
         "previous": "Anterior",
         "next": "Siguiente",
         "pageOf": "Página {{page}} de {{pages}}"

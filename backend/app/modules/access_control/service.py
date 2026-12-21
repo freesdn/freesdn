@@ -1391,6 +1391,7 @@ class AccessControlService:
 import asyncio  # noqa: E402
 
 from app.core.celery_app import celery_app  # noqa: E402
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as _AsyncSessionLocal  # noqa: E402
 
 
@@ -1423,4 +1424,4 @@ def relock_door_after(door_id: str) -> dict[str, Any]:
         return asyncio.run(_do_relock(UUID(door_id)))
     except Exception as exc:
         logger.exception("Failed to re-lock door %s after unlock window", door_id)
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": reply_text(str(exc))}

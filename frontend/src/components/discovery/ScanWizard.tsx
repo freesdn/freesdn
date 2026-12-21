@@ -20,9 +20,10 @@ import {
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import { vendorLabel } from '@/components/ui/type-badge';
 import {
   Select,
   SelectContent,
@@ -32,6 +33,8 @@ import {
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import type { ScanRequest } from '@/lib/api';
+import { useSiteStore } from '@/stores/siteStore';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 
 interface SiteItem {
   id: string;
@@ -77,8 +80,11 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
   const STEPS = buildSteps(t);
   const [currentStep, setCurrentStep] = useState(0);
   const [scanType, setScanType] = useState<ScanType>('subnet');
-  const [selectedSite, setSelectedSite] = useState('');
-  const [subnet, setSubnet] = useState('');
+  // Start on the site picked in the header, with its subnets, as if chosen here (All Sites leaves both empty).
+  const headerSiteId = useSiteStore((s) => s.selectedSiteId);
+  const headerSite = sites.find((s) => s.id === headerSiteId);
+  const [selectedSite, setSelectedSite] = useState(headerSite?.id ?? '');
+  const [subnet, setSubnet] = useState(headerSite?.subnets?.map((s) => s.cidr).join('\n') ?? '');
   const [selectedController, setSelectedController] = useState('');
   const [fingerprintDevices, setFingerprintDevices] = useState(true);
   const [autoAdopt, setAutoAdopt] = useState(false);
@@ -186,8 +192,8 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
         {currentStep === 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div
-              onClick={() => setScanType('subnet')}
-              className={cn(
+              onClick={() => setScanType('subnet')} {...pressable(() => setScanType('subnet'))}
+              className={cn(PRESSABLE_FOCUS, 
                 'p-6 rounded-lg border-2 cursor-pointer transition-all',
                 scanType === 'subnet'
                   ? 'border-primary bg-primary/5'
@@ -207,8 +213,8 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
               </div>
             </div>
             <div
-              onClick={() => setScanType('controller')}
-              className={cn(
+              onClick={() => setScanType('controller')} {...pressable(() => setScanType('controller'))}
+              className={cn(PRESSABLE_FOCUS, 
                 'p-6 rounded-lg border-2 cursor-pointer transition-all',
                 scanType === 'controller'
                   ? 'border-primary bg-primary/5'
@@ -235,7 +241,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
             <div className="space-y-2">
               <label className="text-sm font-medium">{t('ScanWizard.fields.site')}</label>
               <Select value={selectedSite} onValueChange={handleSiteChange}>
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('ScanWizard.fields.site')}>
                   <SelectValue placeholder={t('ScanWizard.fields.sitePlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -254,7 +260,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
             {scanType === 'subnet' ? (
               <div className="space-y-2">
                 <label className="text-sm font-medium">{t('ScanWizard.fields.subnet')}</label>
-                <textarea
+                <textarea spellCheck={false} aria-label={t('ScanWizard.fields.subnet')}
                   className="w-full min-h-[100px] p-3 rounded-md border bg-background text-sm font-mono resize-y"
                   placeholder={'192.168.1.0/24\n10.0.0.1-50\n172.16.0.100'}
                   value={subnet}
@@ -277,7 +283,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
                   </p>
                 ) : (
                   <Select value={selectedController} onValueChange={setSelectedController}>
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('ScanWizard.fields.controller')}>
                       <SelectValue placeholder={t('ScanWizard.fields.controllerPlaceholder')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -286,7 +292,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
                           <div className="flex items-center gap-2">
                             <Server className="h-4 w-4" />
                             {c.name}
-                            <span className="text-xs text-muted-foreground">· {c.controller_type}</span>
+                            <span className="text-xs text-muted-foreground">· {vendorLabel(c.controller_type)}</span>
                           </div>
                         </SelectItem>
                       ))}
@@ -328,22 +334,20 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">{t('ScanWizard.options.timeout')}</label>
-                <Input
-                  type="number"
+                <IntegerInput aria-label={t('ScanWizard.options.timeout')}
                   min={1}
                   max={30}
                   value={timeout}
-                  onChange={(e) => setTimeout_(parseInt(e.target.value) || 5)}
+                  onValueChange={(n) => setTimeout_(n)}
                 />
               </div>
               <div className="space-y-2">
                 <label className="text-sm font-medium">{t('ScanWizard.options.threads')}</label>
-                <Input
-                  type="number"
+                <IntegerInput aria-label={t('ScanWizard.options.threads')}
                   min={1}
                   max={50}
                   value={threads}
-                  onChange={(e) => setThreads(parseInt(e.target.value) || 10)}
+                  onValueChange={(n) => setThreads(n)}
                 />
               </div>
             </div>
@@ -365,7 +369,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
               {scanType === 'subnet' ? (
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-muted-foreground">{t('ScanWizard.review.targets')}</span>
-                  <span className="font-mono text-xs">{t('ScanWizard.review.targetCount', { count: subnet.split(/[,\n]+/).filter(Boolean).length })}</span>
+                  <span className="font-mono text-xs">{t('ScanWizard.review.targetCount', { count: subnet.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).length })}</span>
                 </div>
               ) : (
                 <div className="flex items-center justify-between text-sm">
@@ -383,7 +387,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
                 <Badge variant="outline">{t('ScanWizard.review.threadsBadge', { count: threads })}</Badge>
               </div>
             </div>
-            <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-sm text-blue-700 dark:text-blue-300">
+            <div className="p-3 rounded-lg bg-info/10 border border-info/20 text-sm text-info">
               {t('ScanWizard.review.info')}
             </div>
           </div>

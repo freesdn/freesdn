@@ -8,12 +8,23 @@ Models for network devices discovered from controllers.
 """
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    event,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -92,6 +103,20 @@ _DEVICE_TYPE_ALIASES: dict[str, DeviceType] = {
     "voip-phone": DeviceType.VOIP_PHONE,
     "access-control": DeviceType.ACCESS_CONTROL,
 }
+
+
+def known_device_type(value: object) -> DeviceType | None:
+    """``value`` as the device type it names (a type's value or one of its aliases,
+    case and spaces aside), or None when it names none."""
+    if isinstance(value, DeviceType):
+        return value
+    raw = str(value).strip().lower().replace(" ", "_") if value is not None else ""
+    if not raw:
+        return None
+    try:
+        return DeviceType(raw)
+    except ValueError:
+        return _DEVICE_TYPE_ALIASES.get(raw)
 
 
 def normalize_device_type(value: object) -> DeviceType:
@@ -321,6 +346,20 @@ class Device(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     cpu_usage_percent: Mapped[float | None] = mapped_column(nullable=True)
     memory_usage_percent: Mapped[float | None] = mapped_column(nullable=True)
     temperature_celsius: Mapped[float | None] = mapped_column(nullable=True)
+    # When each figure above (and uptime_seconds) was last measured: set whenever a
+    # writer sets the figure (:data:`RESOURCE_MEASURED_AT`). A status refresh moves
+    # last_seen without a new reading; the collector stamps a figure with its own
+    # time, so an old reading is not recorded again as new (baseline review B14).
+    cpu_measured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    memory_measured_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    temperature_measured_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    uptime_measured_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Extended data (controller-specific)
     device_metadata: Mapped[dict[str, Any]] = mapped_column(
@@ -385,6 +424,29 @@ class Device(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
 # ===========================================
 # Device Port Model (for switches/APs)
 # ===========================================
+
+
+#: Each resource column of :class:`Device` and the column holding when it was last
+#: measured. Setting the figure (a sync, discovery, a status refresh that reports it)
+#: stamps its time; a refresh that does not report it leaves the time as it was.
+RESOURCE_MEASURED_AT: dict[str, str] = {
+    "cpu_usage_percent": "cpu_measured_at",
+    "memory_usage_percent": "memory_measured_at",
+    "temperature_celsius": "temperature_measured_at",
+    "uptime_seconds": "uptime_measured_at",
+}
+
+
+def _stamp_when_measured(column: str, stamp: str) -> None:
+    def _measured(target: Device, value: Any, _old: Any, _initiator: Any) -> None:
+        if value is not None:
+            setattr(target, stamp, datetime.now(UTC))
+
+    event.listen(getattr(Device, column), "set", _measured)
+
+
+for _column, _stamp in RESOURCE_MEASURED_AT.items():
+    _stamp_when_measured(_column, _stamp)
 
 
 class PortType(StrEnum):

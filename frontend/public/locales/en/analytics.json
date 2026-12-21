@@ -27,7 +27,7 @@
       "total": "Total"
     },
     "overview": {
-      "organizationHealth": "Organization Health",
+      "organizationHealth": "Organization health",
       "acrossSitesDevices": "Across {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
       "unit": {
         "site": "site",
@@ -46,18 +46,20 @@
       "memoryLabel": "Memory",
       "memoryBarName": "Memory %",
       "stats": {
-        "healthScore": "Health Score",
+        "healthScore": "Health score",
         "devices": "Devices",
         "devicesDesc": "{{online}} online · {{offline}} offline",
-        "networkClients": "Network Clients",
+        "networkClients": "Network clients",
         "networkClientsDesc": "{{online}} online",
-        "activeAlerts": "Active Alerts",
+        "activeAlerts": "Active alerts",
         "activeAlertsDesc": "{{total}} total incidents",
+        "activeAlertsDesc_one": "{{total}} incident in total",
         "avgCpu": "Avg CPU",
-        "avgMemory": "Avg Memory",
-        "avgTemperature": "Avg Temperature",
-        "portHealth": "Port Health",
-        "portHealthDesc": "{{down}} down · {{errors}} errors"
+        "avgMemory": "Avg memory",
+        "avgTemperature": "Avg temperature",
+        "portHealth": "Port health",
+        "portHealthDesc": "{{down}} down · {{errors}} errors",
+        "portHealthDesc_one": "{{down}} down · {{errors}} error"
       },
       "healthStatus": {
         "healthy": "Healthy",
@@ -65,19 +67,19 @@
         "critical": "Critical"
       },
       "siteHealth": {
-        "title": "Site Health",
+        "title": "Site health",
         "description": "Per-site health score across the organization",
         "empty": "No sites configured",
         "tooltip": "Health",
         "barName": "Health %"
       },
       "devicesByType": {
-        "title": "Devices by Type",
+        "title": "Devices by type",
         "description": "Online/offline split per device class",
         "empty": "No device data"
       },
       "devicesByManufacturer": {
-        "title": "Devices by Manufacturer",
+        "title": "Devices by manufacturer",
         "description": "Vendor mix across the fleet",
         "empty": "No manufacturer data"
       },
@@ -87,33 +89,33 @@
         "empty": "No controllers configured"
       },
       "topCpu": {
-        "title": "Top CPU Consumers",
+        "title": "Top CPU consumers",
         "description": "Highest CPU utilization in the window",
         "empty": "No CPU telemetry"
       },
       "topMemory": {
-        "title": "Top Memory Consumers",
+        "title": "Top memory consumers",
         "description": "Highest memory utilization in the window",
         "empty": "No memory telemetry"
       }
     },
     "insights": {
-      "securityPosture": "Security Posture",
+      "securityPosture": "Security posture",
       "eventsLabel": "Events",
       "totalLabel": "Total",
       "stats": {
-        "healthScore": "Health Score",
-        "totalTraffic": "Total Traffic",
+        "healthScore": "Health score",
+        "totalTraffic": "Total traffic",
         "totalTrafficDesc": "{{tx}} TX · {{rx}} RX",
-        "devicesOnline": "Devices Online",
+        "devicesOnline": "Devices online",
         "devicesOnlineDesc": "{{degraded}} degraded · {{offline}} offline",
-        "avgClientSignal": "Avg Client Signal"
+        "avgClientSignal": "Avg client Signal"
       },
       "security": {
-        "failedLogins": "Failed Logins",
-        "activeIpBlocks": "Active IP Blocks",
-        "unresolvedAnomalies": "Unresolved Anomalies",
-        "securityEvents": "Security Events",
+        "failedLogins": "Failed logins",
+        "activeIpBlocks": "Active IP blocks",
+        "unresolvedAnomalies": "Unresolved anomalies",
+        "securityEvents": "Security events",
         "lastHours": "Last {{hours}}h"
       },
       "incidentStatus": {
@@ -123,12 +125,13 @@
         "other": "Other"
       },
       "auditByLevel": {
-        "title": "Audit Events by Level",
+        "title": "Audit events by level",
         "description": "{{count}} total events",
+        "description_one": "{{count}} total event",
         "empty": "No audit data"
       },
       "auditBySource": {
-        "title": "Audit by Source",
+        "title": "Audit by source",
         "description": "Activity by resource type",
         "empty": "No source data"
       },
@@ -140,34 +143,34 @@
     },
     "wifi": {
       "radar": {
-        "signalStrength": "Signal Strength",
-        "signalQuality": "Signal Quality",
-        "bandDiversity": "Band Diversity",
+        "signalStrength": "Signal strength",
+        "signalQuality": "Signal quality",
+        "bandDiversity": "Band diversity",
         "connectivity": "Connectivity"
       },
       "stats": {
-        "wirelessClients": "Wireless Clients",
+        "wirelessClients": "Wireless clients",
         "ofTotal": "of {{total}} total",
-        "avgSignal": "Avg Signal",
-        "clientUpload": "Client Upload",
-        "clientDownload": "Client Download"
+        "avgSignal": "Avg signal",
+        "clientUpload": "Client upload",
+        "clientDownload": "Client download"
       },
       "bandDistribution": {
-        "title": "Client Band Distribution",
+        "title": "Client band distribution",
         "description": "Wireless clients per radio band, plus wired"
       },
       "signalQuality": {
-        "title": "Signal Quality Distribution",
+        "title": "Signal quality distribution",
         "description": "Per dBm bucket · higher is better",
         "empty": "No signal samples"
       },
       "topSsids": {
-        "title": "Top SSIDs by Client Count",
+        "title": "Top SSIDs by client count",
         "description": "Most popular wireless networks",
         "empty": "No SSID data"
       },
       "healthProfile": {
-        "title": "Wi-Fi Health Profile",
+        "title": "Wi-fi health profile",
         "description": "Composite score across signal, quality, diversity and uptime",
         "radarName": "Health"
       }
@@ -181,37 +184,37 @@
         "poor": "Poor"
       },
       "stats": {
-        "totalClients": "Total Clients",
+        "totalClients": "Total clients",
         "online": "Online",
         "reachable": "{{pct}}% reachable"
       },
       "connectionType": {
-        "title": "Connection Type",
+        "title": "Connection type",
         "description": "Wired vs wireless mix"
       },
       "bandDistribution": {
-        "title": "Band Distribution",
+        "title": "Band distribution",
         "description": "Wireless client breakdown by radio band",
         "empty": "No wireless clients"
       },
       "ssidDistribution": {
-        "title": "SSID Distribution",
+        "title": "SSID distribution",
         "description": "Top wireless networks",
         "empty": "No SSID data"
       },
       "signalQuality": {
-        "title": "Client Signal Quality",
+        "title": "Client Signal quality",
         "description": "Distribution across dBm buckets",
         "empty": "No signal data available"
       },
       "clientTraffic": {
-        "title": "Client Traffic",
+        "title": "Client traffic",
         "totalDesc": "Total {{total}}",
         "uploadTx": "Upload (TX)",
         "downloadRx": "Download (RX)"
       },
       "avgSignalStrength": {
-        "title": "Average Signal Strength",
+        "title": "Average Signal strength",
         "description": "Across all wireless clients",
         "empty": "No signal data",
         "dbmAverage": "dBm average"
@@ -233,12 +236,13 @@
         "clientRx": "Client RX"
       },
       "stats": {
-        "totalPorts": "Total Ports",
+        "totalPorts": "Total ports",
         "totalPortsDesc": "{{up}} up · {{down}} down",
-        "portUpload": "Port Upload",
-        "portDownload": "Port Download",
-        "poePower": "PoE Power",
-        "poePortsCount": "{{count}} PoE ports"
+        "portUpload": "Port upload",
+        "portDownload": "Port download",
+        "poePower": "PoE power",
+        "poePortsCount": "{{count}} PoE ports",
+        "poePortsCount_one": "{{count}} PoE port"
       },
       "siteColumns": {
         "site": "Site",
@@ -248,29 +252,31 @@
         "health": "Health"
       },
       "portStatus": {
-        "title": "Port Status",
+        "title": "Port status",
         "description": "{{count}} total ports",
+        "description_one": "{{count}} total port",
         "empty": "No port telemetry"
       },
       "trafficBreakdown": {
-        "title": "Traffic Breakdown",
+        "title": "Traffic breakdown",
         "description": "Bytes by interface direction",
         "empty": "No traffic recorded"
       },
       "poeBudget": {
-        "title": "PoE Power Budget",
+        "title": "PoE power budget",
         "description": "{{count}} PoE-enabled ports",
+        "description_one": "{{count}} PoE-enabled port",
         "wattsConsumed": "Watts consumed"
       },
       "portErrors": {
-        "title": "Port Errors",
+        "title": "Port errors",
         "recentDetected": "Recent errors detected",
         "healthy": "Healthy · no errors",
         "totalErrors": "Total port errors",
         "noErrorsDetected": "No port errors detected"
       },
       "siteOverview": {
-        "title": "Site Overview",
+        "title": "Site overview",
         "description": "Per-site device counts and health",
         "itemName": "sites"
       }
@@ -299,7 +305,7 @@
       "firmwareCompliance": "Firmware compliance:"
     },
     "table": {
-      "title": "Per-Site Metrics",
+      "title": "Per-site metrics",
       "metric": "Metric"
     },
     "sections": {
@@ -307,13 +313,13 @@
       "phones": "Phones (VoIP)",
       "alerts": "Alerts",
       "controllers": "Controllers",
-      "firmwareCompliance": "Firmware Compliance"
+      "firmwareCompliance": "Firmware compliance"
     },
     "rows": {
       "total": "Total",
       "onlinePct": "Online %",
       "switches": "Switches",
-      "accessPoints": "Access Points",
+      "accessPoints": "Access points",
       "cameras": "Cameras",
       "totalPhones": "Total phones",
       "managed": "Managed",

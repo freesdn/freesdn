@@ -34,8 +34,8 @@ from app.schemas.gateway_vpn import (
     PendingChangeResponse,
 )
 from app.services.adapter_pfsense_firewall import (
-    PFSENSE_RULE_PAUSED,
     GatewayPfsenseFirewallService,
+    refuse_unknown_rule_fields,
 )
 from app.services.adapter_staging import AdapterStagingService
 
@@ -113,8 +113,9 @@ async def stage_pfsense_firewall_change(
             400,
             detail=("pfSense firewall endpoint only accepts pfsense.firewall.* features"),
         )
-    if feature == "pfsense.firewall.rule" and operation in ("update", "delete"):
-        raise HTTPException(400, detail=PFSENSE_RULE_PAUSED)
+    if feature == "pfsense.firewall.rule" and operation in ("create", "update"):
+        # A field pfSense's rule model lacks is refused before it is recorded.
+        refuse_unknown_rule_fields(body.payload or {}, staged=True)
     svc = GatewayPfsenseFirewallService(session)
     change = await svc.stage_change(
         feature=feature,

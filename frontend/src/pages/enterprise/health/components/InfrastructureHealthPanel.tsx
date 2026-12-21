@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { statusText, humanizeValue } from '@/lib/statusText';
 import { Database, HardDrive, Cog, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -22,12 +23,12 @@ function statusDot(status: string): string {
     case 'healthy':
     case 'ok':
     case 'up':
-      return 'bg-green-500';
+      return 'bg-success';
     case 'warning':
     case 'degraded':
-      return 'bg-amber-500';
+      return 'bg-warning';
     default:
-      return 'bg-red-500';
+      return 'bg-destructive';
   }
 }
 
@@ -36,12 +37,12 @@ function statusBadgeClass(status: string): string {
     case 'healthy':
     case 'ok':
     case 'up':
-      return 'bg-green-500/10 text-green-500 border-green-500/20';
+      return 'bg-success/10 text-success border-success/20';
     case 'warning':
     case 'degraded':
-      return 'bg-amber-500/10 text-amber-500 border-amber-500/20';
+      return 'bg-warning/10 text-warning border-warning/20';
     default:
-      return 'bg-red-500/10 text-red-500 border-red-500/20';
+      return 'bg-destructive/10 text-destructive border-destructive/20';
   }
 }
 
@@ -88,11 +89,11 @@ export function InfrastructureHealthPanel() {
               ) : (
                 <XCircle className="h-4 w-4" />
               )}
-              <span className="text-sm font-medium capitalize">
-                {t('InfrastructureHealthPanel.systemStatus', { status: overallStatus })}
+              <span className="text-sm font-medium">
+                {t('InfrastructureHealthPanel.systemStatus', { status: statusText(t, overallStatus) })}
               </span>
               {data?.uptime_seconds != null && (
-                <span className="ml-auto text-xs opacity-75">
+                <span className="ml-auto text-xs">
                   {t('InfrastructureHealthPanel.uptime', {
                     hours: Math.floor(data.uptime_seconds / 3600),
                     minutes: Math.floor((data.uptime_seconds % 3600) / 60),
@@ -109,10 +110,10 @@ export function InfrastructureHealthPanel() {
                   <div key={comp.name} className="rounded-lg border p-4">
                     <div className="flex items-center gap-2 mb-2">
                       <Icon className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm font-medium capitalize">{comp.name}</span>
+                      <span className="text-sm font-medium">{humanizeValue(comp.name)}</span>
                       <span className={cn('h-2 w-2 rounded-full ml-auto', statusDot(comp.status))} />
                     </div>
-                    <div className="text-xs text-muted-foreground capitalize">{comp.status}</div>
+                    <div className="text-xs text-muted-foreground">{statusText(t, comp.status)}</div>
                     {comp.latency_ms != null && (
                       <div className="text-xs text-muted-foreground mt-1">
                         {t('InfrastructureHealthPanel.latencyLabel')}{' '}

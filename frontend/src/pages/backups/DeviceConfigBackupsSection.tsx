@@ -43,6 +43,10 @@ import {
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthStore } from '@/stores/authStore';
+import { TableScroller } from '@/components/ui/table';
+import { formatDateTime } from '@/lib/formatLocale';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { humanizeValue } from '@/lib/statusText';
 
 type BadgeVariant = 'success' | 'destructive' | 'warning' | 'muted' | 'secondary';
 
@@ -57,7 +61,7 @@ const STATUS_VARIANT: Record<string, BadgeVariant> = {
 };
 
 function when(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : '-';
+  return value ? formatDateTime(new Date(value)) : '-';
 }
 
 /** The backend's INTERVAL_HOURS_RANGE (app/services/device_config_backup.py). */
@@ -71,7 +75,7 @@ const UNSCHEDULABLE = new Set(['source_removed', 'unsupported']);
 function intervalLabel(t: TFunction, hours: number): string {
   if (hours === 24) return t('DeviceConfigBackups.schedule.daily');
   if (hours === 168) return t('DeviceConfigBackups.schedule.weekly');
-  return t('DeviceConfigBackups.schedule.everyHours', { hours });
+  return t('DeviceConfigBackups.schedule.everyHours', { count: hours, hours });
 }
 
 function ScheduleDialog({ target, onClose }: { target: ConfigBackupTarget; onClose: () => void }) {
@@ -180,7 +184,7 @@ function DiffView({ diff }: { diff: ConfigDiff }) {
           <div
             key={index}
             className={cn(
-              line.startsWith('+') && !line.startsWith('+++') && 'text-green-600 dark:text-green-400',
+              line.startsWith('+') && !line.startsWith('+++') && 'text-success',
               line.startsWith('-') && !line.startsWith('---') && 'text-destructive',
               line.startsWith('@@') && 'text-muted-foreground',
             )}
@@ -296,8 +300,8 @@ export function DeviceConfigBackupsSection() {
           <p className="text-sm text-muted-foreground">{t('DeviceConfigBackups.empty')}</p>
         )}
         {targets.isSuccess && targets.data.length > 0 && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <TableScroller>
+            <table className="ui-table w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
                   <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.device')}</th>
@@ -314,7 +318,7 @@ export function DeviceConfigBackupsSection() {
                   <tr key={target.id} className="border-b border-border last:border-0">
                     <td className="py-2 pr-3 text-foreground">
                       {target.display_name}
-                      <span className="ml-2 text-xs text-muted-foreground">{target.vendor}</span>
+                      <span className="ml-2 text-xs text-muted-foreground">{vendorLabel(target.vendor)}</span>
                     </td>
                     <td className="py-2 pr-3">
                       <Badge variant={STATUS_VARIANT[target.last_status] ?? 'muted'}>
@@ -325,7 +329,7 @@ export function DeviceConfigBackupsSection() {
                       {target.last_error_code && (
                         <span className="ml-2 text-xs text-muted-foreground">
                           {t(`DeviceConfigBackups.error.${target.last_error_code}`, {
-                            defaultValue: target.last_error_code,
+                            defaultValue: humanizeValue(target.last_error_code),
                           })}
                         </span>
                       )}
@@ -339,6 +343,8 @@ export function DeviceConfigBackupsSection() {
                       {target.enabled ? when(target.next_due_at) : t('DeviceConfigBackups.disabled')}
                     </td>
                     <td className="py-2 text-right whitespace-nowrap">
+                      {/* On a phone the three actions stack, so the pinned actions column stays narrow. */}
+                      <div className="flex justify-end gap-1 max-lg:flex-col max-lg:items-end">
                       <DisabledReason
                         reason={
                           manageReason ??
@@ -372,7 +378,7 @@ export function DeviceConfigBackupsSection() {
                         <Button
                           variant="outline"
                           size="sm"
-                          className="ml-1 gap-1"
+                          className="gap-1 lg:ml-1"
                           disabled={!canManage || target.capture_running || capture.isPending}
                           onClick={() => capture.mutate(target)}
                         >
@@ -380,12 +386,13 @@ export function DeviceConfigBackupsSection() {
                           {t('DeviceConfigBackups.actions.capture')}
                         </Button>
                       </DisabledReason>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroller>
         )}
       </CardContent>
       {historyFor && <HistoryDialog target={historyFor} onClose={() => setHistoryFor(null)} />}

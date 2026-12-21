@@ -166,6 +166,90 @@ def assert_owned_lifetime(observations):
     assert observations["worker_finished_after_release"]
 
 
+@pytest.mark.parametrize("fence_outcome", ["returns", "refuses"])
+@pytest.mark.parametrize("cancellation", ["task", "scope"])
+async def test_an_owner_cancelled_while_its_publication_hook_waits_stays_owned(
+    monkeypatch, tmp_path, request, cancellation, fence_outcome,
+):
+    """Gate 06 follow-up: a scheduled backup's transfer fence (``before_publish``) runs on
+    the event loop while the save's thread waits for it, in production on the
+    occurrence's row lock. Cancelling the owner then must not end it before that thread,
+    and the archive is published only when the fence returned."""
+    payload = b"owned archive publication hook"
+    backend = LocalStorageBackend({"path": str(tmp_path)})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    fence_saw = {}
+    thread_finished = threading.Event()
+    save = BackupFiles.save
+
+    def observed_save(instance, *args, **kwargs):
+        try:
+            return save(instance, *args, **kwargs)
+        finally:
+            thread_finished.set()
+
+    monkeypatch.setattr(BackupFiles, "save", observed_save)
+
+    async def fence():
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            fence_saw["cancelled"] = True
+            raise
+        if fence_outcome == "refuses":
+            raise RuntimeError("owned fence refused")
+        fence_saw["returned"] = True
+
+    scopes = []
+
+    async def owner():
+        value = None
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            value = await backend.save("owned-hook", payload, "hook.fsdn", before_publish=fence)
+            await anyio.lowlevel.checkpoint()
+        return value
+
+    task = asyncio.create_task(owner())
+    try:
+        with anyio.fail_after(10):
+            await entered.wait()
+        if cancellation == "task":
+            task.cancel()
+            await asyncio.sleep(0.01)
+            task.cancel()
+        else:
+            scopes[0].cancel()
+        await asyncio.sleep(0.05)
+        owner_finished_early = task.done()
+        thread_finished_then = thread_finished.is_set()
+    finally:
+        release.set()
+    result = (await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10))[0]
+    published = list(tmp_path.rglob("*_hook.fsdn"))
+    observed = {
+        "owner_finished_before_release": owner_finished_early,
+        "fence_cancelled": fence_saw.get("cancelled", False),
+        "fence_returned": fence_saw.get("returned", False),
+        "published": len(published),
+        "caller_result_type": type(result).__name__,
+    }
+    request.node.user_properties.extend(observed.items())
+    # The owner never outlives its thread, whatever happened to the fence.
+    assert not owner_finished_early or thread_finished_then
+    if not fence_saw.get("cancelled"):
+        assert not owner_finished_early, "the owner ended while its fence still waited"
+    assert thread_finished.is_set()
+    assert len(published) == (1 if fence_saw.get("returned") else 0)
+    if published:
+        assert published[0].read_bytes() == payload
+    assert not list(tmp_path.rglob(".freesdn-archive-*.tmp"))
+    if cancellation == "task":
+        assert isinstance(result, asyncio.CancelledError)
+
+
 @pytest.mark.parametrize("operation", ["save", "load", "delete", "exists", "get_size"])
 @pytest.mark.parametrize("cancellation", ["none", "task", "scope"])
 async def test_local_io_remains_owned_and_event_loop_responsive(

@@ -34,8 +34,17 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
+from app.core.url_secrets import reply_text
 from app.services.adapter_freepbx_base import FreePBXServiceBase
 from app.services.adapter_redaction import redact_list, redact_secrets
+
+# (feature, operation) -> the FreePBX client method the applier calls. The
+# operation is the feature's last part (the PBX page and API stage them so).
+_APPLY: dict[tuple[str, str], str] = {
+    ("pbx.ring_group.create", "create"): "create_ring_group",
+    ("pbx.ring_group.update", "update"): "update_ring_group",
+    ("pbx.ring_group.delete", "delete"): "delete_ring_group",
+}
 
 
 class FreePBXRingGroupsService(FreePBXServiceBase):
@@ -44,6 +53,10 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
     PBX resolution + controllers auto-pair + adapter construction are
     inherited from :class:`FreePBXServiceBase`.
     """
+
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     @staticmethod
     def _envelope(
@@ -76,7 +89,9 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
         result = await client.list_ring_groups()
         if isinstance(result, AdapterResult):
             if not result.success:
-                raise HTTPException(502, detail=result.error or "list_ring_groups failed")
+                raise HTTPException(
+                    502, detail=reply_text(result.error) or "list_ring_groups failed"
+                )
             data = result.data or []
         else:
             data = result
@@ -98,15 +113,7 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
 
         ctrl = await self._get_controller(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        result = await client.get_ring_group(grpnum)
-        if isinstance(result, AdapterResult):
-            if not result.success:
-                raise HTTPException(404, detail=result.error or "ring group not found")
-            data = result.data or {}
-        elif result is None:
-            raise HTTPException(404, detail=f"ring group {grpnum!r} not found")
-        else:
-            data = result
+        data = self._one(await client.get_ring_group(grpnum), f"ring group {grpnum!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes ────────────────────────────────────────────────────
@@ -124,11 +131,7 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
         actor_id: UUID | None = None,
     ) -> Any:
         """Record a ring-group-CRUD intent. Never touches the PBX."""
-        _ALLOWED_FEATURES = {
-            "pbx.ring_group.create",
-            "pbx.ring_group.update",
-            "pbx.ring_group.delete",
-        }
+        _ALLOWED_FEATURES = {feature for feature, _ in _APPLY}
         if feature not in _ALLOWED_FEATURES:
             raise HTTPException(
                 400,
@@ -191,7 +194,9 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
 
             if isinstance(result, AdapterResult):
                 if not result.success:
-                    raise HTTPException(502, detail=result.error or "freepbx rejected the change")
+                    raise HTTPException(
+                        502, detail=reply_text(result.error) or "freepbx rejected the change"
+                    )
                 return (
                     result.data
                     if result.data is not None

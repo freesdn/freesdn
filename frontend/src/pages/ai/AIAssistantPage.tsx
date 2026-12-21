@@ -49,6 +49,10 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { scrollBehavior } from '@/lib/motion';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -114,6 +118,7 @@ function ToolCallPanel({ message }: { message: Message }) {
     return (
       <div className="mt-2 rounded border border-violet-200 bg-violet-50 dark:border-violet-800 dark:bg-violet-950/30">
         <button
+          aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
           className="flex w-full items-center gap-2 px-3 py-2 text-xs text-violet-700 hover:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-900/30"
         >
@@ -155,14 +160,14 @@ function ToolCallPanel({ message }: { message: Message }) {
 
   if (message.role === 'tool') {
     return (
-      <div className="mt-2 rounded border border-green-200 bg-green-50 px-3 py-2 dark:border-green-800 dark:bg-green-950/30">
-        <div className="flex items-center gap-2 text-xs text-green-700 dark:text-green-300">
+      <div className="mt-2 rounded border border-success/30 bg-success/10 px-3 py-2">
+        <div className="flex items-center gap-2 text-xs text-success">
           <Wrench className="h-3 w-3" />
           <span className="font-mono font-semibold">{message.tool_name}</span>
           <span className="text-muted-foreground">{t('AIAssistantPage.toolCall.result')}</span>
         </div>
         {message.content && (
-          <pre className="mt-1 overflow-x-auto text-xs text-green-800 dark:text-green-200">
+          <pre className="mt-1 overflow-x-auto text-xs text-success">
             {message.content.length > 300
               ? message.content.slice(0, 300) + '...'
               : message.content}
@@ -219,7 +224,7 @@ function MessageBubble({ message }: { message: Message }) {
         </div>
         {isAssistant && <ToolCallPanel message={message} />}
         <span className="mt-1 text-xs text-muted-foreground">
-          {new Date(message.created_at).toLocaleTimeString()}
+          {formatDateTime(new Date(message.created_at), 'time')}
         </span>
       </div>
     </div>
@@ -243,35 +248,32 @@ function ConversationItem({
   onDelete: () => void;
 }) {
   const { t } = useTranslation('ai');
-  const [showDelete, setShowDelete] = useState(false);
-
   return (
     <div
       className={cn(
         'group flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors',
+        PRESSABLE_FOCUS,
         isActive
           ? 'bg-violet-100 text-violet-900 dark:bg-violet-900/40 dark:text-violet-100'
           : 'hover:bg-muted'
       )}
       onClick={onSelect}
-      onMouseEnter={() => setShowDelete(true)}
-      onMouseLeave={() => setShowDelete(false)}
+      {...pressable(onSelect, { role: null })}
+      aria-current={isActive ? 'true' : undefined}
     >
       <MessageSquare className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-      <span className="flex-1 truncate">
+      <span title={conv.title || t('AIAssistantPage.conversation.untitled')} className="flex-1 truncate">
         {conv.title || t('AIAssistantPage.conversation.untitled')}
       </span>
-      {showDelete && (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-          className="flex-shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      )}
+      <button aria-label={t('common:delete')}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+        className="flex-shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }
@@ -283,6 +285,7 @@ function ConversationItem({
 
 export default function AIAssistantPage() {
   const { t } = useTranslation('ai');
+  useDocumentTitle(t('AIAssistantPage.title'));
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -296,7 +299,7 @@ export default function AIAssistantPage() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Load conversations list
-  const { data: conversations = [], isLoading: isLoadingConversations } = useQuery<ConversationSummary[]>({
+  const { data: conversations = [], isLoading: isLoadingConversations, isError: conversationsFailed } = useQuery<ConversationSummary[]>({
     queryKey: ['ai-conversations'],
     queryFn: () => api.get('/ai/conversations').then((r) => r.data),
   });
@@ -352,7 +355,7 @@ export default function AIAssistantPage() {
   // whole layout and hid the chat header on a phone.
   useEffect(() => {
     if (!activeConv?.messages?.length) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    messagesEndRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
   }, [activeConv?.messages]);
 
   // Keep the provider dropdown in sync with the active conversation's real
@@ -402,7 +405,7 @@ export default function AIAssistantPage() {
             <Brain className="h-4 w-4 text-violet-600" />
             {t('AIAssistantPage.title')}
           </div>
-          <Button size="sm" variant="ghost" onClick={handleNewConversation}>
+          <Button size="sm" variant="ghost" onClick={handleNewConversation} aria-label={t('AIAssistantPage.conversation.untitled')}>
             <Plus className="h-4 w-4" />
           </Button>
         </div>
@@ -413,8 +416,9 @@ export default function AIAssistantPage() {
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
           ) : conversations.length === 0 ? (
-            <p className="px-2 py-4 text-center text-xs text-muted-foreground">
-              {t('AIAssistantPage.conversation.empty')}
+            <p className="px-2 py-4 text-center text-xs text-muted-foreground" role={conversationsFailed ? 'alert' : undefined}>
+              {/* A failed read is not "No conversations yet". */}
+              {conversationsFailed ? t('common:StatsGrid.unavailable') : t('AIAssistantPage.conversation.empty')}
             </p>
           ) : (
             conversations.map((conv) => (
@@ -436,14 +440,14 @@ export default function AIAssistantPage() {
         <div className="border-t p-3">
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">{t('AIAssistantPage.provider.label')}</span>
-            <Link to="/settings/ai">
-              <Button size="icon" variant="ghost" className="h-6 w-6">
+            <Button asChild size="icon" variant="ghost" className="h-6 w-6">
+              <Link to="/settings/ai" aria-label={t('common:settings')}>
                 <Settings className="h-3.5 w-3.5" />
-              </Button>
-            </Link>
+              </Link>
+            </Button>
           </div>
           <Select value={provider} onValueChange={setProvider}>
-            <SelectTrigger className="mt-1 h-7 text-xs">
+            <SelectTrigger aria-label={t('AIAssistantPage.provider.label')} className="mt-1 h-7 text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -471,7 +475,7 @@ export default function AIAssistantPage() {
           <div className="flex min-w-0 items-center gap-3">
             <Brain className="h-5 w-5 shrink-0 text-primary" />
             <div className="min-w-0">
-              <h1 className="truncate text-sm font-semibold">
+              <h1 title={activeConv?.title || t('AIAssistantPage.title')} className="truncate text-sm font-semibold">
                 {activeConv?.title || t('AIAssistantPage.title')}
               </h1>
               {activeConv && (
@@ -479,7 +483,7 @@ export default function AIAssistantPage() {
                   {activeConv.provider} · {activeConv.model} ·{' '}
                   {t('AIAssistantPage.header.tokens', {
                     count: activeConv.total_tokens,
-                    value: activeConv.total_tokens.toLocaleString(),
+                    value: activeConv.total_tokens.toLocaleString(formatLocale()),
                   })}
                 </p>
               )}
@@ -568,11 +572,13 @@ export default function AIAssistantPage() {
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
+              aria-label={t('AIAssistantPage.input.placeholder')}
               placeholder={t('AIAssistantPage.input.placeholder')}
               disabled={sendMutation.isPending}
               className="flex-1"
             />
             <Button
+              aria-label={t('AIAssistantPage.input.send')}
               onClick={handleSend}
               disabled={!inputValue.trim() || sendMutation.isPending}
               className="bg-violet-600 hover:bg-violet-700"

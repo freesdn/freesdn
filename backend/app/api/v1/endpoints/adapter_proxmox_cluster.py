@@ -35,7 +35,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.validation import validate_id
+from app.adapters.validation import validate_id, validate_upid
 from app.core.dependencies import CurrentUser, require_permissions
 from app.db.session import get_session
 from app.schemas.gateway_vpn import (
@@ -147,7 +147,7 @@ async def get_task_status(
     session: Annotated[AsyncSession, Depends(get_session)],
     node: Annotated[str, Query(description="node name", max_length=64)],
 ) -> Any:
-    upid = validate_id(upid, label="upid")
+    upid = validate_upid(upid, label="upid")
     node = validate_id(node, label="node")
     svc = GatewayProxmoxClusterService(session)
     return await svc.get_task_status(controller_id, user.organization_id, node, upid)
@@ -163,7 +163,7 @@ async def get_task_log(
     start: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> Any:
-    upid = validate_id(upid, label="upid")
+    upid = validate_upid(upid, label="upid")
     node = validate_id(node, label="node")
     svc = GatewayProxmoxClusterService(session)
     return await svc.get_task_log(controller_id, user.organization_id, node, upid, start, limit)

@@ -272,6 +272,12 @@ _UNDISPATCHED_BY_DESIGN: dict[str, str] = {
     "app.tasks.discovery.discovery_health_check": "on-demand; no caller left",
     "app.tasks.maintenance.refresh_materialized_views": "on-demand; no caller left",
     "app.tasks.maintenance.vacuum_database": "on-demand DBA action",
+    # No longer scheduled (SORT B45): it swept the stale ``applying`` rows that
+    # cleanup_stale_applying_changes sweeps. Kept for a message an older release's beat
+    # queued before the upgrade, which it hands to that sweep; remove in 27.02.
+    "app.tasks.maintenance.reap_stuck_omada_pending_changes": (
+        "upgrade compatibility; runs cleanup_stale_applying_changes' sweep"
+    ),
     "app.tasks.metrics.collect_controller_metrics": "per-controller; no caller left",
     # Unscheduled on purpose: one controller login per device per run, result
     # discarded. analytics.collect_device_metrics records the same synced values.

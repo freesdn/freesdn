@@ -6,7 +6,7 @@
  * A COPY of backend/app/core/capability_maturity.py (the single source of
  * truth), because the static demo has no backend. Without it the demo answered
  * that route with the generic empty-list stub, and every maturity badge fell
- * back to Experimental: Backup & Restore (Stable) and SSO (Beta) included.
+ * back to Experimental: Backup and restore (Stable) and SSO (Beta) included.
  * src/demo/__tests__/capabilityMaturityParity.test.ts fails when this copy and
  * the backend record disagree, so update both together.
  */
@@ -15,7 +15,7 @@ import type { CapabilityMaturityMap } from '@/lib/api/capabilities';
 export const demoCapabilityMaturity: CapabilityMaturityMap = {
   backup_restore: {
     maturity: "stable",
-    title: "Backup & Restore",
+    title: "Backup and restore",
     notes:
       "Audited E2E; disaster-recovery drills proven (config + secrets survive restore and decrypt; first-install restore verified in a real browser).",
   },
@@ -65,7 +65,7 @@ export const demoCapabilityMaturity: CapabilityMaturityMap = {
     maturity: "experimental",
     title: "Storage (TrueNAS)",
     notes:
-      "Reads are live-validated against a real appliance and cover pools, datasets, snapshots, disks, SMART, alerts and data-protection coverage. Reads, health rollup, the force gate, and snapshot create/delete are now VALIDATED LIVE against a real 26.0 appliance over Tailscale. Dataset create and scrub start are staged and dual-gated but not yet fired live. The backup destination is validated live end-to-end: save, restore, verify and PRUNE. The middleware has no file-delete on any version, so each backup is its own child dataset and retention destroys the dataset -- proven against the real box, space reclaimed. Snapshot rollback and dataset delete (the operator-facing staged ops) stay withheld pending a confirmation flow that names what they destroy.",
+      "Every read is recorded on a real appliance (lab TrueNAS Community Edition 25.10.8): pools, datasets, snapshots, disks (and which are free for a new pool), SMART, alerts and data-protection coverage. Every write FreeSDN offers is recorded there and was run end to end through FreeSDN (staged, applied, read back on the appliance): pool create (stripe, mirror, RAIDZ1 to 3, from free disks only), dataset create, snapshot create and delete, and scrub. The backup destination is validated live end to end: save, restore, verify and PRUNE. The middleware has no file-delete on any version, so each backup is its own child dataset and retention destroys the dataset. Pool delete, dataset delete and snapshot rollback stay withheld pending a confirmation flow that names what they destroy.",
   },
   vpn: {
     maturity: "experimental",
@@ -74,10 +74,10 @@ export const demoCapabilityMaturity: CapabilityMaturityMap = {
       "Security audited (🟢); the live-tunnel soak against real infrastructure is still pending; do not assume the data path is proven.",
   },
   voip_freepbx_write: {
-    maturity: "experimental",
+    maturity: "beta",
     title: "FreePBX configuration writes",
     notes:
-      "Reads are live-validated. The write transport is implemented: extension, ring-group and inbound-route creation was proven live once, without a recorded cassette; other entities are tested against mocks only.",
+      "Reads are live-validated. Every write FreeSDN offers is recorded on a real FreePBX 17 (lab): extensions, ring groups and inbound routes, Apply Config, and over AMI queue members and call control. Trunks, queues and IVR menus are not offered: FreePBX's API cannot change them. Not yet covered: hang-up and transfer on a real phone-to-phone call, and FreePBX 16.",
   },
   audit_log: {
     maturity: "beta",

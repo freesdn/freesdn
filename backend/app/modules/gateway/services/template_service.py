@@ -11,6 +11,7 @@ for new sites.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -40,6 +41,43 @@ class TemplateNotFoundError(TemplateError):
 
 class TemplateConflictError(TemplateError):
     pass
+
+
+class TemplateInvalidError(TemplateError):
+    """The template cannot make a VLAN a site can use (saved before its subnet was checked)."""
+
+
+def _addresses(tmpl: VLANTemplate) -> tuple[str, str]:
+    """The applied VLAN's subnet and gateway: the template's, the gateway defaulting to
+    the subnet's first host (the page asks for none, and a brain gives the VLAN its
+    gateway address: without one the OpenWrt brain's interface came up with no address)."""
+    try:
+        network = ipaddress.ip_network(tmpl.subnet_template, strict=False)
+    except ValueError:
+        raise TemplateInvalidError(
+            f"Template '{tmpl.name}' has no usable subnet ({tmpl.subnet_template!r}): edit it "
+            "to a subnet in CIDR form such as 10.0.30.0/24, then apply it again. Nothing was "
+            "created"
+        ) from None
+    gateway = (tmpl.gateway_ip_template or "").strip()
+    if not gateway:
+        first = next(iter(network.hosts()), None)
+        if first is None:
+            raise TemplateInvalidError(
+                f"Template '{tmpl.name}': {tmpl.subnet_template} has no host address for a "
+                "gateway. Nothing was created"
+            )
+        return tmpl.subnet_template, str(first)
+    try:
+        inside = ipaddress.ip_address(gateway) in network
+    except ValueError:
+        inside = False
+    if not inside:
+        raise TemplateInvalidError(
+            f"Template '{tmpl.name}': gateway {gateway!r} is not an address in "
+            f"{tmpl.subnet_template}. Nothing was created"
+        )
+    return tmpl.subnet_template, gateway
 
 
 class TemplateService:
@@ -94,6 +132,7 @@ class TemplateService:
         name: str,
         vlan_id: int,
         subnet_template: str,
+        gateway_ip_template: str = "",
         purpose: str = VLANPurpose.GENERAL,
         description: str | None = None,
         dhcp_enabled: bool = True,
@@ -119,6 +158,7 @@ class TemplateService:
             description=description,
             vlan_id=vlan_id,
             subnet_template=subnet_template,
+            gateway_ip_template=gateway_ip_template,
             purpose=purpose,
             dhcp_enabled=dhcp_enabled,
             dhcp_options=dhcp_options or {},
@@ -149,6 +189,7 @@ class TemplateService:
             "description",
             "vlan_id",
             "subnet_template",
+            "gateway_ip_template",
             "purpose",
             "dhcp_enabled",
             "dhcp_options",
@@ -204,6 +245,7 @@ class TemplateService:
         tag already exists at the site.
         """
         tmpl = await self.get_template(template_id, org_id=org_id)
+        subnet, gateway = _addresses(tmpl)
 
         # Check for existing canonical VLAN at this site with same tag
         existing = await self.db.execute(
@@ -226,8 +268,8 @@ class TemplateService:
             name=tmpl.name,
             description=tmpl.description,
             purpose=tmpl.purpose,
-            subnet=tmpl.subnet_template,
-            gateway_ip=tmpl.gateway_ip_template,
+            subnet=subnet,
+            gateway_ip=gateway,
             management_state=ManagementState.MANAGED,
             template_id=tmpl.id,
             dhcp_enabled=tmpl.dhcp_enabled,

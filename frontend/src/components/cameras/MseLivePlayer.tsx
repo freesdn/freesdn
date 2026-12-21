@@ -23,6 +23,8 @@ const CANDIDATE_CODECS = [
 
 interface MseLivePlayerProps {
   cameraId: string;
+  /** The video's accessible name (the camera or channel it shows); without one a screen reader says only "video". */
+  label?: string;
   quality: 'main' | 'sub';
   className?: string;
   muted?: boolean;
@@ -49,6 +51,7 @@ export function MseLivePlayer({
   muted = true,
   onError,
   onPlaying,
+  label,
 }: MseLivePlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const onErrorRef = useRef(onError);
@@ -196,7 +199,7 @@ export function MseLivePlayer({
     };
   }, [cameraId, quality, muted]);
 
-  return <video ref={videoRef} playsInline className={className} />;
+  return <video ref={videoRef} aria-label={label} playsInline className={className} />;
 }
 
 export default MseLivePlayer;

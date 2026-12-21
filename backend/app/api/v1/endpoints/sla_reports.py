@@ -37,6 +37,7 @@ from app.api.v1.deps import get_db
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import site_ids_for_request
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.models.sla import SLAPolicy, SLAReportDelivery
 from app.services.sla import SLAMonitoringService
 from app.services.sla_calendar import ScheduleTimingError, validate_timezone
@@ -423,7 +424,7 @@ async def create_schedule(
             current_user=user,
         )
     except ReportDeliveryError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        raise HTTPException(status_code=422, detail=reply_text(str(exc))) from None
     except ScheduleAuthorizationError:
         raise HTTPException(status_code=404, detail="SLA policy not found") from None
     await db.commit()
@@ -468,7 +469,7 @@ async def update_schedule(
             current_user=user,
         )
     except ReportDeliveryError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        raise HTTPException(status_code=422, detail=reply_text(str(exc))) from None
     except ScheduleAuthorizationError:
         raise HTTPException(status_code=404, detail="SLA policy not found") from None
     except ScheduleTimingError:

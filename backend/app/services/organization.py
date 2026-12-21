@@ -394,13 +394,12 @@ class OrganizationService:
 
         return org
 
-    async def delete_organization(self, org_id: UUID, soft: bool = True) -> bool:
-        """
-        Delete an organization.
+    async def delete_organization(self, org_id: UUID) -> bool:
+        """Delete an organization: marked deleted and inactive, its members signed out.
 
-        Args:
-            org_id: Organization ID
-            soft: If True, mark as deleted. If False, permanently delete.
+        Never a permanent delete (SORT row 100): removing the row would remove its
+        automation rules with it, past the guard that keeps a rule with an unfinished
+        run, and nothing asked for one.
         """
         org = await self.get_organization(org_id)
         if not org:
@@ -411,17 +410,13 @@ class OrganizationService:
                 f"Organization {org_id} holds the last active super admin account"
             )
 
-        if soft:
-            org.deleted_at = datetime.now(UTC)
-            org.is_active = False  # there is no status column to mark CANCELLED
-            await sign_out_organization_members(self.db, org.id)
-        else:
-            await self.db.delete(org)
+        org.deleted_at = datetime.now(UTC)
+        org.is_active = False  # there is no status column to mark CANCELLED
+        await sign_out_organization_members(self.db, org.id)
 
         await self.db.commit()
-        # A hard delete retires the members too (their organization is gone).
         await close_retired_organization_sockets(org_id)
-        logger.info("Deleted organization: %s (soft=%s)", org_id, soft)
+        logger.info("Deleted organization: %s", org_id)
         return True
 
     # =========================================================================

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, FastAPI
 
+from app.core.startup import MODULE_FAILURES
 from app.modules.base import BaseModule, ModuleLoadError, ModuleState
 from app.modules.enablement import module_enabled_dependency
 from app.modules.registry import ModuleRegistry, module_registry
@@ -128,6 +129,7 @@ class ModuleLoader:
                     discovered.append(module_dir.name)
                     logger.info("Discovered module: %s", module_dir.name)
             except Exception as e:
+                MODULE_FAILURES[module_dir.name] = "discover"
                 logger.error(
                     f"Failed to discover module {module_dir.name}: {e}",
                     exc_info=True,
@@ -310,6 +312,7 @@ class ModuleLoader:
                 module = await self.load_module(module_id)
                 loaded.append(module)
             except ModuleLoadError as e:
+                MODULE_FAILURES[module_id] = "load"
                 logger.error(
                     f"Failed to load module {module_id}: {e}",
                     exc_info=True,
@@ -431,12 +434,20 @@ class ModuleLoader:
                     # per endpoint: a gate applied here cannot be forgotten on a
                     # route added later. Refuses only an EXPLICIT is_enabled=False
                     # row; see app/modules/enablement.py for why a missing row
-                    # must not refuse.
+                    # must not refuse. A preview (coming soon) module, which can
+                    # never be enabled, is refused outright.
                     app.include_router(
                         router,
                         prefix=f"{prefix}/{module.id}",
                         tags=[module.name],
-                        dependencies=[Depends(module_enabled_dependency(module.id))],
+                        dependencies=[
+                            Depends(
+                                module_enabled_dependency(
+                                    module.id,
+                                    preview=bool(getattr(module.manifest, "coming_soon", False)),
+                                )
+                            )
+                        ],
                     )
                     registered.add(key)
                     # Invalidate a schema generated before optional modules loaded.
@@ -445,6 +456,7 @@ class ModuleLoader:
                         f"Registered routes for module: {module.id} at {prefix}/{module.id}"
                     )
             except Exception as e:
+                MODULE_FAILURES[module.id] = "routes"
                 logger.error(
                     f"Failed to register routes for {module.id}: {e}",
                     exc_info=True,
@@ -502,3 +514,41 @@ async def load_modules(app: FastAPI) -> ModuleLoader:
     loader.register_routes(app)
 
     return loader
+
+
+# Set in each Celery prefork child by ``worker_process_init``. A child is forked
+# before ``worker_ready`` loads the modules in the worker's main process, so it
+# starts with an empty module registry: a scheduled backup there found only the
+# core contributor and stored an archive without VoIP, camera or firewall data as
+# if it were complete.
+_in_worker_child = False
+
+
+def mark_worker_child() -> None:
+    """Record that this process is a Celery worker child (see ``worker_process_init``)."""
+    global _in_worker_child
+    _in_worker_child = True
+
+
+async def ensure_worker_modules_loaded() -> bool:
+    """Load the modules in a Celery worker child that has none yet.
+
+    Returns True in a worker child, where the caller should look for contributors the
+    modules brought; a load that loaded nothing is tried again on the next call.
+    Whether everything loaded is judged by the backup's expected contributors
+    (``app/services/backup_contributors/completeness.py``). Outside a worker child it
+    does nothing and returns False: the API process loads the modules at startup, and
+    a test registers what it needs.
+    """
+    if not _in_worker_child:
+        return False
+    if module_registry.modules:
+        return True
+    try:
+        loader = ModuleLoader()
+        if loader.discover_modules():
+            await loader.load_all_modules()
+        logger.info("Loaded %d module(s) in a worker process", len(module_registry.modules))
+    except Exception:
+        logger.warning("Failed to load the modules in a worker process", exc_info=True)
+    return True

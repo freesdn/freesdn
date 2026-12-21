@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Coroutine
@@ -23,6 +24,29 @@ from typing import Any, cast
 import redis.asyncio as redis
 
 logger = logging.getLogger(__name__)
+
+#: The events published again on purpose, with the same id: an alert's ``alert.fired``
+#: and its resolution's ``alert.resolved`` are retried for a day
+#: (``ANNOUNCE_GIVE_UP_SECONDS``, then claims of up to an hour). Each process remembers
+#: their ids that long, apart from the other events'
+#: (50,000 other events evicted one; G05-8 for the firing's). A distribution run's
+#: end is published again under its own id until one publish reaches another
+#: process, for up to 12 hours (SORT row 144).
+REPUBLISHED_EVENT_TYPES = frozenset(
+    {
+        "alert.fired",
+        "alert.resolved",
+        "gateway.distribution.completed",
+        "gateway.distribution.failed",
+    }
+)
+REPUBLISH_HORIZON_SECONDS = 26 * 3600
+#: At most this many remembered; past it the oldest go first (and it is logged).
+REPUBLISHED_IDS_MAX = 1_000_000
+
+
+class EventNotDelivered(RuntimeError):
+    """A publish that had to reach another process (``fanout_required``) reached none."""
 
 
 class EventPriority(StrEnum):
@@ -216,6 +240,9 @@ class InMemoryEventStore:
     async def append(self, event: Event) -> None:
         self.events.append(event)
 
+    async def has(self, event_id: str) -> bool:
+        return any(e.id == event_id for e in self.events)
+
     async def get_by_correlation(self, correlation_id: str) -> list[Event]:
         return [e for e in self.events if e.correlation_id == correlation_id]
 
@@ -245,14 +272,25 @@ class EventBus:
         self._pubsub: redis.client.PubSub | None = None
         self._store = InMemoryEventStore()
         self._running = False
+        # Set while stopping to listen: the listener dispatches what it received
+        # before its unsubscription was answered, then ends.
+        self._draining = False
+        # Set while the listener dispatches a message: a stop's drain that ends then
+        # leaves that dispatch to finish, and nothing more is read.
+        self._dispatching = False
         self._listener_task: asyncio.Task[None] | None = None
         # IDs of events this process has already dispatched locally. The
         # Redis listener consults this set so that events produced *in
         # this process* (already dispatched at publish() time) are not
         # dispatched a second time when they come back over pub/sub.
         # Bounded to avoid unbounded memory growth on long-running buses.
-        self._locally_dispatched_ids: deque[str] = deque(maxlen=10000)
+        # Also the events another process published: one published again (a retry
+        # publishes the same id) is dispatched here once.
+        self._locally_dispatched_ids: deque[str] = deque(maxlen=50000)
         self._locally_dispatched_set: set[str] = set()
+        # The ids of :data:`REPUBLISHED_EVENT_TYPES` dispatched here, until when they
+        # are remembered (``time.monotonic()``), oldest first.
+        self._republished_until: dict[str, float] = {}
         # Per-process monotonic counter stamped onto each event in
         # :meth:`publish`. Wrapped in an asyncio.Lock so concurrent
         # publishers see strictly increasing values *within this process*.
@@ -260,8 +298,10 @@ class EventBus:
         self._seq_counter: int = 0
         self._seq_lock: asyncio.Lock = asyncio.Lock()
 
-    async def connect(self) -> None:
-        """Connect to Redis if URL provided."""
+    async def connect(self, *, listen: bool = True) -> None:
+        """Connect to Redis if URL provided, and listen to the other processes' events
+        unless ``listen`` is false (:meth:`start_listening` then begins it: the API
+        listens only once its subscribers run; gate 11, High 1)."""
         if self._redis_url:
             # Cast to ``str`` defensively — when ``self._redis_url`` is
             # sourced from a Pydantic settings field it may arrive as a
@@ -281,14 +321,72 @@ class EventBus:
 
             # socket_timeout=None: pub/sub listen() is a long-lived blocking read.
             self._redis = get_async_redis(socket_connect_timeout=5, socket_timeout=None)
-            self._pubsub = self._redis.pubsub()
-            # Pattern matches both legacy 'freesdn:events:{category}' and
-            # org-scoped 'freesdn:events:{category}:{org_id}' channels since
-            # Redis glob '*' spans ':' separators.
-            await self._pubsub.psubscribe("freesdn:events:*")
-            self._running = True
-            self._listener_task = asyncio.create_task(self._listen_redis())
             logger.info("EventBus connected to Redis")
+            if listen:
+                await self._listen_start()
+
+    async def _listen_start(self) -> None:
+        """Subscribe to every event channel and start the listener."""
+        assert self._redis is not None
+        pubsub = self._redis.pubsub()
+        # Pattern matches both legacy 'freesdn:events:{category}' and
+        # org-scoped 'freesdn:events:{category}:{org_id}' channels since
+        # Redis glob '*' spans ':' separators.
+        try:
+            await pubsub.psubscribe("freesdn:events:*")
+        except Exception:
+            # Closed, not kept: the application tries again (B23), each try with a
+            # pubsub of its own.
+            with contextlib.suppress(Exception):
+                await cast(Callable[[], Awaitable[None]], pubsub.aclose)()
+            raise
+        self._pubsub = pubsub
+        self._running = True
+        self._listener_task = asyncio.create_task(self._listen_redis())
+        logger.info("EventBus listening")
+
+    async def stop_listening(self, *, drain: float = 1.5) -> None:
+        """Stop receiving the other processes' events, keeping the client to publish:
+        a process stopping its subscribers no longer counts as their receiver.
+
+        Unsubscribed first, so Valkey no longer counts it; the messages it received
+        before the unsubscription was answered are then dispatched to the subscribers,
+        still subscribed, and the listener ends on its own (gate 11, High 1: it
+        was cancelled mid-delivery while Valkey still counted it). Cancelled only past
+        ``drain`` seconds.
+
+        A message being dispatched when ``drain`` runs out is left to finish on its own,
+        and the listener reads nothing after it: cancelled there, a plugin's event this
+        process had claimed was handled by no process, the others having left it to this
+        one (High). The stop itself does not wait for it: automation's stop
+        starts once listening ends, and is budgeted to fit the graceful timeout from
+        there. :meth:`disconnect`, at the end of the teardown, cancels what is left."""
+        listener, pubsub = self._listener_task, self._pubsub
+        left: asyncio.Task[None] | None = None
+        if pubsub is not None:
+            with contextlib.suppress(Exception):
+                await pubsub.punsubscribe()
+        self._draining = True
+        try:
+            if listener:
+                try:
+                    await asyncio.wait_for(asyncio.shield(listener), timeout=drain)
+                except Exception:
+                    if self._dispatching and not listener.done():
+                        # Not running any more, it ends after this dispatch.
+                        left = listener
+                    else:
+                        listener.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await listener
+        finally:
+            self._running = False
+            self._draining = False
+            self._listener_task = left
+            self._pubsub = None
+        if pubsub:
+            with contextlib.suppress(Exception):
+                await cast(Callable[[], Awaitable[None]], pubsub.aclose)()
 
     async def disconnect(self) -> None:
         """Release loop-bound resources, including after a partial startup."""
@@ -326,20 +424,33 @@ class EventBus:
                 pubsub = self._pubsub
                 if pubsub is None:
                     return
-                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                draining = self._draining
+                message = await pubsub.get_message(
+                    ignore_subscribe_messages=not draining, timeout=1.0
+                )
+                if draining and (message is None or message["type"] == "punsubscribe"):
+                    # Every message sent before the unsubscription came before its
+                    # answer: all of them are dispatched.
+                    return
                 if message and message["type"] == "pmessage":
                     data = json.loads(message["data"])
                     event = Event.from_dict(data)
                     # NOTE: avoid double-dispatch — publish() already
                     # dispatched this event locally before sending to
-                    # Redis. Only dispatch events that originated in
-                    # another process.
-                    if event.id in self._locally_dispatched_set:
+                    # Redis, and another process may publish one again (a
+                    # retry publishes the same id): each event once here.
+                    if not self._mark_local(event):
                         continue
-                    await self._dispatch_local(event)
+                    self._dispatching = True
+                    try:
+                        await self._dispatch_local(event)
+                    finally:
+                        self._dispatching = False
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                if self._draining:
+                    return
                 logger.warning("EventBus Redis listener error: %s. Reconnecting in 5 s…", e)
                 await asyncio.sleep(5)
                 if not self._running:
@@ -376,9 +487,13 @@ class EventBus:
                     logger.error("EventBus reconnect failed: %s", reconnect_err)
 
     async def start_listening(self) -> None:
-        """Start listening for events (alias for connect for backward compat)."""
-        if not self._running and self._redis_url:
+        """Start listening for events (connecting first when not connected)."""
+        if self._running or not self._redis_url:
+            return
+        if self._redis is None:
             await self.connect()
+        else:
+            await self._listen_start()
 
     def subscribe(
         self,
@@ -429,8 +544,12 @@ class EventBus:
                     return True
         return False
 
-    async def publish(self, event: Event) -> None:
+    async def publish(self, event: Event, *, fanout_required: bool = False) -> None:
         """Publish event to all subscribers and Redis.
+
+        ``fanout_required``: a caller that retries until the event reached the other
+        processes (an alert's resolution) is told when it did not: a failed Redis
+        publish raises instead of being logged and dropped.
 
         The Redis channel is scoped by organization_id so that a subscriber
         interested only in a specific tenant can PSUBSCRIBE to
@@ -463,6 +582,37 @@ class EventBus:
                 self._seq_counter += 1
                 event.sequence = self._seq_counter
 
+        org_scope = event.organization_id or "system"
+        channel = f"freesdn:events:{event.category.value}:{org_scope}"
+        # default=str so a UUID/datetime/Enum that reaches a payload serializes
+        # instead of raising. Without it, publish() raises TypeError and every
+        # caller that publishes before doing its real work dies -- which is how
+        # controller discovery was killed before it ever contacted a device.
+        body = json.dumps(event.to_dict(), default=str)
+
+        if fanout_required:
+            # Out to the other processes first, and only once one received it: a
+            # caller that retries publishes the same event (its id) again, so this
+            # process's subscribers see it once, with the publish that reached the
+            # others (or from the listener, when that publish came back first),
+            # never once per try. Nothing is marked before: a try that failed would
+            # have its next publish, made by another process, skipped here.
+            receivers = await self._fan_out(channel, body)
+            if not receivers:
+                raise EventNotDelivered(
+                    f"{event.event_type} reached no subscriber in another process"
+                )
+            if self._mark_local(event):
+                await self._store.append(event)
+                await self._dispatch_local(event)
+            elif not await self._store.has(event.id):
+                # This process's listener dispatched its own publish first (Valkey
+                # delivers to subscribers before it answers PUBLISH), and the listener
+                # keeps no history: the event is still this process's, once (gate 11
+                # , Medium).
+                await self._store.append(event)
+            return
+
         await self._store.append(event)
 
         # Record before local dispatch so the Redis listener (which may
@@ -476,14 +626,6 @@ class EventBus:
 
         # Always dispatch to local subscribers in the producing process.
         await self._dispatch_local(event)
-
-        org_scope = event.organization_id or "system"
-        channel = f"freesdn:events:{event.category.value}:{org_scope}"
-        # default=str so a UUID/datetime/Enum that reaches a payload serializes
-        # instead of raising. Without it, publish() raises TypeError and every
-        # caller that publishes before doing its real work dies -- which is how
-        # controller discovery was killed before it ever contacted a device.
-        body = json.dumps(event.to_dict(), default=str)
 
         if self._redis:
             await self._redis.publish(channel, body)
@@ -520,13 +662,70 @@ class EventBus:
                     event.event_type,
                     channel,
                 )
-            except Exception:  # noqa: BLE001 - never fail a task over telemetry
+            except Exception as exc:  # noqa: BLE001 - never fail a task over telemetry
+                from app.core.task_time_limit import time_limit_in
+
+                if time_limit_in(exc):
+                    raise  # the task's time limit ends it
                 logger.warning(
                     "Could not publish %s to Redis from a non-lifespan process; "
                     "subscribers in other processes will not see it",
                     event.event_type,
                     exc_info=True,
                 )
+
+    def _mark_local(self, event: Event) -> bool:
+        """Note ``event`` as dispatched here, so the Redis listener (which may receive
+        this process's own publish back, or another process's publish again) skips it.
+        False when it already was. An event published again on purpose
+        (:data:`REPUBLISHED_EVENT_TYPES`) is remembered for its whole retry horizon."""
+        now = time.monotonic()
+        if event.id in self._locally_dispatched_set:
+            return False
+        if self._republished_until.get(event.id, 0.0) > now:
+            return False
+        if len(self._locally_dispatched_ids) == self._locally_dispatched_ids.maxlen:
+            old_id = self._locally_dispatched_ids[0]
+            self._locally_dispatched_set.discard(old_id)
+        self._locally_dispatched_ids.append(event.id)
+        self._locally_dispatched_set.add(event.id)
+        if event.event_type in REPUBLISHED_EVENT_TYPES:
+            self._remember_republished(event.id, now)
+        return True
+
+    def _remember_republished(self, event_id: str, now: float) -> None:
+        """Remember ``event_id`` for :data:`REPUBLISH_HORIZON_SECONDS`; the ones past
+        theirs go (all have the same horizon, so the oldest are first)."""
+        remembered = self._republished_until
+        remembered.pop(event_id, None)
+        remembered[event_id] = now + REPUBLISH_HORIZON_SECONDS
+        while remembered:
+            oldest = next(iter(remembered))
+            if remembered[oldest] > now and len(remembered) <= REPUBLISHED_IDS_MAX:
+                break
+            if remembered[oldest] > now:
+                logger.warning(
+                    "EventBus: more than %d republished event ids within their horizon; "
+                    "the oldest is forgotten early",
+                    REPUBLISHED_IDS_MAX,
+                )
+            del remembered[oldest]
+
+    async def _fan_out(self, channel: str, body: str) -> int:
+        """Publish ``body`` on ``channel`` through Valkey: how many subscribers
+        received it (``PUBLISH``'s answer; 0 when no other process listens). Raises
+        when it could not be sent."""
+        answer: Any
+        if self._redis:
+            answer = await self._redis.publish(channel, body)
+        else:
+            from app.core.redis_client import get_sync_redis
+
+            def _send() -> Any:
+                return get_sync_redis().publish(channel, body)
+
+            answer = await asyncio.to_thread(_send)
+        return int(answer or 0)
 
     async def subscribe_redis_for_org(self, organization_id: str) -> None:
         """Narrow the active Redis pattern subscription to a single org.
@@ -540,6 +739,85 @@ class EventBus:
             return
         # Add a more specific pattern alongside (or instead of) the wildcard.
         await self._pubsub.psubscribe(f"freesdn:events:*:{organization_id}")
+
+    #: How long :meth:`claim_once` waits for Valkey's answer.
+    _CLAIM_TIMEOUT_SECONDS = 2.0
+
+    async def claim_once(self, key: str, seconds: int) -> bool | None:
+        """Claim ``key`` across processes for ``seconds``. True when this process has
+        it, False when another process took it first, None without an answer: no Valkey
+        here (then no event crosses processes either), or neither the claim nor a read
+        of it answered within :data:`_CLAIM_TIMEOUT_SECONDS` each.
+
+        A claim whose answer was lost may still have landed, and another worker's may
+        have: the claim carries a token and is read back. Taken as no answer, a worker
+        handled the event beside the one that had it (High)."""
+        client = self._redis
+        if client is None:
+            return None
+        token = uuid.uuid4().hex
+        try:
+            answer = await asyncio.wait_for(
+                client.set(key, token, nx=True, ex=seconds), self._CLAIM_TIMEOUT_SECONDS
+            )
+        except Exception:  # noqa: BLE001 - the timeout too: read it back
+            logger.debug("Event claim got no answer from Valkey; reading it", exc_info=True)
+        else:
+            return answer is True
+        try:
+            holder = await asyncio.wait_for(client.get(key), self._CLAIM_TIMEOUT_SECONDS)
+            if holder is None:
+                # Neither claim landed (or it lapsed): claimed now, once more.
+                taken = await asyncio.wait_for(
+                    client.set(key, token, nx=True, ex=seconds), self._CLAIM_TIMEOUT_SECONDS
+                )
+                if taken is True:
+                    return True
+                holder = await asyncio.wait_for(client.get(key), self._CLAIM_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 - the timeout too: no answer
+            logger.debug("Event claim read got no answer from Valkey", exc_info=True)
+            return None
+        if isinstance(holder, bytes):
+            holder = holder.decode("utf-8", "replace")
+        if holder is None:
+            return None
+        return bool(holder == token)
+
+    #: Lets a hold go only while its own token still has it.
+    _RELEASE_LUA = (
+        "if redis.call('get', KEYS[1]) == ARGV[1] then "
+        "return redis.call('del', KEYS[1]) end return 0"
+    )
+
+    async def hold(self, key: str, token: str, seconds: int) -> bool | None:
+        """Take ``key`` across processes for ``seconds``, as ``token``. True when this
+        caller has it, False while another holds it, None without an answer (as
+        :meth:`claim_once`). Let go with :meth:`release`."""
+        client = self._redis
+        if client is None:
+            return None
+        try:
+            answer = await asyncio.wait_for(
+                client.set(key, token, nx=True, ex=seconds), self._CLAIM_TIMEOUT_SECONDS
+            )
+        except Exception:  # noqa: BLE001 - the timeout too: no answer
+            logger.debug("Event hold got no answer from Valkey", exc_info=True)
+            return None
+        return answer is True
+
+    async def release(self, key: str, token: str) -> None:
+        """Let ``key`` go if ``token`` still holds it: a hold that lapsed and was taken
+        by another stays that one's. Without an answer it lapses on its own."""
+        client = self._redis
+        if client is None:
+            return
+        try:
+            await asyncio.wait_for(
+                cast("Awaitable[Any]", client.eval(self._RELEASE_LUA, 1, key, token)),
+                self._CLAIM_TIMEOUT_SECONDS,
+            )
+        except Exception:  # noqa: BLE001 - it lapses on its own
+            logger.debug("Event hold release got no answer from Valkey", exc_info=True)
 
     # Per-handler budget for local dispatch. A subscriber must not be
     # allowed to wedge the publisher. Tuned generously (10s) because
@@ -855,7 +1133,33 @@ async def publish_device_event(
         organization_id=organization_id,
         payload={"device_id": device_id, "site_id": site_id, **payload},
     )
+    if event_type == EventType.DEVICE_STATUS_CHANGED:
+        await _store_device_status_change(event, organization_id, site_id)
     await bus.publish(event)
+
+
+async def _store_device_status_change(
+    event: Event, organization_id: str | None, site_id: str | None
+) -> None:
+    """A device's status change is stored too, before it is published: the alert
+    rules' pattern check counts stored events, and on the bus alone a device-status
+    pattern never counted a transition. The camera
+    alerts are stored the same way. Best effort: a store that fails still publishes.
+    Every publisher sends it after the commit that made the change, so a change a
+    rollback undid is never counted."""
+    try:
+        from app.db.session import get_logdb_celery_factory
+        from app.services.event_service import EventService
+
+        async with get_logdb_celery_factory()() as logdb:
+            await EventService(logdb).persist_event(
+                event,
+                organization_id=uuid.UUID(str(organization_id)) if organization_id else None,
+                site_id=uuid.UUID(str(site_id)) if site_id else None,
+            )
+            await logdb.commit()
+    except Exception as exc:  # noqa: BLE001 - the live event still goes out
+        logger.warning("A device status change was not stored (%s)", type(exc).__name__)
 
 
 async def publish_controller_event(

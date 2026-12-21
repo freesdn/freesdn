@@ -10,16 +10,20 @@
  */
 
 import { useState, useEffect, useMemo } from "react";
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm, Controller } from "react-hook-form";
 import { camerasApi } from "@/lib/api";
 import type { PTZPatrol, PTZPatrolAction } from "@/lib/api";
+import type { PTZTourWriteResult } from "@/lib/api/cameras";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { ErrorState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { IntegerInput } from "@/components/ui/integer-input";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
@@ -49,6 +53,7 @@ import {
   XCircle,
   Pencil,
 } from "lucide-react";
+import { getApiErrorMessage } from "@/lib/api/errors";
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -78,11 +83,14 @@ function TourCard({
 }) {
   const { t } = useTranslation("common");
   const qc = useQueryClient();
-  const { canPtz, canManagePtz } = useCameraControlPermissions();
+  const { canPtz, canManagePtz, liveBlocked } = useCameraControlPermissions();
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "success" | "error">("idle");
+  const settle = useTimeoutSlot();
   const runReason = canPtz ? undefined : t("CameraPermissions.needsPtzTour");
+  // Read-only mode refuses starting a patrol; Stop tour still goes through, so a camera is never left on patrol.
+  const startReason = runReason ?? (liveBlocked ? t("CameraPermissions.readOnlyTour") : undefined);
   const manageReason = canManagePtz ? undefined : t("CameraPermissions.needsManagePtzTour");
 
   const tourForm = useForm<TourFormValues>({
@@ -111,6 +119,19 @@ function TourCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tour]);
 
+  // A save, start or stop the camera refused answers 200 with `success: false` (the backend's response model keeps
+  // only the flag and the camera's HTTP status). Until 2026-12-08 that read as done.
+  const cameraAccepted = <T extends { data: PTZTourWriteResult }>(res: T): T => {
+    if (res.data.success === false) {
+      throw new Error(
+        res.data.status_code
+          ? t("PTZToursPanel.refusedCode", { code: res.data.status_code })
+          : t("PTZToursPanel.refused"),
+      );
+    }
+    return res;
+  };
+
   const saveMutation = useMutation({
     mutationFn: () => {
       const v = tourForm.getValues();
@@ -118,36 +139,35 @@ function TourCard({
         name: v.name,
         enabled: v.enabled,
         actions: v.actions.map(({ preset_id, dwell, speed }) => ({ preset_id, dwell, speed })),
-      });
+      }).then(cameraAccepted);
     },
-    onMutate: () => setSaveStatus("saving"),
+    onMutate: () => {
+      settle.cancel();
+      setSaveStatus("saving");
+    },
     onSuccess: () => {
       setSaveStatus("success");
       setEditing(false);
       qc.invalidateQueries({ queryKey: ["camera", cameraId, "ptz-tours"] });
-      setTimeout(() => setSaveStatus("idle"), 2000);
+      settle.schedule(() => setSaveStatus("idle"), 2000);
     },
-    onError: () => {
-      setSaveStatus("error");
-      setTimeout(() => setSaveStatus("idle"), 3000);
-    },
+    onError: () => setSaveStatus("error"),
   });
 
   const deleteMutation = useMutation({
     mutationFn: () => camerasApi.deletePTZTour(cameraId, tour.id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["camera", cameraId, "ptz-tours"] }),
-    onError: () => setSaveStatus("error"),
   });
 
   const startMutation = useMutation({
-    mutationFn: () => camerasApi.startPTZTour(cameraId, tour.id),
-    onError: () => setSaveStatus("error"),
+    mutationFn: () => camerasApi.startPTZTour(cameraId, tour.id).then(cameraAccepted),
   });
 
   const stopMutation = useMutation({
-    mutationFn: () => camerasApi.stopPTZTour(cameraId, tour.id),
-    onError: () => setSaveStatus("error"),
+    mutationFn: () => camerasApi.stopPTZTour(cameraId, tour.id).then(cameraAccepted),
   });
+  // A start and a stop in flight together race on the camera: one command at a time per tour.
+  const commandPending = startMutation.isPending || stopMutation.isPending;
 
   return (
     <Card>
@@ -159,7 +179,7 @@ function TourCard({
               control={tourForm.control}
               name="name"
               render={({ field }) => (
-                <Input
+                <Input aria-label={t('common:nameLabel')}
                   value={field.value}
                   onChange={field.onChange}
                   className="h-7 text-sm w-40"
@@ -183,12 +203,12 @@ function TourCard({
 
         <div className="flex items-center gap-1.5">
           {/* Start/Stop: cameras.ptz */}
-          <DisabledReason reason={runReason}>
+          <DisabledReason reason={startReason}>
             <Button
               variant="outline"
               size="sm"
               className="h-7 text-xs gap-1"
-              disabled={!isOnline || !tour.enabled || !canPtz}
+              disabled={!isOnline || !tour.enabled || !canPtz || liveBlocked || commandPending}
               onClick={() => startMutation.mutate()}
             >
               {startMutation.isPending ? (
@@ -204,10 +224,14 @@ function TourCard({
               variant="outline"
               size="sm"
               className="h-7 text-xs gap-1"
-              disabled={!isOnline || !canPtz}
+              disabled={!isOnline || !canPtz || commandPending}
               onClick={() => stopMutation.mutate()}
             >
-              <Square className="h-3 w-3" />
+              {stopMutation.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Square className="h-3 w-3" />
+              )}
               {t("PTZToursPanel.actions.stop")}
             </Button>
           </DisabledReason>
@@ -219,7 +243,7 @@ function TourCard({
               size="icon"
               className="h-7 w-7"
               disabled={!canManagePtz}
-              aria-label={t("PTZToursPanel.actions.edit")}
+              aria-label={t("PTZToursPanel.actions.edit")} title={t("PTZToursPanel.actions.edit")}
               onClick={() => setEditing(!editing)}
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -231,7 +255,7 @@ function TourCard({
               size="icon"
               className="h-7 w-7 text-destructive"
               disabled={!canManagePtz}
-              aria-label={t("PTZToursPanel.actions.delete")}
+              aria-label={t("PTZToursPanel.actions.delete")} title={t("PTZToursPanel.actions.delete")}
               onClick={() => setConfirmDelete(true)}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -240,7 +264,33 @@ function TourCard({
         </div>
       </CardHeader>
 
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      {/* Start, stop and delete run from the header: their failure is shown here, with the reason. */}
+      {(() => {
+        const failed = [startMutation, stopMutation, deleteMutation].find((m) => m.isError);
+        if (failed) {
+          return (
+            <CardContent className="pt-0">
+              <p role="alert" className="flex items-center gap-1 text-xs text-destructive">
+                <XCircle className="h-3.5 w-3.5 shrink-0" /> {getApiErrorMessage(failed.error)}
+              </p>
+            </CardContent>
+          );
+        }
+        // The later of an accepted start or stop: the camera accepted the command (it does not report the tour running).
+        const accepted = [startMutation, stopMutation]
+          .filter((m) => m.isSuccess)
+          .sort((a, b) => b.submittedAt - a.submittedAt)[0];
+        return accepted ? (
+          <CardContent className="pt-0">
+            <p role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+              {accepted === startMutation ? t("PTZToursPanel.startAccepted") : t("PTZToursPanel.stopAccepted")}
+            </p>
+          </CardContent>
+        ) : null;
+      })()}
+
+      <AlertDialog open={confirmDelete} onOpenChange={(o) => { if (!deleteMutation.isPending) setConfirmDelete(o); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("PTZToursPanel.confirmDelete")}</AlertDialogTitle>
@@ -269,7 +319,7 @@ function TourCard({
               control={tourForm.control}
               name="enabled"
               render={({ field }) => (
-                <Switch checked={field.value} onCheckedChange={field.onChange} />
+                <Switch aria-label={t("PTZToursPanel.enabled")} checked={field.value} onCheckedChange={field.onChange} />
               )}
             />
             <Label className="text-sm">{t("PTZToursPanel.enabled")}</Label>
@@ -296,7 +346,7 @@ function TourCard({
                 <div className="flex items-center gap-2 py-1.5 px-3 rounded-md border bg-muted/20">
                   {/* Reorder arrows */}
                   <div className="flex flex-col gap-0.5 shrink-0">
-                    <Button
+                    <Button aria-label={t('common:moveUp')} title={t('common:moveUp')}
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5"
@@ -305,7 +355,7 @@ function TourCard({
                     >
                       <ChevronUp className="h-3 w-3" />
                     </Button>
-                    <Button
+                    <Button aria-label={t('common:moveDown')} title={t('common:moveDown')}
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5"
@@ -328,13 +378,12 @@ function TourCard({
                       control={tourForm.control}
                       name={`actions.${index}.preset_id` as const}
                       render={({ field }) => (
-                        <Input
-                          type="number"
+                        <IntegerInput aria-label={t('PTZToursPanel.fields.preset')}
                           min={1}
                           max={255}
                           value={field.value}
-                          onChange={(e) =>
-                            field.onChange(Math.max(1, Math.min(255, Number(e.target.value))))
+                          onValueChange={(n) =>
+                            field.onChange(n)
                           }
                           className="h-7 w-16 text-xs"
                         />
@@ -349,13 +398,12 @@ function TourCard({
                       control={tourForm.control}
                       name={`actions.${index}.dwell` as const}
                       render={({ field }) => (
-                        <Input
-                          type="number"
+                        <IntegerInput aria-label={t('PTZToursPanel.fields.dwell')}
                           min={1}
                           max={300}
                           value={field.value}
-                          onChange={(e) =>
-                            field.onChange(Math.max(1, Math.min(300, Number(e.target.value))))
+                          onValueChange={(n) =>
+                            field.onChange(n)
                           }
                           className="h-7 w-16 text-xs"
                         />
@@ -388,7 +436,7 @@ function TourCard({
                   </div>
 
                   {/* Remove */}
-                  <Button
+                  <Button aria-label={t('common:remove')} title={t('common:remove')}
                     variant="ghost"
                     size="icon"
                     className="h-7 w-7 shrink-0 text-destructive"
@@ -410,7 +458,7 @@ function TourCard({
               )}
               {saveStatus === "error" && (
                 <span className="flex items-center gap-1 text-xs text-destructive">
-                  <XCircle className="h-3.5 w-3.5" /> {t("PTZToursPanel.status.failed")}
+                  <XCircle className="h-3.5 w-3.5" /> {getApiErrorMessage(saveMutation.error, t("PTZToursPanel.status.failed"))}
                 </span>
               )}
               <Button
@@ -437,7 +485,7 @@ function TourCard({
 
 export default function PTZToursPanel({ cameraId, isOnline }: PTZToursPanelProps) {
   const { t } = useTranslation("common");
-  const { data: toursRes, isLoading } = useQuery({
+  const { data: toursRes, isLoading, error, refetch } = useQuery({
     queryKey: ["camera", cameraId, "ptz-tours"],
     queryFn: () => camerasApi.getPTZTours(cameraId),
     enabled: isOnline,
@@ -454,11 +502,13 @@ export default function PTZToursPanel({ cameraId, isOnline }: PTZToursPanelProps
           <Route className="h-5 w-5 text-muted-foreground" />
           <CardTitle className="text-base">{t("PTZToursPanel.title")}</CardTitle>
         </div>
-        <Badge variant="outline" className="text-xs">
-          {tours.length === 1
-            ? t("PTZToursPanel.tourCount_one", { count: tours.length })
-            : t("PTZToursPanel.tourCount_other", { count: tours.length })}
-        </Badge>
+        {!error && (
+          <Badge variant="outline" className="text-xs">
+            {tours.length === 1
+              ? t("PTZToursPanel.tourCount_one", { count: tours.length })
+              : t("PTZToursPanel.tourCount_other", { count: tours.length })}
+          </Badge>
+        )}
       </CardHeader>
 
       <CardContent className="space-y-4">
@@ -466,6 +516,8 @@ export default function PTZToursPanel({ cameraId, isOnline }: PTZToursPanelProps
           <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t("PTZToursPanel.loading")}
           </div>
+        ) : error ? (
+          <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />
         ) : tours.length === 0 ? (
           <p className="text-sm text-muted-foreground text-center py-6">
             {t("PTZToursPanel.empty")}

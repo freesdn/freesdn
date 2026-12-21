@@ -22,6 +22,7 @@ import { I18nextProvider, initReactI18next } from 'react-i18next';
 import i18n, { type i18n as I18nInstance } from 'i18next';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { countFormatter } from '@/lib/i18nCountFormatter';
 import { ToastProvider } from '@/components/ui/toast';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -71,13 +72,13 @@ function getTestI18n(): I18nInstance {
   if (_testI18n) return _testI18n;
   const enResources = loadEnResources();
   const instance = i18n.createInstance();
-  instance.use(initReactI18next).init({
+  instance.use(initReactI18next).use(countFormatter).init({
     lng: 'en',
     fallbackLng: 'en',
     defaultNS: 'common',
     ns: Object.keys(enResources),
     resources: { en: enResources },
-    interpolation: { escapeValue: false },
+    interpolation: { escapeValue: false, alwaysFormat: true },
     react: { useSuspense: false },
   });
   _testI18n = instance;

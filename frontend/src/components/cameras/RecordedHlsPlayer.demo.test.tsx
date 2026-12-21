@@ -54,6 +54,7 @@ import { RecordedHlsPlayer } from './RecordedHlsPlayer';
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('RecordedHlsPlayer, demo-mode network isolation', () => {
@@ -87,6 +88,10 @@ describe('RecordedHlsPlayer, demo-mode network isolation', () => {
 
   it('non-demo build: guard is a no-op, the real start-session path runs', async () => {
     demoState.isDemoMode = false;
+    // The real path then polls the session's playlist with fetch(). Answer it here: a unit test sends no request
+    // (this one used to reach localhost:3000).
+    const playlist = vi.fn(async () => new Response('#EXTM3U seg0.ts', { status: 200 }));
+    vi.stubGlobal('fetch', playlist);
 
     render(
       <RecordedHlsPlayer cameraId="cam-1" startTime="2026-06-07T14:30:00Z" />,
@@ -97,5 +102,7 @@ describe('RecordedHlsPlayer, demo-mode network isolation', () => {
       'cam-1',
       expect.objectContaining({ start_time: '2026-06-07T14:30:00Z' }),
     );
+    await waitFor(() => expect(playlist).toHaveBeenCalledTimes(1));
+    expect(String((playlist.mock.calls[0] as unknown[])[0])).toMatch(/\/api\/v1\/cameras\/cam-1\/playback\/hls\/sess-1\.m3u8$/);
   });
 });

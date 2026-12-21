@@ -8,6 +8,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Lock, Shield, FolderOpen, Key, type LucideIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ssoApi, type SSOProviderPublic } from '@/lib/ssoApi';
 import { useAuthStore } from '@/stores/authStore';
 import { isDemoMode } from '@/demo/mode';
@@ -158,10 +160,10 @@ export default function SSOLoginButtons({ onError }: Props) {
       {/* Divider */}
       <div className="relative my-4">
         <div className="absolute inset-0 flex items-center">
-          <div className="w-full border-t border-gray-300 dark:border-gray-600" />
+          <div className="w-full border-t border-border" />
         </div>
         <div className="relative flex justify-center text-sm">
-          <span className="bg-white dark:bg-gray-800 px-2 text-gray-500 dark:text-gray-400">
+          <span className="bg-card px-2 text-muted-foreground">
             {t('orContinueWith', 'Or continue with')}
           </span>
         </div>
@@ -170,14 +172,13 @@ export default function SSOLoginButtons({ onError }: Props) {
       {/* OIDC login buttons */}
       <div className="space-y-2">
         {oidcProviders.map((provider) => (
-          <button
+          <Button
+            type="button"
+            variant="outline"
             key={provider.id}
             onClick={() => handleClick(provider)}
             disabled={loading !== null}
-            className="flex w-full items-center justify-center gap-2 rounded-md border border-gray-300 
-                       bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm 
-                       hover:bg-gray-50 disabled:opacity-50
-                       dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+            className="w-full gap-2"
           >
             {provider.icon_url ? (
               <img src={provider.icon_url} alt="" className="h-5 w-5" />
@@ -189,10 +190,10 @@ export default function SSOLoginButtons({ onError }: Props) {
             )}
             <span>
               {loading === provider.id
-                ? t('redirecting', 'Redirecting...')
+                ? t('redirecting', 'Redirecting…')
                 : t('signInWith', 'Sign in with {{name}}', { name: provider.name })}
             </span>
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -200,59 +201,52 @@ export default function SSOLoginButtons({ onError }: Props) {
       {ldapProviders.length > 0 && !ldapProvider && (
         <div className="mt-2 space-y-2">
           {ldapProviders.map((provider) => (
-            <button
+            <Button
+              type="button"
+              variant="outline"
               key={provider.id}
               onClick={() => handleClick(provider)}
-              className="flex w-full items-center justify-center gap-2 rounded-md border border-gray-300 
-                         bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm 
-                         hover:bg-gray-50
-                         dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+              className="w-full gap-2"
             >
               <FolderOpen className="h-5 w-5" aria-hidden="true" />
               <span>{t('signInWith', 'Sign in with {{name}}', { name: provider.name })}</span>
-            </button>
+            </Button>
           ))}
         </div>
       )}
 
       {/* LDAP credentials form */}
       {ldapProvider && (
-        <div className="mt-3 space-y-2 rounded-md border border-gray-200 p-3 dark:border-gray-600">
-          <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
+        <div className="mt-3 space-y-2 rounded-md border border-border p-3">
+          <p className="text-sm font-medium text-foreground">
             {t('ldapSignIn', 'Sign in with {{name}}', { name: ldapProvider.name })}
           </p>
-          <input
+          <Input aria-label={t('username', 'Username')}
+            autoComplete="username"
             type="text"
             placeholder={t('username', 'Username')}
             value={ldapCreds.username}
             onChange={(e) => setLdapCreds({ ...ldapCreds, username: e.target.value })}
-            className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm 
-                       dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
           />
-          <input
+          <Input aria-label={t('password', 'Password')}
             type="password"
+            autoComplete="current-password"
             placeholder={t('password', 'Password')}
             value={ldapCreds.password}
             onChange={(e) => setLdapCreds({ ...ldapCreds, password: e.target.value })}
-            className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm 
-                       dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
           />
           <div className="flex gap-2">
-            <button
+            <Button
+              type="button"
               onClick={handleLDAP}
               disabled={loading !== null || !ldapCreds.username || !ldapCreds.password}
-              className="flex-1 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground 
-                         hover:bg-primary/90 disabled:opacity-50"
+              className="flex-1"
             >
-              {loading === ldapProvider.id ? t('signingIn', 'Signing in...') : t('signIn', 'Sign In')}
-            </button>
-            <button
-              onClick={() => setLdapProvider(null)}
-              className="rounded-md border border-gray-300 px-4 py-2 text-sm text-gray-700 
-                         hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300"
-            >
+              {loading === ldapProvider.id ? t('signingIn', 'Signing in…') : t('signIn', 'Sign in')}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setLdapProvider(null)}>
               {t('cancel', 'Cancel')}
-            </button>
+            </Button>
           </div>
         </div>
       )}

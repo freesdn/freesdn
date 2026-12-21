@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import type { GatewayLogEntry } from '@/lib/gateway-log-inventory';
+import { useGatewayNotSupported } from './useGatewayNotSupported';
+import { GatewayReturnedNone } from './GatewayLiveReadNotice';
 
 export interface GatewayLogsTabProps {
   fwLogs: GatewayLogEntry[] | null;
@@ -33,6 +35,7 @@ export function GatewayLogsTab({
   const logs = logTab === 'firewall' ? fwLogs : sysLogs;
   const loading = logTab === 'firewall' ? fwLogLoading : sysLogLoading;
   const retry = logTab === 'firewall' ? onRetryFirewallLogs : onRetrySystemLogs;
+  const notSupported = useGatewayNotSupported()(logTab === 'firewall' ? 'logs-firewall' : 'logs-system');
 
   return (
     <Card className="border-border/50">
@@ -43,8 +46,8 @@ export function GatewayLogsTab({
             <CardDescription>{t('GatewayLogsTab.description')}</CardDescription>
           </div>
           <div className="flex gap-1">
-            <Button size="sm" variant={logTab === 'firewall' ? 'default' : 'outline'} onClick={() => setLogTab('firewall')}>{t('GatewayLogsTab.tabs.firewall')}</Button>
-            <Button size="sm" variant={logTab === 'system' ? 'default' : 'outline'} onClick={() => setLogTab('system')}>{t('GatewayLogsTab.tabs.system')}</Button>
+            <Button aria-pressed={logTab === 'firewall'} size="sm" variant={logTab === 'firewall' ? 'default' : 'outline'} onClick={() => setLogTab('firewall')}>{t('GatewayLogsTab.tabs.firewall')}</Button>
+            <Button aria-pressed={logTab === 'system'} size="sm" variant={logTab === 'system' ? 'default' : 'outline'} onClick={() => setLogTab('system')}>{t('GatewayLogsTab.tabs.system')}</Button>
           </div>
         </div>
       </CardHeader>
@@ -52,6 +55,8 @@ export function GatewayLogsTab({
         <CardContent><p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <RefreshCw className="h-4 w-4 animate-spin" /> {t('GatewayLogsTab.loading')}
         </p></CardContent>
+      ) : notSupported ? (
+        <CardContent>{notSupported}</CardContent>
       ) : logs === null ? (
         <CardContent className="space-y-3">
           <p role="status" className="text-sm text-muted-foreground">{t('GatewayLogsTab.unavailable')}</p>
@@ -60,7 +65,7 @@ export function GatewayLogsTab({
           </Button>
         </CardContent>
       ) : (
-        <DataTable data={logs} columns={logColumns} searchable searchPlaceholder={t(logTab === 'firewall' ? 'GatewayLogsTab.searchFirewall' : 'GatewayLogsTab.searchSystem')} embedded />
+        <DataTable data={logs} emptyState={<div className="py-8 text-center"><GatewayReturnedNone /></div>} columns={logColumns} searchable searchPlaceholder={t(logTab === 'firewall' ? 'GatewayLogsTab.searchFirewall' : 'GatewayLogsTab.searchSystem')} embedded />
       )}
     </Card>
   );

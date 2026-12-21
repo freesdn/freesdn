@@ -40,6 +40,9 @@ import {
   type DiscoveryTopologySubnetNode,
 } from '@/lib/api/discovery';
 import { Link } from 'react-router-dom';
+import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
+import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
+import { vendorLabel } from '@/components/ui/type-badge';
 
 interface Props {
   siteId?: string;
@@ -67,7 +70,7 @@ export function HostNodeView({ data }: NodeProps) {
       // in dark mode (the default) its address was light text on white.
       className={`px-3 py-2 rounded border shadow-sm text-xs min-w-[150px] text-card-foreground ${
         adopted
-          ? 'bg-emerald-500/10 border-emerald-500/60'
+          ? 'bg-success/10 border-success/60'
           : 'bg-card border-border'
       }`}
       data-testid="discovery-host-node"
@@ -75,23 +78,23 @@ export function HostNodeView({ data }: NodeProps) {
       <Handle type="target" position={Position.Top} className="!bg-muted-foreground" />
       <div className="flex items-center gap-1.5 font-mono font-medium">
         {adopted ? (
-          <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="h-3 w-3 text-success" />
         ) : (
           <Server className="h-3 w-3 text-muted-foreground" />
         )}
         {host.ip_address}
       </div>
       {host.hostname ? (
-        <div className="text-muted-foreground truncate max-w-[140px]">
+        <div title={host.hostname} className="text-muted-foreground truncate max-w-[140px]">
           {host.hostname}
         </div>
       ) : host.vendor ? (
-        <div className="text-muted-foreground truncate max-w-[140px]">{host.vendor}</div>
+        <div title={vendorLabel(host.vendor)} className="text-muted-foreground truncate max-w-[140px]">{vendorLabel(host.vendor)}</div>
       ) : null}
       {adopted && host.adopted_device_id ? (
         <Link
           to={`/devices/${host.adopted_device_id}`}
-          className="text-[10px] text-emerald-700 dark:text-emerald-400 hover:underline"
+          className="text-[10px] text-success hover:underline"
         >
           {t('TopologyDiscoveryTab.host.managedLink')}
         </Link>
@@ -210,6 +213,8 @@ function layoutGraph(
 }
 
 export function TopologyDiscoveryTab({ siteId }: Props) {
+  const flowColorMode = useResolvedColorMode();
+  const flowAriaLabels = useFlowAriaLabels();
   const { t } = useTranslation('common');
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['discovery-topology', siteId],
@@ -243,13 +248,13 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
         target: e.target,
         animated: isSubnet ? false : true,
         style: isSubnet
-          ? { stroke: '#94a3b8', strokeDasharray: '4 4' }
-          : { stroke: '#10b981', strokeWidth: 2 },
+          ? { stroke: 'hsl(var(--muted-foreground))', strokeDasharray: '4 4' }
+          : { stroke: 'hsl(var(--success))', strokeWidth: 2 },
         markerEnd: isSubnet
           ? undefined
-          : { type: MarkerType.ArrowClosed, color: '#10b981' },
+          : { type: MarkerType.ArrowClosed, color: 'hsl(var(--success))' },
         label: isSubnet ? undefined : e.neighbor_port_id,
-        labelStyle: { fontSize: 10, fill: '#475569' },
+        labelStyle: { fontSize: 10, fill: 'hsl(var(--muted-foreground))' },
       };
     });
 
@@ -276,8 +281,8 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
             {data ? (
               <Badge variant="secondary">
                 {t('TopologyDiscoveryTab.countBadge', {
-                  hosts: data.nodes.filter((n) => n.type === 'host').length,
-                  subnets: data.subnets.length,
+                  hosts: t('Counted.hosts', { count: data.nodes.filter((n) => n.type === 'host').length }),
+                  subnets: t('Counted.subnets', { count: data.subnets.length }),
                 })}
               </Badge>
             ) : null}
@@ -285,7 +290,7 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
           <div className="flex items-center gap-2">
             <div className="text-xs text-muted-foreground flex items-center gap-3">
               <span className="flex items-center gap-1">
-                <span className="inline-block w-3 h-3 rounded bg-emerald-500/10 border border-emerald-500/60" />
+                <span className="inline-block w-3 h-3 rounded bg-success/10 border border-success/60" />
                 {t('TopologyDiscoveryTab.legend.adopted')}
               </span>
               <span className="flex items-center gap-1">
@@ -293,11 +298,11 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
                 {t('TopologyDiscoveryTab.legend.discovered')}
               </span>
               <span className="flex items-center gap-1">
-                <span className="inline-block w-6 h-0.5 bg-emerald-500" />
+                <span className="inline-block w-6 h-0.5 bg-success" />
                 {t('TopologyDiscoveryTab.legend.lldp')}
               </span>
             </div>
-            <Button variant="outline" size="sm" onClick={() => refetch()}>
+            <Button aria-label={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
               <RefreshCw className="h-4 w-4" />
             </Button>
           </div>
@@ -319,8 +324,13 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
         ) : (
           <div className="h-[600px] border rounded">
             <ReactFlow
+              ariaLabelConfig={flowAriaLabels}
+              colorMode={flowColorMode}
               nodes={rfNodes}
-              edges={rfEdges}
+              edges={labelFlowEdges(rfEdges, rfNodes, (n) => {
+                const d = n.data as { subnet?: { cidr?: string }; host?: { hostname?: string | null; ip_address?: string } };
+                return d.subnet?.cidr ?? d.host?.hostname ?? d.host?.ip_address ?? undefined;
+              })}
               nodeTypes={nodeTypes}
               fitView
               minZoom={0.2}

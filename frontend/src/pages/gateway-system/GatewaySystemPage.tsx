@@ -11,7 +11,6 @@
  * the controller (read-only, no staging).
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -52,6 +51,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   gatewaySystemApi,
@@ -59,6 +59,9 @@ import {
 } from '@/lib/api/gatewaySystem';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { humanizeValue } from '@/lib/statusText';
 
 type ControllerLite = { id: string; name: string };
 
@@ -80,12 +83,15 @@ const CONFIG_LABEL_KEY: Record<ControllerConfigName, string> = {
   cloud_access: 'configLabels.cloudAccess',
 };
 
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = [...CONFIG_TABS, 'backups', 'admins', 'pending'];
+
 export default function GatewaySystemPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
+  const { controllerId, setControllerId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-system', selectedSiteId],
     // The page's reads are all bound to the Omada adapter; selecting a
     // non-Omada controller 400s every tab. Filter the picker to Omada only.
@@ -136,11 +142,20 @@ export default function GatewaySystemPage() {
             controllers={controllers}
             controllerId={controllerId}
             onChange={setControllerId}
+            loading={controllersLoading}
           />
+          {!!controllersError && controllers.length === 0 && (
+            <ErrorState
+              variant="compact"
+              className="mt-3"
+              message={getApiErrorMessage(controllersError, t('GatewayControllerSitePicker.controller.loadFailed'))}
+              onRetry={() => void refetchControllers()}
+            />
+          )}
         </CardContent>
       </Card>
 
-      {!controllerId && (
+      {!controllerId && !controllersLoading && !controllersError && (
         <EmptyState
           icon={Server}
           title={t('GatewaySystemPage.emptyPickController.title')}
@@ -149,7 +164,7 @@ export default function GatewaySystemPage() {
       )}
 
       {controllerId && (
-        <Tabs defaultValue="smtp" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList className="flex-wrap">
             {CONFIG_TABS.map((name) => (
               <TabsTrigger key={name} value={name}>
@@ -252,7 +267,7 @@ export default function GatewaySystemPage() {
                     {t('GatewaySystemPage.pendingCard.description')}
                   </CardDescription>
                 </div>
-                <Button
+                <Button aria-label={t('common:refresh')}
                   variant="ghost"
                   size="sm"
                   onClick={() => pendingQuery.refetch()}
@@ -295,10 +310,12 @@ function ControllerPicker({
   controllers,
   controllerId,
   onChange,
+  loading = false,
 }: {
   controllers: ControllerLite[];
   controllerId: string | null;
   onChange: (id: string | null) => void;
+  loading?: boolean;
 }) {
   const { t } = useTranslation('gateway');
   return (
@@ -308,11 +325,16 @@ function ControllerPicker({
           {t('GatewaySystemPage.picker.label')}
         </label>
         <select
+          aria-label={t('GatewaySystemPage.picker.label')}
           className="h-9 w-full rounded-md border bg-background px-3 text-sm"
           value={controllerId ?? ''}
           onChange={(e) => onChange(e.target.value || null)}
         >
-          <option value="">{t('GatewaySystemPage.picker.placeholder')}</option>
+          <option value="">
+            {loading && controllers.length === 0
+              ? t('GatewayControllerSitePicker.controller.loading')
+              : t('GatewaySystemPage.picker.placeholder')}
+          </option>
           {controllers.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
@@ -362,13 +384,7 @@ function ConfigCard({
             }}
           />
         ) : (
-          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs">
-            {JSON.stringify(
-              (query.data?.data as { item?: unknown })?.item ?? {},
-              null,
-              2,
-            )}
-          </pre>
+          <ObjectView value={(query.data?.data as { item?: unknown })?.item ?? {}} />
         )}
       </CardContent>
     </Card>
@@ -487,8 +503,8 @@ function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.feature ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant="outline" className="capitalize">
-                {String(it.operation ?? '-')}
+              <Badge variant="outline">
+                {it.operation ? humanizeValue(String(it.operation)) : '-'}
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">

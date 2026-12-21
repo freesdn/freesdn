@@ -8,7 +8,7 @@
  * if the module is not enabled for the current organization.
  */
 import { type ReactNode } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Settings,
@@ -104,13 +104,13 @@ function ModuleDisabledPage({
 
           {/* Actions */}
           <div className="flex flex-col gap-2">
-            <Button
-              onClick={() => navigate('/settings/modules')}
+            <Button asChild
+
               className="w-full"
-            >
+            ><Link to="/settings/modules">
               <Settings className="mr-2 h-4 w-4" />
               {t('ModuleGuard.actions.goToSettings')}
-            </Button>
+            </Link></Button>
             <Button
               variant="outline"
               onClick={() => navigate(-1)}

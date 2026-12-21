@@ -1,7 +1,7 @@
 FreeSDN NetBird 0.82.1 security rebuild, 2026-11-13.
 This is a modified FreeSDN build, not an upstream NetBird binary.
 Source checksums and dependency versions are recorded in go.mod/go.sum.
-DTLS 3.1.14 / STUN 3.1.7, TURN 4.1.1; Go 1.27.4 (DTLS updated 2026-12-04).
+DTLS 3.1.14 / STUN 3.1.7, TURN 4.1.1; Go 1.27.5 (DTLS updated 2026-12-04).
 The relay probe uses TURN v4, a NetBird network-to-STUN transport adapter,
 and buffered STUN callback results. prepare.go verifies the original source
 hash before applying the reviewed files in patches/ to a private vendor tree.
@@ -12242,7 +12242,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-github.com/pkg/sftp v1.13.9 / LICENSE
+github.com/pkg/sftp v1.13.13 / LICENSE
 
 Copyright (c) 2013, Dave Cheney
 All rights reserved.

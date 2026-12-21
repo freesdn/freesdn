@@ -498,3 +498,64 @@ async def test_expired_pending_restart_can_be_manually_resolved(guest):
             )
         ).status == "discarded"
     assert len(guest.guest.writes) == 1
+
+
+# The gateway power and migrate routes keep the guest's VMID in target_id, not the payload
+# (lab VE 9.3, 2026-12-07): their unfinished tasks hold back a reviewed change too.
+
+
+async def _other_change(c, feature, target_id, payload, task_status):
+    async with c.sessions() as db:
+        row = AdapterPendingChange(
+            organization_id=c.org,
+            site_id=None,
+            controller_id=c.controller,
+            feature=feature,
+            operation="create",
+            status="applied",
+            target_id=target_id,
+            payload=payload,
+            provider_task={"id": UPID, "node": "pve1", "status": task_status},
+        )
+        db.add(row)
+        await db.commit()
+        return row.id
+
+
+@pytest.mark.parametrize("vm_type", ["qemu", "lxc"])
+@pytest.mark.parametrize("task_status", ["pending", "running", "unknown"])
+async def test_an_unfinished_gateway_migrate_holds_back_a_reviewed_change(
+    guest, vm_type, task_status
+):
+    kind = "vm" if vm_type == "qemu" else "container"
+    await _other_change(
+        guest,
+        f"proxmox.{kind}.migrate",
+        "101",
+        {"node": "pve1", "target": "pve2", "online": False},
+        task_status,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await submit(guest, "config", vm_type)
+    assert exc.value.status_code == 409
+    assert not guest.guest.writes
+
+
+@pytest.mark.parametrize(
+    "feature,target_id,payload,task_status",
+    [
+        # Finished: nothing holds the guest any more.
+        ("proxmox.vm.migrate", "101", {"node": "pve1", "target": "pve2"}, "succeeded"),
+        ("proxmox.vm.stop", "101", {"node": "pve1"}, "failed"),
+        # Another guest.
+        ("proxmox.vm.migrate", "102", {"node": "pve1", "target": "pve2"}, "running"),
+        # A snapshot's target_id is its name, which may look like a VMID.
+        ("proxmox.snapshot.create", "101", {"node": "pve1", "vmid": 102}, "running"),
+    ],
+)
+async def test_other_gateway_changes_do_not_hold_back_the_guest(
+    guest, feature, target_id, payload, task_status
+):
+    await _other_change(guest, feature, target_id, payload, task_status)
+    assert (await submit(guest, "config")).status == "applied"
+    assert len(guest.guest.writes) == 1

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { ReactNode, Suspense, useEffect, useMemo, useState } from 'react';
+import { ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -15,6 +15,14 @@ import { SiteRequiredGate } from './SiteRequiredGate';
 import { PageSkeleton } from '../ui/page-skeleton';
 import { buildSections, flattenItems } from '../../lib/nav-data';
 import { routeTransitionKey } from '../../lib/route-transition-key';
+import { RouteSnapshot } from './RouteSnapshot';
+import { useActiveTabTitle } from '@/hooks/useActiveTabTitle';
+import { useScrollTopOnPageChange } from '@/hooks/useScrollTopOnPageChange';
+import { useFocusOnPageChange } from '@/hooks/useFocusOnPageChange';
+import { useTableNames } from '@/hooks/useTableNames';
+import { useIconButtonHints } from '@/hooks/useIconButtonHints';
+import { useTruncationHints } from '@/hooks/useTruncationHints';
+import { useUnsavedEditsWarning } from '@/hooks/useUnsavedEditsWarning';
 
 interface MainLayoutProps {
   children: ReactNode;
@@ -47,6 +55,20 @@ export function MainLayout({ children }: MainLayoutProps) {
   const trackVisit = useSidebarStore((s) => s.trackVisit);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // The open tab joins the browser title ("Tunnels · VPN Management · FreeSDN").
+  const mainRef = useRef<HTMLElement>(null);
+  useActiveTabTitle(mainRef);
+  const pageKey = routeTransitionKey(location.pathname);
+  useScrollTopOnPageChange(pageKey);
+  useFocusOnPageChange(pageKey, mainRef);
+  // Tables without a name of their own take the heading above them.
+  useTableNames();
+  // Icon-only buttons show their name on hover.
+  useIconButtonHints();
+  // Text cut off with an ellipsis shows its full value on hover.
+  useTruncationHints();
+  // A reload or closed tab asks first when typed edits are unsaved.
+  useUnsavedEditsWarning();
 
   // Track whether we're at the lg breakpoint (>=1024px) so we know whether
   // to apply sidebar margin or let the sidebar float as a drawer.
@@ -135,6 +157,7 @@ export function MainLayout({ children }: MainLayoutProps) {
             (it would otherwise be a stray tab stop) while still
             allowing ``element.focus()`` from the anchor. */}
         <main
+          ref={mainRef}
           id="main-content"
           tabIndex={-1}
           className="p-3 sm:p-6 min-h-[calc(100vh-64px)] overflow-x-hidden focus:outline-none"
@@ -165,7 +188,7 @@ export function MainLayout({ children }: MainLayoutProps) {
                     exit={{ opacity: 0, y: -4 }}
                     transition={{ duration: 0.2, ease: 'easeOut' }}
                   >
-                    {content}
+                    <RouteSnapshot>{content}</RouteSnapshot>
                   </motion.div>
                 </AnimatePresence>
               ) : (

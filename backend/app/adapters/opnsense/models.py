@@ -58,6 +58,12 @@ class AliasType(StrEnum):
     MAC = "mac"
     EXTERNAL = "external"
     DYNAMIC_IPV6 = "dynipv6host"
+    # The rest of 26.7's alias types (``Alias.xml``); an unknown type read as "host".
+    URL_JSON = "urljson"
+    NETWORK_GROUP = "networkgroup"
+    ASN = "asn"
+    AUTH_GROUP = "authgroup"
+    INTERNAL = "internal"
 
 
 class NATType(StrEnum):
@@ -276,6 +282,9 @@ class NormalizedFirewallRule(BaseModel):
     state_type: str = ""  # keep state, sloppy state, etc.
     created_at: str | None = None
     updated_at: str | None = None
+    # OPNsense made the rule itself; whether its API can change it (``rule_refs``).
+    automatic: bool = False
+    editable: bool = True
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -297,6 +306,9 @@ class NormalizedAlias(BaseModel):
     update_freq: str = ""  # for urltable
     counters: bool = False
     categories: list[str] = Field(default_factory=list)
+    # A built-in alias OPNsense makes itself; whether its API can change it.
+    automatic: bool = False
+    editable: bool = True
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -345,6 +357,9 @@ class NormalizedPortForward(BaseModel):
     associated_filter_rule: str = ""
     reflection: str = ""
     sequence: int | None = None
+    # OPNsense made the rule itself; whether its API can change it (``rule_refs``).
+    automatic: bool = False
+    editable: bool = True
     raw: dict[str, Any] = Field(default_factory=dict)
 
 

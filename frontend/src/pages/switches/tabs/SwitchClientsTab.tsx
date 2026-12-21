@@ -6,7 +6,7 @@
  * Extracted from SwitchesPage as part of the monolith breakup. Receives all
  * data via props; owns only its connection-type filter state.
  */
-import { useState, useMemo } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, ArrowDownToLine, ArrowUpFromLine, Monitor, Signal, Users, Wifi } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -16,6 +16,9 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { StatsGrid, type StatItem } from '@/components/ui/stats-grid';
 import type { SwitchClient } from '@/lib/api';
 import { formatActivity, formatBytes, formatTimeAgo, formatUptime } from './_formatters';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { humanizeValue } from '@/lib/statusText';
 
 export interface SwitchClientsTabProps {
   clients: SwitchClient[];
@@ -26,8 +29,10 @@ export interface SwitchClientsTabProps {
 }
 
 export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchClientsTabProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('switches');
-  const [connectionFilter, setConnectionFilter] = useState<'all' | 'wired' | 'wireless'>('all');
+  const [connectionFilter, setConnectionFilter] = useRememberedState<'all' | 'wired' | 'wireless'>('connectionFilter', 'all');
 
   const filteredClients = useMemo(() => {
     if (connectionFilter === 'all') return clients;
@@ -71,11 +76,11 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
               )}
             </div>
             <div className="min-w-0">
-              <div className="font-medium text-sm truncate">{row.name || row.hostname || t('SwitchClientsTab.unknownDevice')}</div>
+              <div title={row.name || row.hostname || t('SwitchClientsTab.unknownDevice')} className="font-medium text-sm truncate">{row.name || row.hostname || t('SwitchClientsTab.unknownDevice')}</div>
               <div className="text-xs text-muted-foreground flex items-center gap-1.5">
                 {row.os_type && <span>{row.os_type}</span>}
                 {row.os_type && row.device_category && <span className="opacity-40">·</span>}
-                {row.device_category && <span className="capitalize">{row.device_category}</span>}
+                {row.device_category && <span>{humanizeValue(row.device_category)}</span>}
                 {!row.os_type && !row.device_category && <span className="font-mono">{row.mac_address}</span>}
               </div>
             </div>
@@ -107,7 +112,7 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
             <div className="space-y-0.5">
               <Badge
                 variant="outline"
-                className={`text-xs capitalize ${isWireless ? 'border-emerald-500/30 text-emerald-600' : 'border-blue-500/30 text-blue-600'}`}
+                className={`text-xs ${isWireless ? 'border-emerald-500/30 text-emerald-600' : 'border-blue-500/30 text-blue-600'}`}
               >
                 {isWireless ? t('SwitchClientsTab.connectionType.wireless') : t('SwitchClientsTab.connectionType.wired')}
               </Badge>
@@ -149,12 +154,12 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
           if (rssi == null) return <span className="text-xs text-muted-foreground">-</span>;
           const quality =
             rssi >= -50
-              ? 'text-emerald-500'
+              ? 'text-success'
               : rssi >= -65
-                ? 'text-yellow-500'
+                ? 'text-warning'
                 : rssi >= -75
-                  ? 'text-orange-500'
-                  : 'text-red-500';
+                  ? 'text-warning'
+                  : 'text-destructive';
           return (
             <div className="flex items-center justify-end gap-1.5">
               <Signal className={`h-3.5 w-3.5 ${quality}`} />
@@ -183,11 +188,11 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
           if (!dl && !ul) return <span className="text-xs text-muted-foreground">-</span>;
           return (
             <div className="text-xs tabular-nums space-y-0.5">
-              <div className="flex items-center justify-end gap-1 text-blue-500">
+              <div className="flex items-center justify-end gap-1 text-blue-500" /* received series */>
                 <ArrowDownToLine className="h-3 w-3" />
                 {formatBytes(dl)}
               </div>
-              <div className="flex items-center justify-end gap-1 text-emerald-500">
+              <div className="flex items-center justify-end gap-1 text-emerald-500" /* sent series */>
                 <ArrowUpFromLine className="h-3 w-3" />
                 {formatBytes(ul)}
               </div>
@@ -224,7 +229,7 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
       {!failedEmpty && <StatsGrid stats={stats} columns={4} isLoading={isLoading} />}
 
       {!failedEmpty && (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {(
           [
             { key: 'all' as const, label: t('SwitchClientsTab.filters.all'), count: clients.length, icon: Users },
@@ -233,6 +238,7 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
           ]
         ).map(({ key, label, count, icon: Icon }) => (
           <Button
+            aria-pressed={connectionFilter === key}
             key={key}
             variant={connectionFilter === key ? 'default' : 'outline'}
             size="sm"

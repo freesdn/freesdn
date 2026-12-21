@@ -80,6 +80,9 @@ TENANT_EXEMPT: dict[str, str] = {
     # --- child rows scoped via a parent FK ---
     "app.models.agents:AgentScheduleRun": "viaparent: AgentSchedule",
     "app.models.agents:AgentTask": "viaparent: RemoteAgent",
+    # A finished action's result kept apart from its run (G03-6): no foreign key, so its
+    # insert waits on no run row; read only by the run engine, by its run's id.
+    "app.models.automation:AutomationRunResultRecord": "viaparent: AutomationRunRecord",
     "app.models.agent_signing:AgentSigningEnrollment": "viaparent: RemoteAgent enrollment trust pin",
     "app.models.agents:AgentHeartbeat": "viaparent: RemoteAgent (LogDB)",
     "app.models.correlation:IncidentEvent": "viaparent: Incident",

@@ -32,6 +32,7 @@ from app.core.backup_downloads import (
 )
 from app.core.backup_files import BackupFileError, BackupFiles
 from app.core.owned_async import complete_before_cancellation
+from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +195,7 @@ class _SnapshotDownloadResponse(Response):
                 try:
                     await self._prepare_owned()
                 except BackupArtifactError as error:
-                    raise HTTPException(409, str(error)) from None
+                    raise HTTPException(409, reply_text(str(error))) from None
                 except DownloadCapacityError:
                     raise HTTPException(
                         503,

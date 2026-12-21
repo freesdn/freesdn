@@ -49,9 +49,13 @@ def _wire(svc: Any, client: Any) -> Any:
     async def get_client(*_a: Any, **_kw: Any) -> Any:
         return client
 
+    async def no_tunnel_holds_it(*_a: Any, **_kw: Any) -> None:
+        return None  # the hold: test_vpn_writes_wait_for_tunnel_hold.py
+
     svc._get_controller = resolve
     svc._resolve_controller_or_gateway = resolve
     svc._get_client = get_client
+    svc._held_by_a_tunnel = no_tunnel_holds_it
     return svc
 
 
@@ -107,6 +111,8 @@ def _opnsense(svc_cls: Any) -> tuple[Any, MagicMock]:
     ):
         setattr(client, name, AsyncMock(return_value={"result": "saved"}))
     client.get_firewall_rules = AsyncMock(return_value={"rows": [{"uuid": "r-1"}]})
+    # A rule write first notes the history entry to go back to (none here).
+    client.config_restore_point = AsyncMock(return_value=None)
     client.close = AsyncMock(return_value=None)
     return _wire(svc_cls(MagicMock()), client), client
 
@@ -176,8 +182,16 @@ async def test_an_opnsense_wireguard_entry_in_freesdns_names_is_refused(
 
 
 async def test_an_opnsense_wireguard_peer_in_its_own_names_is_written() -> None:
+    """``servers`` included: it is how 26.7 ties a peer to its instance (the
+    gateway page sends it; the staged path refused it as unknown)."""
     svc, client = _opnsense(GatewayOpnsenseVpnService)
-    peer = {"enabled": "1", "name": "p", "pubkey": "k", "tunneladdress": "10.9.0.2/32"}
+    peer = {
+        "enabled": "1",
+        "name": "p",
+        "pubkey": "k",
+        "tunneladdress": "10.9.0.2/32",
+        "servers": "1ad0b6fa-03ab-4c1a-8027-bba3ea29bc09",
+    }
     change = _change("opnsense.vpn.wireguard.peer", "update", peer, "w-1")
     await svc.build_applier(change)(change)
     assert client.update_wireguard_peer.await_args.args[1] == peer
@@ -205,14 +219,39 @@ def test_a_gateway_rule_edit_clears_a_match_field_sent_as_null() -> None:
     assert body == {"source_net": "any", "destination_port": ""}
 
 
-async def test_mikrotik_reordering_is_paused_before_any_move() -> None:
-    svc, client = _mikrotik([{".id": "*1"}, {".id": "*2"}])
-    svc._resolve_controller_or_gateway = AsyncMock(side_effect=AssertionError("connected"))
-    change = _change("mikrotik.firewall.filter_reorder", "update", {"order": ["*2", "*1"]})
+@pytest.mark.parametrize(
+    ("live", "order", "status"),
+    [
+        (["*1", "*2", "*3"], ["*2", "*1"], 409),  # leaves a rule out
+        (["*1", "*2"], ["*2", "*1", "*9"], 409),  # names one the router lacks
+        (["*1", "*2", "*3", "*4"], ["*3", "*2", "*1"], 409),  # one added since
+        (["*1", "*2"], ["*2", "*1", "*2"], 400),  # names one twice
+    ],
+)
+async def test_a_stale_or_partial_mikrotik_order_moves_nothing(live, order, status) -> None:
+    svc, client = _mikrotik([{".id": rid} for rid in live])
+    change = _change("mikrotik.firewall.filter_reorder", "update", {"order": order})
     with pytest.raises(HTTPException) as refused:
         await svc.build_applier(change)(change)
-    assert refused.value.status_code == 400 and "paused" in str(refused.value.detail)
+    assert refused.value.status_code == status
     client.move_firewall_filter_rule.assert_not_awaited()
+
+
+async def test_dynamic_mikrotik_rules_are_counted_but_not_moved() -> None:
+    chain = ["*D", "*1", "*2"]
+
+    async def move(rid: str, before: str | None, *, force: bool) -> dict[str, Any]:
+        assert rid != "*D"
+        chain.remove(rid)
+        chain.insert(chain.index(before) if before else len(chain), rid)
+        return {"ok": True}
+
+    live = [{".id": "*D", "dynamic": "true"}, {".id": "*1"}, {".id": "*2"}]
+    svc, client = _mikrotik(live)
+    client.move_firewall_filter_rule = AsyncMock(side_effect=move)
+    change = _change("mikrotik.firewall.filter_reorder", "update", {"order": ["*D", "*2", "*1"]})
+    await svc.build_applier(change)(change)
+    assert chain == ["*D", "*2", "*1"]
 
 
 def _rule_adapter(device_rule: Any, *, read_ok: bool = True) -> MagicMock:
@@ -226,36 +265,48 @@ def _rule_adapter(device_rule: Any, *, read_ok: bool = True) -> MagicMock:
 async def _check(vendor: str, device_rule: Any, payload: dict[str, Any], *, read_ok=True):
     adapter = _rule_adapter(device_rule, read_ok=read_ok)
     gw = SimpleNamespace(vendor=vendor)
-    refusal, body = await GatewayService._check_rule_edit(gw, adapter, "5", payload)
+    refusal, body, clears = await GatewayService._check_rule_edit(gw, adapter, "5", payload)
+    adapter.clears = clears
     return refusal, body, adapter
 
 
 @pytest.mark.parametrize(
-    ("vendor", "field", "device_rule"),
+    ("field", "device_rule", "unset"),
     [
-        ("mikrotik", "source_address", {".id": "*5", "src-address": "10.0.0.0/24"}),
-        ("mikrotik", "dest_port", {".id": "*5", "dst-port": "443"}),
-        ("pfsense", "source_port", {"id": 5, "source_port": "1024-65535"}),
-        ("pfsense", "dest_port", {"id": 5, "destination": {"address": "10.0.0.1", "port": "22"}}),
+        ("source_address", {".id": "*5", "src-address": "10.0.0.0/24"}, "src-address"),
+        ("dest_port", {".id": "*5", "protocol": "tcp", "dst-port": "443"}, "dst-port"),
+        ("source_port", {".id": "*5", "protocol": "udp", "src-port": "1024-65535"}, "src-port"),
+        ("dest_address", {".id": "*5", "dst-address": "192.0.2.0/24"}, "dst-address"),
     ],
 )
-async def test_a_clear_the_vendor_cannot_send_is_refused_while_the_device_holds_it(
-    vendor: str, field: str, device_rule: dict[str, Any]
+async def test_a_mikrotik_clear_is_unset_while_the_router_holds_it(
+    field: str, device_rule: dict[str, Any], unset: str
 ) -> None:
-    refusal, _body, _adapter = await _check(vendor, device_rule, {field: None})
-    assert refusal is not None and refusal.success is False
-    assert refusal.error_code == "NOT_SUPPORTED"
-    assert "nothing was written" in (refusal.error or "")
+    """A PATCH cannot empty a RouterOS match: the edit names it for an unset."""
+    refusal, body, adapter = await _check("mikrotik", device_rule, {field: None})
+    assert refusal is None and body == {}
+    assert adapter.clears == [unset]
 
 
 async def test_clearing_a_match_the_rule_never_had_edits_the_rest() -> None:
     payload = {"source_address": None, "source_port": "", "description": "web"}
-    refusal, body, _adapter = await _check("mikrotik", {".id": "*5", "action": "drop"}, payload)
+    refusal, body, adapter = await _check("mikrotik", {".id": "*5", "action": "drop"}, payload)
     assert refusal is None and body == {"comment": "web"}
+    assert adapter.clears == []
+
+
+async def test_a_mikrotik_clear_routeros_would_refuse_writes_nothing() -> None:
+    """Any protocol while the rule keeps a port: RouterOS refuses it, so nothing is sent."""
+    device_rule = {".id": "*5", "protocol": "tcp", "dst-port": "443"}
+    refusal, _body, adapter = await _check("mikrotik", device_rule, {"protocol": "any"})
+    assert refusal is not None and refusal.error_code == "INVALID_CONFIG"
+    assert "only with protocol" in (refusal.error or "")
+    assert "nothing was written" in (refusal.error or "")
+    assert adapter.clears == []
 
 
 async def test_a_rule_edit_is_refused_when_the_rule_cannot_be_read() -> None:
-    refusal, _body, _adapter = await _check("pfsense", None, {"dest_port": None}, read_ok=False)
+    refusal, _body, _adapter = await _check("mikrotik", None, {"dest_port": None}, read_ok=False)
     assert refusal is not None and "nothing was written" in (refusal.error or "")
 
 
@@ -265,42 +316,85 @@ async def test_an_opnsense_clear_is_sent_without_a_read() -> None:
     assert refusal is None and body == {"source_net": "any"}
 
 
-async def test_a_pfsense_address_clear_is_sent_as_any_without_a_read() -> None:
-    refusal, body, adapter = await _check("pfsense", {}, {"dest_address": None})
+async def test_a_pfsense_clear_is_sent_without_a_read() -> None:
+    # pfREST v2: "any" for an address, null for a port.
+    payload = {"dest_address": None, "source_port": "", "dest_port": None}
+    refusal, body, adapter = await _check("pfsense", {}, payload)
     adapter.get_firewall_rule.assert_not_awaited()
-    assert refusal is None and body == {"dst": "any"}
+    assert refusal is None
+    assert body == {"destination": "any", "source_port": None, "destination_port": None}
 
 
-async def test_a_refused_clear_reaches_no_device_write() -> None:
+async def test_a_gateway_mikrotik_clear_goes_through_the_unset_path() -> None:
+    from app.adapters.base import AdapterResult
+
     svc = GatewayService(MagicMock())
-    svc._refuse_zoneless_rule = AsyncMock()
-    adapter = _rule_adapter({".id": "*5", "src-address": "10.0.0.0/24"})
+    svc._refuse_unsupported_rule = AsyncMock()
+    adapter = _rule_adapter({".id": "*5", "src-address": "10.0.0.0/24", "action": "drop"})
     adapter.update_firewall_rule = AsyncMock()
+    adapter.update_firewall_rule_clearing = AsyncMock(
+        return_value=AdapterResult.ok(data={"cleared": ["src-address"]}, message="Rule updated")
+    )
     gw = SimpleNamespace(vendor="mikrotik")
 
     async def gateway_write(*_a: Any, perform: Any, **_kw: Any) -> Any:
         return await perform(gw, adapter)
 
     svc._gateway_write = gateway_write
-    with pytest.raises(HTTPException) as refused:
-        await svc.update_live_firewall_rule(uuid4(), uuid4(), "*5", {"source_address": None})
-    assert refused.value.status_code == 501
+    out = await svc.update_live_firewall_rule(
+        uuid4(), uuid4(), "*5", {"source_address": None, "description": "web"}
+    )
+    assert out["success"] is True
+    adapter.update_firewall_rule_clearing.assert_awaited_once_with(
+        "*5", {"comment": "web"}, ["src-address"]
+    )
     adapter.update_firewall_rule.assert_not_awaited()
 
 
 @pytest.mark.parametrize("cleared", [None, ""])
-async def test_a_mikrotik_rule_edit_that_empties_a_match_is_refused(cleared: Any) -> None:
-    svc, client = _mikrotik([{".id": "*1"}])
+async def test_a_mikrotik_rule_edit_that_empties_a_match_unsets_it(cleared: Any) -> None:
+    svc, client = _mikrotik([{".id": "*1", "src-address": "10.0.0.0/24"}])
     client.update_firewall_filter_rule = AsyncMock(return_value={"ok": True})
+    client.patch = AsyncMock(return_value={"ok": True})
+    client.unset_firewall_rule_property = AsyncMock(return_value={})
     change = _change(
         "mikrotik.firewall.filter_rule",
         "update",
         {"src-address": cleared, **_CHANGED_ONLY},
         target="*1",
     )
+    await svc.build_applier(change)(change)
+    client.unset_firewall_rule_property.assert_awaited_once_with(
+        "filter", "*1", "src-address", force=True
+    )
+    client.patch.assert_not_awaited()
+    client.update_firewall_filter_rule.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("payload", "words"),
+    [
+        ({"chain": ""}, "RouterOS requires chain"),
+        ({"action": None}, "RouterOS requires action"),
+        ({"protocol": ""}, "only with protocol"),
+    ],
+)
+async def test_a_mikrotik_rule_edit_routeros_would_refuse_writes_nothing(
+    payload: dict[str, Any], words: str
+) -> None:
+    svc, client = _mikrotik([{".id": "*1", "protocol": "tcp", "dst-port": "22"}])
+    client.update_firewall_filter_rule = AsyncMock(return_value={"ok": True})
+    client.patch = AsyncMock(return_value={"ok": True})
+    client.unset_firewall_rule_property = AsyncMock(return_value={})
+    change = _change(
+        "mikrotik.firewall.filter_rule", "update", {**payload, **_CHANGED_ONLY}, target="*1"
+    )
     with pytest.raises(HTTPException) as refused:
         await svc.build_applier(change)(change)
-    assert refused.value.status_code == 400 and "nothing was written" in refused.value.detail
+    assert refused.value.status_code == 400
+    assert words in refused.value.detail and "nothing was written" in refused.value.detail
+    client.unset_firewall_rule_property.assert_not_awaited()
+    client.patch.assert_not_awaited()
     client.update_firewall_filter_rule.assert_not_awaited()
 
 
@@ -427,24 +521,22 @@ async def test_a_mikrotik_rule_edit_staged_by_an_older_freesdn_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("device_rule", "refused"),
+    ("device_rule", "held"),
     [
         ({".id": "*5", "action": "accept", "protocol": "tcp"}, True),
         ({".id": "*5", "action": "accept"}, False),
     ],
 )
 async def test_a_mikrotik_edit_to_any_protocol_is_checked_on_the_router(
-    device_rule: dict[str, Any], refused: bool
+    device_rule: dict[str, Any], held: bool
 ) -> None:
     refusal, body, adapter = await _check(
         "mikrotik", device_rule, {"action": "block", "protocol": "any"}
     )
     adapter.get_firewall_rule.assert_awaited_once()
-    assert (refusal is not None) is refused
-    if refused:
-        assert "protocol" in (refusal.error or "") and "nothing was written" in refusal.error
-    else:
-        assert body == {"action": "drop"}
+    assert refusal is None and body == {"action": "drop"}
+    # A protocol the router holds is unset; none held, nothing to clear.
+    assert adapter.clears == (["protocol"] if held else [])
 
 
 @pytest.mark.parametrize("vendor", ["opnsense", "pfsense"])
@@ -458,54 +550,3 @@ async def test_a_null_protocol_names_nothing() -> None:
     refusal, body, adapter = await _check("mikrotik", {}, {"protocol": None, "description": "x"})
     adapter.get_firewall_rule.assert_not_awaited()
     assert refusal is None and body == {"comment": "x"}
-
-
-@pytest.mark.parametrize("key", ["src_port", "dst_port"])
-async def test_a_pfsense_port_read_in_the_model_spelling_counts(key: str) -> None:
-    field = "source_port" if key == "src_port" else "dest_port"
-    refusal, _body, _adapter = await _check("pfsense", {"id": 5, key: "22"}, {field: None})
-    assert refusal is not None and refusal.error_code == "NOT_SUPPORTED"
-
-
-@pytest.mark.parametrize(
-    ("call", "args"),
-    [
-        ("toggle_live_firewall_rule", ("3", False)),
-        ("update_live_firewall_rule", ("3", {"description": "x"})),
-        ("delete_vendor_rule", ("3",)),
-        ("bulk_rule_operation", ("delete", ["1", "3"])),
-    ],
-)
-async def test_pfsense_rule_changes_by_position_are_paused(
-    call: str, args: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import app.services.device_writes as device_writes
-
-    written = AsyncMock(side_effect=AssertionError("staged or written"))
-    monkeypatch.setattr(device_writes, "write_through_staging", written)
-    svc = GatewayService(MagicMock())
-    svc._get_gw = AsyncMock(return_value=SimpleNamespace(id=uuid4(), vendor="pfsense"))
-    with pytest.raises(Exception) as refused:
-        await getattr(svc, call)(uuid4(), uuid4(), *args)
-    assert "paused" in str(refused.value)
-    written.assert_not_awaited()
-
-
-async def test_a_pfsense_rule_create_is_not_paused(monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.services.device_writes as device_writes
-
-    written = AsyncMock(return_value=SimpleNamespace(success=True, data={}, error=None))
-    monkeypatch.setattr(device_writes, "write_through_staging", written)
-    svc = GatewayService(MagicMock())
-    svc._get_gw = AsyncMock(
-        return_value=SimpleNamespace(id=uuid4(), vendor="pfsense", org_id=uuid4(), site_id=None)
-    )
-    await svc._gateway_write(
-        uuid4(),
-        uuid4(),
-        feature="firewall_rule",
-        operation="create",
-        payload={},
-        perform=AsyncMock(),
-    )
-    written.assert_awaited_once()

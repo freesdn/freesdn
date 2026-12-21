@@ -3,37 +3,37 @@
   "welcome": "Welcome back, {{name}}",
   "lastUpdated": "Last updated {{time}}",
   "refresh": "Refresh",
-  "customize": "Customize Dashboard",
+  "customize": "Customize dashboard",
   "widgets": {
-    "deviceStatus": "Device Status",
+    "deviceStatus": "Device status",
     "networkOverview": "Network Overview",
     "alerts": "Alerts",
-    "clients": "Connected Clients",
+    "clients": "Connected clients",
     "throughput": "Throughput",
-    "uptime": "System Uptime",
-    "events": "Recent Events",
-    "topology": "Network Topology"
+    "uptime": "System uptime",
+    "events": "Recent events",
+    "topology": "Network topology"
   },
   "stats": {
-    "totalDevices": "Total Devices",
+    "totalDevices": "Total devices",
     "onlineDevices": "Online",
     "offlineDevices": "Offline",
-    "totalClients": "Total Clients",
+    "totalClients": "Total clients",
     "wiredClients": "Wired",
     "wirelessClients": "Wireless",
-    "activeAlerts": "Active Alerts",
+    "activeAlerts": "Active alerts",
     "criticalAlerts": "Critical",
     "warningAlerts": "Warning"
   },
   "quickActions": {
-    "title": "Quick Actions",
-    "scanNetwork": "Scan Network",
-    "addDevice": "Add Device",
-    "viewAlerts": "View Alerts",
-    "manageUsers": "Manage Users"
+    "title": "Quick actions",
+    "scanNetwork": "Scan network",
+    "addDevice": "Add device",
+    "viewAlerts": "View alerts",
+    "manageUsers": "Manage users"
   },
   "health": {
-    "title": "System Health",
+    "title": "System health",
     "healthy": "All systems operational",
     "degraded": "Some services degraded",
     "critical": "Critical issues detected"
@@ -43,10 +43,11 @@
     "subtitle": {
       "global": "Global overview across all sites",
       "site": "{{site}} · {{count}} devices online",
+      "site_one": "{{site}} · {{count}} device online",
       "defaultSite": "Site"
     },
     "actions": {
-      "addWidget": "Add Widget",
+      "addWidget": "Add widget",
       "reset": "Reset",
       "resetTooltip": "Restore the default widget set",
       "done": "Done",
@@ -74,12 +75,13 @@
       },
       "cameras": {
         "title": "Cameras",
-        "subtitle": "{{count}} recording"
+        "subtitle": "{{count}} online"
       }
     },
     "siteHealth": {
-      "title": "Site Health",
+      "title": "Site health",
       "devicesOnline": "{{online}}/{{total}} devices online",
+      "devicesOnline_one": "{{online}}/{{total}} device online",
       "controllerCount": "{{count}} controller",
       "controllerCount_plural": "{{count}} controllers"
     },
@@ -89,30 +91,116 @@
       "restoreButton": "Restore default layout"
     },
     "traffic": {
-      "downloadMbps": "Download (Mbps)",
-      "uploadMbps": "Upload (Mbps)",
+      "downloadMbps": "Download (mbps)",
+      "uploadMbps": "Upload (mbps)",
       "noData": "No traffic data available",
       "last24h": "Last 24h",
       "downloadMiB": "Download (MiB)",
       "uploadMiB": "Upload (MiB)",
       "counterSnapshot": "Current cumulative counters; reset times vary",
       "download": "Received (download)",
-      "upload": "Sent (upload)"
+      "upload": "Sent (upload)",
+      "loadFailed": "Could not load traffic data."
     },
     "networkHealth": {
       "notAvailable": "N/A",
       "windowLabel": "{{hours}}h window"
     },
     "services": {
-      "apiServer": "API Server",
+      "apiServer": "API server",
       "database": "Database",
-      "redisCache": "Redis Cache"
+      "redisCache": "Redis cache"
     },
     "activity": {
-      "severityStatus": "Severity: {{severity}} - Status: {{status}}"
+      "severityStatus": "Severity: {{severity}} - status: {{status}}"
     },
     "camera": {
       "unknown": "Unknown"
+    },
+    "widgetCatalog": {
+      "traffic": {
+        "label": "Network traffic",
+        "description": "Aggregate upload / download over the last 24h"
+      },
+      "alerts": {
+        "label": "Active alerts",
+        "description": "Open alerts across all configured rules"
+      },
+      "device-status": {
+        "label": "Device status",
+        "description": "Online / offline / warning device counts"
+      },
+      "site-health": {
+        "label": "Site health map",
+        "description": "Per-site device counts and reachability"
+      },
+      "incidents": {
+        "label": "Incident overview",
+        "description": "Open / investigating / resolved breakdown"
+      },
+      "network-health": {
+        "label": "Network Health",
+        "description": "Latency, throughput, packet loss and uptime"
+      },
+      "top-cpu": {
+        "label": "Top CPU consumers",
+        "description": "Devices burning the most CPU right now"
+      },
+      "top-memory": {
+        "label": "Top memory consumers",
+        "description": "Devices with highest memory pressure"
+      },
+      "port-status": {
+        "label": "Port status",
+        "description": "Total ports up / down / errors across the fleet"
+      },
+      "security-posture": {
+        "label": "Security posture",
+        "description": "Failed logins, IP blocks, anomalies, security events"
+      },
+      "audit-activity": {
+        "label": "Audit activity",
+        "description": "Recent audit events grouped by severity level"
+      },
+      "wifi-bands": {
+        "label": "Wi-fi band mix",
+        "description": "2.4 / 5 / 6 GHz client distribution"
+      },
+      "top-ssids": {
+        "label": "Top SSIDs",
+        "description": "Most populated wireless networks"
+      },
+      "manufacturer-mix": {
+        "label": "Manufacturer mix",
+        "description": "Fleet vendor breakdown"
+      },
+      "poe-budget": {
+        "label": "PoE power budget",
+        "description": "Total PoE wattage delivered across switches"
+      },
+      "quick-actions": {
+        "label": "Quick actions",
+        "description": "Shortcuts for discovery, backups, and provisioning"
+      },
+      "camera-preview": {
+        "label": "Camera overview",
+        "description": "Live thumbnails of your most recent cameras"
+      },
+      "activity": {
+        "label": "Recent activity",
+        "description": "Stream of recent alerts and notable events"
+      },
+      "system-status": {
+        "label": "System status",
+        "description": "Backend service health and resource usage"
+      }
+    },
+    "widgetCategories": {
+      "Overview": "Overview",
+      "Performance": "Performance",
+      "Security": "Security",
+      "Network": "Network",
+      "System": "System"
     }
   },
   "DashboardWidgetCard": {
@@ -146,7 +234,7 @@
     "poe": {
       "acrossPorts": "across {{count}} PoE port",
       "acrossPortsPlural": "across {{count}} PoE ports",
-      "avgPerPort": "Avg/Port",
+      "avgPerPort": "Avg/port",
       "active": "Active"
     },
     "security": {

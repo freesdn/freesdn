@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * i18n wave merge + verify.
  *

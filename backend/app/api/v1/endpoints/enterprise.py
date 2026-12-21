@@ -32,12 +32,13 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
-from app.core.redaction import _key_is_sensitive
+from app.core.redaction import CONFIG_MASK_DEPTH, _key_is_sensitive, mask_config
 from app.core.site_access import (
     assert_can_access_site,
     site_scope_filter,
 )
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.models.core import Site
 from app.models.devices import Device
 from app.models.enterprise import (
@@ -55,6 +56,7 @@ from app.models.enterprise import (
     SiteGroup,
 )
 from app.schemas.enterprise import (
+    BulkDeviceResult,
     BulkOperationCreate,
     BulkOperationResponse,
     ConfigTemplateCreate,
@@ -84,6 +86,7 @@ from app.schemas.enterprise import (
     ResolvedConfigResponse,
     SiteGroupCreate,
     SiteGroupResponse,
+    SiteGroupSiteResponse,
     SiteGroupUpdate,
     SiteHealthSummary,
     SiteRanking,
@@ -308,33 +311,20 @@ async def _verify_template_scope(
 
 
 def _redact_template_config(config: Any) -> Any:
-    """Walk a template's ``config`` dict and replace sensitive values
-    with ``"***REDACTED***"``. Bounded recursion (depth 12) so a
-    malicious deeply-nested template can't pin a worker.
+    """A template's ``config`` with what may be a credential replaced by
+    ``"***REDACTED***"``: sensitive keys (the central camelCase-aware matcher, so
+    preSharedKey / securityKey / bindPassword / wpaPsk count), text that may hold a
+    credential under any key (a URL login, a credential-named parameter), and
+    anything nested deeper than 12 levels, hidden whole (``mask_config``).
     """
-    return _redact_walk(config, depth=0)
+    return mask_config(config, "***REDACTED***")
 
 
-def _redact_walk(value: Any, *, depth: int) -> Any:
-    if depth > 12:
-        return value
-    if isinstance(value, dict):
-        return {
-            k: (
-                "***REDACTED***"
-                # use the central camelCase-aware matcher so vendor
-                # keys like preSharedKey / securityKey / bindPassword / wpaPsk are
-                # masked. The prior bespoke lower-cased set-membership match only
-                # caught underscored forms and leaked camelCase secrets to a
-                # `config:read` viewer.
-                if _key_is_sensitive(k)
-                else _redact_walk(v, depth=depth + 1)
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact_walk(v, depth=depth + 1) for v in value]
-    return value
+#: The deepest place ``mask_config`` puts the placeholder: a container below its depth
+#: cap, hidden whole, one level under the last one it looks into. The search stopped one
+#: level short of it, so a create carrying the placeholder there stored it (12-17
+#: evening review, Medium).
+_SENTINEL_DEPTH = CONFIG_MASK_DEPTH + 1
 
 
 def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
@@ -342,25 +332,25 @@ def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
     with the real value from the *existing* stored config.
 
     The client only ever sees the redacted representation (see
-    :func:`_redact_walk`), so an edit-and-save round-trips the sentinel back.
-    Without this, the literal placeholder overwrites the real secret in the
-    DB. A sentinel with no matching stored value is dropped rather
-    than persisted. Bounded recursion mirrors :func:`_redact_walk`.
+    :func:`_redact_template_config`), so an edit-and-save round-trips the sentinel
+    back. Without this, the literal placeholder overwrites the real secret in the
+    DB. The reply hides more than sensitive keys (text holding a credential under
+    any key, anything deeper than 12 levels), so a sentinel at any place puts back
+    the stored value at that same place; one with no stored value there is dropped
+    rather than persisted (in a list, kept as sent: dropping it would move the items
+    after it).
     """
-    if depth > 12:
+    if incoming == "***REDACTED***" and existing is not None:
+        return existing  # keep the real stored value
+    if depth > _SENTINEL_DEPTH:
         return incoming
     if isinstance(incoming, dict):
         existing_d = existing if isinstance(existing, dict) else {}
         out: dict[str, Any] = {}
         for k, v in incoming.items():
-            # mirror the central matcher used in _redact_walk so the
-            # round-trip restores the real secret for camelCase keys too.
-            if v == "***REDACTED***" and _key_is_sensitive(k):
-                if k in existing_d:
-                    out[k] = existing_d[k]  # keep the real stored secret
-                # else: drop the bare sentinel — never persist the placeholder
-            else:
-                out[k] = _unredact_config(v, existing_d.get(k), depth=depth + 1)
+            if v == "***REDACTED***" and k not in existing_d:
+                continue  # drop the bare sentinel: never persist the placeholder
+            out[k] = _unredact_config(v, existing_d.get(k), depth=depth + 1)
         return out
     if isinstance(incoming, list):
         existing_l = existing if isinstance(existing, list) else []
@@ -374,7 +364,7 @@ def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
 def _contains_redaction_sentinel(value: Any, *, depth: int = 0) -> bool:
     """True if ``value`` still contains a ``"***REDACTED***"`` placeholder
     anywhere — used to reject a create that would persist the literal mask."""
-    if depth > 12:
+    if depth > _SENTINEL_DEPTH:
         return False
     if isinstance(value, str):
         return value == "***REDACTED***"
@@ -612,6 +602,78 @@ async def _emit_site_group_event(
         )
     except Exception:
         logger.debug("Failed to emit %s event", event_type, exc_info=True)
+
+
+# ==========================================================================
+# Site Group Membership
+# ==========================================================================
+# Nothing put a site in a group: no route or schema set Site.site_group_id, so
+# every group stayed empty and the site-group level of config template
+# inheritance never applied (fsdn-lab, 2026-12-10). A site is in at most one
+# group; adding it to another moves it.
+
+
+@router.get("/site-groups/{group_id}/sites", response_model=list[SiteGroupSiteResponse])
+async def list_site_group_sites(
+    group_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(require_permissions("config:read")),
+) -> Any:
+    """The sites in a site group (a site-limited caller sees its granted ones)."""
+    org_id = _org_id(user)
+    await _verify_site_group_org(db, group_id, org_id)
+    result = await db.execute(
+        select(Site)
+        .where(
+            Site.site_group_id == group_id,
+            Site.deleted_at.is_(None),
+            tenant_filter(Site, user),
+            site_scope_filter(user, Site.id),
+        )
+        .order_by(Site.name)
+    )
+    return result.scalars().all()
+
+
+@router.put("/site-groups/{group_id}/sites/{site_id}", response_model=SiteGroupSiteResponse)
+async def add_site_to_group(
+    group_id: UUID,
+    site_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(require_permissions("config:write")),
+) -> Any:
+    """Put a site in a group (moving it out of any other)."""
+    org_id = _org_id(user)
+    await _verify_site_group_org(db, group_id, org_id)
+    await _verify_site_org(db, site_id, org_id, user)
+    site = (
+        await db.execute(select(Site).where(Site.id == site_id, Site.deleted_at.is_(None)))
+    ).scalar_one()
+    site.site_group_id = group_id
+    await db.commit()
+    return site
+
+
+@router.delete(
+    "/site-groups/{group_id}/sites/{site_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_site_from_group(
+    group_id: UUID,
+    site_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(require_permissions("config:write")),
+) -> None:
+    """Take a site out of a group (nothing to do when it is not in it)."""
+    org_id = _org_id(user)
+    await _verify_site_group_org(db, group_id, org_id)
+    await _verify_site_org(db, site_id, org_id, user)
+    site = (
+        await db.execute(select(Site).where(Site.id == site_id, Site.deleted_at.is_(None)))
+    ).scalar_one()
+    if site.site_group_id == group_id:
+        site.site_group_id = None
+        await db.commit()
 
 
 # ==========================================================================
@@ -964,6 +1026,10 @@ async def list_config_templates(
 ) -> Any:
     """List config templates, with optional filters.
 
+    Records only: a template is never pushed to a device, and its drift compares it
+    with what FreeSDN recorded, not with the device. A change across firewalls goes
+    through the gateway endpoints (canonical VLANs, VLAN templates, distribution).
+
     SECURITY: ``scope`` was previously a free-form
     string — ``?scope=garbage`` silently returned ``[]`` so callers
     couldn't tell whether they had no matches or a typo. Now validated
@@ -1009,7 +1075,7 @@ async def create_config_template(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("config:write")),
 ) -> Any:
-    """Create a new config template."""
+    """Create a new config template (a record only: it is never pushed to a device)."""
     org_id = _org_id(user)
 
     # SECURITY: a template with ``scope=site|site_group|
@@ -1277,7 +1343,8 @@ async def get_device_config(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("config:read")),
 ) -> Any:
-    """Get the three-state config for a device."""
+    """Get the three-state config for a device, as FreeSDN records it (not read from
+    the device)."""
     org_id = _org_id(user)
     await _verify_device_org(db, device_id, org_id, user)
     result = await db.execute(select(DeviceConfig).where(DeviceConfig.device_id == device_id))
@@ -1956,11 +2023,13 @@ async def get_infrastructure_health(
     import time as _time
 
     from app.api.v1.endpoints.health import (
+        _probe_db_engine,
         _start_time,
         check_celery,
         check_database,
         check_redis,
     )
+    from app.db.session import readiness_logdb_engine
 
     db_check, redis_check, celery_check = await asyncio.gather(
         check_database(db),
@@ -2024,7 +2093,26 @@ async def get_infrastructure_health(
     from sqlalchemy import text as _text
 
     from app.core.config import settings as _settings
-    from app.schemas.enterprise import PlatformVersionInfo
+    from app.modules.registry import module_registry
+    from app.schemas.enterprise import InfraDatabaseInfo, PlatformVersionInfo
+
+    if not is_admin:
+        # The cache check reports the server's version in its details; that is
+        # the same recon data the platform block below withholds.
+        for component in components:
+            component.details.pop("version", None)
+
+    logdb_connected: bool | None = None
+    if readiness_logdb_engine is not None:
+        try:
+            await _probe_db_engine(readiness_logdb_engine, timeout=3.0)
+            logdb_connected = True
+        except Exception:
+            logdb_connected = False
+    database = InfraDatabaseInfo(
+        logdb_configured=readiness_logdb_engine is not None,
+        logdb_connected=logdb_connected,
+    )
 
     if is_admin:
         pg_version: str | None = None
@@ -2037,6 +2125,8 @@ async def get_infrastructure_health(
             pg_version = None
 
         redis_version: str | None = None
+        cache_server: str | None = None
+        cache_version: str | None = None
         try:
             from app.core.redis_client import get_async_redis
 
@@ -2045,10 +2135,32 @@ async def get_infrastructure_health(
                 info = await r.info("server")
                 if isinstance(info, dict):
                     redis_version = info.get("redis_version")
+                    # Valkey sets redis_version to the Redis release it is
+                    # compatible with; its own version is valkey_version.
+                    if info.get("valkey_version"):
+                        cache_server = "valkey"
+                        cache_version = str(info["valkey_version"])
+                    elif redis_version:
+                        cache_server = "redis"
+                        cache_version = str(redis_version)
             finally:
                 await r.aclose()
         except Exception:
             redis_version = None
+
+        try:
+            schema_result = await db.execute(
+                _text(
+                    "SELECT count(*) FROM pg_namespace "
+                    "WHERE nspname !~ '^(pg_|_?timescaledb)' "
+                    "AND nspname <> 'information_schema'"
+                )
+            )
+            database.schema_count = int(schema_result.scalar() or 0)
+        except Exception:
+            database.schema_count = None
+        database.pool_size = _settings.DB_POOL_SIZE
+        database.pool_max_overflow = _settings.DB_MAX_OVERFLOW
 
         platform = PlatformVersionInfo(
             app_version=_settings.APP_VERSION,
@@ -2059,6 +2171,9 @@ async def get_infrastructure_health(
             cryptography_version=_cryptography.__version__,
             postgres_version=pg_version,
             redis_version=redis_version,
+            cache_server=cache_server,
+            cache_version=cache_version,
+            modules_loaded=sorted(module_registry.modules),
         )
     else:
         # Non-admin: surface only the public app version (already known
@@ -2079,6 +2194,7 @@ async def get_infrastructure_health(
         uptime_seconds=round(uptime, 1),
         components=components,
         platform=platform,
+        database=database,
     )
 
 
@@ -2204,7 +2320,10 @@ async def trigger_reconciliation(
     """
     Trigger on-demand config reconciliation for a scope.
 
-    Dispatches Celery tasks for drift detection on the specified devices.
+    Dispatches Celery tasks for drift detection on the specified devices. Records only:
+    drift compares the desired template with what FreeSDN last recorded, not with the
+    device's running config, and remediation is refused (no adapter applies a whole
+    configuration). The gateway drift check reads the real firewalls.
     """
     from app.tasks.reconciliation import reconcile_device as reconcile_device_task
 
@@ -2437,7 +2556,10 @@ async def create_bulk_operation(
     Create and dispatch a bulk operation job.
 
     Supports push_config, reboot, and firmware_update operations
-    with optional staged rollout and automatic rollback.
+    with optional staged rollout and automatic rollback. push_config reaches no
+    device: no adapter applies a whole configuration, so each device's result is the
+    refusal, and nothing is sent. A change across firewalls goes through the gateway
+    endpoints.
 
     Permissions are enforced per-operation (see ``BULK_OPERATION_PERMISSIONS``),
     not via a coarse ``config:write`` gate. An operator who holds only
@@ -2566,10 +2688,67 @@ async def create_bulk_operation(
         queue="sync",
     )
 
-    return _bulk_op_response(job)
+    return _bulk_op_response(job, [])
 
 
-def _bulk_op_response(job: Any) -> BulkOperationResponse:
+_HIDDEN_REASON = "The reason is hidden: it may contain a credential."
+# Long enough for the records-only refusal whole (about 380 characters).
+_REASON_MAX = 600
+
+
+def _bulk_reason(error: Any) -> str | None:
+    """A device's failure reason as the page shows it: one line, at most
+    ``_REASON_MAX`` characters, hidden whole when it may hold a credential (a
+    device's own answer can quote a body with a login in it)."""
+    from app.core.url_secrets import may_hold_credential
+
+    if not error:
+        return None
+    text = " ".join(str(error).split())
+    if may_hold_credential(text, _key_is_sensitive):
+        return _HIDDEN_REASON
+    return text if len(text) <= _REASON_MAX else text[: _REASON_MAX - 3] + "..."
+
+
+async def _bulk_device_results(db: AsyncSession, job: Any, user: Any) -> list[BulkDeviceResult]:
+    """The job's per-device outcomes with each device's current name (the user's
+    organization and site grants; None for a device deleted since)."""
+    rows = [r for r in (getattr(job, "device_results", None) or []) if isinstance(r, dict)]
+    ids: list[UUID] = []
+    for r in rows:
+        try:
+            ids.append(UUID(str(r.get("device_id"))))
+        except ValueError:
+            continue
+    names: dict[str, str] = {}
+    if ids:
+        found = await db.execute(
+            select(Device.id, Device.name).where(
+                Device.id.in_(ids),
+                tenant_filter(Device, user),
+                Device.deleted_at.is_(None),
+            )
+        )
+        names = {str(i): n for i, n in found.all() if n}
+    results = []
+    for r in rows:
+        device_id = str(r.get("device_id") or "")
+        duration = r.get("duration_ms")
+        results.append(
+            BulkDeviceResult(
+                device_id=device_id,
+                device_name=names.get(device_id),
+                status=str(r.get("status") or ""),
+                error=_bulk_reason(r.get("error")),
+                duration_ms=duration if isinstance(duration, int) else None,
+            )
+        )
+    return results
+
+
+def _bulk_op_response(
+    job: Any, device_results: list[BulkDeviceResult] | None = None
+) -> BulkOperationResponse:
     """Build a BulkOperationResponse from a BulkOperation row.
 
     Centralized so all four endpoints stay in sync with the schema —
@@ -2589,6 +2768,7 @@ def _bulk_op_response(job: Any) -> BulkOperationResponse:
         started_at=getattr(job, "started_at", None),
         completed_at=getattr(job, "completed_at", None),
         error_message=getattr(job, "error_message", None),
+        device_results=device_results,
     )
 
 
@@ -2657,7 +2837,7 @@ async def get_bulk_operation(
     if not job or job.organization_id != org_id:
         raise HTTPException(status_code=404, detail="Bulk operation not found")
 
-    return _bulk_op_response(job)
+    return _bulk_op_response(job, await _bulk_device_results(db, job, user))
 
 
 # ``config:write`` is too narrow: a user who could launch a reboot
@@ -2703,7 +2883,7 @@ async def cancel_bulk_operation(
         # Benign FSM violation (cancel of already-terminal job) — used
         # to be ERROR with full stack trace which spammed logs.
         logger.info("Cannot cancel bulk operation %s: %s", job_id, exc)
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
 
     await _emit_bulk_op_event("bulkop.cancelled", job, user_id=user.id)
     return {"status": "cancelled", "job_id": str(job_id)}

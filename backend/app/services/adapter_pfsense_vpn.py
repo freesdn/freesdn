@@ -11,9 +11,10 @@ Status of write surface today:
       (``get_openvpn_servers``/``get_openvpn_clients``,
       ``get_wireguard_tunnels``/``get_wireguard_peers``,
       ``get_ipsec_tunnels``).
-    - There is no ``add_openvpn_*`` / ``add_wireguard_*`` / ``add_ipsec_*``
-      verb on the client. Until those land, this service exposes
-      reads only and the ``_APPLY`` map is intentionally empty.
+    - There is no ``add_openvpn_*`` / ``add_ipsec_*`` verb on the client; its
+      ``add_wireguard_*`` verbs serve only the site-to-site tunnel push
+      (adapter ``push_vpn_config``). This service exposes reads only and the
+      ``_APPLY`` map is intentionally empty.
 
 The shape still matches ``adapter_opnsense_vpn.py``: GatewayServiceBase,
 ``SUPPORTED_CONTROLLER_TYPE = "pfsense"``, and a ``build_applier`` that
@@ -49,6 +50,9 @@ class GatewayPfsenseVpnService(GatewayServiceBase):
     """Live reads (writes deferred until adapter grows VPN write verbs)."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ─ OpenVPN ──────────────────────────────────────────
 

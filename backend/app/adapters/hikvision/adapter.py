@@ -46,9 +46,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import ipaddress
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
+from datetime import UTC, datetime, timedelta
+from time import monotonic as _monotonic
 from typing import Any, ClassVar
 from urllib.parse import urljoin, urlparse
 from xml.etree import ElementTree as ET
@@ -56,7 +59,14 @@ from xml.etree import ElementTree as ET
 import httpx
 
 from app.adapters import io_policy
-from app.adapters.apply_context import FORCE_DOES_NOT_LIFT_READ_ONLY, read_only_refuses_write
+from app.adapters.apply_context import (
+    FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_read,
+    count_device_write,
+    http_answer_verdict,
+    is_ptz_stop,
+    read_only_refuses_write,
+)
 from app.adapters.base import (
     AdapterDevice,
     AdapterManifest,
@@ -70,12 +80,16 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    FootageNotYetRecordedError,
 )
 from app.adapters.exceptions import (
     AdapterReadOnlyError as _BaseAdapterReadOnlyError,
 )
 from app.adapters.http_utils import CircuitBreaker
+from app.adapters.recorder_clock import MAX_AGE_S as RECORDER_CLOCK_MAX_AGE_S
+from app.adapters.recorder_clock import RecorderClock
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 
 logger = logging.getLogger(__name__)
@@ -109,18 +123,14 @@ def _is_adapter_read_only() -> bool:
     return is_adapter_read_only()
 
 
-# Live operator controls that change no stored device configuration. Like
-# FreePBX call control, they keep working in read-only mode when the caller
-# passes force=True (the cameras API does, for operator actions). Everything
-# else on this adapter (reboot, presets/patrols saved, detection, schedules,
-# image, privacy masks, thermal, event subscriptions) changes the device and is
-# refused while read-only is on. Must match the ``action`` strings exactly.
-_OPERATIONAL_ACTIONS: frozenset[str] = frozenset(
+# Live device actions: never part of a staged apply, so an apply window does not open
+# them while read-only mode is on (a config write inside an approved apply finishes as
+# staged). Must match the ``action`` strings exactly.
+_LIVE_ACTIONS: frozenset[str] = frozenset(
     {
         "PTZ control",
         "goto preset",
         "start patrol",
-        "stop patrol",
         "open two-way audio",
         "close two-way audio",
         "send audio data",
@@ -129,14 +139,20 @@ _OPERATIONAL_ACTIONS: frozenset[str] = frozenset(
 
 
 def _enforce_read_only(*, force: bool, action: str) -> None:
-    """Raise ``AdapterReadOnlyError`` when the write would mutate device state.
+    """Raise ``AdapterReadOnlyError`` while read-only mode is on.
 
-    Centralised so the message + behaviour stay in sync across the
-    20 write methods on this adapter.
+    Centralised so the message + behaviour stay in sync across the write methods on
+    this adapter. Every device action is refused, live ones too (PTZ moves and
+    presets, patrols, two-way audio: owner, 2026-12-12); they used to pass with
+    ``force=True``, which never lifts read-only mode.
     """
-    if force and action in _OPERATIONAL_ACTIONS:
+    if action in ("PTZ stop", "stop patrol"):
+        # The live actions read-only mode lets through: a stop ends a move (owner,
+        # 2026-12-17 night) or a patrol (owner, 2026-12-18) started before the switch,
+        # and changes nothing lasting. Starting a patrol stays refused.
         return
-    if read_only_refuses_write(_is_adapter_read_only()):
+    read_only = _is_adapter_read_only()
+    if read_only if action in _LIVE_ACTIONS else read_only_refuses_write(read_only):
         raise AdapterReadOnlyError(
             f"ADAPTER_READ_ONLY is set — Hikvision {action} refused. "
             "Set ADAPTER_READ_ONLY=false in the environment AND pass "
@@ -165,6 +181,39 @@ def _validate_channel(channel: int) -> int:
             adapter_id="hikvision",
         )
     return ch
+
+
+@contextlib.asynccontextmanager
+async def _through_go2rtc(rtsp_url: str, *, once: bool = False) -> AsyncIterator[str]:
+    """go2rtc gets the NVR URL with its login; FFmpeg reads go2rtc's login-free copy.
+
+    FFmpeg takes an RTSP login only in the URL on its command line, where any account
+    on the host can read it (``/proc/<pid>/cmdline``) while it runs
+    (``app/modules/cameras/restream.py``). The stream, and the login go2rtc held for
+    it, is removed when the read ends.
+
+    ``once``: a recorded window is read once (``restream.read_once``): go2rtc would
+    otherwise start it again from its beginning when the NVR ends it.
+    """
+    from uuid import uuid4
+
+    from app.modules.cameras import restream
+
+    name = f"freesdn_hik_{uuid4().hex}"
+    try:
+        await restream.register(name, rtsp_url)
+    except Exception as exc:
+        # the exception type only: an HTTP error can carry the URL with the login
+        logger.warning("go2rtc restream unavailable: %s", type(exc).__name__)
+        raise AdapterError(restream.UNAVAILABLE, adapter_id="hikvision") from None
+    hold = asyncio.create_task(restream.read_once(name)) if once else None
+    try:
+        yield restream.address(name)
+    finally:
+        if hold is not None:
+            hold.cancel()
+            await asyncio.gather(hold, return_exceptions=True)
+        await restream.remove(name)
 
 
 # the
@@ -200,6 +249,21 @@ def _validate_host_not_ssrf(host: str | None) -> str:
 # Keyed by ``(host, channel)`` so two different NVRs don't serialise
 # against each other.
 _HOST_CHANNEL_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
+
+
+def _isapi_base_url(host: str, port: object) -> str:
+    """The ISAPI base URL: ``http://`` plus the host and its web port (80 is left out).
+
+    A host given as a full URL names its own port and is taken as it is. A missing
+    port means 80; an IPv6 address gets its brackets.
+    """
+    if host.startswith("http"):
+        return host
+    number = 80 if port in (None, "", 0) else port
+    if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 65535:
+        raise ValueError(f"Invalid web port for {host}: {port!r}")
+    name = url_host(host)
+    return f"http://{name}" if number == 80 else f"http://{name}:{number}"
 
 
 def _channel_lock(host: str, channel: int) -> asyncio.Lock:
@@ -269,11 +333,23 @@ def _scale_down(v: int, dim: int) -> int:
 
 
 def _find(element: ET.Element, tag: str) -> ET.Element | None:
-    """Namespace-agnostic ``find`` — searches children by local name."""
-    for child in element:
-        if _strip_ns(child.tag) == tag:
-            return child
-    return None
+    """Namespace-agnostic ``find`` — searches children by local name.
+
+    ``A/b`` walks down one child per step. A path used to be compared with each
+    child's name whole, so it never matched: the image settings read every WDR,
+    noise reduction, day/night, exposure and backlight value as its default.
+    """
+    node = element
+    for part in tag.split("/"):
+        found = None
+        for child in node:
+            if _strip_ns(child.tag) == part:
+                found = child
+                break
+        if found is None:
+            return None
+        node = found
+    return node
 
 
 def _findtext(element: ET.Element, tag: str, default: str = "") -> str:
@@ -283,9 +359,89 @@ def _findtext(element: ET.Element, tag: str, default: str = "") -> str:
     return val.strip() if isinstance(val, str) else val
 
 
+def _find_first(element: ET.Element, *paths: str) -> ET.Element | None:
+    """The first of ``paths`` the document has (``_find`` paths). Not ``a or b``: an
+    element with no children is falsy, so ``or`` skipped a found leaf."""
+    for path in paths:
+        found = _find(element, path)
+        if found is not None:
+            return found
+    return None
+
+
+# Where cameras keep motion detection's sensitivity and grid: both lab cameras
+# (DS-2CD2183G0-I V5.6.821, DS-2CD2787G3T V5.8.40; 2026-12-09) inside
+# MotionDetectionLayout, the grid one level further down under layout. The read looked
+# for them at the top, so it reported a made-up 50 and no grid, and the write found no
+# element, sent the document back unchanged and reported the camera's 200 as done.
+_MOTION_SENSITIVITY_PATHS = ("MotionDetectionLayout/sensitivityLevel", "sensitivityLevel")
+_MOTION_GRID_PATHS = (
+    "MotionDetectionLayout/layout/gridMap",
+    "MotionDetectionLayout/gridMap",
+    "layout/gridMap",
+)
+
+
 def _findall(element: ET.Element, tag: str) -> list[ET.Element]:
     """Namespace-agnostic ``findall`` — returns matching children."""
     return [child for child in element if _strip_ns(child.tag) == tag]
+
+
+def _clock_skew_s(local_time: str, server_now: datetime) -> float | None:
+    """A device's ``<localTime>`` (ISO with its UTC offset) minus ``server_now``, in
+    seconds; None when the time carries no offset or does not parse."""
+    try:
+        device = datetime.fromisoformat(local_time.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if device.tzinfo is None:
+        return None
+    return (device - server_now).total_seconds()
+
+
+def _aware_utc(iso: str) -> datetime:
+    """An ISO instant as an aware datetime (a trailing Z or a naive time means UTC)."""
+    dt = datetime.fromisoformat(str(iso).strip().replace("Z", "+00:00"))
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _not_yet_recorded(start: datetime, now: datetime, clock: RecorderClock) -> str:
+    """What to tell a user whose window starts where the recorder has no footage yet."""
+    error = clock.error_s or 0.0
+    text = f"The recorder has no footage from {start.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC yet"
+    if clock.shift_s:
+        text += f": it is {now.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC now"
+    else:
+        recorder_now = now + timedelta(seconds=error)
+        text += f": its clock reads {recorder_now.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC"
+    if abs(error) >= 60:
+        side = "behind" if error < 0 else "ahead of"
+        text += (
+            f". Its clock is {abs(error):.0f} s {side} FreeSDN's (allowed for); "
+            "set the recorder's time (NTP)"
+        )
+    return text + "."
+
+
+def _window_seconds(start_iso: str, end_iso: str) -> float:
+    """Length of an absolute ISO window in seconds (naive times are UTC; never negative)."""
+    from datetime import UTC, datetime
+
+    def _at(iso: str) -> datetime:
+        dt = datetime.fromisoformat(str(iso).strip().replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+    return max(0.0, (_at(end_iso) - _at(start_iso)).total_seconds())
+
+
+def _flag(value: str | None) -> bool | None:
+    """An ISAPI ``true``/``false``; anything else (absent, empty) is unknown."""
+    text = (value or "").strip().lower()
+    return True if text == "true" else False if text == "false" else None
+
+
+# A recording track's id is the channel then the stream: 101 = channel 1, main stream.
+_TRACK_STREAMS = {"01": "main", "02": "sub", "03": "third"}
 
 
 def _safe_int(value: str | None, default: int = 0) -> int:
@@ -293,6 +449,76 @@ def _safe_int(value: str | None, default: int = 0) -> int:
         return int(value) if value else default
     except (ValueError, TypeError):
         return default
+
+
+def _bounded(value: Any, low: int, high: int) -> int:
+    number = int(value)
+    if not low <= number <= high:
+        raise ValueError(f"{number} is outside {low}-{high}")
+    return number
+
+
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+def _ntp_address_form(server: str) -> tuple[str, str]:
+    """ISAPI's ``addressingFormatType`` and the element that holds the server."""
+    try:
+        address = ipaddress.ip_address(server)
+    except ValueError:
+        if not _HOSTNAME_RE.match(server):
+            raise ValueError("The NTP server must be an IP address or a host name") from None
+        return "hostname", "hostName"
+    return "ipaddress", "ipAddress" if address.version == 4 else "ipv6Address"
+
+
+# NTPServer's schema order: id, addressingFormatType, hostName, ipAddress, ipv6Address,
+# portNo, synchronizeInterval. Where an address element goes when the camera has none.
+_NTP_ADDRESS_AFTER: dict[str, tuple[str, ...]] = {
+    "hostName": ("id", "addressingFormatType"),
+    "ipAddress": ("id", "addressingFormatType", "hostName"),
+    "ipv6Address": ("id", "addressingFormatType", "hostName", "ipAddress"),
+}
+
+
+_WDR_MODES = ("open", "close", "auto")
+
+# The image write's levels and their ISAPI names in an image channel's Color.
+_IMAGE_LEVEL_TAGS = {
+    "brightness": "brightnessLevel",
+    "contrast": "contrastLevel",
+    "saturation": "saturationLevel",
+    "sharpness": "sharpnessLevel",
+    "hue": "hueLevel",
+}
+
+
+def _wdr_mode(enabled: str | None, mode: str | None) -> str | None:
+    """ISAPI's WDR mode: open, close or auto (the lab DS-2CD2787G3T runs auto, which
+    ``wdr_enabled`` cannot say). A camera that has only ``WDR/enabled`` is open or close."""
+    if mode is not None and mode.strip().lower() in _WDR_MODES:
+        return mode.strip().lower()
+    if enabled is not None:
+        return "open" if enabled.strip().lower() == "true" else "close"
+    return None
+
+
+def _set_isapi_text(root: ET.Element, tag: str, value: str, *, after: tuple[str, ...] = ()) -> None:
+    """Set a direct child's text by local name. When the camera's document has none,
+    add it in the document's namespace right after the last of ``after`` it has (ISAPI
+    documents follow their schema's element order: an older camera's NTPServer has no
+    ``ipAddress`` at all, and it belongs after ``hostName``, not at the end)."""
+    node = _find(root, tag)
+    if node is None:
+        match = _NS_RE.match(root.tag)
+        node = ET.Element(f"{match.group()}{tag}" if match else tag)
+        names = [_strip_ns(child.tag) for child in root]
+        slots = [i for i, name in enumerate(names) if name in after]
+        root.insert(slots[-1] + 1 if slots else len(names), node)
+    node.text = value
 
 
 def _safe_float(value: str | None, default: float = 0.0) -> float:
@@ -316,6 +542,9 @@ _MAX_CHANNELS = 256
 # backend/Dockerfile).
 WATERMARK_FONT = "/usr/share/fonts/dejavu/DejaVuSans.ttf"
 
+# A watermarked export waits for FFmpeg at most twice its window plus this (seconds).
+EXPORT_WAIT_EXTRA_S = 120.0
+
 
 def _clamp_name(name: str | None, fallback: str) -> str:
     """Bound a device-reported channel name to the Camera.name column width
@@ -327,6 +556,15 @@ def _clamp_name(name: str | None, fallback: str) -> str:
     return s[:255] or fallback
 
 
+# One alert in the alert stream, wherever it sits: each multipart part puts its own
+# Content-Type and Content-Length lines before the XML, so a part is not XML as a whole.
+_ALERT_ELEMENT_RE = re.compile(
+    r"<(?:[A-Za-z_][\w.-]*:)?EventNotificationAlert\b"
+    r".*?</(?:[A-Za-z_][\w.-]*:)?EventNotificationAlert>",
+    re.S,
+)
+
+
 def _parse_xml(text: str) -> ET.Element | None:
     """Parse XML text safely, returning root element or None on failure."""
     try:
@@ -334,6 +572,48 @@ def _parse_xml(text: str) -> ET.Element | None:
     except UnsafeXML:
         logger.warning("Rejected unsafe, malformed or oversized XML response")
         return None
+
+
+# A camera's own ways of saying it does not offer what was asked (ResponseStatus
+# subStatusCode). Seen on the 27.01 lab cameras: notSupport (face detection on the
+# DS-2CD2787G3T), invalidOperation (holidays on the DS-2CD2183G0, which has no storage),
+# RequestUrlNotFound (holidays on V5.8 firmware); notSupported is the documented spelling.
+_UNSUPPORTED_REASONS = frozenset(
+    {"notsupport", "notsupported", "invalidoperation", "requesturlnotfound"}
+)
+
+#: Hikvision fixed cameras (bullets, turrets, domes, boxes: ``DS-2CD...``): their PTZ
+#: document can describe a pan/tilt space they cannot use. Lab camera .22, a
+#: DS-2CD2787G3T-LIZSY bullet whose only moving part is its motorized lens, answers one
+#: next to its zoom space (2026-12-09). A zoom there is the lens; PTZ domes are
+#: ``DS-2DE``/``2DF``/``2DY``/``2SE``.
+_FIXED_CAMERA_MODEL = re.compile(r"^I?DS-2C[A-Z]", re.IGNORECASE)
+
+
+def _isapi_unsupported(response: Any) -> str | None:
+    """The camera's own reason when it refused a read because it does not offer the
+    feature, else None: a refusal without one of those reasons is a failure."""
+    if getattr(response, "status_code", 200) == 200:
+        return None
+    try:
+        root = _parse_xml(response.text or "")
+    except Exception:  # pragma: no cover - defensive; body already consumed
+        return None
+    if root is None or _strip_ns(root.tag) != "ResponseStatus":
+        return None
+    reason = (_findtext(root, "subStatusCode", "") or "").strip()
+    return reason if reason.lower() in _UNSUPPORTED_REASONS else None
+
+
+def _isapi_read_error(response: Any) -> dict[str, Any]:
+    """What a refused ISAPI read returns: the HTTP status, plus ``unsupported`` (the
+    camera's reason) when the camera says it does not offer the feature. The API answers
+    501 for that and 502 for any other failure."""
+    error: dict[str, Any] = {"error": f"HTTP {getattr(response, 'status_code', 0)}"}
+    reason = _isapi_unsupported(response)
+    if reason:
+        error["unsupported"] = reason
+    return error
 
 
 def _isapi_write_result(response: Any, *, context: str = "") -> dict[str, Any]:
@@ -447,6 +727,51 @@ def _md5_fips_safe(data: bytes = b"", *, usedforsecurity: bool = False) -> Any:
     return _ORIG_MD5(data, usedforsecurity=usedforsecurity)
 
 
+#: The ISAPI POSTs that read: a recording search and a clip download.
+_READ_POSTS = ("/ISAPI/ContentMgmt/search", "/ISAPI/ContentMgmt/download")
+
+
+class _CountedHttp:
+    """The camera's HTTP client, each write counted for the staged apply that sends it
+    (``count_device_write``, the camera's status read as the answer) and a read that
+    fails before the apply sent any write marked as such (``count_device_read``).
+
+    Camera writes were not counted (row 142). The adapter answers a failed write
+    with a result, not an error, so a preset save whose answer was lost was recorded
+    failed, and one the camera took before a later step failed was recorded as
+    nothing made. Everything else (``stream``, ``aclose``) is the client's own."""
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    @staticmethod
+    async def _counted(method: str, url: Any, send: Awaitable[httpx.Response]) -> httpx.Response:
+        verb = method.upper()
+        if verb in ("GET", "HEAD", "OPTIONS") or (
+            verb == "POST" and any(path in str(url) for path in _READ_POSTS)
+        ):
+            return await count_device_read(send)
+        return await count_device_write(send, lambda resp: http_answer_verdict(resp.status_code))
+
+    async def request(self, method: str, url: Any, **kwargs: Any) -> httpx.Response:
+        return await self._counted(method, url, self._client.request(method, url, **kwargs))
+
+    async def get(self, url: Any, **kwargs: Any) -> httpx.Response:
+        return await self._counted("GET", url, self._client.get(url, **kwargs))
+
+    async def put(self, url: Any, **kwargs: Any) -> httpx.Response:
+        return await self._counted("PUT", url, self._client.put(url, **kwargs))
+
+    async def post(self, url: Any, **kwargs: Any) -> httpx.Response:
+        return await self._counted("POST", url, self._client.post(url, **kwargs))
+
+    async def delete(self, url: Any, **kwargs: Any) -> httpx.Response:
+        return await self._counted("DELETE", url, self._client.delete(url, **kwargs))
+
+
 class HikvisionAdapter(BaseAdapter):
     """
     Adapter for Hikvision IP cameras and NVRs using ISAPI protocol.
@@ -543,7 +868,10 @@ class HikvisionAdapter(BaseAdapter):
         _validate_host_not_ssrf(host_to_check)
 
         super().__init__(host, username, password, **kwargs)
-        self.base_url = f"http://{host}" if not host.startswith("http") else host
+        # ``port`` is the device's web port (an NVR's ``port``; 80 for a standalone
+        # camera, whose stored port is its RTSP port): it was ignored, so an NVR on
+        # any other web port could not be reached.
+        self.base_url = _isapi_base_url(host, kwargs.get("port"))
         self.auth = DigestAuthHandler(username, password)
         self.device_info: dict[str, str] = {}
         self._client: httpx.AsyncClient | None = None
@@ -562,14 +890,15 @@ class HikvisionAdapter(BaseAdapter):
         )
 
     @property
-    def _http(self) -> httpx.AsyncClient:
-        """Return the connected HTTP client, raising if not connected."""
+    def _http(self) -> _CountedHttp:
+        """Return the connected HTTP client, its writes counted (``_CountedHttp``),
+        raising if not connected."""
         if self._client is None:
             raise AdapterConnectionError(
                 "Not connected — call connect() first",
                 adapter_id="hikvision",
             )
-        return self._client
+        return _CountedHttp(self._client)
 
     async def test_connection(self) -> AdapterResult:
         """Test if Hikvision device is reachable."""
@@ -1030,7 +1359,7 @@ class HikvisionAdapter(BaseAdapter):
 
         user = quote(self.username or "", safe="")
         pwd = quote(self.password or "", safe="")
-        url = f"rtsp://{user}:{pwd}@{self.host}:554/Streaming/channels/{isapi_ch}"
+        url = f"rtsp://{user}:{pwd}@{url_host(self.host)}:554/Streaming/channels/{isapi_ch}"
         if encryption_key:
             url += f"?key={encryption_key}"
         return url
@@ -1045,7 +1374,7 @@ class HikvisionAdapter(BaseAdapter):
         """Return a credential-masked RTSP URL safe for display."""
         channel = _validate_channel(channel)
         isapi_ch = channel * 100 + (1 if stream == "main" else 2)
-        url = f"rtsp://***:***@{self.host}:554/Streaming/channels/{isapi_ch}"
+        url = f"rtsp://***:***@{url_host(self.host)}:554/Streaming/channels/{isapi_ch}"
         if encryption_key:
             url += f"?key={encryption_key}"
         return url
@@ -1100,7 +1429,10 @@ class HikvisionAdapter(BaseAdapter):
         """
         # PTZ is a write — gate it.
         # validate channel before URL interpolation.
-        _enforce_read_only(force=force, action="PTZ control")
+        if is_ptz_stop(action):
+            _enforce_read_only(force=force, action="PTZ stop")
+        else:
+            _enforce_read_only(force=force, action="PTZ control")
         if not self._connected or not self._client:
             await self.connect()
 
@@ -1197,12 +1529,14 @@ class HikvisionAdapter(BaseAdapter):
         """
         Query ``/ISAPI/System/status`` for CPU/memory utilisation.
 
-        Returns::
+        Returns (a figure the device does not report is None, not 0)::
 
             {
-                "cpu_usage": 32,
-                "memory_usage": 45,
-                "memory_available": "2048MB",
+                "cpu_usage": 32,              # percent, average of the CPUs
+                "memory_usage": 95,           # percent of used + free
+                "memory_used_mb": 2374.0,
+                "memory_available_mb": 127.5,
+                "memory_available": "127 MB",
                 ...
             }
         """
@@ -1221,13 +1555,32 @@ class HikvisionAdapter(BaseAdapter):
 
             result: dict[str, Any] = {}
             for child in root:
-                tag = _strip_ns(child.tag)
-                result[tag] = child.text or ""
+                if len(child) == 0:  # leaves only; the lists are read below
+                    result[_strip_ns(child.tag)] = (child.text or "").strip()
 
-            # Normalise common fields
-            result["cpu_usage"] = _safe_int(result.get("cpuUtilization", "0"))
-            result["memory_usage"] = _safe_int(result.get("memoryUsage", "0"))
-            result["memory_available"] = result.get("memoryAvailable", "")
+            # ISAPI nests these: CPUList/CPU/cpuUtilization (percent) and
+            # MemoryList/Memory/memoryUsage + memoryAvailable (MB used and MB free).
+            # Read as top-level fields they were always 0: the office NVR (no CPU
+            # figure, 2374 MB used, 127 MB free) showed CPU 0% and memory 0%.
+            def _numbers(tag: str) -> list[float]:
+                found = []
+                for el in root.iter():
+                    if _strip_ns(el.tag) == tag:
+                        value = _safe_float((el.text or "").strip(), default=-1.0)
+                        if value >= 0:
+                            found.append(value)
+                return found
+
+            cpus = _numbers("cpuUtilization")
+            used, free = _numbers("memoryUsage")[:1], _numbers("memoryAvailable")[:1]
+            result["cpu_usage"] = round(sum(cpus) / len(cpus)) if cpus else None
+            if used and free and used[0] + free[0] > 0:
+                result["memory_usage"] = round(used[0] / (used[0] + free[0]) * 100)
+            else:
+                result["memory_usage"] = None
+            result["memory_used_mb"] = round(used[0], 1) if used else None
+            result["memory_available_mb"] = round(free[0], 1) if free else None
+            result["memory_available"] = f"{free[0]:.0f} MB" if free else ""
             return result
         except Exception as exc:
             logger.warning("Failed to get system status: %s", exc)
@@ -1258,10 +1611,15 @@ class HikvisionAdapter(BaseAdapter):
             if root is None:
                 return {}
 
+            device_time = _findtext(root, "localTime", "")
+            skew = _clock_skew_s(device_time, datetime.now(UTC)) if device_time else None
             result: dict[str, Any] = {
-                "device_time": _findtext(root, "localTime", ""),
+                "device_time": device_time,
                 "time_mode": _findtext(root, "timeMode", ""),
                 "time_zone": _findtext(root, "timeZone", ""),
+                # the device's clock minus FreeSDN's, whole seconds (None: unknown);
+                # a recorder labels its footage with its own clock
+                "clock_offset_s": round(skew) if skew is not None else None,
             }
 
             # NTP sub-element
@@ -1274,6 +1632,89 @@ class HikvisionAdapter(BaseAdapter):
         except Exception as exc:
             logger.warning("Failed to get time info: %s", exc)
             return {}
+
+    # The camera's clock source: /ISAPI/System/time (timeMode NTP or manual) and its
+    # first NTP server, /ISAPI/System/time/ntpServers/1.
+    _NTP_PATH: ClassVar[str] = "/ISAPI/System/time/ntpServers/1"
+    _TIME_PATH: ClassVar[str] = "/ISAPI/System/time"
+
+    async def _isapi_document(self, path: str) -> ET.Element:
+        if not self._connected or not self._client:
+            await self.connect()
+        resp = await self._http.get(urljoin(self.base_url, path), timeout=10.0)
+        if resp.status_code != 200:
+            raise AdapterError(f"Hikvision {path} answered HTTP {resp.status_code}")
+        root = _parse_xml(resp.text)
+        if root is None:
+            raise AdapterError(f"Hikvision {path} answered no readable XML")
+        return root
+
+    async def _put_isapi_document(self, path: str, root: ET.Element, *, context: str) -> None:
+        """PUT a document; raise when the camera refuses it, including the refusal
+        ISAPI sends with HTTP 200 (``_isapi_write_result``)."""
+        resp = await self._http.put(
+            urljoin(self.base_url, path),
+            content=_serialize_isapi(root),
+            headers={"Content-Type": "application/xml"},
+            timeout=10.0,
+        )
+        outcome = _isapi_write_result(resp, context=context)
+        if not outcome.get("success"):
+            raise AdapterError(f"Hikvision refused {path}: {outcome.get('error')}")
+
+    async def get_ntp_settings(self) -> dict[str, Any]:
+        """The clock mode and the first NTP server. Raises when either part cannot be
+        read (a write captures this first and must not mistake "unknown" for "none")."""
+        clock = await self._isapi_document(self._TIME_PATH)
+        ntp = await self._isapi_document(self._NTP_PATH)
+        addressing = _findtext(ntp, "addressingFormatType")
+        if addressing == "ipaddress":
+            server = _findtext(ntp, "ipAddress") or _findtext(ntp, "ipv6Address")
+        else:
+            server = _findtext(ntp, "hostName")
+        return {
+            "time_mode": _findtext(clock, "timeMode"),
+            "time_zone": _findtext(clock, "timeZone"),
+            "device_time": _findtext(clock, "localTime"),
+            "server": server,
+            "addressing": addressing,
+            "port": _safe_int(_findtext(ntp, "portNo", "123")),
+            "interval_minutes": _safe_int(_findtext(ntp, "synchronizeInterval", "0")),
+        }
+
+    async def set_ntp_settings(
+        self, settings: dict[str, Any], *, force: bool = False
+    ) -> dict[str, Any]:
+        """Point the camera's clock at an NTP server: GET-modify-PUT of
+        ``/ISAPI/System/time/ntpServers/1`` (server, port, interval), then
+        ``/ISAPI/System/time`` with ``timeMode`` (NTP unless ``time_mode`` says
+        otherwise). Everything else in the camera's documents is kept as it sent them.
+
+        ``settings``: ``server`` (an IPv4/IPv6 address or a host name; "" leaves the
+        server as it is, which a rollback to a camera that had none needs), ``port``,
+        ``interval_minutes`` and ``time_mode`` ("NTP" or "manual"). write — gated.
+        """
+        _enforce_read_only(force=force, action="set NTP")
+        server = str(settings.get("server") or "").strip()
+        if server:
+            ntp = await self._isapi_document(self._NTP_PATH)
+            addressing, tag = _ntp_address_form(server)
+            _set_isapi_text(ntp, "addressingFormatType", addressing)
+            _set_isapi_text(ntp, tag, server, after=_NTP_ADDRESS_AFTER[tag])
+            if settings.get("port") is not None:
+                _set_isapi_text(ntp, "portNo", str(_bounded(settings["port"], 1, 65535)))
+            if settings.get("interval_minutes") is not None:
+                minutes = _bounded(settings["interval_minutes"], 1, 10080)
+                _set_isapi_text(ntp, "synchronizeInterval", str(minutes))
+            await self._put_isapi_document(self._NTP_PATH, ntp, context="set_ntp_settings")
+        mode = str(settings.get("time_mode") or "NTP")
+        if mode not in {"NTP", "manual"}:
+            raise ValueError("time_mode must be NTP or manual")
+        clock = await self._isapi_document(self._TIME_PATH)
+        if _findtext(clock, "timeMode") != mode:
+            _set_isapi_text(clock, "timeMode", mode)
+            await self._put_isapi_document(self._TIME_PATH, clock, context="set_ntp_settings")
+        return {"success": True}
 
     async def get_network_interfaces(self) -> list[dict[str, Any]]:
         """
@@ -1346,6 +1787,8 @@ class HikvisionAdapter(BaseAdapter):
         Query ``/ISAPI/ContentMgmt/record/tracks`` for per-channel recording status.
 
         Returns a list of track dicts with channel ID, recording status, codec, etc.
+        ``enabled`` is the recording schedule switch, ``codec`` and ``resolution`` come
+        from the track's own description; a flag the device does not report is None.
         """
         if not self._connected or not self._client:
             await self.connect()
@@ -1362,14 +1805,36 @@ class HikvisionAdapter(BaseAdapter):
 
             tracks: list[dict[str, Any]] = []
             for track_el in _findall(root, "Track"):
+                track_id = _findtext(track_el, "id", "")
+                description = _findtext(track_el, "Description", "")
+                # "trackType=standard,contentType=video,codecType=H.264-BP,resolution=..."
+                summary = dict(part.split("=", 1) for part in description.split(",") if "=" in part)
+                extension: dict[str, str] = {}
+                ext_list = _find(track_el, "CustomExtensionList")
+                for ext in [] if ext_list is None else _findall(ext_list, "CustomExtension"):
+                    extension.update({_strip_ns(c.tag): (c.text or "").strip() for c in ext})
+                # The office NVR (27.01) reports Enable=false on every track while it
+                # records: the recording switch is the extension's enableSchedule.
+                schedule = _flag(extension.get("enableSchedule"))
+                resolution = summary.get("resolution", "").strip()
                 track: dict[str, Any] = {
-                    "id": _findtext(track_el, "id", ""),
+                    "id": track_id,
                     "channel": _safe_int(_findtext(track_el, "Channel", "")),
-                    "track_type": _findtext(track_el, "trackType", ""),
-                    "enabled": _findtext(track_el, "Enabled", "true").lower() == "true",
-                    "description": _findtext(track_el, "Description", ""),
-                    "codec": _findtext(track_el, "CustomExtensionName", ""),
-                    "loop_enable": _findtext(track_el, "LoopEnable", "false").lower() == "true",
+                    "stream": _TRACK_STREAMS.get(track_id[-2:]) if track_id.isdigit() else None,
+                    "track_type": _findtext(track_el, "trackType", "")
+                    or summary.get("trackType", "").strip()
+                    or None,
+                    "enabled": schedule
+                    if schedule is not None
+                    else _flag(
+                        _findtext(track_el, "Enable", "") or _findtext(track_el, "Enabled", "")
+                    ),
+                    "recording_mode": _findtext(track_el, "DefaultRecordingMode", "") or None,
+                    "description": description,
+                    "codec": summary.get("codecType", "").strip() or None,
+                    "resolution": resolution if resolution not in ("", "0x0") else None,
+                    # Only what the device says; most NVRs keep overwrite elsewhere.
+                    "loop_enable": _flag(_findtext(track_el, "LoopEnable", "")),
                     "src_descriptor": _findtext(track_el, "SrcDescriptor", ""),
                 }
 
@@ -1740,6 +2205,44 @@ class HikvisionAdapter(BaseAdapter):
             logger.error("Delete preset failed: %s", exc)
             return AdapterResult.fail("PTZ preset delete failed")
 
+    async def get_ptz_controls(
+        self, model: str | None = None, channel: int | None = None
+    ) -> dict[str, bool] | None:
+        """Which PTZ controls the camera offers: ``pan_tilt``, ``zoom``, ``presets``.
+
+        From ``/ISAPI/PTZCtrl/channels/{ch}/capabilities``: a zoom space means zoom, a
+        pan/tilt space means pan and tilt unless ``model`` is a fixed camera (see
+        ``_FIXED_CAMERA_MODEL``); presets when the presets list answers. A camera that
+        says it has no PTZ (.21: 403 ``notSupport``) offers none. None when it could not
+        be read, so a caller keeps what it knew.
+        """
+        if not self._connected or not self._client:
+            await self.connect()
+        ch = _validate_channel(channel or self._channel)
+        none = {"pan_tilt": False, "zoom": False, "presets": False}
+        response = await self._http.get(
+            urljoin(self.base_url, f"/ISAPI/PTZCtrl/channels/{ch}/capabilities")
+        )
+        if response.status_code != 200:
+            return none if _isapi_unsupported(response) else None
+        root = _parse_xml(response.text)
+        if root is None:
+            return None
+        zoom = any(
+            _find(root, tag) is not None for tag in ("ContinuousZoomSpace", "AbsoluteZoomSpace")
+        )
+        pan_tilt = any(
+            _find(root, tag) is not None
+            for tag in ("ContinuousPanTiltSpace", "AbsolutePanTiltPositionSpace")
+        ) and not (model and _FIXED_CAMERA_MODEL.match(model.strip()))
+        presets = False
+        if zoom or pan_tilt:
+            listed = await self._http.get(
+                urljoin(self.base_url, f"/ISAPI/PTZCtrl/channels/{ch}/presets")
+            )
+            presets = listed.status_code == 200 and _parse_xml(listed.text) is not None
+        return {"pan_tilt": pan_tilt, "zoom": zoom, "presets": presets}
+
     async def get_presets(
         self,
         device_id: str = "",
@@ -1788,45 +2291,97 @@ class HikvisionAdapter(BaseAdapter):
     # Recording & Playback Methods
     # =========================================================================
 
-    async def _get_device_utc_offset(self) -> str:
-        """Return the NVR's UTC offset (e.g. ``-05:00``), cached per adapter.
+    async def recorder_clock(self) -> RecorderClock:
+        """The NVR's UTC offset and how far its clock is from FreeSDN's.
 
         Read from ``/ISAPI/System/time`` ``<localTime>``. Hikvision's
         ContentMgmt/search matches recording windows against the device's
-        LOCAL clock+offset, not UTC — sending ``Z`` times silently returns
-        NO MATCHES (verified live on both lab NVRs). Defaults to ``+00:00``
-        if the device time can't be read.
+        LOCAL clock+offset, not UTC: sending ``Z`` times silently returns
+        NO MATCHES (verified live on both lab NVRs). The same read measures the
+        clock's error (recorder minus FreeSDN), which every recorded window here
+        allows for (:mod:`app.adapters.recorder_clock`; owner decision 2026-12-07).
+        It is read when a window is asked for; a reading under
+        ``RECORDER_CLOCK_MAX_AGE_S`` old is reused, so the windows of one request
+        move by the same amount. Unreadable: offset ``+00:00``, error not measured.
         """
-        cached = getattr(self, "_device_utc_offset_cache", None)
-        if cached is not None:
+        cached: RecorderClock | None = getattr(self, "_recorder_clock", None)
+        read_at: float = getattr(self, "_recorder_clock_read_at", 0.0)
+        if cached is not None and _monotonic() - read_at < RECORDER_CLOCK_MAX_AGE_S:
             return cached
         offset = "+00:00"
+        error: float | None = None
+        measured_at: datetime | None = None
         try:
-            import re as _re
-
             url = urljoin(self.base_url, "/ISAPI/System/time")
             resp = await self._request("GET", url, timeout=httpx.Timeout(10.0))
             if resp.status_code == 200:
-                m = _re.search(r"<localTime>([^<]+)</localTime>", resp.text)
+                m = re.search(r"<localTime>([^<]+)</localTime>", resp.text)
                 if m:
                     lt = m.group(1).strip()
                     if lt.endswith("Z"):
                         offset = "+00:00"
                     elif len(lt) >= 6 and lt[-6] in "+-" and lt[-3] == ":":
                         offset = lt[-6:]
+                    now = datetime.now(UTC)
+                    error = _clock_skew_s(lt, now)
+                    measured_at = now if error is not None else None
         except Exception:
             pass
-        self._device_utc_offset_cache = offset
-        return offset
+        clock = RecorderClock(utc_offset=offset, error_s=error, measured_at=measured_at)
+        self._recorder_clock = clock
+        self._recorder_clock_read_at = _monotonic()
+        return clock
+
+    async def ensure_recorded(self, start: str, end: str | None = None) -> dict[str, Any]:
+        """Refuse a recorded window the recorder has no footage for yet, and say how the
+        window allows for the recorder's clock.
+
+        The NVR labels its footage with its own clock. Measured on the office NVR
+        (27.01, read-only): a window that starts before the NVR's own now plays, even
+        one that ends after it; one that starts after it is refused (RTSP 400 or 404),
+        and FreeSDN said only that the stream failed to open. Windows move by the
+        measured clock error (:meth:`recorder_clock`), so this refuses a start that has
+        not happened yet, or on an unmoved clock one after the recorder's own now.
+        ``start`` and ``end`` are ISO instants (naive means UTC; ``end`` defaults to
+        ``start``); nothing is refused when the clock cannot be read.
+
+        Returns:
+            The window's clock details (:meth:`RecorderClock.details`) for an export's
+            headers, its audit row or a legal hold.
+
+        Raises:
+            FootageNotYetRecordedError: the recorder has no footage at ``start`` yet.
+        """
+        start_dt = _aware_utc(start)
+        end_dt = _aware_utc(end) if end else start_dt
+        if not self._connected or not self._client:
+            await self.connect()
+        clock = await self.recorder_clock()
+        self._refuse_unrecorded(start_dt, clock)
+        return clock.details(start_dt, end_dt)
 
     @staticmethod
-    def _to_device_local_iso(iso_str: str, offset: str) -> str:
+    def _refuse_unrecorded(start_dt: datetime, clock: RecorderClock) -> None:
+        """Raise FootageNotYetRecordedError when the recorder's label for ``start_dt``
+        (aware) is after the recorder's own now."""
+        if clock.error_s is None:
+            return
+        now = datetime.now(UTC)
+        if clock.to_recorder(start_dt) <= now + timedelta(seconds=clock.error_s):
+            return
+        raise FootageNotYetRecordedError(
+            _not_yet_recorded(start_dt, now, clock), adapter_id="hikvision"
+        )
+
+    @staticmethod
+    def _to_device_local_iso(iso_str: str, offset: str, shift_s: int = 0) -> str:
         """Convert an ISO-8601 instant to the device local clock + ``offset``.
 
         Hikvision ContentMgmt/search wants device-LOCAL times WITH the offset
         suffix (e.g. ``2026-05-31T04:00:00-05:00``); a naive or ``Z`` input is
-        treated as UTC and shifted into the device's zone. Returns the input
-        unchanged if it can't be parsed (graceful degrade).
+        treated as UTC and shifted into the device's zone, after moving it by
+        ``shift_s`` (the recorder clock's error, :class:`RecorderClock`). Returns
+        the input unchanged if it can't be parsed (graceful degrade).
         """
         from datetime import UTC, datetime, timedelta, timezone
 
@@ -1845,17 +2400,19 @@ class HikvisionAdapter(BaseAdapter):
             tz = timezone(sign * timedelta(hours=oh, minutes=om))
         except (ValueError, IndexError):
             return s
+        dt += timedelta(seconds=shift_s)
         return dt.astimezone(tz).strftime("%Y-%m-%dT%H:%M:%S") + offset
 
     @staticmethod
-    def _local_z_to_utc(iso_z: str, offset: str) -> str:
+    def _local_z_to_utc(iso_z: str, offset: str, shift_s: int = 0) -> str:
         """Convert an NVR ``...Z`` timestamp (really device-LOCAL wall-clock) to a
         REAL UTC ISO string.
 
         Hikvision search/playback report device-local wall-clock with a literal
         ``Z`` suffix (the inverse quirk of :meth:`_to_device_local_iso`). The API
         speaks real UTC, so reinterpret the wall-clock in the device's zone and
-        shift to UTC. Returns the input unchanged if it can't be parsed.
+        shift to UTC, then take off ``shift_s`` (the recorder clock's error). Returns
+        the input unchanged if it can't be parsed.
         """
         from datetime import UTC, datetime, timedelta, timezone
 
@@ -1872,7 +2429,8 @@ class HikvisionAdapter(BaseAdapter):
             tz = timezone(sign * timedelta(hours=oh, minutes=om))
         except (ValueError, IndexError):
             tz = UTC
-        return naive.replace(tzinfo=tz).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        real = naive.replace(tzinfo=tz).astimezone(UTC) - timedelta(seconds=shift_s)
+        return real.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     async def search_recordings(
         self,
@@ -1909,11 +2467,13 @@ class HikvisionAdapter(BaseAdapter):
 
         # searchID MUST be a GUID — a literal "1" is rejected with statusCode 6
         # badXmlContent on these NVRs (verified live). And the search window must
-        # be in the device's LOCAL clock+offset, not UTC ("Z" → silent NO MATCHES).
+        # be in the device's LOCAL clock+offset, not UTC ("Z" → silent NO MATCHES),
+        # moved by the recorder clock's error like every recorded window.
         search_id = "{" + str(uuid4()) + "}"
-        offset = await self._get_device_utc_offset()
-        start_local = self._to_device_local_iso(str(start_time), offset)
-        end_local = self._to_device_local_iso(str(end_time), offset)
+        clock = await self.recorder_clock()
+        offset, shift_s = clock.utc_offset, clock.shift_s
+        start_local = self._to_device_local_iso(str(start_time), offset, shift_s)
+        end_local = self._to_device_local_iso(str(end_time), offset, shift_s)
 
         xml_data = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -1978,10 +2538,10 @@ class HikvisionAdapter(BaseAdapter):
 
                 if time_span is not None:
                     rec["start_time"] = self._local_z_to_utc(
-                        _findtext(time_span, "startTime", ""), offset
+                        _findtext(time_span, "startTime", ""), offset, shift_s
                     )
                     rec["end_time"] = self._local_z_to_utc(
-                        _findtext(time_span, "endTime", ""), offset
+                        _findtext(time_span, "endTime", ""), offset, shift_s
                     )
 
                 rec["playback_uri"] = _findtext(item, "playbackURI", "")
@@ -2037,7 +2597,7 @@ class HikvisionAdapter(BaseAdapter):
         st = _safe_time.sub("", str(start_time))
         et = _safe_time.sub("", str(end_time))
         return (
-            f"rtsp://***:***@{self.host}:554/"
+            f"rtsp://***:***@{url_host(self.host)}:554/"
             f"Streaming/tracks/{track_id}?starttime={st}&endtime={et}"
         )
 
@@ -2074,7 +2634,7 @@ class HikvisionAdapter(BaseAdapter):
         user = quote(self.username or "", safe="")
         pwd = quote(self.password or "", safe="")
         return (
-            f"rtsp://{user}:{pwd}@{self.host}:554/"
+            f"rtsp://{user}:{pwd}@{url_host(self.host)}:554/"
             f"Streaming/tracks/{track_id}?starttime={st}&endtime={et}"
         )
 
@@ -2100,14 +2660,16 @@ class HikvisionAdapter(BaseAdapter):
         if start_dt.tzinfo is None:
             start_dt = start_dt.replace(tzinfo=UTC)
 
-        offset = await self._get_device_utc_offset()
+        clock = await self.recorder_clock()
+        self._refuse_unrecorded(start_dt, clock)
+        offset = clock.utc_offset
         try:
             sign = 1 if offset[0] == "+" else -1
             oh, om = int(offset[1:3]), int(offset[4:6])
             local_tz = timezone(sign * timedelta(hours=oh, minutes=om))
         except (ValueError, IndexError):
             local_tz = UTC
-        ls = start_dt.astimezone(local_tz)
+        ls = clock.to_recorder(start_dt).astimezone(local_tz)
         le = ls + timedelta(seconds=max(10, min(int(duration_s), 3600)))
 
         def _ts(dt: datetime) -> str:
@@ -2160,15 +2722,18 @@ class HikvisionAdapter(BaseAdapter):
         # clock but with a literal 'Z' suffix (the search-result playback URIs
         # prove this — a "...Z" time that is really device-local). Convert the
         # absolute instant into the device's local clock first, otherwise we
-        # seek ~offset hours away and find no footage → spurious 404.
-        offset = await self._get_device_utc_offset()
+        # seek ~offset hours away and find no footage → spurious 404. It is moved by
+        # the recorder clock's error first, like every recorded window.
+        clock = await self.recorder_clock()
+        self._refuse_unrecorded(start_dt, clock)
+        offset = clock.utc_offset
         try:
             sign = 1 if offset[0] == "+" else -1
             oh, om = int(offset[1:3]), int(offset[4:6])
             local_tz = timezone(sign * timedelta(hours=oh, minutes=om))
         except (ValueError, IndexError):
             local_tz = UTC
-        local_start = start_dt.astimezone(local_tz)
+        local_start = clock.to_recorder(start_dt).astimezone(local_tz)
         # 10s window (was 5s) so the seek reliably lands on a GOP head — HEVC
         # keyframes are sparse, and a too-narrow window can miss the IDR.
         local_end = local_start + timedelta(seconds=10)
@@ -2182,56 +2747,58 @@ class HikvisionAdapter(BaseAdapter):
             end_time=_hik_ts(local_end),
         )
 
-        # ffmpeg: pull one frame, output a single JPEG to stdout.
-        # ``-frames:v 1`` + ``image2pipe`` keeps it a still-frame grab.
-        args = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            rtsp_url,
-            "-frames:v",
-            "1",
-            "-q:v",
-            "3",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "mjpeg",
-            "pipe:1",
-        ]
+        async with _through_go2rtc(rtsp_url) as source:
+            # ffmpeg: pull one frame, output a single JPEG to stdout.
+            # ``-frames:v 1`` + ``image2pipe`` keeps it a still-frame grab.
+            args = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                source,
+                "-frames:v",
+                "1",
+                "-q:v",
+                "3",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ]
 
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as exc:
-            raise AdapterError(
-                "get_playback_frame: ffmpeg not available on host",
-                adapter_id="hikvision",
-            ) from exc
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *args,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except FileNotFoundError as exc:
+                raise AdapterError(
+                    "get_playback_frame: ffmpeg not available on host",
+                    adapter_id="hikvision",
+                ) from exc
 
-        try:
-            # 12s safety net (was 30s). A real recorded-frame grab — RTSP open +
-            # seek + decode the first keyframe — completes in a few seconds; a
-            # timestamp with no footage otherwise blocks the full timeout. The
-            # frontend now pre-checks the timeline so gap requests rarely reach
-            # here, but this bounds the worst case (e.g. a stale-timeline race).
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=12.0)
-        except TimeoutError as exc:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            raise AdapterError(
-                "get_playback_frame: ffmpeg timed out reaching the NVR",
-                adapter_id="hikvision",
-            ) from exc
+            try:
+                # 12s safety net (was 30s). A real recorded-frame grab — RTSP open +
+                # seek + decode the first keyframe — completes in a few seconds; a
+                # timestamp with no footage otherwise blocks the full timeout. The
+                # frontend now pre-checks the timeline so gap requests rarely reach
+                # here, but this bounds the worst case (e.g. a stale-timeline race).
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+            except TimeoutError as exc:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                raise AdapterError(
+                    "get_playback_frame: ffmpeg timed out reaching the NVR",
+                    adapter_id="hikvision",
+                ) from exc
 
         if proc.returncode != 0 or not stdout or stdout[:3] != b"\xff\xd8\xff":
+            # FFmpeg only ever had go2rtc's address, so its error text holds no login.
             err = (stderr or b"").decode("utf-8", "ignore")[:200]
             logger.warning(
                 "Playback frame grab failed ch=%d rc=%s: %s",
@@ -2413,76 +2980,80 @@ class HikvisionAdapter(BaseAdapter):
     _MAX_EVENT_STATE_CHUNKS = 20
     _MAX_EVENT_STATE_CHUNK_BYTES = 256 * 1024  # 256 KB
 
-    async def get_event_state(self) -> dict[str, Any]:
+    #: How long one read listens to the alert stream. The stream never ends on its own:
+    #: a Hikvision camera or recorder holds it open and sends each alert as it happens,
+    #: plus a ``videoloss`` ``inactive`` heartbeat every 10 seconds (both lab cameras).
+    EVENT_STATE_WINDOW_S = 5.0
+
+    async def get_event_state(self, window: float | None = None) -> dict[str, Any]:
         """
-        Get current event/alarm state from the alert stream.
+        Listen to the alert stream for a short window and return the alerts it sent.
 
-        Uses a short timeout because ``/alertStream`` is a long-poll endpoint.
+        ``/ISAPI/Event/notification/alertStream`` is an open multipart stream that
+        never completes. This read used to wait for the whole body with a 5 second
+        timeout, so it always timed out and threw away what the device had already
+        sent: both lab cameras sent their heartbeat 0.3 seconds in and the read
+        returned no events (2026-12-09), so no alert ever reached FreeSDN from a real
+        device. It now keeps what arrives within the window and parses each complete
+        alert in it (each multipart part carries its own headers before the XML).
 
-        capped response size and chunk count so the
-        endpoint can't be turned into a memory-pressure vector.
+        Capped response size and chunk count so the endpoint can't be turned into a
+        memory-pressure vector.
         """
         if not self._connected or not self._client:
             await self.connect()
 
+        listen = self.EVENT_STATE_WINDOW_S if window is None else window
+        max_total = self._MAX_EVENT_STATE_CHUNKS * self._MAX_EVENT_STATE_CHUNK_BYTES
+        url = urljoin(self.base_url, "/ISAPI/Event/notification/alertStream")
+        body = bytearray()
         try:
-            url = urljoin(self.base_url, "/ISAPI/Event/notification/alertStream")
-            response = await self._http.get(url, timeout=5.0)
-
-            if response.status_code != 200:
-                return {"error": f"HTTP {response.status_code}"}
-
-            # The response may contain multiple XML chunks separated by
-            # multipart boundaries.  We parse any EventNotificationAlert
-            # elements we can find.
-            events: list[dict[str, Any]] = []
-
-            # Cap total processed bytes. NOTE: httpx has NO
-            # default response-size limit — `response.text` materializes the
-            # ENTIRE device-controlled body — so this slice is the real bound,
-            # not a backstop. (The earlier comment claiming a "16 MB httpx
-            # default" was factually wrong.)
-            _max_total = self._MAX_EVENT_STATE_CHUNKS * self._MAX_EVENT_STATE_CHUNK_BYTES
-            text = response.text[:_max_total]
-
-            chunks_seen = 0
-            # Try to extract individual XML blocks
-            for block in re.split(r"--\w+", text):
-                if chunks_seen >= self._MAX_EVENT_STATE_CHUNKS:
-                    logger.warning(
-                        "get_event_state: reached %d-chunk cap, truncating",
-                        self._MAX_EVENT_STATE_CHUNKS,
-                    )
-                    break
-                stripped = block.strip()
-                if not stripped:
-                    continue
-                # Per-chunk size cap — drop any oversize block before
-                # passing it to the XML parser.
-                if len(stripped) > self._MAX_EVENT_STATE_CHUNK_BYTES:
-                    logger.warning(
-                        "get_event_state: chunk exceeds %d bytes, skipping",
-                        self._MAX_EVENT_STATE_CHUNK_BYTES,
-                    )
-                    chunks_seen += 1
-                    continue
-                root = _parse_xml(stripped)
-                chunks_seen += 1
-                if root is None:
-                    continue
-                if _strip_ns(root.tag) == "EventNotificationAlert":
-                    events.append(self._parse_alert(root))
-                else:
-                    for alert_el in _findall(root, "EventNotificationAlert"):
-                        events.append(self._parse_alert(alert_el))
-
-            return {"events": events}
+            async with self._http.stream(
+                "GET", url, timeout=httpx.Timeout(10.0, read=listen)
+            ) as response:
+                if response.status_code != 200:
+                    return {"error": f"HTTP {response.status_code}"}
+                # The end of the window, or a quiet stream for as long: what arrived
+                # so far is the answer.
+                with contextlib.suppress(TimeoutError, httpx.ReadTimeout):
+                    async with asyncio.timeout(listen):
+                        async for chunk in response.aiter_bytes():
+                            body += chunk
+                            if len(body) >= max_total:
+                                break
         except httpx.TimeoutException:
-            # Expected — alertStream is long-poll
+            # No answer at all within the window: nothing was heard.
             return {"events": []}
         except Exception as exc:
             logger.error("Failed to get event state: %s", exc)
             return {"error": "Device communication error"}
+        text = bytes(body[:max_total]).decode("utf-8", errors="replace")
+        return {"events": self._parse_alert_stream(text)}
+
+    @classmethod
+    def _parse_alert_stream(cls, text: str) -> list[dict[str, Any]]:
+        """Every complete ``EventNotificationAlert`` in what the stream sent, at most
+        ``_MAX_EVENT_STATE_CHUNKS`` of them; a part cut off by the end of the window,
+        an oversize one or one that does not parse is skipped."""
+        events: list[dict[str, Any]] = []
+        for seen, match in enumerate(_ALERT_ELEMENT_RE.finditer(text)):
+            if seen >= cls._MAX_EVENT_STATE_CHUNKS:
+                logger.warning(
+                    "get_event_state: reached %d-chunk cap, truncating",
+                    cls._MAX_EVENT_STATE_CHUNKS,
+                )
+                break
+            xml = match.group(0)
+            if len(xml) > cls._MAX_EVENT_STATE_CHUNK_BYTES:
+                logger.warning(
+                    "get_event_state: chunk exceeds %d bytes, skipping",
+                    cls._MAX_EVENT_STATE_CHUNK_BYTES,
+                )
+                continue
+            root = _parse_xml(xml)
+            if root is not None and _strip_ns(root.tag) == "EventNotificationAlert":
+                events.append(cls._parse_alert(root))
+        return events
 
     @staticmethod
     def _parse_alert(alert_el: ET.Element) -> dict[str, Any]:
@@ -2532,37 +3103,52 @@ class HikvisionAdapter(BaseAdapter):
         try:
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
 
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
 
-            # Standard image params live under <ImageChannel>
-            color_el = _find(root, "Color") or root
+            # What the camera does not report is None, never a made-up default: the
+            # nested values below always read as their defaults (see _find), and a
+            # missing level read as 50. Each value is looked for under the names this
+            # adapter used and under ISAPI's own (WDR/mode, BLC, NoiseReduce,
+            # Sharpness/SharpnessLevel); a lab camera decides which models use which.
+            def text(*paths: str) -> str | None:
+                for p in paths:
+                    el = _find(root, p)
+                    if el is not None and el.text and el.text.strip():
+                        return el.text.strip()
+                return None
 
+            def level(*paths: str) -> int | None:
+                value = text(*paths)
+                return int(value) if value is not None and value.isdigit() else None
+
+            wdr = text("WDR/enabled")
+            wdr_mode = text("WDR/mode")
+            blc = text("BLC/enabled")
             return {
-                "brightness": _safe_int(_findtext(color_el, "brightnessLevel", "50")),
-                "contrast": _safe_int(_findtext(color_el, "contrastLevel", "50")),
-                "saturation": _safe_int(_findtext(color_el, "saturationLevel", "50")),
-                "sharpness": _safe_int(_findtext(color_el, "sharpnessLevel", "50")),
-                "hue": _safe_int(_findtext(color_el, "hueLevel", "50")),
-                # WDR / BLC / HLC
-                "wdr_enabled": _findtext(root, "WDR/enabled", "false").lower() == "true",
-                "wdr_level": _safe_int(_findtext(root, "WDR/WDRLevel", "50")),
-                # Noise reduction
-                "noise_reduce_mode": _findtext(root, "noiseReduce/noiseReduceMode", "close"),
-                "noise_reduce_level": _safe_int(
-                    _findtext(root, "noiseReduce/NormalNoiseReduceLevel", "50")
+                "brightness": level("Color/brightnessLevel"),
+                "contrast": level("Color/contrastLevel"),
+                "saturation": level("Color/saturationLevel"),
+                "sharpness": level("Color/sharpnessLevel", "Sharpness/SharpnessLevel"),
+                "hue": level("Color/hueLevel"),
+                "wdr_enabled": (
+                    wdr.lower() == "true"
+                    if wdr is not None
+                    else {"open": True, "close": False}.get(wdr_mode or "")
                 ),
-                # Day/Night
-                "ir_cut_filter_type": _findtext(root, "IrcutFilter/IrcutFilterType", "auto"),
-                # Exposure
-                "exposure_mode": _findtext(root, "Exposure/ExposureType", "auto"),
-                # Backlight
-                "backlight_mode": _findtext(
-                    root, "BacklightCompensation/BacklightCompensationMode", "close"
+                "wdr_mode": _wdr_mode(wdr, wdr_mode),
+                "wdr_level": level("WDR/WDRLevel"),
+                "noise_reduce_mode": text("noiseReduce/noiseReduceMode", "NoiseReduce/mode"),
+                "noise_reduce_level": level(
+                    "noiseReduce/NormalNoiseReduceLevel", "NoiseReduce/GeneralMode/generalLevel"
                 ),
+                "ir_cut_filter_type": text("IrcutFilter/IrcutFilterType"),
+                "exposure_mode": text("Exposure/ExposureType"),
+                "backlight_mode": text("BacklightCompensation/BacklightCompensationMode")
+                or (text("BLC/BLCMode") if blc == "true" else "close" if blc == "false" else None),
             }
         except Exception as exc:
             logger.error("get_image_settings failed: %s", exc)
@@ -2585,46 +3171,135 @@ class HikvisionAdapter(BaseAdapter):
         ``saturation``, ``sharpness``, ``hue`` (values 0-100).
         """
         _enforce_read_only(force=force, action="set image settings")
+        wdr_mode = settings.get("wdr_mode")
+        if wdr_mode is not None:
+            wdr_mode = str(wdr_mode).strip().lower()
+            if wdr_mode not in _WDR_MODES:
+                raise ValueError("wdr_mode must be open, close or auto")
         if not self._connected or not self._client:
             await self.connect()
 
         ch = _validate_channel(channel or self._channel)
         url = urljoin(self.base_url, f"/ISAPI/Image/channels/{ch}")
 
-        # First get current XML to preserve structure
         try:
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
                 return {"success": False, "error": f"HTTP {resp.status_code}"}
+            root = _parse_xml(resp.text)
+            if root is None:
+                return {"success": False, "error": "Invalid XML"}
 
-            # Build XML for PUT — just update Color subelement
-            # Clamp all imaging values to safe integer range
-            def _c(k: str, d: int = 50) -> int:
-                return max(0, min(100, int(settings.get(k, d))))
+            # Only the levels given are sent: a level left out used to be sent as 50, so
+            # changing one slider reset the other four on the camera, and a rollback from
+            # a capture that lacked one failed outright.
+            given = {
+                key: max(0, min(100, int(settings[key])))
+                for key in _IMAGE_LEVEL_TAGS
+                if settings.get(key) is not None
+            }
+            if not given and wdr_mode is None:
+                return {"success": True, "unchanged": True}
 
-            xml_body = f"""<?xml version="1.0" encoding="UTF-8"?>
+            # Each level goes where the read finds it, and every document is read and
+            # checked before the first PUT, so a level the camera lacks changes nothing.
+            # The lab cameras (2026-12-09) keep only brightness, contrast and saturation
+            # in Color and sharpness in their own Sharpness document; FreeSDN put
+            # sharpnessLevel and hueLevel in Color, and the camera answered 200 and kept
+            # its sharpness.
+            color = _find(root, "Color")
+            in_color = {_strip_ns(child.tag) for child in color} if color is not None else set()
+            levels: dict[str, str] = {}
+            sharpness_doc: ET.Element | None = None
+            sharpness_path = f"/ISAPI/Image/channels/{ch}/sharpness"
+            for key, value in given.items():
+                tag = _IMAGE_LEVEL_TAGS[key]
+                if tag in in_color:
+                    levels[tag] = str(value)
+                elif key == "sharpness" and _find(root, "Sharpness/SharpnessLevel") is not None:
+                    sharpness_doc = await self._isapi_document(sharpness_path)
+                    if _find(sharpness_doc, "SharpnessLevel") is None:
+                        return {"success": False, "error": "the camera reports no sharpness level"}
+                    _set_isapi_text(sharpness_doc, "SharpnessLevel", str(value))
+                else:
+                    return {
+                        "success": False,
+                        "error": f"this camera has no {key} setting",
+                        "unsupported": key,
+                    }
+            wdr_doc: ET.Element | None = None
+            if wdr_mode is not None:
+                wdr_doc, refusal = await self._wdr_document(ch, wdr_mode)
+                if wdr_doc is None:
+                    return {"success": False, "error": refusal, "unsupported": "wdr_mode"}
+
+            # The levels go in the camera's own Color document, read before any PUT.
+            # The newer lab camera (DS-2CD2787G3T, V5.8.40; 2026-12-09) refuses a partial
+            # ImageChannel with 500 deviceError and takes its Color document; the older
+            # one takes both. A camera with no Color document gets the partial one.
+            color_path = f"/ISAPI/Image/channels/{ch}/color"
+            color_doc: ET.Element | None = None
+            if levels:
+                try:
+                    color_doc = await self._isapi_document(color_path)
+                except AdapterError:
+                    color_doc = None
+                if color_doc is not None and any(_find(color_doc, t) is None for t in levels):
+                    color_doc = None  # not the Color the image document showed
+            result: dict[str, Any] = {"success": True}
+            if color_doc is not None:
+                for tag, level_text in levels.items():
+                    _set_isapi_text(color_doc, tag, level_text)
+                await self._put_isapi_document(color_path, color_doc, context="set_image_settings")
+            elif levels:
+                body = "".join(f"<{tag}>{value}</{tag}>\n" for tag, value in levels.items())
+                xml_body = f"""<?xml version="1.0" encoding="UTF-8"?>
 <ImageChannel xmlns="http://www.hikvision.com/ver20/XMLSchema">
 <id>{int(ch)}</id>
 <Color>
-<brightnessLevel>{_c("brightness")}</brightnessLevel>
-<contrastLevel>{_c("contrast")}</contrastLevel>
-<saturationLevel>{_c("saturation")}</saturationLevel>
-<sharpnessLevel>{_c("sharpness")}</sharpnessLevel>
-<hueLevel>{_c("hue")}</hueLevel>
-</Color>
+{body}</Color>
 </ImageChannel>"""
 
-            put_resp = await self._http.put(
-                url,
-                content=xml_body,
-                headers={"Content-Type": "application/xml"},
-                timeout=10.0,
-            )
-
-            return _isapi_write_result(put_resp, context="set_image_settings")
+                put_resp = await self._http.put(
+                    url,
+                    content=xml_body,
+                    headers={"Content-Type": "application/xml"},
+                    timeout=10.0,
+                )
+                result = _isapi_write_result(put_resp, context="set_image_settings")
+                if not result.get("success"):
+                    return result
+            if sharpness_doc is not None:
+                await self._put_isapi_document(
+                    sharpness_path, sharpness_doc, context="set_image_settings"
+                )
+            if wdr_doc is not None:
+                await self._put_isapi_document(
+                    f"/ISAPI/Image/channels/{ch}/WDR", wdr_doc, context="set_image_settings"
+                )
+            return result
+        except AdapterError as exc:
+            # The camera's own refusal (``_put_isapi_document``), without credentials.
+            logger.warning("set_image_settings refused: %s", exc)
+            return {"success": False, "error": str(exc)}
         except Exception as exc:
             logger.error("set_image_settings failed: %s", exc)
             return {"success": False, "error": "Device configuration update failed"}
+
+    async def _wdr_document(self, channel: int, mode: str) -> tuple[ET.Element | None, str]:
+        """The camera's own ``WDR`` document set to on, off or automatic, not yet sent:
+        ISAPI's ``mode`` where the camera has one, else ``enabled``, which has no
+        automatic. ``(None, why)`` when the camera cannot take the mode."""
+        doc = await self._isapi_document(f"/ISAPI/Image/channels/{channel}/WDR")
+        if _find(doc, "mode") is not None:
+            _set_isapi_text(doc, "mode", mode)
+        elif _find(doc, "enabled") is not None:
+            if mode == "auto":
+                return None, "this camera's WDR has no automatic mode"
+            _set_isapi_text(doc, "enabled", "true" if mode == "open" else "false")
+        else:
+            return None, "the camera reports no WDR setting"
+        return doc, ""
 
     # =========================================================================
     # OSD (On-Screen Display) Settings
@@ -2650,7 +3325,7 @@ class HikvisionAdapter(BaseAdapter):
         try:
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
 
             root = _parse_xml(resp.text)
             if root is None:
@@ -2939,17 +3614,18 @@ class HikvisionAdapter(BaseAdapter):
             )
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
             enabled = _findtext(root, "enabled", "false").lower() == "true"
-            sensitivity = _safe_int(_findtext(root, "sensitivityLevel", "50"))
+            level_el = _find_first(root, *_MOTION_SENSITIVITY_PATHS)
+            level_text = (level_el.text or "").strip() if level_el is not None else ""
+            # None: the camera reports no level (not a made-up 50).
+            sensitivity = int(level_text) if level_text.isdigit() else None
             # Grid layout (22×18 or 32×24 cells → bitstring)
-            layout_el = _find(root, "MotionDetectionLayout") or _find(root, "layout")
-            grid_map = ""
-            if layout_el is not None:
-                grid_map = _findtext(layout_el, "gridMap", "")
+            grid_el = _find_first(root, *_MOTION_GRID_PATHS)
+            grid_map = (grid_el.text or "").strip() if grid_el is not None else ""
             return {
                 "enabled": enabled,
                 "sensitivity_level": sensitivity,
@@ -2992,22 +3668,36 @@ class HikvisionAdapter(BaseAdapter):
             if root is None:
                 return {"success": False, "error": "Invalid XML"}
 
-            # Patch fields
+            # Patch fields. A field the camera's document lacks is refused, not left
+            # out: the unchanged document came back 200 and the write read as done.
+            targets: list[tuple[ET.Element, str]] = []
             if "enabled" in config:
                 el = _find(root, "enabled")
-                if el is not None:
-                    el.text = "true" if config["enabled"] else "false"
-            if "sensitivity_level" in config:
-                el = _find(root, "sensitivityLevel")
-                if el is not None:
-                    el.text = str(max(0, min(100, int(config["sensitivity_level"]))))
-            if "grid_map" in config:
-                layout_el = _find(root, "MotionDetectionLayout") or _find(root, "layout")
-                if layout_el is not None:
-                    gm = _find(layout_el, "gridMap")
-                    grid_val = str(config["grid_map"])
-                    if gm is not None and re.fullmatch(r"[0-9a-fA-F]+", grid_val):
-                        gm.text = grid_val
+                if el is None:
+                    return {"success": False, "error": "the camera reports no motion switch"}
+                targets.append((el, "true" if config["enabled"] else "false"))
+            if config.get("sensitivity_level") is not None:
+                el = _find_first(root, *_MOTION_SENSITIVITY_PATHS)
+                if el is None:
+                    return {
+                        "success": False,
+                        "error": "the camera reports no motion sensitivity",
+                        "unsupported": "sensitivity_level",
+                    }
+                level = max(0, min(100, int(config["sensitivity_level"])))
+                targets.append((el, str(level)))
+            if config.get("grid_map"):
+                grid_val = str(config["grid_map"])
+                el = _find_first(root, *_MOTION_GRID_PATHS)
+                if el is None or not re.fullmatch(r"[0-9a-fA-F]+", grid_val):
+                    return {
+                        "success": False,
+                        "error": "the camera reports no motion grid, or the grid is not hex",
+                        "unsupported": "grid_map",
+                    }
+                targets.append((el, grid_val))
+            for el, text in targets:
+                el.text = text
 
             xml_body = _serialize_isapi(root)
             put_resp = await self._http.put(
@@ -3040,7 +3730,7 @@ class HikvisionAdapter(BaseAdapter):
             )
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -3171,7 +3861,7 @@ class HikvisionAdapter(BaseAdapter):
             url = urljoin(self.base_url, f"/ISAPI/Smart/LineDetection/{channel}")
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -3317,7 +4007,7 @@ class HikvisionAdapter(BaseAdapter):
             url = urljoin(self.base_url, f"/ISAPI/Smart/FieldDetection/{channel}")
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -3464,7 +4154,7 @@ class HikvisionAdapter(BaseAdapter):
             )
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -3608,11 +4298,12 @@ class HikvisionAdapter(BaseAdapter):
             # LOCAL clock+offset (a literal Z/UTC silently returns NO MATCHES),
             # exactly like ContentMgmt/search. Convert UTC->device-local here so
             # this path is time-axis-consistent with search_recordings and the
-            # watermarked export. _to_device_local_iso degrades
-            # gracefully (returns input unchanged) if unparseable.
-            offset = await self._get_device_utc_offset()
-            start_time = self._to_device_local_iso(start_time, offset)
-            end_time = self._to_device_local_iso(end_time, offset)
+            # watermarked export (the recorder clock's error included).
+            # _to_device_local_iso degrades gracefully (returns input unchanged)
+            # if unparseable.
+            clock = await self.recorder_clock()
+            start_time = self._to_device_local_iso(start_time, clock.utc_offset, clock.shift_s)
+            end_time = self._to_device_local_iso(end_time, clock.utc_offset, clock.shift_s)
 
             url = urljoin(self.base_url, "/ISAPI/ContentMgmt/download")
             xml_body = (
@@ -3665,10 +4356,11 @@ class HikvisionAdapter(BaseAdapter):
 
         # Convert UTC->device-local (see download_video_clip): the
         # ISAPI download window is matched against the NVR's local clock, so a
-        # literal Z silently yields no footage on a non-UTC NVR.
-        offset = await self._get_device_utc_offset()
-        start_time = self._to_device_local_iso(start_time, offset)
-        end_time = self._to_device_local_iso(end_time, offset)
+        # literal Z silently yields no footage on a non-UTC NVR. Moved by the
+        # recorder clock's error like every recorded window.
+        clock = await self.recorder_clock()
+        start_time = self._to_device_local_iso(start_time, clock.utc_offset, clock.shift_s)
+        end_time = self._to_device_local_iso(end_time, clock.utc_offset, clock.shift_s)
 
         url = urljoin(self.base_url, "/ISAPI/ContentMgmt/download")
         xml_body = (
@@ -3713,11 +4405,14 @@ class HikvisionAdapter(BaseAdapter):
 
     async def _recorded_rtsp_for_range(self, channel: int, start_iso: str, end_iso: str) -> str:
         """Credentialed recorded-track RTSP for an absolute UTC [start, end] window
-        (converted to the NVR's local clock, like get_playback_rtsp_url)."""
-        from datetime import UTC, datetime, timedelta, timezone
+        (moved by the recorder clock's error and converted to the NVR's local clock,
+        like get_playback_rtsp_url)."""
+        from datetime import UTC, timedelta, timezone
 
         channel = _validate_channel(channel)
-        offset = await self._get_device_utc_offset()
+        clock = await self.recorder_clock()
+        self._refuse_unrecorded(_aware_utc(start_iso), clock)
+        offset = clock.utc_offset
         try:
             sign = 1 if offset[0] == "+" else -1
             oh, om = int(offset[1:3]), int(offset[4:6])
@@ -3726,10 +4421,9 @@ class HikvisionAdapter(BaseAdapter):
             local_tz = UTC
 
         def _conv(iso: str) -> str:
-            dt = datetime.fromisoformat(str(iso).strip().replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=UTC)
-            return dt.astimezone(local_tz).strftime("%Y%m%dT%H%M%SZ")
+            return (
+                clock.to_recorder(_aware_utc(iso)).astimezone(local_tz).strftime("%Y%m%dT%H%M%SZ")
+            )
 
         return self.get_playback_url_internal(
             channel=channel, start_time=_conv(start_iso), end_time=_conv(end_iso)
@@ -3744,6 +4438,7 @@ class HikvisionAdapter(BaseAdapter):
         adds the export provenance the camera can't know.
         """
         rtsp = await self._recorded_rtsp_for_range(channel, start_iso, end_iso)
+        window_s = _window_seconds(start_iso, end_iso)
         # Sanitise for the drawtext filter — drop chars that break its parser.
         safe = re.sub(r"[:'\\%\n\r]", " ", overlay_text)[:120]
         # Alpine's font-dejavu path (backend/Dockerfile installs it); the Debian
@@ -3773,7 +4468,7 @@ class HikvisionAdapter(BaseAdapter):
             "-timeout",
             "15000000",
             "-i",
-            rtsp,
+            "{source}",
             "-vf",
             vf,
             # Keep the recorder's timestamps. For MP4 FFmpeg's default is a
@@ -3798,27 +4493,48 @@ class HikvisionAdapter(BaseAdapter):
             "mp4",
             "pipe:1",
         ]
-        proc = await asyncio.create_subprocess_exec(
-            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
-        )
-        try:
-            assert proc.stdout is not None
-            while True:
-                chunk = await proc.stdout.read(65536)
-                if not chunk:
-                    break
-                yield chunk
-            # FFmpeg exits 0 when the recorder simply ends the stream early, so
-            # a clean exit does not prove the clip is complete; the legal hold
-            # also measures what it got (tasks/cameras.py). A non-zero exit is
-            # at least a definite failure.
-            if (returncode := await proc.wait()) != 0:
-                raise AdapterError(f"Watermarked export failed (ffmpeg exit status {returncode})")
-        finally:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            with contextlib.suppress(Exception):
-                await proc.wait()
+        # FFmpeg reads go2rtc's login-free copy, once: go2rtc would start the window
+        # again when the NVR ends it, and the export would never end, or hold some
+        # footage twice. Once the NVR's stream ends, FFmpeg's input stops and the
+        # socket timeout above ends the read.
+        async with _through_go2rtc(rtsp, once=True) as source:
+            args[args.index("{source}")] = source
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+            )
+            try:
+                assert proc.stdout is not None
+                # Time spent waiting for FFmpeg (not for the reader of this export) is
+                # bounded: twice the window plus two minutes, whatever go2rtc does.
+                budget = 2 * window_s + EXPORT_WAIT_EXTRA_S
+                loop = asyncio.get_running_loop()
+                while True:
+                    if budget <= 0:
+                        raise AdapterError("Watermarked export did not end with its window")
+                    began = loop.time()
+                    try:
+                        chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=budget)
+                    except TimeoutError:
+                        raise AdapterError(
+                            "Watermarked export did not end with its window"
+                        ) from None
+                    budget -= loop.time() - began
+                    if not chunk:
+                        break
+                    yield chunk
+                # FFmpeg exits 0 when the recorder simply ends the stream early, so
+                # a clean exit does not prove the clip is complete; the legal hold
+                # also measures what it got (tasks/cameras.py). A non-zero exit is
+                # at least a definite failure.
+                if (returncode := await proc.wait()) != 0:
+                    raise AdapterError(
+                        f"Watermarked export failed (ffmpeg exit status {returncode})"
+                    )
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
 
     # =========================================================================
     # Camera Health / Bandwidth (Track Info)
@@ -3840,7 +4556,7 @@ class HikvisionAdapter(BaseAdapter):
             )
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -3879,6 +4595,10 @@ class HikvisionAdapter(BaseAdapter):
         """
         Get the online/offline status of all NVR input channels via
         ``/ISAPI/ContentMgmt/InputProxy/channels/status``.
+
+        ``online_reported`` is False for a channel whose entry carries no ``<online>``
+        of true or false: its ``online`` reads False, but the recorder said nothing of
+        it, and the health poll stores it as unknown, not offline (gate 08 follow-up).
         """
         if not self._connected or not self._client:
             await self.connect()
@@ -3895,11 +4615,13 @@ class HikvisionAdapter(BaseAdapter):
                 return []
             channels: list[dict[str, Any]] = []
             for ch_el in _findall(root, "InputProxyChannelStatus"):
+                state = _findtext(ch_el, "online", "").lower()
                 channels.append(
                     {
                         "id": _safe_int(_findtext(ch_el, "id")),
                         "name": _findtext(ch_el, "name", ""),
-                        "online": _findtext(ch_el, "online", "false").lower() == "true",
+                        "online": state == "true",
+                        "online_reported": state in ("true", "false"),
                         "ip_address": _findtext(ch_el, "sourceInputPortDescriptor", ""),
                     }
                 )
@@ -3965,7 +4687,7 @@ class HikvisionAdapter(BaseAdapter):
             url = urljoin(self.base_url, f"/ISAPI/Smart/FaceDetect/{channel}")
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -4059,7 +4781,7 @@ class HikvisionAdapter(BaseAdapter):
             url = urljoin(self.base_url, "/ISAPI/System/Holidays")
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -4176,7 +4898,7 @@ class HikvisionAdapter(BaseAdapter):
             )
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -4341,7 +5063,7 @@ class HikvisionAdapter(BaseAdapter):
             )
             resp = await self._http.get(url, timeout=10.0)
             if resp.status_code != 200:
-                return {"error": f"HTTP {resp.status_code}"}
+                return _isapi_read_error(resp)
             root = _parse_xml(resp.text)
             if root is None:
                 return {"error": "Invalid XML"}
@@ -4491,7 +5213,8 @@ class HikvisionAdapter(BaseAdapter):
     ) -> dict[str, Any]:
         """Stop a PTZ patrol.
 
-        cancels physical motion — gated.
+        Ends the camera's motion: let through in read-only mode, as a PTZ stop is
+        (owner, 2026-12-18); starting one is refused there.
         """
         _enforce_read_only(force=force, action="stop patrol")
         if not self._connected or not self._client:
@@ -4520,26 +5243,39 @@ class HikvisionAdapter(BaseAdapter):
             await self.connect()
 
         url = urljoin(self.base_url, f"/ISAPI/Thermal/channels/{channel}/thermometry/capabilities")
-        try:
-            response = await self._request("GET", url, timeout=httpx.Timeout(10.0))
-            if response.status_code != 200:
-                return {"is_thermal": False, "supported": False}
+        # A camera that is not thermal says so (its reason lands in "unsupported": the
+        # API answers 501). A refusal without a reason, an unreadable answer or a
+        # transport failure is a failure (502), no longer read as "not thermal".
+        response = await self._request("GET", url, timeout=httpx.Timeout(10.0))
+        if response.status_code != 200:
+            error = _isapi_read_error(response)
+            if "unsupported" not in error:
+                # The lab DS-2CD2787G3T (V5.8.40) answers this path with "deviceError"
+                # although it has no thermal module; ISAPI's thermal root says so plainly
+                # (RequestUrlNotFound). A thermal camera answers that root, so a device
+                # error on it stays a failure.
+                thermal_root = await self._request(
+                    "GET",
+                    urljoin(self.base_url, "/ISAPI/Thermal/capabilities"),
+                    timeout=httpx.Timeout(10.0),
+                )
+                reason = _isapi_unsupported(thermal_root)
+                if reason:
+                    error["unsupported"] = reason
+            return {"is_thermal": False, "supported": False, **error}
 
-            root = _parse_xml(response.text)
-            if root is None:
-                return {"is_thermal": False, "supported": False}
+        root = _parse_xml(response.text)
+        if root is None:
+            return {"is_thermal": False, "supported": False, "error": "Invalid XML"}
 
-            return {
-                "is_thermal": True,
-                "supported": True,
-                "min_temp": _safe_float(_findtext(root, "minTemperature"), -40.0),
-                "max_temp": _safe_float(_findtext(root, "maxTemperature"), 550.0),
-                "emissivity": _safe_float(_findtext(root, "emissivity"), 0.95),
-                "palette": _findtext(root, "colorPalette") or "whitehot",
-            }
-        except Exception:
-            logger.debug("Thermal capabilities check failed (not a thermal camera)")
-            return {"is_thermal": False, "supported": False}
+        return {
+            "is_thermal": True,
+            "supported": True,
+            "min_temp": _safe_float(_findtext(root, "minTemperature"), -40.0),
+            "max_temp": _safe_float(_findtext(root, "maxTemperature"), 550.0),
+            "emissivity": _safe_float(_findtext(root, "emissivity"), 0.95),
+            "palette": _findtext(root, "colorPalette") or "whitehot",
+        }
 
     async def set_thermal_threshold(
         self,
@@ -4593,25 +5329,23 @@ class HikvisionAdapter(BaseAdapter):
             await self.connect()
 
         url = urljoin(self.base_url, f"/ISAPI/Smart/channels/{channel}/autoTracking")
-        try:
-            response = await self._request("GET", url, timeout=httpx.Timeout(10.0))
-            if response.status_code != 200:
-                return {"supported": False, "enabled": False}
+        # As thermal: the camera's own "not offered" is "unsupported" (501); any other
+        # refusal, an unreadable answer or a transport failure is a failure (502).
+        response = await self._request("GET", url, timeout=httpx.Timeout(10.0))
+        if response.status_code != 200:
+            return {"supported": False, "enabled": False, **_isapi_read_error(response)}
 
-            root = _parse_xml(response.text)
-            if root is None:
-                return {"supported": False, "enabled": False}
+        root = _parse_xml(response.text)
+        if root is None:
+            return {"supported": False, "enabled": False, "error": "Invalid XML"}
 
-            enabled_text = _findtext(root, "enabled") or "false"
-            return {
-                "supported": True,
-                "enabled": enabled_text.lower() == "true",
-                "track_duration_sec": _safe_int(_findtext(root, "trackDuration"), 30),
-                "sensitivity": _safe_int(_findtext(root, "sensitivity"), 50),
-            }
-        except Exception:
-            logger.debug("Auto-tracking not supported on this device")
-            return {"supported": False, "enabled": False}
+        enabled_text = _findtext(root, "enabled") or "false"
+        return {
+            "supported": True,
+            "enabled": enabled_text.lower() == "true",
+            "track_duration_sec": _safe_int(_findtext(root, "trackDuration"), 30),
+            "sensitivity": _safe_int(_findtext(root, "sensitivity"), 50),
+        }
 
     async def set_auto_tracking(
         self,

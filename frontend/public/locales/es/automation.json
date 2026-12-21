@@ -6,7 +6,7 @@
       "createRule": "Crear regla"
     },
     "tabs": {
-      "rules": "Reglas ({{n}})",
+      "rules": "Reglas",
       "history": "Historial de ejecución"
     },
     "filters": {
@@ -41,15 +41,17 @@
       "apiCall": "Llamada API"
     },
     "status": {
-      "active": "activa",
-      "paused": "pausada",
-      "error": "error",
-      "disabled": "deshabilitada"
+      "active": "Activa",
+      "paused": "Pausada",
+      "error": "Error",
+      "disabled": "Deshabilitada"
     },
     "ruleCard": {
       "noDescription": "Sin descripción",
-      "actionsCount": "{{n}} acciones",
-      "executionsCount": "{{n}} ejecuciones",
+      "actionsCount_one": "{{n}} acción",
+      "actionsCount_other": "{{n}} acciones",
+      "executionsCount_one": "{{n}} ejecución",
+      "executionsCount_other": "{{n}} ejecuciones",
       "lastTriggered": "Última: {{date}}",
       "priority": "Prioridad: {{value}}",
       "cooldown": "• Tiempo de espera: {{value}} s",
@@ -62,7 +64,9 @@
     "executionRow": {
       "success": "correcto",
       "failed": "fallido",
-      "actionsCount": "{{n}} acciones"
+      "deletedRule": "Regla eliminada",
+      "actionsCount_one": "{{n}} acción",
+      "actionsCount_other": "{{n}} acciones"
     },
     "historyTable": {
       "rule": "Regla",
@@ -99,13 +103,43 @@
           "label": "Tipo de disparador *"
         },
         "action": {
-          "label": "Acción *"
+          "label": "Acciones *"
         },
         "priority": {
           "label": "Prioridad"
         },
         "cooldown": {
           "label": "Tiempo de espera (segundos)"
+        },
+        "eventPattern": {
+          "label": "Evento disparador",
+          "placeholder": "Elija el evento que activa esta regla",
+          "advanced": "Avanzado",
+          "all": "* (todos los eventos, mucho volumen)"
+        }
+      },
+      "actions": {
+        "typeLabel": "Tipo de la acción {{n}}",
+        "remove": "Quitar la acción {{n}}",
+        "removeLast": "Una regla necesita al menos una acción.",
+        "removeBlocked": "Una acción posterior guarda un ajuste oculto, que debe quedarse en su lugar. Vuelve a escribir su valor oculto o quita primero las acciones posteriores.",
+        "add": "Añadir acción",
+        "target": {
+          "url": "URL del webhook",
+          "to": "Enviar a (correo)",
+          "channel": "Canal de Slack"
+        },
+        "placeholder": {
+          "url": "https://hooks.example.com/…",
+          "to": "ops@example.com",
+          "channel": "#network-alerts"
+        },
+        "hiddenPlaceholder": "Oculto. Déjalo vacío para conservarlo.",
+        "hiddenHint": "El valor guardado está oculto porque funciona como una clave. Escribe uno nuevo para reemplazarlo.",
+        "inAppHint": "Avisa al autor de la regla en FreeSDN.",
+        "optionalHint": {
+          "url": "Opcional. Si se deja vacío, se usa el canal webhook configurado en Notificaciones.",
+          "channel": "Opcional. Si se deja vacío, se usa el canal de Slack configurado en Notificaciones."
         }
       }
     },
@@ -124,6 +158,14 @@
     },
     "errors": {
       "loadFailed": "No se pudieron cargar los datos de automatización"
+    },
+    "paused": {
+      "badge": "En pausa",
+      "reasons": {
+        "author_cannot_edit": "su autor ya no puede editar reglas de automatización"
+      },
+      "banner": "En pausa: {{reason}}. No se ejecuta hasta que alguien que pueda editar reglas de automatización la guarde.",
+      "runNowOff": "Una regla en pausa no puede ejecutarse. Edítala y guárdala para que vuelva a ejecutarse."
     }
   }
 }

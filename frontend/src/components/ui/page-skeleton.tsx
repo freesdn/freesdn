@@ -16,6 +16,7 @@
  * directly or DataTable's built-in isLoading prop.
  */
 
+import { useTranslation } from 'react-i18next';
 import { Skeleton } from './skeleton';
 import { cn } from '../../lib/utils';
 
@@ -183,8 +184,9 @@ export function PageSkeleton({
   hideToolbar = false,
   className,
 }: PageSkeletonProps) {
+  const { t } = useTranslation('common');
   return (
-    <div className={cn('space-y-6 animate-in fade-in duration-200', className)} aria-busy="true" aria-live="polite">
+    <div className={cn('space-y-6 animate-in fade-in duration-200', className)}>
       <HeaderSkeleton />
 
       {!hideStats && variant !== 'detail' && <StatsGridSkeleton count={statsCount} />}
@@ -211,6 +213,9 @@ export function PageSkeleton({
           <DetailContentSkeleton />
         </>
       )}
+      {/* Grey blocks say nothing to a screen reader; this does. Last, so the sr-only span takes no space-y gap
+          above the header, and not under aria-busy, which would keep it quiet (review 2026-12-19). */}
+      <span role="status" className="sr-only">{t('loading')}</span>
     </div>
   );
 }

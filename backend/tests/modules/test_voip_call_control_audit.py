@@ -3,13 +3,11 @@
 """
 PBX call control leaves a durable audit record.
 
-Originate, hang up and transfer are the PBX writes that deliberately stay live
-while ``ADAPTER_READ_ONLY`` is on: the service passes ``force=True`` and the
-FreePBX adapter lists them in ``_OPERATIONAL_OPS``. The camera exemptions (PTZ,
-patrols, two-way audio) each write an audit row; these wrote none. Originate
-published a transient event-bus message, hang up and transfer nothing at all,
-so the one class of PBX action that bypasses monitor-only mode, and that
-places real calls, left no record of who did it.
+Originate, hang up and transfer used to stay live while ``ADAPTER_READ_ONLY``
+was on (read-only mode refuses them since 2026-12-12). The camera live actions
+(PTZ, patrols, two-way audio) each write an audit row; these wrote none.
+Originate published a transient event-bus message, hang up and transfer nothing
+at all, so the PBX actions that place real calls left no record of who did it.
 """
 
 from __future__ import annotations
@@ -25,6 +23,15 @@ from app.modules.voip.service import VoIPService
 
 ORG_ID = uuid4()
 PBX_ID = uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _read_only_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read-only mode refuses live device actions too (owner, 2026-12-12), and the
+    code default is on: these tests are about what happens once it is off."""
+    import app.core.runtime_flags as runtime_flags
+
+    monkeypatch.setattr(runtime_flags, "is_adapter_read_only", lambda: False)
 
 
 class _Recorder:
@@ -45,6 +52,9 @@ class _Adapter:
 
     async def disconnect(self) -> None:
         return None
+
+    async def extension_channel(self, extension: str) -> str:
+        return f"PJSIP/{extension}"
 
     async def originate_call(self, **_: Any) -> SimpleNamespace:
         return SimpleNamespace(success=True, data={"ActionID": "1"}, error=None)
@@ -87,7 +97,7 @@ async def test_originate_is_audited(service: VoIPService) -> None:
     call = _only_call()
     assert call["action"] == "call_originate"
     assert call["extra_metadata"]["destination"] == "5551234"
-    assert call["extra_metadata"]["channel"] == "SIP/1001"
+    assert call["extra_metadata"]["channel"] == "PJSIP/1001"
 
 
 async def test_hangup_is_audited(service: VoIPService) -> None:
@@ -102,3 +112,75 @@ async def test_transfer_is_audited(service: VoIPService) -> None:
     call = _only_call()
     assert call["action"] == "call_transfer"
     assert call["extra_metadata"]["destination"] == "2002"
+
+
+# A Local channel is a pair of halves named ";1" and ";2" (ring group and queue legs);
+# the check took "Local/" and then refused every real Local channel for the ";".
+LOCAL_HALF = "Local/7990@from-internal-0000000a;2"
+
+
+async def test_a_local_channel_half_can_be_hung_up_and_transferred(
+    service: VoIPService,
+) -> None:
+    await service.hangup_call(PBX_ID, LOCAL_HALF)
+    assert _only_call()["extra_metadata"]["channel"] == LOCAL_HALF
+    _Recorder.calls = []
+    await service.transfer_call(PBX_ID, LOCAL_HALF, "7991")
+    assert _only_call()["extra_metadata"]["channel"] == LOCAL_HALF
+
+
+@pytest.mark.parametrize(
+    "channel",
+    [
+        "PJSIP/7913-00000005\n",  # re.match let "$" match before a trailing newline
+        "PJSIP/7913-00000005;",
+        "Local/7990@from-internal-0000000a;3",
+        "Local/7990@from-internal-0000000a;1;2",
+        "Local/7990@from-internal-0000000a;1\r\nAction: Originate",
+    ],
+)
+async def test_anything_after_a_channel_name_is_refused(service: VoIPService, channel: str) -> None:
+    from app.modules.voip.service import VoIPError
+
+    with pytest.raises(VoIPError):
+        await service.hangup_call(PBX_ID, channel)
+    with pytest.raises(VoIPError):
+        await service.transfer_call(PBX_ID, channel, "7991")
+    assert _Recorder.calls == []
+
+
+async def test_a_destination_with_a_trailing_newline_is_refused(service: VoIPService) -> None:
+    from app.modules.voip.service import VoIPError
+
+    with pytest.raises(VoIPError):
+        await service.transfer_call(PBX_ID, "PJSIP/7913-00000005", "7991\n")
+    with pytest.raises(VoIPError):
+        await service.originate_call(PBX_ID, "7913\n", "7991")
+    assert _Recorder.calls == []
+
+
+@pytest.mark.parametrize(
+    ("channel", "ok"),
+    [
+        ("PJSIP/7913-00000005", True),
+        (LOCAL_HALF, True),
+        ("Local/7913@from-queue-0000002a;1", True),
+        ("Local/7990@from-internal-0000000a;3", False),
+        ("PJSIP/7913-00000005;1;2", False),
+        ("PJSIP/7913-00000005\n", False),
+    ],
+)
+def test_the_request_schemas_take_the_same_channels(channel: str, ok: bool) -> None:
+    from pydantic import ValidationError
+
+    from app.modules.voip.schemas import HangupCallRequest, TransferCallRequest
+
+    for build in (
+        lambda: HangupCallRequest(channel=channel),
+        lambda: TransferCallRequest(channel=channel, destination="7991"),
+    ):
+        if ok:
+            assert build().channel == channel
+        else:
+            with pytest.raises(ValidationError):
+                build()

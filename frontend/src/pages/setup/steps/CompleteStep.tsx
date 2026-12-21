@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type SetupCompleteResponse } from '@/lib/setup-api';
+import { asClause } from '@/lib/statusText';
 import { getApiErrorMessage, systemApi } from '@/lib/api';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
@@ -117,10 +118,10 @@ export function CompleteStep() {
     return (
       <div className="space-y-6">
         <div className="text-center">
-          <div className="w-20 h-20 bg-green-500/10 rounded-full flex items-center justify-center mx-auto mb-4">
-            <CheckCircle2 className="h-10 w-10 text-green-500" />
+          <div className="w-20 h-20 bg-success/10 rounded-full flex items-center justify-center mx-auto mb-4">
+            <CheckCircle2 className="h-10 w-10 text-success" />
           </div>
-          <h1 className="text-3xl font-bold text-green-600 dark:text-green-400">
+          <h1 className="text-3xl font-bold text-success">
             {t('CompleteStep.done.heading')}
           </h1>
           <p className="text-muted-foreground mt-2">
@@ -129,9 +130,9 @@ export function CompleteStep() {
         </div>
 
         {monitorWarning && (
-          <div className="p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
-            <p className="text-sm text-yellow-700 dark:text-yellow-400">
-              {t('CompleteStep.done.monitorOnlyWarning', { error: monitorWarning })}
+          <div className="p-3 bg-warning/10 border border-warning/20 rounded-lg">
+            <p className="text-sm text-warning">
+              {t('CompleteStep.done.monitorOnlyWarning', { error: asClause(monitorWarning) })}
             </p>
           </div>
         )}
@@ -214,7 +215,7 @@ export function CompleteStep() {
               <p className="font-medium">{t('CompleteStep.review.administrator')}</p>
               <p className="text-sm text-muted-foreground">{adminEmail}</p>
             </div>
-            <CheckCircle2 className="h-5 w-5 text-green-500" />
+            <CheckCircle2 className="h-5 w-5 text-success" />
           </div>
 
           {/* Organization */}
@@ -224,7 +225,7 @@ export function CompleteStep() {
               <p className="font-medium">{t('CompleteStep.summary.organization')}</p>
               <p className="text-sm text-muted-foreground">{organizationName}</p>
             </div>
-            <CheckCircle2 className="h-5 w-5 text-green-500" />
+            <CheckCircle2 className="h-5 w-5 text-success" />
           </div>
 
           {/* Modules */}
@@ -240,7 +241,7 @@ export function CompleteStep() {
                 ))}
               </div>
             </div>
-            <CheckCircle2 className="h-5 w-5 text-green-500" />
+            <CheckCircle2 className="h-5 w-5 text-success" />
           </div>
 
           {/* Controllers */}
@@ -254,7 +255,7 @@ export function CompleteStep() {
                   : t('CompleteStep.review.noControllers')}
               </p>
             </div>
-            <CheckCircle2 className="h-5 w-5 text-green-500" />
+            <CheckCircle2 className="h-5 w-5 text-success" />
           </div>
 
           {/* Access mode */}
@@ -272,7 +273,7 @@ export function CompleteStep() {
                   : t('CompleteStep.review.accessModeManage')}
               </p>
             </div>
-            <CheckCircle2 className="h-5 w-5 text-green-500" />
+            <CheckCircle2 className="h-5 w-5 text-success" />
           </div>
         </CardContent>
       </Card>
@@ -320,10 +321,10 @@ export function CompleteStep() {
       )}
 
       {completing && progressMessage && (
-        <div className="p-4 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+        <div className="p-4 bg-info/10 border border-info/20 rounded-lg">
           <div className="flex items-center gap-3">
-            <Loader2 className="h-5 w-5 text-blue-500 animate-spin flex-shrink-0" />
-            <p className="text-sm font-medium text-blue-600 dark:text-blue-400">
+            <Loader2 className="h-5 w-5 text-info animate-spin flex-shrink-0" />
+            <p className="text-sm font-medium text-info">
               {progressMessage}
             </p>
           </div>

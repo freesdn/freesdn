@@ -13,12 +13,15 @@ from typing import Annotated, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
 from app.core.dependencies import (
+    DEFAULT_ROLE_PERMISSIONS,
+    ROLE_HIERARCHY,
     CurrentUser,
     _load_user_permissions,
     _permission_granted_by,
@@ -26,11 +29,11 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     validate_role_assignment,
 )
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, verify_password
 from app.core.tenancy import tenant_filter
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.db import get_session
-from app.models import Organization, User, UserRole
+from app.models import Organization, User, UserRole, UserSession
 from app.models.api_keys import APIKey, verify_api_key
 from app.schemas import (
     PaginatedResponse,
@@ -54,19 +57,22 @@ async def _audit_user_change(
     actor: User | CurrentUser,
     target: User,
     changes: dict[str, Any] | None = None,
+    strict: bool = False,
 ) -> None:
-    """Best-effort audit-log for an admin account-management change.
+    """Audit-log an admin account-management change; best-effort unless ``strict``.
 
     Routes through ``AuditService.log`` so account create / update / delete
     events join the SAME tamper-evident hash-chain as every other audit_logs
     row, and runs on the request session so the audit row commits (and rolls
     back) atomically with the change. Admin user mutations previously wrote no
     audit trail at all, so the Security Audit page never saw account changes.
+    ``strict`` raises when the row cannot be written, so the change rolls back.
     """
     try:
         from app.services.audit import AuditService
 
         await AuditService(session).log(
+            strict=strict,
             action=action,
             resource_type="user",
             resource_id=target.id,
@@ -81,6 +87,8 @@ async def _audit_user_change(
             changes=changes or None,
         )
     except Exception:
+        if strict:
+            raise
         logger.debug("user-change audit write skipped", exc_info=True)
 
 
@@ -199,6 +207,50 @@ def _role_str(role: Any) -> str:
     return str(role)
 
 
+async def _end_listed_sessions(session: AsyncSession, user_id: Any) -> list[UserSession]:
+    """Mark the account's sessions still listed as active revoked, as its bumped
+    ``token_version`` already made them; the rows ended."""
+    now = datetime.now(UTC)
+    sessions = list(
+        (
+            await session.execute(
+                select(UserSession).where(
+                    UserSession.user_id == user_id, UserSession.revoked_at.is_(None)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in sessions:
+        row.revoked_at = now
+        row.is_revoked = True
+    return sessions
+
+
+def _assert_may_change_account(current_user: CurrentUser, target: User) -> None:
+    """Refuse a change to another user's account unless the caller's role is above the
+    target's current one (gate S2).
+
+    The role hierarchy was checked only when the role itself changed, so an
+    organization administrator could change a peer's or a super administrator's email
+    (and then have a reset link sent to it), disable them or delete them. Every change
+    to another account (any field, a delete) now needs a caller of a higher role. An
+    unscoped super administrator may change anyone's, as for an MFA reset (owner
+    decision D1); the last-super-administrator guard still keeps one. A caller's own
+    account is left to the guards against self-lockout.
+    """
+    if target.id == current_user.id or is_unscoped_superuser(current_user):
+        return
+    caller_level = ROLE_HIERARCHY.get(_role_str(current_user.role), 0)
+    target_level = ROLE_HIERARCHY.get(_role_str(target.role))
+    if caller_level == 0 or target_level is None or target_level >= caller_level:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can change only accounts whose role is below yours",
+        )
+
+
 @router.get("/", response_model=PaginatedResponse)
 async def list_users(
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -239,6 +291,28 @@ async def list_users(
         page=page,
         per_page=per_page,
     )
+
+
+def _within_the_key(current_user: Any, role: str) -> None:
+    """A scoped API key gives an account no more authority than the key holds.
+
+    The key sets the account's password (or, on an update, holds one it set), so it
+    signs in as the account: a key holding only ``user:create`` made a site
+    administrator and became one. An unscoped key
+    holds its owner's authority, and the role checks below it already bound that."""
+    if not getattr(current_user, "is_scoped", False):
+        return
+    held = DEFAULT_ROLE_PERMISSIONS.get(role, DEFAULT_ROLE_PERMISSIONS["viewer"])
+    # As the key's own checks read it: a scoped key's "*" covers nothing beyond itself
+    # (``CurrentUser.has_permission``).
+    if any(not current_user.has_permission(permission) for permission in held):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "This API key holds less than that role; give the role in a signed-in "
+                "session or with a key that holds all of it"
+            ),
+        )
 
 
 @router.post("/", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -291,6 +365,7 @@ async def create_user(
     caller_role = _role_str(current_user.role)
     target_role = _role_str(user_data.role)
     validate_role_assignment(caller_role, target_role)
+    _within_the_key(current_user, target_role)
 
     # Non-super-admins can only create users inside their own organization.
     # scope-aware — a SCOPED super_admin key is org-confined here (it
@@ -301,6 +376,17 @@ async def create_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cannot create users in a different organization",
             )
+
+    # Every role below super_admin is confined to its organization. Without one
+    # the account sees nothing (tenant_filter answers false() for a no-org
+    # principal) and the seat quota below is skipped. An unscoped super admin
+    # who left the Users page's organization empty created exactly that
+    # (fsdn-lab, 2026-12-10). Only a platform super_admin may have none.
+    if user_data.organization_id is None and target_role != "super_admin":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Choose an organization for this user; only a super admin may have none",
+        )
 
     # super_admin can assign to any org, but the org must EXIST.
     # Previously a stale/typo'd UUID either FK-violated to a 500
@@ -529,6 +615,7 @@ async def update_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied",
             )
+    _assert_may_change_account(current_user, user)
 
     # SECURITY: if the caller is attempting to change the target's
     # role, enforce strict role hierarchy — both on the CURRENT role of the
@@ -539,6 +626,8 @@ async def update_user(
         new_target_role = _role_str(user_data.role)
         validate_role_assignment(caller_role, current_target_role)
         validate_role_assignment(caller_role, new_target_role)
+        if new_target_role != current_target_role:
+            _within_the_key(current_user, new_target_role)
 
     update_data = user_data.model_dump(exclude_unset=True)
 
@@ -549,6 +638,20 @@ async def update_user(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot disable yourself",
+        )
+    # An email is where a reset link goes: changed through an API key (scoped to
+    # ``user:update`` or not), a reset mailed to the new address sets a password and
+    # turns the key into that account, its owner's or
+    # another's, a peer super administrator's too. An email changes in a
+    # signed-in session, as an MFA reset is made in one.
+    if (
+        update_data.get("email") is not None
+        and update_data["email"] != user.email
+        and (current_user.is_scoped or current_user.token_claims.get("auth_method") == "api_key")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Changing an email needs a signed-in session, not an API key",
         )
 
     # SECURITY: last-admin guard on PATCH. The DELETE path already
@@ -621,6 +724,7 @@ async def update_user(
         "language",
         "role",
     }
+    email_changed = update_data.get("email") is not None and update_data["email"] != user.email
     for field, value in update_data.items():
         if field not in _ALLOWED_UPDATE_FIELDS:
             continue  # Silently ignore non-allowed fields
@@ -629,9 +733,14 @@ async def update_user(
     # SECURITY: bump token_version on security-sensitive mutations so
     # the target user's existing JWTs are rejected by the central auth
     # dep. Previously a disabled / demoted user kept elevated session
-    # auth until natural expiry.
-    if "is_active" in update_data or "role" in update_data:
+    # auth until natural expiry. An email change is a credential change
+    # (gate S2): the address is where a reset link goes, and a link sent to
+    # the old one carries the old version, so it no longer resets anything.
+    if "is_active" in update_data or "role" in update_data or email_changed:
         user.token_version = (getattr(user, "token_version", 0) or 0) + 1
+        # The session list too, as the MFA reset does: by the version alone the old
+        # sessions stopped working and were still listed as active.
+        await _end_listed_sessions(session, user.id)
 
     user.updated_by = current_user.id
     try:
@@ -687,6 +796,7 @@ async def delete_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied",
             )
+    _assert_may_change_account(current_user, user)
 
     # Global last-super_admin invariant (independent of organization_id): an
     # org-NULL sole super_admin must not be soft-deleted, or the unauthenticated
@@ -720,3 +830,169 @@ async def delete_user(
         target=user,
     )
     await session.commit()
+
+
+# Who may reset another user's MFA (D1, 2026-12-11): an organization administrator
+# for its own users with a lower role, a super admin for anyone.
+_MFA_RESET_ROLES = frozenset({"super_admin", "admin", "org_admin"})
+
+
+class UserMfaResetRequest(BaseModel):
+    """The administrator's own password, to confirm an MFA reset."""
+
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
+async def _record_mfa_reset_event(
+    session: AsyncSession,
+    request: Request,
+    *,
+    actor_id: UUID,
+    target_id: UUID,
+    target_email: str | None,
+    organization_id: UUID | None,
+    success: bool,
+) -> None:
+    """A security event for the reset or a refused attempt.
+
+    The reset's own event is written with the reset: if it cannot be, the reset rolls
+    back. A refused attempt's event is best-effort, in its own savepoint.
+    """
+    from app.services.audit import SecurityEventType
+    from app.services.security_audit import PersistentSecurityAuditService
+
+    try:
+        async with session.begin_nested():
+            await PersistentSecurityAuditService.create_security_event(
+                session,
+                event_type=SecurityEventType.MFA_DISABLED.value,
+                category="authentication",
+                severity="high" if success else "medium",
+                user_id=target_id,
+                user_email=target_email,
+                ip_address=request.client.host if request.client else None,
+                user_agent=request.headers.get("user-agent"),
+                success=success,
+                outcome="success" if success else "failure",
+                risk_score=60 if success else 40,
+                details={
+                    "reset_by_administrator": str(actor_id),
+                    "reason": None if success else "the administrator's password was wrong",
+                },
+                source="users",
+                organization_id=organization_id,
+            )
+    except Exception:
+        if success:
+            raise
+        logger.debug("MFA reset security event skipped", exc_info=True)
+
+
+@router.post("/{user_id}/mfa/reset", response_model=UserResponse)
+async def reset_user_mfa(
+    request: Request,
+    user_id: UUID,
+    body: UserMfaResetRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
+) -> Any:
+    """Turn off another user's MFA, for a user who lost their authenticator.
+
+    An organization administrator may reset its own users with a lower role, a super
+    admin anyone, nobody themself. It needs a signed-in session (not an API key) and
+    the administrator's own password, ends the user's sessions, and is audited and
+    recorded as a security event. The user can turn MFA on again after signing in.
+    """
+    from app.api.v1.endpoints.auth import check_auth_rate_limit
+
+    require_user_write(current_user, "user:update")
+    caller_role = _role_str(current_user.role)
+    if (
+        caller_role not in _MFA_RESET_ROLES
+        or current_user.is_scoped
+        or current_user.token_claims.get("auth_method") == "api_key"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Resetting MFA needs a signed-in administrator",
+        )
+    if user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Change your own MFA in your security settings",
+        )
+    # The password check below must not become a way to guess it.
+    await check_auth_rate_limit(
+        request.client.host if request.client else "unknown",
+        path=request.url.path,
+        fail_closed=True,
+    )
+
+    user = await _locked_mutation_target(session, request, current_user, user_id)
+    if not is_unscoped_superuser(current_user):
+        # An administrator with no organization administers nobody's account.
+        if (
+            current_user.organization_id is None
+            or user.organization_id != current_user.organization_id
+        ):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        validate_role_assignment(caller_role, _role_str(user.role))
+
+    # Plain values: the rollback below expires the ORM objects behind them.
+    actor_id = current_user.id
+    target_id, target_email, target_org = user.id, user.email, user.organization_id
+    if not verify_password(body.password, current_user.user.hashed_password):
+        await session.rollback()
+        await _record_mfa_reset_event(
+            session,
+            request,
+            actor_id=actor_id,
+            target_id=target_id,
+            target_email=target_email,
+            organization_id=target_org,
+            success=False,
+        )
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect password")
+    if not user.mfa_enabled and not user.mfa_pending_secret:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="MFA is not set up for this user"
+        )
+    if type(user.token_version) is not int or not 0 <= user.token_version < 2**31 - 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account revocation counter cannot be advanced safely",
+        )
+
+    user.mfa_enabled = False
+    user.mfa_secret = None
+    user.mfa_backup_codes = None
+    user.mfa_pending_secret = None
+    user.mfa_pending_backup_codes = None
+    user.mfa_last_totp_step = None
+    # End every session: the old tokens by their version, the session list by its rows.
+    user.token_version += 1
+    user.updated_by = current_user.id
+    sessions = await _end_listed_sessions(session, user.id)
+
+    await _audit_user_change(
+        session=session,
+        request=request,
+        action="user.mfa_reset",
+        actor=current_user,
+        target=user,
+        changes={"mfa_enabled": False, "sessions_ended": len(sessions)},
+        strict=True,
+    )
+    await _record_mfa_reset_event(
+        session,
+        request,
+        actor_id=actor_id,
+        target_id=target_id,
+        target_email=target_email,
+        organization_id=target_org,
+        success=True,
+    )
+    await session.commit()
+    await session.refresh(user)
+    return user

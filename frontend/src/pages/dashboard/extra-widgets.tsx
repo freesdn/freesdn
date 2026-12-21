@@ -9,23 +9,23 @@
  * If `analytics` is undefined, render a skeleton placeholder.
  */
 
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { ArrowRight, CheckCircle2, Cpu, MemoryStick } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { EnterpriseAnalytics, SiteHealthSummary } from '@/lib/api';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { formatDecimal, formatPercent } from '@/lib/number';
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(Math.abs(bytes)) / Math.log(k));
-  return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
+  return formatByteSize(bytes, { fixed: true });
 }
 
 function utilColor(pct: number): string {
@@ -39,25 +39,18 @@ function MiniBar({
   label,
   pct,
   rightLabel,
-  onClick,
+  to,
 }: {
   label: string;
   pct: number;
   rightLabel: string;
-  onClick?: () => void;
+  /** The page the bar opens: a real link, so Ctrl/middle-click open it in a new tab. */
+  to?: string;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={!onClick}
-      className={cn(
-        'group w-full text-left',
-        onClick && 'cursor-pointer',
-      )}
-    >
+  const body = (
+    <>
       <div className="flex items-baseline justify-between text-xs mb-1">
-        <span className="truncate font-medium text-foreground group-hover:text-primary transition-colors">
+        <span title={label} className="truncate font-medium text-foreground group-hover:text-primary transition-colors">
           {label}
         </span>
         <span className="tabular-nums text-muted-foreground shrink-0 ml-2">{rightLabel}</span>
@@ -68,7 +61,17 @@ function MiniBar({
           style={{ width: `${Math.max(2, Math.min(100, pct))}%` }}
         />
       </div>
-    </button>
+    </>
+  );
+  return to ? (
+    <Link
+      to={to}
+      className="group block w-full text-left rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {body}
+    </Link>
+  ) : (
+    <div className="group w-full text-left">{body}</div>
   );
 }
 
@@ -100,7 +103,6 @@ function StatTile({
 // ─── Top CPU Consumers ───────────────────────────────────────────────
 
 export function TopCpuWidget({ analytics }: { analytics?: EnterpriseAnalytics }) {
-  const navigate = useNavigate();
   const { t } = useTranslation('dashboard');
   if (!analytics) return <Skeleton className="h-[200px] w-full rounded-lg" />;
   const items = analytics.top_devices_cpu?.slice(0, 5) ?? [];
@@ -119,8 +121,8 @@ export function TopCpuWidget({ analytics }: { analytics?: EnterpriseAnalytics })
           key={d.id}
           label={d.name}
           pct={d.cpu}
-          rightLabel={`${d.cpu}%`}
-          onClick={() => navigate(`/devices/${d.id}`)}
+          rightLabel={`${formatPercent(d.cpu)}`}
+          to={`/devices/${d.id}`}
         />
       ))}
     </div>
@@ -130,7 +132,6 @@ export function TopCpuWidget({ analytics }: { analytics?: EnterpriseAnalytics })
 // ─── Top Memory Consumers ────────────────────────────────────────────
 
 export function TopMemoryWidget({ analytics }: { analytics?: EnterpriseAnalytics }) {
-  const navigate = useNavigate();
   const { t } = useTranslation('dashboard');
   if (!analytics) return <Skeleton className="h-[200px] w-full rounded-lg" />;
   const items = analytics.top_devices_memory?.slice(0, 5) ?? [];
@@ -149,8 +150,8 @@ export function TopMemoryWidget({ analytics }: { analytics?: EnterpriseAnalytics
           key={d.id}
           label={d.name}
           pct={d.memory}
-          rightLabel={`${d.memory}%`}
-          onClick={() => navigate(`/devices/${d.id}`)}
+          rightLabel={`${formatPercent(d.memory)}`}
+          to={`/devices/${d.id}`}
         />
       ))}
     </div>
@@ -178,7 +179,7 @@ export function ManufacturerMixWidget({ analytics }: { analytics?: EnterpriseAna
             key={m.name}
             label={m.name}
             pct={pct}
-            rightLabel={`${m.count} (${pct}%)`}
+            rightLabel={`${m.count} (${formatPercent(pct)})`}
           />
         );
       })}
@@ -228,7 +229,7 @@ export function WifiBandsWidget({ analytics }: { analytics?: EnterpriseAnalytics
             <span className="tabular-nums font-medium">
               {b.count}
               <span className="text-muted-foreground ml-1">
-                ({wireless > 0 ? Math.round((b.count / wireless) * 100) : 0}%)
+                ({formatPercent(wireless > 0 ? (b.count / wireless) * 100 : 0, 0)})
               </span>
             </span>
           </div>
@@ -287,7 +288,7 @@ export function PoeBudgetWidget({ analytics }: { analytics?: EnterpriseAnalytics
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <StatTile label={t('extraWidgets.poe.avgPerPort')} value={ports > 0 ? `${(watts / ports).toFixed(1)} W` : '-'} />
+        <StatTile label={t('extraWidgets.poe.avgPerPort')} value={ports > 0 ? `${formatDecimal((watts / ports), 1)} W` : '-'} />
         <StatTile label={t('extraWidgets.poe.active')} value={ports} tone="info" />
       </div>
     </div>
@@ -363,7 +364,7 @@ export function AuditActivityWidget({ analytics }: { analytics?: EnterpriseAnaly
         {levels.map((l) => (
           <div key={l.level}>
             <div className="flex items-baseline justify-between text-xs mb-0.5">
-              <span className="capitalize text-foreground font-medium">{l.level}</span>
+              <span className="text-foreground font-medium">{statusText(t, l.level)}</span>
               <span className="tabular-nums text-muted-foreground">{l.count}</span>
             </div>
             <div className="h-1.5 rounded-full bg-muted overflow-hidden">
@@ -382,7 +383,6 @@ export function AuditActivityWidget({ analytics }: { analytics?: EnterpriseAnaly
 // ─── Incident Overview ───────────────────────────────────────────────
 
 export function IncidentOverviewWidget({ analytics }: { analytics?: EnterpriseAnalytics }) {
-  const navigate = useNavigate();
   const { t } = useTranslation('dashboard');
   if (!analytics) return <Skeleton className="h-[200px] w-full rounded-lg" />;
   const i = analytics.incidents;
@@ -406,15 +406,15 @@ export function IncidentOverviewWidget({ analytics }: { analytics?: EnterpriseAn
         />
         <StatTile label={t('extraWidgets.incidents.resolved')} value={i.resolved} tone="success" />
       </div>
-      <Button
+      <Button asChild
         variant="outline"
         size="sm"
         className="w-full"
-        onClick={() => navigate('/incidents')}
-      >
+
+      ><Link to="/incidents">
         {t('extraWidgets.incidents.viewAll')}
         <ArrowRight className="h-3.5 w-3.5 ml-1.5" />
-      </Button>
+      </Link></Button>
     </div>
   );
 }
@@ -453,7 +453,6 @@ export function PortStatusWidget({ analytics }: { analytics?: EnterpriseAnalytic
 // ─── Site Health Map ─────────────────────────────────────────────────
 
 export function SiteHealthWidget({ sites }: { sites?: SiteHealthSummary[] }) {
-  const navigate = useNavigate();
   const { t } = useTranslation('dashboard');
   if (!sites) return <Skeleton className="h-[200px] w-full rounded-lg" />;
   if (sites.length === 0) {
@@ -471,25 +470,25 @@ export function SiteHealthWidget({ sites }: { sites?: SiteHealthSummary[] }) {
               ? 'border-warning/40 bg-warning/5'
               : 'border-destructive/40 bg-destructive/5';
         return (
-          <button
+          <Link to={`/sites/${site.site_id}`}
             key={site.site_id}
-            onClick={() => navigate(`/sites/${site.site_id}`)}
+
             className={cn(
               'rounded-lg border px-3 py-2 text-left transition-all hover:border-primary/40 hover:bg-muted/50',
               tone,
             )}
           >
-            <div className="text-xs font-medium truncate">{site.site_name}</div>
+            <div title={site.site_name} className="text-xs font-medium truncate">{site.site_name}</div>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-lg font-bold tabular-nums">
-                {site.avg_health_score == null ? 'N/A' : Math.round(site.avg_health_score)}
+                {site.avg_health_score == null ? t('common:Value.notAvailable') : Math.round(site.avg_health_score)}
                 <span className="text-xs text-muted-foreground">/ 100</span>
               </span>
               <Badge variant="outline" className="text-[9px] px-1 py-0 h-4">
                 {t('extraWidgets.siteHealth.deviceCount', { count: site.device_count })}
               </Badge>
             </div>
-          </button>
+          </Link>
         );
       })}
     </div>

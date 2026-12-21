@@ -47,8 +47,8 @@ describe('TailscaleSetupWizard after Disconnect', () => {
     const user = userEvent.setup();
     renderWithProviders(<TailscaleSetupWizard />);
 
-    await screen.findByText('Tailscale Is Disconnected');
-    expect(screen.queryByRole('button', { name: /Start Tailscale Daemon/ })).not.toBeInTheDocument();
+    await screen.findByText('Tailscale is disconnected');
+    expect(screen.queryByRole('button', { name: /Start Tailscale daemon/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Reconnect' }));
     await waitFor(() => expect(vpnApi.tailscale.setup.reconnect).toHaveBeenCalledTimes(1));

@@ -34,6 +34,7 @@ async def get_gateway(
     *,
     organization_id: UUID | None = None,
     current_user: CurrentUser | None = None,
+    fresh: bool = False,
 ) -> GatewayConnection:
     """
     Fetch a non-deleted ``GatewayConnection`` by ID, or raise *404*.
@@ -45,6 +46,9 @@ async def get_gateway(
     When *current_user* is supplied the per-user site grant is also
     enforced (no-op for super_admin / org_admin), so a site-limited
     user cannot reach a gateway in a sibling site of the same org.
+
+    *fresh*: the row as it is now, read again in an action's turn, not as this session
+    first loaded it.
     """
     q = select(GatewayConnection).where(
         GatewayConnection.id == gateway_id,
@@ -55,6 +59,8 @@ async def get_gateway(
 
         org_sites = select(Site.id).where(Site.organization_id == organization_id).scalar_subquery()
         q = q.where(GatewayConnection.site_id.in_(org_sites))
+    if fresh:
+        q = q.execution_options(populate_existing=True)
     result = await db.execute(q)
     gw = result.scalar_one_or_none()
     if gw is None:
@@ -75,6 +81,7 @@ def build_adapter(gw: GatewayConnection) -> BaseAdapter:
     whole, so any key in it became an adapter argument.
     """
     from app.modules.firewall.adapter_settings import gateway_adapter_settings
+    from app.modules.firewall.gateway_credentials import adapter_login
 
     if getattr(gw, "deleted_at", None) is not None:
         # A soft-deleted gateway is never contacted, for a read or a write:
@@ -82,12 +89,7 @@ def build_adapter(gw: GatewayConnection) -> BaseAdapter:
         # the deleted_at filter is refused here instead of reaching the device.
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     creds = decrypt_dict(gw.credentials or {})
-    if gw.vendor in ("opnsense", "pfsense"):
-        username = creds.get("api_key", "")
-        password = creds.get("api_secret", "")
-    else:
-        username = creds.get("username", "")
-        password = creds.get("password", "")
+    username, password = adapter_login(gw.vendor, creds)
     return adapter_registry.create_adapter(
         adapter_id=gw.vendor,
         host=gw.host,

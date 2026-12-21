@@ -12,7 +12,7 @@ const unknown = { name: 'Owned unknown certificate', common_name: 'unknown.examp
 const unavailable = /Certificate status is unavailable/;
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
-  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned certificate gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, capabilities: [], settings: {} } }));
+  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned certificate gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, settings: {} } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   return { ...actual, gatewayApi: new Proxy({ getById, getCertificateExpiry: state.expiry }, { get: (target, name) => name in target ? target[name as keyof typeof target] : empty }), sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) } };
 });
@@ -41,10 +41,11 @@ it.each([
   expect(screen.queryByText(/owned-private-certificate/)).not.toBeInTheDocument();
 });
 
-it.each([501, 502])('shows failed or unsupported status %s without private diagnostics', async (status) => {
+// 502: the read failed, so "unavailable". 501: this gateway cannot answer it at all (13ae890a), so "not supported".
+it.each([[501, /Not supported on this gateway/], [502, unavailable]] as [number, RegExp][])('shows failed or unsupported status %s without private diagnostics', async (status, text) => {
   state.expiry.mockRejectedValue(Object.assign(new Error('owned-private-certificate'), { response: { status } }));
   await show();
-  expect(await screen.findByText(unavailable)).toBeInTheDocument();
+  expect(await screen.findByText(text)).toBeInTheDocument();
   expect(screen.queryByText('All certificates are valid')).not.toBeInTheDocument();
   expect(screen.queryByText(/owned-private-certificate/)).not.toBeInTheDocument();
 });

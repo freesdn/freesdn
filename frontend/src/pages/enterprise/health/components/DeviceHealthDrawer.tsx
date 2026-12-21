@@ -29,6 +29,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type DeviceHealthResponse } from '@/lib/api';
 import { HealthGauge } from './HealthGauge';
 import { ScoreBar } from './ScoreBar';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 
 interface DeviceHealthDrawerProps {
   deviceId: string | null;
@@ -50,7 +51,7 @@ export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: 
   // ``Invalid Date`` x-axis labels + undefined y-axis values, the chart
   // looked empty for every device.
   const sparklineData = (device?.score_history ?? []).map((p) => ({
-    time: new Date(p.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    time: formatDateTime(new Date(p.t), 'timeShort'),
     score: p.s,
   }));
 
@@ -97,7 +98,7 @@ export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: 
 
             {/* Component scores */}
             <div className="space-y-3">
-              <h4 className="text-sm font-medium text-foreground">{t('DeviceHealthDrawer.componentScores')}</h4>
+              <h3 className="text-sm font-medium text-foreground">{t('DeviceHealthDrawer.componentScores')}</h3>
               <ScoreBar label={t('DeviceHealthDrawer.scores.reachability')} score={device.reachability_score} icon={Signal} />
               <ScoreBar label={t('DeviceHealthDrawer.scores.latency')} score={device.latency_score} icon={Clock} />
               <ScoreBar label={t('DeviceHealthDrawer.scores.configDrift')} score={device.drift_score} icon={GitCompareArrows} />
@@ -109,14 +110,14 @@ export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: 
             {/* Score history sparkline */}
             {sparklineData.length > 0 && (
               <div className="space-y-2">
-                <h4 className="text-sm font-medium text-foreground">{t('DeviceHealthDrawer.scoreHistory')}</h4>
+                <h3 className="text-sm font-medium text-foreground">{t('DeviceHealthDrawer.scoreHistory')}</h3>
                 <div className="h-[150px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={sparklineData} margin={{ top: 5, right: 5, left: 0, bottom: 0 }}>
                       <defs>
                         <linearGradient id="drawerGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#3b82f6" stopOpacity={0.3} />
-                          <stop offset="100%" stopColor="#3b82f6" stopOpacity={0.05} />
+                          <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
+                          <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={0.05} />
                         </linearGradient>
                       </defs>
                       <XAxis dataKey="time" tick={{ fontSize: 10 }} className="text-muted-foreground" />
@@ -133,7 +134,7 @@ export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: 
                       <Area
                         type="monotone"
                         dataKey="score"
-                        stroke="#3b82f6"
+                        stroke="hsl(var(--primary))"
                         strokeWidth={1.5}
                         fill="url(#drawerGradient)"
                         animationDuration={600}
@@ -150,7 +151,7 @@ export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: 
             {device.updated_at && (
               <p className="text-xs text-muted-foreground">
                 {t('DeviceHealthDrawer.lastUpdated')}:{' '}
-                {new Date(device.updated_at).toLocaleString([], {
+                {new Date(device.updated_at).toLocaleString(formatLocale(), {
                   month: 'short',
                   day: 'numeric',
                   hour: '2-digit',

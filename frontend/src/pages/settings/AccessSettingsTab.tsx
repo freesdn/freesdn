@@ -222,7 +222,7 @@ export function AccessSettingsTab() {
             ? 'border-border bg-muted/40 text-muted-foreground'
             : serverReadOnly
               ? 'border-warning/30 bg-warning/10 text-warning'
-              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+              : 'border-success/30 bg-success/10 text-success',
         )}
       >
         {!known ? (

@@ -428,7 +428,8 @@ async def get_backup_metadata(
     user: Annotated[CurrentUser, Depends(require_permissions("controller:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
-    """Read single-file metadata."""
+    """Read single-file metadata; 404 when the router has no such file (it answered
+    a made-up row with only the name before 27.01)."""
     svc = GatewayMikrotikSystemService(session)
     row = await svc.get_backup_metadata(
         controller_id,
@@ -436,7 +437,12 @@ async def get_backup_metadata(
         name,
         is_superuser=user.is_superuser,
     )
-    return MikroTikBackupFile.model_validate(row or {"name": name})
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"The router has no file named {name}.",
+        )
+    return MikroTikBackupFile.model_validate(row)
 
 
 @router.get("/{controller_id}/backup/download/{name}")
@@ -451,13 +457,9 @@ async def download_backup(
     _enforce_role: Annotated[CurrentUser, Depends(require_min_role("super_admin"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
-    """Stream a backup / export file as bytes.
-
-    the contents are streamed via :class:`StreamingResponse`
-    so a large backup doesn't have to be buffered in memory before the
-    first byte hits the wire. Currently the RouterOS client returns
-    contents inline (text exports) — the streaming wrapper is in place
-    for when a future client method swaps to a chunked transfer.
+    """Stream a backup / export file as bytes: a text export from its file row, a
+    binary backup through RouterOS's ``/file/read``. 404 for a file the router does
+    not have, 400 for another kind of file, 501 for a RouterOS without ``/file/read``.
     """
     svc = GatewayMikrotikSystemService(session)
     name_out, contents = await svc.stream_backup_content(
@@ -556,6 +558,8 @@ async def get_topology(
         {
             "nodes": envelope.get("nodes") or [],
             "edges": envelope.get("edges") or [],
+            # The reads that failed: the graph is partial, and says so.
+            "warnings": envelope.get("warnings") or [],
         }
     )
 

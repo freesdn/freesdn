@@ -690,11 +690,17 @@ export interface MikroTikLldpInterface {
 export interface MikroTikTopologyNode {
   id: string;
   label: string;
-  type: 'device' | 'neighbor';
-  platform?: string;
-  version?: string;
-  address?: string;
-  'mac-address'?: string;
+  /** The adapter sends "router" for the device itself ("device" in older answers). */
+  type: 'router' | 'device' | 'neighbor' | string | null;
+  vendor?: string | null;
+  interface_count?: number | null;
+  platform?: string | null;
+  board?: string | null;
+  version?: string | null;
+  address?: string | null;
+  /** Set on the router node when one of the topology's reads failed; the names of the reads that did. */
+  degraded?: boolean | null;
+  degraded_reasons?: string[] | null;
 }
 
 /** Edge between nodes · protocol-coloured client-side. */
@@ -702,15 +708,17 @@ export interface MikroTikTopologyEdge {
   id: string;
   source: string;
   target: string;
-  protocol: string; // lldp | cdp | mndp | other
-  interface?: string;
+  protocol?: string | null; // lldp | cdp | mndp | other
+  /** The router's own interface the neighbour was seen on. */
+  interface?: string | null;
+  label?: string | null;
 }
 
 export interface MikroTikTopologyResponse {
-  controller_id: string;
   nodes: MikroTikTopologyNode[];
   edges: MikroTikTopologyEdge[];
-  fetched_at: string;
+  /** One line per read that failed ("neighbors: ..."): the graph is partial. */
+  warnings?: string[];
 }
 
 // ─── SNMP CRUD types ──────────────────────────────────────────
@@ -1285,7 +1293,7 @@ export const mikrotikApi = {
     ),
 
   checkFirmwareUpdates: (controllerId: string) =>
-    stageChange('system', controllerId, 'mikrotik.system.firmware.check', 'update', {
+    stageChange('system', controllerId, 'mikrotik.system.firmware.check', 'create', {
       payload: {},
     }),
 
@@ -1295,17 +1303,17 @@ export const mikrotikApi = {
     }),
 
   downloadFirmwareUpdate: (controllerId: string) =>
-    stageChange('system', controllerId, 'mikrotik.system.firmware.download', 'update', {
+    stageChange('system', controllerId, 'mikrotik.system.firmware.download', 'create', {
       payload: {},
     }),
 
   installFirmwareUpdate: (controllerId: string) =>
-    stageChange('system', controllerId, 'mikrotik.system.firmware.install', 'update', {
+    stageChange('system', controllerId, 'mikrotik.system.firmware.install', 'create', {
       payload: {},
     }),
 
   cancelFirmwareDownload: (controllerId: string) =>
-    stageChange('system', controllerId, 'mikrotik.system.firmware.cancel', 'update', {
+    stageChange('system', controllerId, 'mikrotik.system.firmware.cancel', 'create', {
       payload: {},
     }),
 
@@ -1358,22 +1366,13 @@ export const mikrotikApi = {
       payload: password ? { name, password } : { name },
     }),
 
-  exportTextConfig: (
-    controllerId: string,
-    comment: string,
-    encrypted: boolean,
-  ) =>
+  /**
+   * RouterOS /export into a file on the router. `file` is a bare name (RouterOS adds .rsc); empty leaves it to the
+   * backend's default name. /export has no comment and no encryption, and the backend always hides sensitive values.
+   */
+  exportTextConfig: (controllerId: string, file: string) =>
     stageChange('system', controllerId, 'mikrotik.system.backup.export_text', 'create', {
-      payload: { comment, encrypted },
-    }),
-
-  uploadBackupContent: (
-    controllerId: string,
-    name: string,
-    content: string,
-  ) =>
-    stageChange('system', controllerId, 'mikrotik.system.backup.upload', 'create', {
-      payload: { name, content },
+      payload: file ? { file } : {},
     }),
 
   deleteMikrotikBackup: (controllerId: string, name: string) =>
@@ -1387,7 +1386,7 @@ export const mikrotikApi = {
     name: string,
     password?: string,
   ) =>
-    stageChange('system', controllerId, 'mikrotik.system.backup.restore', 'update', {
+    stageChange('system', controllerId, 'mikrotik.system.backup.restore', 'create', {
       target_id: name,
       payload: password ? { name, password } : { name },
     }),
@@ -1431,6 +1430,12 @@ export const mikrotikApi = {
   // SNMPv3 users are newly added.
   // Backend returns a bare trap-target array (not an {items} envelope):
   // the route declares ``response_model=list[MikroTikSnmpTrapTarget]``.
+  /** The ``/snmp`` singleton as the router has it (enabled, contact, location, trap community...). */
+  getSnmpSettings: (controllerId: string) =>
+    api.get<{ controller_id: string; item: Record<string, unknown>; fetched_at: string }>(
+      `/gateway-mikrotik-security/${enc(controllerId)}/snmp/settings`,
+    ),
+
   getSnmpTrapTargets: (controllerId: string) =>
     api.get<MikroTikSnmpTrapTarget[]>(
       `/gateway-mikrotik-security/${enc(controllerId)}/snmp/trap-targets`,

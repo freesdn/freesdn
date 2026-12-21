@@ -30,8 +30,14 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
+from app.adapters.freepbx.rest_client import NO_API_WRITE
+from app.core.url_secrets import reply_text
 from app.services.adapter_freepbx_base import FreePBXServiceBase
 from app.services.adapter_redaction import redact_list, redact_secrets
+
+# Nothing applies: FreePBX's API has no way to change trunks (lab FreePBX 17.0.33), so
+# ``stage_change`` refuses every change, saying why, and this table says the same.
+_APPLY: dict[tuple[str, str], str] = {}
 
 
 class FreePBXTrunksService(FreePBXServiceBase):
@@ -40,6 +46,10 @@ class FreePBXTrunksService(FreePBXServiceBase):
     PBX resolution + controllers auto-pair + adapter construction are
     inherited from :class:`FreePBXServiceBase`.
     """
+
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     @staticmethod
     def _envelope(
@@ -84,7 +94,7 @@ class FreePBXTrunksService(FreePBXServiceBase):
         )
         if isinstance(result, AdapterResult):
             if not result.success:
-                raise HTTPException(502, detail=result.error or "list_trunks failed")
+                raise HTTPException(502, detail=reply_text(result.error) or "list_trunks failed")
             data = result.data or []
         else:
             data = result
@@ -106,13 +116,7 @@ class FreePBXTrunksService(FreePBXServiceBase):
 
         ctrl = await self._get_controller(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        result = await client.get_trunk(trunk_id)
-        if isinstance(result, AdapterResult):
-            if not result.success:
-                raise HTTPException(404, detail=result.error or "trunk not found")
-            data = result.data or {}
-        else:
-            data = result
+        data = self._one(await client.get_trunk(trunk_id), f"trunk {trunk_id!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes ────────────────────────────────────────────────────
@@ -144,16 +148,12 @@ class FreePBXTrunksService(FreePBXServiceBase):
                 ),
             )
 
-        return await self._stage(
-            feature=feature,
-            operation=operation,
-            payload=payload,
-            controller_id=controller_id,
-            organization_id=organization_id,
-            target_id=target_id,
-            notes=notes,
-            actor_id=actor_id,
-        )
+        # FreePBX's API has no trunks mutation (69 GraphQL mutations, lab FreePBX
+        # 17.0.33): a staged change could only fail at apply, after review. Refuse it
+        # here, before anything is recorded. A row staged before this still gets the same
+        # reason from the applier.
+        del operation, payload, controller_id, organization_id, target_id, notes, actor_id
+        raise HTTPException(400, detail=NO_API_WRITE.format(what="trunks"))
 
     # ── Apply path ──────────────────────────────────────────────────────
 
@@ -187,7 +187,7 @@ class FreePBXTrunksService(FreePBXServiceBase):
                 if not result.success:
                     raise HTTPException(
                         502,
-                        detail=result.error or "freepbx rejected the change",
+                        detail=reply_text(result.error) or "freepbx rejected the change",
                     )
                 return (
                     result.data

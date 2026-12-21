@@ -32,6 +32,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter
@@ -120,6 +121,10 @@ class GatewayProxmoxFirewallService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox firewall (cluster + guest)."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     async def _get_proxmox_adapter(
         self, controller_id: UUID, organization_id: UUID
@@ -153,7 +158,7 @@ class GatewayProxmoxFirewallService(GatewayServiceBase):
             "controller_id": controller_id,
             "ok": result.success,
             "items": redact_list(items),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -191,7 +196,7 @@ class GatewayProxmoxFirewallService(GatewayServiceBase):
             "vm_type": vm_type,
             "ok": result.success,
             "items": redact_list(items),
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -222,7 +227,7 @@ class GatewayProxmoxFirewallService(GatewayServiceBase):
             "vm_type": vm_type,
             "ok": result.success,
             "data": redact_secrets(result.data) if result.success else {},
-            "error": result.error,
+            "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }
 

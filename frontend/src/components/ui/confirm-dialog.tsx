@@ -237,7 +237,7 @@ function ConfirmDialog({ options, onConfirm, onCancel }: ConfirmDialogProps) {
           <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
             <ul className="space-y-0.5" aria-label={t('ConfirmDialog.itemsLabel')}>
               {listed.map((name, i) => (
-                <li key={`${name}-${i}`} className="truncate font-mono text-xs text-foreground">
+                <li title={name} key={`${name}-${i}`} className="truncate font-mono text-xs text-foreground">
                   {name}
                 </li>
               ))}

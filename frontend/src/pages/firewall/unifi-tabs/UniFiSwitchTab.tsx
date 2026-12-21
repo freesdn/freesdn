@@ -20,6 +20,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -42,6 +45,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiPort {
@@ -152,7 +156,7 @@ export function UniFiSwitchTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchSwitches(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -209,7 +213,7 @@ export function UniFiSwitchTab({
   });
 
   const switches = query.data?.data?.items ?? [];
-  const macReady = mac.trim().length > 0;
+  const macReady = mac.trim().length > 0 && !netProblem('mac', mac);
 
   return (
     <Card>
@@ -225,7 +229,7 @@ export function UniFiSwitchTab({
             {t('UniFiSwitchTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -251,7 +255,7 @@ export function UniFiSwitchTab({
               <Label htmlFor="sw-mac" className="text-xs">
                 {t('UniFiSwitchTab.fields.mac')}
               </Label>
-              <Input
+              <CheckedInput check="mac"
                 id="sw-mac"
                 placeholder="aa:bb:cc:dd:ee:ff"
                 value={mac}
@@ -263,14 +267,13 @@ export function UniFiSwitchTab({
               <Label htmlFor="sw-port" className="text-xs">
                 {t('UniFiSwitchTab.fields.port')}
               </Label>
-              <Input
+              <IntegerInput
                 id="sw-port"
-                type="number"
                 min={1}
                 max={48}
                 value={portIdx}
-                onChange={(e) =>
-                  setPortIdx(parseInt(e.target.value, 10) || 1)
+                onValueChange={(n) =>
+                  setPortIdx(n)
                 }
                 className="text-sm"
               />
@@ -284,7 +287,7 @@ export function UniFiSwitchTab({
                 {t('UniFiSwitchTab.fields.poeMode')}
               </Label>
               <Select value={poeMode} onValueChange={setPoeMode}>
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label={t('UniFiSwitchTab.fields.poeMode')} className="text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -401,8 +404,7 @@ export function UniFiSwitchTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiSwitchTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiSwitchTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiSwitchTab.unknownError'))}
           </div>
         )}
 

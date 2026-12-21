@@ -139,7 +139,7 @@ describe('CredentialsPage distinguishes HTTP connectivity from authentication', 
     renderWithProviders(<CredentialsPage />);
     await submitHttpCheck(userEvent.setup());
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(screen.getByText('HTTP Target Reachable')).toBeInTheDocument();
+    expect(screen.getByText('HTTP target reachable')).toBeInTheDocument();
     expect(screen.queryByText(/credential was validated/i)).not.toBeInTheDocument();
   });
 
@@ -157,8 +157,8 @@ describe('CredentialsPage distinguishes HTTP connectivity from authentication', 
     renderWithProviders(<CredentialsPage />);
     await submitHttpCheck(userEvent.setup());
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(screen.getByText('HTTP Check Failed')).toBeInTheDocument();
-    expect(screen.queryByText('HTTP Target Reachable')).not.toBeInTheDocument();
+    expect(screen.getByText('HTTP check failed')).toBeInTheDocument();
+    expect(screen.queryByText('HTTP target reachable')).not.toBeInTheDocument();
   });
 
   it('does not claim authentication failed when an unsuccessful response has no diagnostic', async () => {
@@ -173,6 +173,6 @@ describe('CredentialsPage distinguishes HTTP connectivity from authentication', 
     renderWithProviders(<CredentialsPage />);
     await submitHttpCheck(userEvent.setup());
     expect(await screen.findByText('Write permission required for this site')).toBeInTheDocument();
-    expect(screen.queryByText('HTTP Target Reachable')).not.toBeInTheDocument();
+    expect(screen.queryByText('HTTP target reachable')).not.toBeInTheDocument();
   });
 });

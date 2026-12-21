@@ -2,7 +2,10 @@
 """Qualify the shipped PostgreSQL standby scripts on disposable named volumes.
 
 Checks initial streaming, restart, durable volume recreation, primary loss and
-explicit manual promotion. This is not automatic failover or multi-host HA.
+explicit manual promotion, and the standby's health check through them: healthy
+while streaming, unhealthy once the primary is gone although PostgreSQL still
+answers, and a promoted standby healthy only when marked as promoted. This is not
+automatic failover or multi-host HA.
 """
 
 import argparse
@@ -134,8 +137,32 @@ def main():
                 root / "docker/postgres/standby-entrypoint.sh",
                 "/standby-entrypoint.sh",
             )
+            copy(
+                name,
+                root / "docker/postgres/standby-health.sh",
+                "/standby-health.sh",
+            )
         run("start", name)
         return name
+
+    def health(name, *env):
+        """The standby's health check: (exit status, its line)."""
+        flags = [item for pair in env for item in ("-e", pair)]
+        result = subprocess.run(
+            [args.docker, "exec", *flags, name, "bash", "/standby-health.sh"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return result.returncode, result.stdout.strip()
+
+    def wait_health(name, expected, *env):
+        for _ in range(100):
+            code, line = health(name, *env)
+            if code == expected:
+                return line
+            time.sleep(0.3)
+        raise AssertionError(f"standby health did not reach exit {expected}: {line}")
 
     def passed(message):
         cases.append(message)
@@ -185,6 +212,9 @@ def main():
             "1",
         )
         passed("WAL streaming delivers subsequent commits")
+        line = wait_health(standby, 0)
+        assert line.startswith("role standby; receiver streaming"), line
+        passed("standby health check passes while streaming: " + line)
         run("restart", standby)
         wait(standby, "SELECT count(*) FROM qualification", "2")
         passed("standby restart keeps replicated data")
@@ -201,8 +231,19 @@ def main():
         passed("container recreation retains the intended PostgreSQL 18 named volume")
         run("stop", primary)
         assert sql(standby, "SELECT pg_is_in_recovery()") == "t"
+        # PostgreSQL still answers (pg_isready passes: run() checks); the health check
+        # must not.
+        run("exec", standby, "pg_isready", "-U", "freesdn")
+        line = wait_health(standby, 1)
+        assert "not streaming" in line, line
+        passed("standby health check fails once the primary is gone: " + line)
         sql(standby, "SELECT pg_promote(wait=>true,wait_seconds=>30)")
         wait(standby, "SELECT pg_is_in_recovery()", "f")
+        code, line = health(standby)
+        assert code == 1 and "not in recovery" in line, (code, line)
+        code, line = health(standby, "STANDBY_PROMOTED=true")
+        assert (code, line) == (0, "role primary (promoted on purpose)"), (code, line)
+        passed("a promoted standby is healthy only when marked as promoted")
         sql(standby, "INSERT INTO qualification VALUES (3,'after manual promotion')")
         assert sql(standby, "SELECT count(*) FROM qualification") == "3"
         passed("manual promotion after primary stop permits new writes")

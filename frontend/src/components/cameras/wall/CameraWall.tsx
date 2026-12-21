@@ -609,7 +609,7 @@ export function CameraWall({
       ref={wallRef}
       className={cn(
         'flex flex-col',
-        state.isFullscreen && 'bg-black fixed inset-0 z-50 p-2',
+        state.isFullscreen && 'on-dark bg-black fixed inset-0 z-50 p-2',
         className,
       )}
     >

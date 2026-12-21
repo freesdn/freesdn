@@ -56,11 +56,25 @@ def _snapshot(engine):
     return data, columns, constraints, indexes
 
 
-# Columns later revisions add to tables that hold historical rows. Each row
-# gains the column with its default; every other value must be unchanged.
+# Columns later revisions add to or drop from tables that hold historical rows.
+# Each row gains an added column with its default or loses a dropped one; every
+# other value must be unchanged.
 _ADDED_COLUMNS = {
     "core.sites": ("voip_zero_touch_provisioning",),  # 036
     "voip.phones": ("provisioning_open_until",),  # 035
+    "firewall.gateway_connections": ("capabilities",),  # 038 drops it
+    "cameras.evidence_archives": ("recorder_clock",),  # 039
+    "cameras.cameras": ("web_port",),  # 040
+    "events.alert_rules": ("enabled_at", "owed_interval_seconds"),  # 051
+    "core.notification_deliveries": ("retry_due_at", "retry_payload"),  # 052
+    "core.controllers": ("reach_revision",),  # 057
+    "core.notification_providers": ("owner_check_pending",),  # 077
+    "devices.devices": (
+        "cpu_measured_at",
+        "memory_measured_at",
+        "temperature_measured_at",
+        "uptime_measured_at",
+    ),  # 068
 }
 
 
@@ -88,7 +102,7 @@ def require_current_audit_protection(url, engine, target, record_property):
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "036_site_zero_touch_provisioning"
+    assert head == "077_provider_owner_check"
     run_alembic(url, "upgrade", "head")
     before = _snapshot(engine)
     for name, rows in historical.items():
@@ -103,6 +117,14 @@ def require_current_audit_protection(url, engine, target, record_property):
         "backup.device_config_snapshots",
         # 033: installation-wide settings (the Settings read-only switch).
         "core.platform_settings",
+        # 049: a scheduled backup's occurrences, one per due time.
+        "backup.backup_schedule_occurrences",
+        # 053: a change to several devices as one durable plan.
+        "core.adapter_change_groups",
+        # 050: an automation rule's run for one event, recorded as it goes.
+        "core.automation_runs",
+        # 064: a run's outcome, written apart from its run (SORT G03-6).
+        "core.automation_run_results",
     }
     with engine.connect() as connection:
         assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == head

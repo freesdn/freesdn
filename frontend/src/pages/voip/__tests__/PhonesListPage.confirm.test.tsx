@@ -85,7 +85,7 @@ async function selectRows(...indexes: number[]) {
 }
 
 function bulkBar() {
-  return screen.getByText(/phones? selected/).closest('.fixed') as HTMLElement;
+  return screen.getByText(/^\d+ selected$/).closest('.fixed') as HTMLElement;
 }
 
 describe('PhonesListPage bulk confirmations', () => {

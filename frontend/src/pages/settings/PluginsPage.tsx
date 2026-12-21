@@ -8,6 +8,7 @@
 
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -35,7 +36,7 @@ import {
 
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, SearchEmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
@@ -71,6 +72,9 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { useConfirm } from '@/hooks';
 import { SearchBar } from '@/components/ui/search-bar';
 import { cn } from '@/lib/utils';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
+import { formatElapsedMs } from '@/lib/duration';
 
 interface Plugin {
   plugin_id: string;
@@ -118,6 +122,9 @@ function InstallPluginDialog({
   // that a busy operator misses leaves them debugging endpoints that quietly
   // disagree with the version number next to them.
   const [restartNote, setRestartNote] = useState<string | null>(null);
+  // The install's own note when no restart is needed: an upload or URL install answers with the unsigned-plugin
+  // warning (owner 2026-12-17, row 82). The dialog closed at once, so the warning was never shown.
+  const [installedNote, setInstalledNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -127,6 +134,7 @@ function InstallPluginDialog({
       setError(null);
       setTrustAcknowledged(false);
       setRestartNote(null);
+      setInstalledNote(null);
     }
   }, [open]);
 
@@ -140,6 +148,10 @@ function InstallPluginDialog({
       queryClient.invalidateQueries({ queryKey: ['plugins'] });
       if (res?.data?.restart_required) {
         setRestartNote(res.data.note ?? t('PluginsPage.install.restartRequired.body'));
+        return;
+      }
+      if (res?.data?.note) {
+        setInstalledNote(String(res.data.note));
         return;
       }
       onClose();
@@ -158,6 +170,10 @@ function InstallPluginDialog({
         setRestartNote(res.data.note ?? t('PluginsPage.install.restartRequired.body'));
         return;
       }
+      if (res?.data?.note) {
+        setInstalledNote(String(res.data.note));
+        return;
+      }
       onClose();
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -169,6 +185,7 @@ function InstallPluginDialog({
   const handleInstall = () => {
     setError(null);
     setRestartNote(null);
+    setInstalledNote(null);
     if (tab === 'file' && selectedFile) {
       installFileMutation.mutate(selectedFile);
     } else if (tab === 'url' && urlValue.trim()) {
@@ -233,7 +250,7 @@ function InstallPluginDialog({
                   <CheckCircle className="h-8 w-8 text-success" />
                   <p className="text-sm font-medium">{selectedFile.name}</p>
                   <p className="text-xs text-muted-foreground">
-                    {(selectedFile.size / 1024).toFixed(1)} KB
+                    {formatDecimal((selectedFile.size / 1024), 1)} KB
                   </p>
                 </>
               ) : (
@@ -255,7 +272,7 @@ function InstallPluginDialog({
           </TabsContent>
 
           <TabsContent value="url" className="mt-4">
-            <Input
+            <Input inputMode="url" aria-label={t('PluginsPage.install.urlPlaceholder')}
               placeholder={t('PluginsPage.install.urlPlaceholder')}
               value={urlValue}
               onChange={(e) => setUrlValue(e.target.value)}
@@ -278,15 +295,24 @@ function InstallPluginDialog({
           </Alert>
         )}
 
+        {installedNote && (
+          <Alert>
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>{t('PluginsPage.install.installed.title')}</AlertTitle>
+            <AlertDescription>{installedNote}</AlertDescription>
+          </Alert>
+        )}
+
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            {restartNote ? t('PluginsPage.actions.close') : t('PluginsPage.actions.cancel')}
+            {restartNote || installedNote ? t('PluginsPage.actions.close') : t('PluginsPage.actions.cancel')}
           </Button>
           <Button
             onClick={handleInstall}
             disabled={
               isPending ||
               !!restartNote ||
+              !!installedNote ||
               !trustAcknowledged ||
               (tab === 'file' && !selectedFile) ||
               (tab === 'url' && !urlValue.trim())
@@ -412,7 +438,7 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
                 </span>
                 {s.last_run !== null && (
                   <StatusBadge variant={failed ? 'error' : 'success'}>
-                    {s.last_run.status}
+                    {statusText(t, s.last_run.status)}
                   </StatusBadge>
                 )}
                 <Switch
@@ -443,7 +469,7 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
                   <span>
                     {t('PluginsPage.schedules.lastRun')} {formatRelative(s.last_run.started_at, t)}
                     {' · '}
-                    {Math.round(s.last_run.duration_ms)}ms
+                    {formatElapsedMs(s.last_run.duration_ms)}
                   </span>
                 )}
                 {/* Named honestly: the counters are per API worker, and under
@@ -529,7 +555,7 @@ function PluginSupervision({ pluginId }: { pluginId: string }) {
         />
         <span className="text-xs font-medium">{t('PluginsPage.supervision.title')}</span>
         <StatusBadge variant={quarantined ? 'error' : degraded ? 'severity_medium' : 'success'}>
-          {health.state}
+          {statusText(t, health.state)}
         </StatusBadge>
         {quarantined && (
           <Button
@@ -561,10 +587,10 @@ function PluginSupervision({ pluginId }: { pluginId: string }) {
                 {op.errors > 0 && (
                   <span className="text-destructive">
                     {' '}
-                    · {op.errors} err ({Math.round(op.error_rate * 100)}%)
+                    · {op.errors} err ({formatPercent(op.error_rate * 100, 0)})
                   </span>
                 )}
-                {op.p95_seconds !== null && <> · p95 {(op.p95_seconds * 1000).toFixed(0)}ms</>}
+                {op.p95_seconds !== null && <> · p95 {formatElapsedMs(op.p95_seconds * 1000)}</>}
               </span>
             </div>
           ))}
@@ -706,12 +732,16 @@ function PluginRow({
     onError: (err: any) => setUpdateError(getApiErrorMessage(err, t('PluginsPage.errors.updateFailed'))),
   });
   const [toggleError, setToggleError] = useState<string | null>(null);
+  // An enable that a disable, upgrade or uninstall overtook answers 200 with is_active false (the state that won).
+  // Without a word the row just stays off, as if Enable did nothing.
+  const [enableOvertaken, setEnableOvertaken] = useState(false);
 
   const toggleMutation = useMutation({
     mutationFn: (enable: boolean) =>
-      api.post(`/plugins/${plugin.plugin_id}/${enable ? 'enable' : 'disable'}`),
-    onSuccess: () => {
+      api.post<{ is_active?: boolean }>(`/plugins/${plugin.plugin_id}/${enable ? 'enable' : 'disable'}`),
+    onSuccess: (res, enable) => {
       setToggleError(null);
+      setEnableOvertaken(enable && res.data?.is_active === false);
       queryClient.invalidateQueries({ queryKey: ['plugins'] });
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -730,7 +760,7 @@ function PluginRow({
             onChange={onToggleSelected}
             onClick={(e) => e.stopPropagation()}
             aria-label={t('PluginsPage.row.selectAria', { name: plugin.name })}
-            className="h-4 w-4"
+            className="h-4 w-4 cursor-pointer pointer-coarse:h-6 pointer-coarse:w-6"
           />
         )}
         <div
@@ -764,7 +794,7 @@ function PluginRow({
               )}
             </div>
             {plugin.description && (
-              <p className="mt-0.5 truncate text-sm text-muted-foreground">{plugin.description}</p>
+              <p title={plugin.description} className="mt-0.5 truncate text-sm text-muted-foreground">{plugin.description}</p>
             )}
           </div>
           <ChevronRight
@@ -794,6 +824,7 @@ function PluginRow({
             >
               <ExternalLink className="h-3.5 w-3.5" />
               {t('PluginsPage.row.homepage')}
+              <NewTabHint />
             </a>
           )}
 
@@ -810,6 +841,13 @@ function PluginRow({
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertDescription>{toggleError}</AlertDescription>
+            </Alert>
+          )}
+
+          {enableOvertaken && (
+            <Alert>
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>{t('PluginsPage.enableOvertaken')}</AlertDescription>
             </Alert>
           )}
 
@@ -1042,6 +1080,7 @@ export default function PluginsPage() {
       <PageToolbar>
         <SearchBar
           value={search}
+          resultCount={filteredPlugins.length}
           onChange={setSearch}
           placeholder={t('PluginsPage.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -1054,13 +1093,17 @@ export default function PluginsPage() {
       </PageToolbar>
 
       {!isLoading && filteredPlugins.length === 0 && (
-        <EmptyState
-          icon={Package}
-          title={t('PluginsPage.empty.title')}
-          description={t('PluginsPage.empty.description')}
-          action={canPlatformManagePlugins ? { label: t('PluginsPage.actions.installPlugin'), onClick: () => setInstallOpen(true), icon: Upload } : undefined}
-          variant="card"
-        />
+        search.trim() ? (
+          <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+        ) : (
+          <EmptyState
+            icon={Package}
+            title={t('PluginsPage.empty.title')}
+            description={t('PluginsPage.empty.description')}
+            action={canPlatformManagePlugins ? { label: t('PluginsPage.actions.installPlugin'), onClick: () => setInstallOpen(true), icon: Upload } : undefined}
+            variant="card"
+          />
+        )
       )}
 
       <div className="space-y-3">
@@ -1145,7 +1188,7 @@ export default function PluginsPage() {
           <AlertCircle className="h-4 w-4" />
           <AlertDescription className="flex items-center justify-between">
             {uninstallError}
-            <Button variant="ghost" size="sm" onClick={() => setUninstallError(null)}>
+            <Button aria-label={t('common:dismiss')} variant="ghost" size="sm" onClick={() => setUninstallError(null)}>
               <X className="h-3.5 w-3.5" />
             </Button>
           </AlertDescription>

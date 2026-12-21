@@ -78,16 +78,38 @@ class OperationExecutor:
                 # is the only thing between an automation and the real world.
                 # The adapter cannot be relied on for it: FreePBX deliberately
                 # lets force=True through for live call control.
-                from app.core.runtime_flags import is_adapter_read_only
+                from app.core.controller_reach import live_action_hold
+                from app.core.runtime_flags import (
+                    is_adapter_read_only,
+                    refresh_adapter_read_only,
+                )
 
-                if is_adapter_read_only():
-                    return OperationResult.fail(
-                        f"operation {op.id} refused: ADAPTER_READ_ONLY is on", "READ_ONLY"
-                    )
+                # The switch is held from before the check to the end of the action
+                # (RO-2). An automation runs it outside any request, where nothing
+                # held it: read-only mode turned on after the check did not wait for
+                # the call (SORT row 73).
+                async with live_action_hold():
+                    # On the switch as it is now (RO-1).
+                    await refresh_adapter_read_only()
+                    if is_adapter_read_only():
+                        return OperationResult.fail(
+                            f"operation {op.id} refused: ADAPTER_READ_ONLY is on",
+                            "READ_ONLY",
+                        )
+                    return await self._execute_native_read(op, ctx)
             return await self._execute_native_read(op, ctx)
-        except Exception:  # noqa: BLE001 — normalize without disclosing client internals
+        except Exception as exc:  # noqa: BLE001 — normalize without disclosing client internals
             # Database/adapter exceptions can contain credentials, SQL parameters
             # and private URLs. Keep them out of operation history and logs alike.
+            from app.core.device_slot import DeviceWriteBusyError
+
+            if isinstance(exc, DeviceWriteBusyError):
+                # The switch's hold was refused (read-only mode being turned on, or
+                # no connection free in time): nothing was sent. Its reason is a
+                # fixed sentence.
+                return OperationResult.fail(
+                    f"operation {op.id} refused: {exc.detail}", "EXEC_ERROR"
+                )
             logger.warning("Fabric executor: operation %s failed", op.id)
             return OperationResult.fail(f"operation {op.id} failed", "EXEC_ERROR")
 

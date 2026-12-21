@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from app.models.agents import AgentStatus, AgentTaskStatus, AgentTaskType, AgentType
 from app.schemas.discovery import (
@@ -158,6 +158,23 @@ class AgentResponse(TimestampSchema):
     notification_channels: dict[str, Any] = Field(default_factory=dict)
     offline_threshold_seconds: int = 180
     offline_notified_at: datetime | None = None
+
+    @field_validator("notification_channels", mode="after")
+    @classmethod
+    def _channel_secrets_hidden(
+        cls, v: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        # Webhook URLs, secrets and headers are shown as a mask an edit sends back to
+        # keep them (S9b, as alert rules: app/core/channel_secrets.py). Stored sealed
+        # (R22): masked as written, so a mask keeps meaning the same value.
+        from app.core.channel_secrets import mask_channels, open_channels
+
+        if v is None:
+            return None
+        masked: dict[str, Any] = mask_channels(
+            open_channels(v), context=str(info.data.get("id", ""))
+        )
+        return masked
 
 
 class AgentSummary(BaseSchema):

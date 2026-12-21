@@ -19,6 +19,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/use-toast';
@@ -35,6 +38,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiNetwork {
@@ -132,7 +136,7 @@ export function UniFiNetworksTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchNetworks(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -215,7 +219,8 @@ export function UniFiNetworksTab({
   const canStage =
     form.vlan_id >= 1 &&
     form.vlan_id <= 4094 &&
-    form.name.trim().length > 0;
+    form.name.trim().length > 0 &&
+    !netProblem('address', form.subnet);
   const canUpdate =
     !!editing &&
     (editing.name.trim().length > 0 || editing.subnet.trim().length > 0);
@@ -234,7 +239,7 @@ export function UniFiNetworksTab({
             {t('UniFiNetworksTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -258,16 +263,15 @@ export function UniFiNetworksTab({
               <Label htmlFor="vlan-id" className="text-xs">
                 {t('UniFiNetworksTab.form.vlanId')}
               </Label>
-              <Input
+              <IntegerInput
                 id="vlan-id"
-                type="number"
                 min={1}
                 max={4094}
                 value={form.vlan_id}
-                onChange={(e) =>
+                onValueChange={(n) =>
                   setForm((f) => ({
                     ...f,
-                    vlan_id: parseInt(e.target.value, 10) || 1,
+                    vlan_id: n,
                   }))
                 }
                 className="text-sm"
@@ -292,7 +296,7 @@ export function UniFiNetworksTab({
             <Label htmlFor="vlan-subnet" className="text-xs">
               {t('UniFiNetworksTab.form.subnet')}
             </Label>
-            <Input
+            <CheckedInput check="address"
               id="vlan-subnet"
               placeholder="10.10.0.1/24"
               value={form.subnet}
@@ -315,7 +319,7 @@ export function UniFiNetworksTab({
           </div>
           {form.dhcp_enabled ? (
             <div className="grid grid-cols-2 gap-3">
-              <Input
+              <Input aria-label={t('UniFiNetworksTab.form.dhcpStartPlaceholder')}
                 placeholder={t('UniFiNetworksTab.form.dhcpStartPlaceholder')}
                 value={form.dhcp_start}
                 onChange={(e) =>
@@ -323,7 +327,7 @@ export function UniFiNetworksTab({
                 }
                 className="font-mono text-sm"
               />
-              <Input
+              <Input aria-label={t('UniFiNetworksTab.form.dhcpStopPlaceholder')}
                 placeholder={t('UniFiNetworksTab.form.dhcpStopPlaceholder')}
                 value={form.dhcp_stop}
                 onChange={(e) =>
@@ -412,8 +416,7 @@ export function UniFiNetworksTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiNetworksTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiNetworksTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiNetworksTab.unknownError'))}
           </div>
         )}
 
@@ -444,7 +447,7 @@ export function UniFiNetworksTab({
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  <Button
+                  <Button aria-label={t('common:edit')}
                     size="sm"
                     variant="ghost"
                     onClick={() =>
@@ -458,7 +461,7 @@ export function UniFiNetworksTab({
                   >
                     <Pencil className="h-4 w-4" />
                   </Button>
-                  <Button
+                  <Button aria-label={t('common:delete')}
                     size="sm"
                     variant="ghost"
                     onClick={() =>

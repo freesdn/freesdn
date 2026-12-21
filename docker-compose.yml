@@ -52,6 +52,13 @@ x-valkey-build: &valkey-build
 
 x-backend-env: &backend-env
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-freesdn}:${POSTGRES_PASSWORD}@${DB_HOST:-postgres}:${DB_PORT:-5432}/${POSTGRES_DB:-freesdn}
+  # Behind PgBouncer: the database alias whose server pool is the automation runs'
+  # own (pgbouncer.ini). Empty for a direct PostgreSQL connection.
+  RUN_DB_NAME: ${RUN_DB_NAME:-}
+  RESULT_DB_NAME: ${RESULT_DB_NAME:-}
+  # Connections the run path opens once and holds, and how many more it may open.
+  RUN_DB_RESERVED: ${RUN_DB_RESERVED:-2}
+  RUN_DB_MAX_OVERFLOW: ${RUN_DB_MAX_OVERFLOW:-20}
   LOGDB_URL: postgresql+asyncpg://${LOGDB_USER:-freesdn}:${LOGDB_PASSWORD}@${LOGDB_HOST:-logdb}:${LOGDB_PORT:-5432}/${LOGDB_DB:-freesdn_logs}
   REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
   REDIS_HOST: redis
@@ -125,6 +132,15 @@ x-backend-env: &backend-env
   MARKETPLACE_ALLOW_UNSIGNED: ${MARKETPLACE_ALLOW_UNSIGNED:-}
   # Keep this floor outside database backups; raise it before restoring an older DB.
   MARKETPLACE_MIN_SERIAL: ${MARKETPLACE_MIN_SERIAL:-0}
+  # Plugin ZIP uploads (install and upgrade). An uploaded plugin is unsigned, and
+  # each such install says so; false leaves only the signed marketplace.
+  PLUGIN_ENABLE_UPLOADS: ${PLUGIN_ENABLE_UPLOADS:-true}
+  # Plugin installs from a URL (POST /plugins/install-url, off by default) and the
+  # hosts such a download may come from (comma-separated; empty allows none).
+  PLUGIN_ENABLE_DIRECT_URL_INSTALLS: ${PLUGIN_ENABLE_DIRECT_URL_INSTALLS:-false}
+  PLUGIN_ALLOWED_DOMAINS: ${PLUGIN_ALLOWED_DOMAINS:-}
+  # A plugin's own hash-pinned Python dependencies installed at runtime (off).
+  PLUGIN_ALLOW_RUNTIME_PYTHON_DEPS: ${PLUGIN_ALLOW_RUNTIME_PYTHON_DEPS:-false}
   # Hosts a PLUGIN's outbound HTTP may reach even when they are private/LAN.
   # Empty means public destinations only, which rules out most of what a
   # self-hosted operator would integrate with: their NetBox, Gotify, Grafana or
@@ -137,6 +153,13 @@ x-backend-env: &backend-env
   # n8n, Node-RED or Home Assistant next to FreeSDN. Same contract as above.
   # Example: WEBHOOK_ALLOWED_HOSTS=n8n.lan,10.0.0.50
   WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+  # Hosts a NOTIFICATION provider (the generic webhook, ntfy, Gotify, Discord) may
+  # reach even when they are private/LAN: a self-hosted ntfy or Gotify. Same
+  # contract as above. (Not passed before 27.01, so setting it had no effect.)
+  # Example: NOTIFICATION_ALLOWED_HOSTS=ntfy.lan,10.0.0.50
+  NOTIFICATION_ALLOWED_HOSTS: ${NOTIFICATION_ALLOWED_HOSTS:-}
+  # Hosts a fabric.webhook operation may reach on a private network. Same contract.
+  FABRIC_WEBHOOK_ALLOWED_HOSTS: ${FABRIC_WEBHOOK_ALLOWED_HOSTS:-}
   # Days of event history and webhook delivery records kept; the app default
   # (30) applies when unset.
   EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
@@ -215,6 +238,15 @@ services:
     image: ${POSTGRES_IMAGE:-freesdn-postgres:local}
     restart: unless-stopped
     stop_grace_period: 60s
+    # Room for every connection pool at its largest at once: after a restart every
+    # pool reconnects together, and the automation run engine's held connections
+    # must still find a slot (the app connects as the database owner, so no slot
+    # can be reserved for them). WEB_CONCURRENCY (twice with the HA overlay's second
+    # API) x (DB_POOL_SIZE + DB_MAX_OVERFLOW + RUN_DB_RESERVED + RUN_DB_MAX_OVERFLOW
+    # + 1, the connection runs keep their actions' results through),
+    # plus the workers. The HA standby takes the same value (a hot standby refuses
+    # fewer than its primary).
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-400}"]
     init: true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-freesdn}
@@ -261,7 +293,11 @@ services:
       POSTGRES_PASSWORD: ${LOGDB_PASSWORD}
       POSTGRES_DB: ${LOGDB_DB:-freesdn_logs}
       POSTGRES_INITDB_ARGS: "${POSTGRES_INITDB_ARGS:---data-checksums}"
-    command: ["postgres", "-c", "shared_preload_libraries=timescaledb"]
+    # TimescaleDB reports usage to its vendor once a day unless told not to; FreeSDN
+    # does not phone home, so its log database does not either. Also set in
+    # docker/postgres/logdb-custom.conf and the image's default configuration.
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb",
+              "-c", "timescaledb.telemetry_level=off"]
     volumes:
       - logdb_data:/var/lib/postgresql
       - ./docker/postgres/logdb-custom.conf:/etc/postgresql/conf.d/custom.conf:ro
@@ -310,13 +346,13 @@ services:
     # shares this policy across cache and broker databases; it does not deploy
     # a separate broker instance. Token revocation/refresh consumption is durable
     # in PostgreSQL and must never rely on the evictable TTL cache.
+    # The credential reaches Valkey in a private file the entrypoint writes, never on
+    # its command line (the host's process list showed it; security review 2026-12-12).
     command: >-
-      valkey-server
+      sh /usr/local/bin/freesdn-valkey-entrypoint.sh
       /usr/local/etc/valkey/valkey-custom.conf
       --appendonly yes
       --maxmemory-policy volatile-lru
-      --requirepass ${REDIS_PASSWORD}
-      --masterauth ${REDIS_PASSWORD}
       --rename-command FLUSHDB ""
       --rename-command FLUSHALL ""
       --rename-command DEBUG ""
@@ -328,8 +364,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ./docker/redis/standalone-entrypoint.sh
+        target: /usr/local/bin/freesdn-valkey-entrypoint.sh
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli -a $$REDIS_PASSWORD ping | grep -q PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD valkey-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -493,7 +535,7 @@ services:
     build: *backend-build
     image: ${BACKEND_IMAGE:-freesdn-backend:local}
     restart: unless-stopped
-    stop_grace_period: ${API_STOP_GRACE_PERIOD:-40s}
+    stop_grace_period: ${API_STOP_GRACE_PERIOD:-70s}
     environment:
       <<: *backend-env
       # VPN_MODE moved to x-backend-env, so the workers see it too.
@@ -508,7 +550,7 @@ services:
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       GUNICORN_MAX_REQUESTS: ${GUNICORN_MAX_REQUESTS:-1000}
       GUNICORN_MAX_REQUESTS_JITTER: ${GUNICORN_MAX_REQUESTS_JITTER:-50}
-      GUNICORN_GRACEFUL_TIMEOUT: ${GUNICORN_GRACEFUL_TIMEOUT:-30}
+      GUNICORN_GRACEFUL_TIMEOUT: ${GUNICORN_GRACEFUL_TIMEOUT:-62}
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
       GUNICORN_KEEP_ALIVE: ${GUNICORN_KEEP_ALIVE:-5}
       # Trust X-Forwarded-* only from the compose network (where the edge runs).
@@ -596,6 +638,10 @@ services:
       postgres: {condition: service_healthy}
       logdb: {condition: service_healthy}
       redis: {condition: service_healthy}
+      # Pooled tiers (DB_HOST=pgbouncer): Compose then stops the API before the
+      # pooler, so automation runs record their results through it while the API
+      # drains. Not required: Lite and Pro run without the pooling profile.
+      pgbouncer: {condition: service_healthy, required: false}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=5)"]
       interval: 15s
@@ -951,9 +997,16 @@ services:
         limits:
           memory: ${GO2RTC_MEM_LIMIT:-1G}
           cpus: '${GO2RTC_CPU_LIMIT:-2.0}'
+    # No capabilities and a read-only root: go2rtc listens above 1024, keeps its
+    # streams in memory and writes only to /config.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging: *default-logging
-    networks: [default]
+    # No `networks:` key, like api and the workers (see `networks:` below): the VPN
+    # overlay moves go2rtc into the sidecar namespace too, so it reaches cameras
+    # behind a tunnel; FFmpeg reads cameras through it.
 
   # ── Edge: Caddy (DEFAULT, always on) - TLS + SPA + /api proxy (HTTP/WS/streams)
   # To use the nginx escape hatch instead: enable the `nginx` profile AND keep
@@ -1011,6 +1064,12 @@ services:
           cpus: '${EDGE_CPU_LIMIT:-1.0}'
         reservations:
           memory: ${EDGE_MEM_RESERVATION:-64M}
+    # One capability, to listen on 80 and 443, and a read-only root: Caddy writes
+    # only to /data and /config.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
     security_opt: [no-new-privileges:true]
     logging: *default-logging
     networks: [default]
@@ -1501,8 +1560,10 @@ networks:
   # three without the illegal networks+network_mode combination (compose rejects a
   # service declaring both, and an override file cannot delete a base key). Those
   # three are exactly the processes that talk to remote sites: the api and the two
-  # Celery workers that consume the queues carrying VPN and adapter work. All
-  # other services attach explicitly via `networks: [default]`. Left
+  # Celery workers that consume the queues carrying VPN and adapter work. go2rtc
+  # (profile `cameras`) has no key either: it opens the cameras FFmpeg reads, so
+  # the overlay moves it too. All other services attach explicitly via
+  # `networks: [default]`. Left
   # project-scoped (compose names it <project>_default) so multiple FreeSDN
   # stacks on one host don't collide on a shared network name.
   default:

@@ -15,14 +15,14 @@ describe('BulkActionsBar', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows "1 item selected" with singular pluralization', () => {
-    render(<BulkActionsBar selectedCount={1} onClear={() => {}} itemName="device" />);
-    expect(screen.getByText('1 device selected')).toBeInTheDocument();
-  });
-
-  it('shows "N items selected" with plural pluralization', () => {
-    render(<BulkActionsBar selectedCount={5} onClear={() => {}} itemName="device" />);
-    expect(screen.getByText('5 devices selected')).toBeInTheDocument();
+  // The count names no noun: appending an English "s" to the caller's translated noun read "3 policys" in English
+  // and "已选择 3 个设备s" in Chinese. Plural forms live in the locale files.
+  it('shows the count without building an English plural', () => {
+    const { rerender } = render(<BulkActionsBar selectedCount={1} onClear={() => {}} itemName="policy" />);
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    rerender(<BulkActionsBar selectedCount={5} onClear={() => {}} itemName="policy" />);
+    expect(screen.getByText('5 selected')).toBeInTheDocument();
+    expect(screen.queryByText(/policys/)).not.toBeInTheDocument();
   });
 
   it('renders the declarative actions array', async () => {

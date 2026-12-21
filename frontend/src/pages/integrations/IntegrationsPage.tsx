@@ -12,6 +12,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { PageHeader, PageToolbar } from '@/components/layout';
@@ -51,9 +52,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { WizardDialog, type WizardStep } from '@/components/ui/wizard-dialog';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import {
-  FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage,
+  FormControl, FormDescription, FormField, FormGroup, FormItem, FormLabel, FormMessage,
 } from '@/components/ui/form';
 import {
   DropdownMenu,
@@ -86,6 +87,12 @@ import {
   Power,
   Download,
 } from 'lucide-react';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { formatPercent } from '@/lib/number';
+import { typeLabel } from '@/components/ui/type-badge';
+import { localDate } from '@/lib/localInput';
 
 // ─── Test result shape (J-6: was typed as `any`) ─────────────────────────────
 
@@ -240,13 +247,18 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
           render={({ field }) => (
             <FormItem>
               {typesLoading ? (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[...Array(6)].map((_, i) => (
                     <Skeleton key={i} className="h-24 w-full rounded-xl" />
                   ))}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-3">
+                // A labelled group tied to the field's error: the cards alone never said which was chosen or why the
+                // step would not advance.
+                <FormGroup
+                  aria-label={t('IntegrationsPage.wizard.steps.type')}
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+                >
                   {types.map((type) => {
                     const isSelected = field.value === type.id;
                     // An integration is a webhook: a URL, event types and an HMAC
@@ -260,6 +272,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                       <button
                         key={type.id}
                         type="button"
+                        aria-pressed={isSelected}
                         disabled={unavailable}
                         onClick={() => {
                           if (unavailable) return;
@@ -285,7 +298,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                         >
                           {TYPE_ICONS[type.id] ?? <Globe className="h-6 w-6" />}
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <p className="font-medium text-foreground text-sm">
                             {type.label}
                             {type.requires_plugin && (
@@ -306,7 +319,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                       </button>
                     );
                   })}
-                </div>
+                </FormGroup>
               )}
               <FormMessage />
             </FormItem>
@@ -394,6 +407,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                   <FormControl>
                     <Input
                       type="password"
+                      autoComplete="new-password"
                       placeholder={t('IntegrationsPage.wizard.fields.secret.placeholder')}
                       {...field}
                     />
@@ -579,8 +593,8 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
         return (
           <div className="space-y-4 text-center py-2">
             <div className="flex justify-center">
-              <div className="h-14 w-14 rounded-full bg-green-500/10 flex items-center justify-center">
-                <Check className="h-7 w-7 text-green-600" />
+              <div className="h-14 w-14 rounded-full bg-success/10 flex items-center justify-center">
+                <Check className="h-7 w-7 text-success" />
               </div>
             </div>
             <div>
@@ -596,15 +610,15 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
               <div
                 className={`text-left rounded-lg p-4 ${
                   testResult.status === 'delivered' || testResult.status === 'sent'
-                    ? 'bg-green-500/10 border border-green-500/20'
+                    ? 'bg-success/10 border border-success/20'
                     : 'bg-destructive/10 border border-destructive/20'
                 }`}
               >
                 {testResult.status === 'delivered' || testResult.status === 'sent' ? (
                   <div className="flex items-start space-x-2">
-                    <Check className="h-4 w-4 text-green-600 mt-0.5 flex-shrink-0" />
+                    <Check className="h-4 w-4 text-success mt-0.5 flex-shrink-0" />
                     <div>
-                      <p className="text-sm font-medium text-green-700 dark:text-green-400">
+                      <p className="text-sm font-medium text-success">
                         {t('IntegrationsPage.wizard.success.testDelivered')}
                       </p>
                       <p className="text-xs text-muted-foreground mt-1">
@@ -752,7 +766,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
             <TabsTrigger value="dlq" className="flex-1">
               {t('IntegrationsPage.history.tabs.dlq')}
               {dlqUnreplayedTotal > 0 && (
-                <span className="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-destructive/20 text-destructive font-medium">
+                <span className="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-destructive/10 text-destructive font-medium">
                   {dlqUnreplayedTotal}
                 </span>
               )}
@@ -781,19 +795,19 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                         <span
                           className={`px-2 py-0.5 text-xs font-medium rounded ${statusStyle[d.status] || 'bg-muted text-muted-foreground'}`}
                         >
-                          {d.status}
+                          {statusText(t, d.status)}
                         </span>
                         <span className="text-xs text-muted-foreground font-mono">{d.event_type}</span>
                         <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attempt', { n: d.attempt_number })}</span>
                       </div>
                       <span className="text-xs text-muted-foreground">
-                        {new Date(d.created_at).toLocaleString()}
+                        {formatDateTime(new Date(d.created_at))}
                       </span>
                     </div>
                     {d.response_code && (
                       <p className="text-xs text-muted-foreground mt-1">
                         {t('IntegrationsPage.history.http', { code: d.response_code })}
-                        {d.response_time_ms ? ` · ${d.response_time_ms}ms` : ''}
+                        {d.response_time_ms ? ` · ${formatUnit(d.response_time_ms, 'millisecond')}` : ''}
                       </p>
                     )}
                     {d.error_message && (
@@ -836,7 +850,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
               />
             ) : dlqItems.length === 0 ? (
               <div className="text-center text-muted-foreground py-10">
-                <Check className="h-8 w-8 mx-auto mb-2 text-green-500" />
+                <Check className="h-8 w-8 mx-auto mb-2 text-success" />
                 {t('IntegrationsPage.history.dlqEmpty')}
               </div>
             ) : (
@@ -848,15 +862,15 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                         <div className="flex items-center space-x-2">
                           <AlertTriangle className="h-3.5 w-3.5 text-destructive flex-shrink-0" />
                           <span className="text-xs font-mono text-muted-foreground">{d.event_type}</span>
-                          <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attemptsCount', { n: d.attempt_count })}</span>
+                          <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attemptsCount', { count: d.attempt_count, n: d.attempt_count })}</span>
                         </div>
                         <p className="text-xs text-destructive mt-1 line-clamp-1">{d.failure_reason || t('IntegrationsPage.history.unknownFailure')}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {t('IntegrationsPage.history.finalAttempt', { time: new Date(d.final_attempt_at).toLocaleString() })}
+                          {t('IntegrationsPage.history.finalAttempt', { time: formatDateTime(new Date(d.final_attempt_at)) })}
                         </p>
                         {d.replayed_at && (
-                          <p className="text-xs text-green-600 mt-0.5">
-                            {t('IntegrationsPage.history.replayed', { time: new Date(d.replayed_at).toLocaleString() })}
+                          <p className="text-xs text-success mt-0.5">
+                            {t('IntegrationsPage.history.replayed', { time: formatDateTime(new Date(d.replayed_at)) })}
                           </p>
                         )}
                       </div>
@@ -958,7 +972,7 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
         </DialogHeader>
 
         {isLoading ? (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[...Array(4)].map((_, i) => (
               <Skeleton key={i} className="h-20 w-full rounded-xl" />
             ))}
@@ -970,11 +984,12 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
           />
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {templates.map((tmpl) => {
                 const isSel = selected?.id === tmpl.id;
                 return (
                   <button
+                    aria-pressed={isSel}
                     key={tmpl.id}
                     type="button"
                     onClick={() => setSelected(tmpl)}
@@ -992,7 +1007,7 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
                       {TYPE_ICONS[tmpl.integration_type] ?? <Globe className="h-5 w-5" />}
                     </div>
                     <div className="min-w-0">
-                      <p className="font-medium text-sm truncate">{tmpl.name}</p>
+                      <p title={tmpl.name} className="font-medium text-sm truncate">{tmpl.name}</p>
                       <p className="text-xs text-muted-foreground line-clamp-2">{tmpl.description}</p>
                     </div>
                   </button>
@@ -1057,8 +1072,8 @@ export default function IntegrationsPage() {
   const [showWizard, setShowWizard] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedRows, setSelectedRows] = useState<Integration[]>([]);
   const [deliveryModal, setDeliveryModal] = useState<{
     integrationId: string;
@@ -1204,13 +1219,7 @@ export default function IntegrationsPage() {
           .join(','),
       ),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `integrations-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(`integrations-${localDate()}.csv`, lines.join('\n'));
   };
 
   // Filter
@@ -1260,9 +1269,9 @@ export default function IntegrationsPage() {
               {icon}
             </div>
             <div className="min-w-0">
-              <div className="font-medium truncate">{i.name}</div>
-              <div className="text-xs text-muted-foreground capitalize truncate">
-                {i.integration_type.replace('_', ' ')}
+              <div title={i.name} className="font-medium truncate">{i.name}</div>
+              <div title={typeLabel(i.integration_type)} className="text-xs text-muted-foreground truncate">
+                {typeLabel(i.integration_type)}
               </div>
             </div>
           </div>
@@ -1321,7 +1330,7 @@ export default function IntegrationsPage() {
             : null;
         const tone =
           rate === null ? 'text-muted-foreground' : rate < 80 ? 'text-destructive' : 'text-success';
-        return <span className={`text-sm font-medium tabular-nums ${tone}`}>{rate !== null ? `${rate}%` : '-'}</span>;
+        return <span className={`text-sm font-medium tabular-nums ${tone}`}>{rate !== null ? `${formatPercent(rate)}` : '-'}</span>;
       },
     },
     {
@@ -1330,7 +1339,7 @@ export default function IntegrationsPage() {
       accessorFn: (i) => i.last_delivery_at ?? '',
       cell: (i) => (
         <span className="text-xs text-muted-foreground">
-          {i.last_delivery_at ? new Date(i.last_delivery_at).toLocaleString() : t('IntegrationsPage.common.never')}
+          {i.last_delivery_at ? formatDateTime(new Date(i.last_delivery_at)) : t('IntegrationsPage.common.never')}
         </span>
       ),
     },
@@ -1339,7 +1348,7 @@ export default function IntegrationsPage() {
       header: t('IntegrationsPage.columns.active'),
       sortable: false,
       cell: (i) => (
-        <Switch
+        <Switch aria-label={t('common:enableNamed', { name: i.name })}
           checked={i.is_enabled}
           onCheckedChange={(checked) => toggleMutation.mutate({ id: i.id, enabled: checked })}
         />
@@ -1464,12 +1473,13 @@ export default function IntegrationsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={integrations.length}
           onChange={setSearchQuery}
           placeholder={t('IntegrationsPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('IntegrationsPage.toolbar.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -1484,7 +1494,7 @@ export default function IntegrationsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('IntegrationsPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -1503,7 +1513,7 @@ export default function IntegrationsPage() {
 
       {/* Table */}
       <DataTable
-        data={integrations}
+        data={integrations} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable

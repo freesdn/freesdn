@@ -419,7 +419,7 @@ async def test_radius_profile(
     session: AsyncSession = Depends(get_session),
     user: Any = Depends(get_current_active_user),
 ) -> Any:
-    """Run a TCP health check against a RADIUS server profile."""
+    """Check a RADIUS server profile with a Status-Server request over UDP (RFC 5997)."""
     _require_admin(user)
     org_id = _org_id(user)
 

@@ -34,12 +34,17 @@ export const gatewayOpenApi = {
       access_token: accessToken,
     }),
 
+  /**
+   * The token goes in the X-Omada-Access-Token header: the backend refuses it in the address (400), where access
+   * logs keep it, and the Authorization header carries FreeSDN's own sign-in (security review 2026-12-12).
+   */
   listSites: (
     controllerId: string,
     accessToken: string,
     params?: { page?: number; page_size?: number },
   ) =>
-    api.get(`/gateway-openapi/${controllerId}/sites`, {
-      params: { ...params, access_token: accessToken },
+    api.get(`/gateway-openapi/${encodeURIComponent(controllerId)}/sites`, {
+      params,
+      headers: { 'X-Omada-Access-Token': accessToken },
     }),
 };

@@ -6,7 +6,6 @@
  * pushes to the controller without explicit apply with force=true.
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -48,7 +47,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayRoutingApi, type RoutingRead } from '@/lib/api/gatewayRouting';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { humanizeValue } from '@/lib/statusText';
 
 const READ_TABS: Array<{ key: RoutingRead; labelKey: string }> = [
   { key: 'vrrp', labelKey: 'readTabs.vrrp' },
@@ -58,17 +60,19 @@ const READ_TABS: Array<{ key: RoutingRead; labelKey: string }> = [
   { key: 'routing_table', labelKey: 'readTabs.routingTable' },
 ];
 
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = [...READ_TABS.map((t) => t.key), 'pending'];
+
 export default function GatewayRoutingPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
+  const { controllerId, setControllerId, siteId, setSiteId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const ready = controllerId && siteId;
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-routing', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined),
+    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -99,6 +103,9 @@ export default function GatewayRoutingPage() {
         </CardHeader>
         <CardContent>
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={
               controllers as Array<{ id: string; name: string; site_id?: string }>
             }
@@ -110,7 +117,7 @@ export default function GatewayRoutingPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={Network}
           title={t('GatewayRoutingPage.empty.title')}
@@ -119,7 +126,7 @@ export default function GatewayRoutingPage() {
       )}
 
       {ready && (
-        <Tabs defaultValue="vrrp" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList className="flex-wrap">
             {READ_TABS.map((tab) => (
               <TabsTrigger key={tab.key} value={tab.key}>
@@ -159,7 +166,7 @@ export default function GatewayRoutingPage() {
                     {t('GatewayRoutingPage.pending.description')}
                   </CardDescription>
                 </div>
-                <Button
+                <Button aria-label={t('common:refresh')}
                   variant="ghost"
                   size="sm"
                   onClick={() => pendingQuery.refetch()}
@@ -240,9 +247,7 @@ function RoutingDataCard({
             }}
           />
         ) : (
-          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs">
-            {JSON.stringify(body?.data ?? {}, null, 2)}
-          </pre>
+          <ObjectView value={body?.data ?? {}} />
         )}
       </CardContent>
     </Card>
@@ -269,8 +274,8 @@ function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.feature ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant="outline" className="capitalize">
-                {String(it.operation ?? '-')}
+              <Badge variant="outline">
+                {it.operation ? humanizeValue(String(it.operation)) : '-'}
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">

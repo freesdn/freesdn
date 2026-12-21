@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 
-from app.modules.cameras import api, service
+from app.modules.cameras import api, restream, service
 
 
 @pytest_asyncio.fixture
@@ -29,7 +29,7 @@ async def streams(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cls,
         "_build_ffmpeg_args",
-        staticmethod(lambda *_args: [sys.executable, "-c", "import time;time.sleep(180)"]),
+        staticmethod(lambda *_args, **_kw: [sys.executable, "-c", "import time;time.sleep(180)"]),
     )
     instance = cls()
     try:
@@ -135,6 +135,17 @@ async def playback(monkeypatch, streams):
         return_value={"playable": True, "codec": "h264", "width": 64, "height": 48}
     )
     monkeypatch.setattr(api, "_probe_recorded_stream", state.probe)
+    # go2rtc holds the window's login (restream.py); here it only records what it got
+    state.go2rtc, state.removed = [], []
+
+    async def register(name, rtsp_url, **_kwargs):
+        state.go2rtc.append((name, rtsp_url))
+
+    async def remove(name):
+        state.removed.append(name)
+
+    monkeypatch.setattr(restream, "register", register)
+    monkeypatch.setattr(restream, "remove", remove)
     monkeypatch.setattr(api, "_RECORDED_PROBE_CACHE", {})
     monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: state.now))
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())

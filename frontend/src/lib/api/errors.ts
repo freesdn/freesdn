@@ -375,6 +375,22 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
  * backend's ``{ error: { message } }`` envelope and so showed the fallback
  * for nearly every failure.
  */
+/**
+ * A request made with `responseType: 'blob'` (a download) gets its error body as a Blob too, so the server's
+ * `detail` was lost and only the fallback showed. This reads a JSON error body back into `response.data`; anything
+ * else is left as it is. Returns the same error, for `getApiErrorMessage(await withJsonErrorBody(err), ...)`.
+ */
+export async function withJsonErrorBody(error: unknown): Promise<unknown> {
+  const response = (error as { response?: { data?: unknown } } | null)?.response;
+  if (!response || typeof Blob === 'undefined' || !(response.data instanceof Blob)) return error;
+  try {
+    response.data = JSON.parse(await response.data.text());
+  } catch {
+    // Not JSON: keep the Blob, the caller's fallback applies.
+  }
+  return error;
+}
+
 export function getApiErrorMessage(error: unknown, fallback?: string): string {
   return parseApiError(error, fallback).message;
 }
@@ -393,8 +409,22 @@ export function getApiFieldErrors(error: unknown): Record<string, string> {
 }
 
 /** True when the write was refused by the platform's read-only safety. */
+/** True only when the server said the thing does not exist (404); any other failure is a load error. */
+export function isNotFoundError(error: unknown): boolean {
+  return parseApiError(error).status === 404;
+}
+
 export function isReadOnlyRefusal(error: unknown): boolean {
   const info = parseApiError(error);
   if (info.type === 'adapter_read_only') return true;
   return info.status === 403 && /ADAPTER_READ_ONLY|OMADA_READ_ONLY|read[- _]only/i.test(info.message);
+}
+
+/**
+ * The write reached the device but its answer was lost (502, type `outcome_unknown`): the change may or may not be
+ * on the device. On the VLAN and SSID create/update routes FreeSDN's own record IS saved in this case, so the page
+ * treats it as saved with a warning, not as a failure the operator should repeat.
+ */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return parseApiError(error).type === 'outcome_unknown';
 }

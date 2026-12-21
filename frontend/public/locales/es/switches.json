@@ -3,7 +3,7 @@
     "actions": {
       "back": "Atrás",
       "refresh": "Actualizar",
-      "refreshing": "Actualizando...",
+      "refreshing": "Actualizando…",
       "retry": "Reintentar",
       "cancel": "Cancelar",
       "saveChanges": "Guardar cambios",
@@ -140,7 +140,8 @@
       "poePower": "Potencia PoE",
       "ofBudget": "de {{budget}}W de presupuesto",
       "portProfiles": "Perfiles de puerto",
-      "portsUsing": "{{count}} puertos en uso"
+      "portsUsing": "{{count}} puertos en uso",
+      "portsUsing_one": "{{count}} puerto en uso"
     },
     "empty": {
       "title": "No se encontraron switches",
@@ -148,6 +149,7 @@
     },
     "list": {
       "portsUp": "{{up}}/{{total}} puertos activos",
+      "portsUp_one": "{{up}}/{{total}} puerto activo",
       "uptime": "Tiempo activo",
       "cpu": "CPU",
       "memory": "Memoria",
@@ -162,7 +164,7 @@
     },
     "toast": {
       "switchRefreshed": "Datos del switch actualizados",
-      "switchRefreshedDesc": "{{clients}} clientes, {{entries}} entradas MAC sincronizadas",
+      "switchRefreshedDesc": "Sincronización: {{clients}}, {{entries}}",
       "switchRefreshFailed": "Error al actualizar los datos del switch",
       "ledUpdated": "Configuración del LED actualizada",
       "ledUpdateFailed": "Error al actualizar la configuración del LED",
@@ -188,11 +190,13 @@
       "vlanAssignmentsFailed": "Error al actualizar las asignaciones de VLAN",
       "portConfigSaved": "Configuración del puerto guardada",
       "portConfigSaveFailed": "Error al guardar la configuración del puerto",
-      "profileApplied": "Perfil aplicado a {{count}} puerto(s)"
+      "profileApplied_one": "Perfil aplicado a {{count}} puerto",
+      "profileApplied_other": "Perfil aplicado a {{count}} puertos"
     },
     "applyProfile": {
       "title": "Aplicar perfil de puerto",
-      "description": "Aplicar un perfil guardado a {{count}} puerto(s) seleccionado(s).",
+      "description_one": "Aplicar un perfil guardado a {{count}} puerto seleccionado.",
+      "description_other": "Aplicar un perfil guardado a {{count}} puertos seleccionados.",
       "profileLabel": "Perfil",
       "profilePlaceholder": "Seleccione un perfil",
       "noProfiles": "No hay perfiles disponibles. Cree uno primero en la pestaña Perfiles.",
@@ -202,7 +206,7 @@
   "AdvancedTab": {
     "common": {
       "apply": "Aplicar",
-      "applying": "Aplicando..."
+      "applying": "Aplicando…"
     },
     "oui": {
       "title": "Asignación de VLAN basada en OUI",
@@ -214,8 +218,10 @@
       "addMapping": "Agregar asignación",
       "preview": "Vista previa",
       "previewToast": "Vista previa: {{count}} puertos cambiarían",
+      "previewToast_one": "Vista previa: {{count}} puerto cambiaría",
       "previewFailed": "Error en la vista previa de VLAN por OUI",
       "appliedToast": "Cambios de VLAN aplicados a {{count}} puertos",
+      "appliedToast_one": "Cambios de VLAN aplicados a {{count}} puerto",
       "applyFailed": "Error al asignar VLAN por OUI"
     },
     "cli": {
@@ -228,6 +234,7 @@
       "keysHint": "Claves: {{keys}}",
       "applyProfile": "Aplicar perfil",
       "appliedToast": "Perfil aplicado: {{succeeded}}/{{total}} puertos",
+      "appliedToast_one": "Perfil aplicado: {{succeeded}}/{{total}} puerto",
       "invalidJson": "Configuración JSON no válida",
       "applyFailed": "Error al aplicar el perfil"
     }
@@ -239,7 +246,8 @@
     },
     "card": {
       "title": "Historial de configuración",
-      "versionsRecorded": "{{count}} versiones registradas"
+      "versionsRecorded": "{{count}} versiones registradas",
+      "versionsRecorded_one": "{{count}} versión registrada"
     },
     "table": {
       "version": "Versión",
@@ -282,7 +290,7 @@
       "forwardDelay": "Retardo de reenvío",
       "maxAge": "Edad máxima",
       "rootBridge": "Puente raíz",
-      "loading": "Cargando configuración STP..."
+      "loading": "Cargando configuración STP…"
     },
     "igmp": {
       "title": "Snooping IGMP",
@@ -292,7 +300,7 @@
       "fastLeave": "Salida rápida",
       "querier": "Consultante",
       "queryInterval": "Intervalo de consulta",
-      "loading": "Cargando configuración IGMP..."
+      "loading": "Cargando configuración IGMP…"
     },
     "mirror": {
       "title": "Duplicación de puertos",
@@ -300,25 +308,26 @@
       "destinationPort": "Puerto de destino",
       "portValue": "Puerto {{port}}",
       "sourcePorts": "Puertos de origen",
-      "loading": "Cargando configuración de duplicación..."
+      "loading": "Cargando configuración de duplicación…"
     },
     "qos": {
       "title": "Configuración de QoS",
       "description": "Ajustes de calidad de servicio",
       "mode": "Modo",
       "trustMode": "Modo de confianza",
-      "loading": "Cargando configuración de QoS..."
+      "loading": "Cargando configuración de QoS…"
     },
     "dhcp": {
       "title": "Snooping DHCP",
       "description": "Filtrado de seguridad DHCP",
       "verifyMac": "Verificar MAC",
       "trustedPorts": "Puertos de confianza",
-      "loading": "Cargando configuración de snooping DHCP..."
+      "loading": "Cargando configuración de snooping DHCP…"
     },
     "acl": {
       "title": "Reglas ACL",
       "rulesConfigured": "{{count}} reglas configuradas",
+      "rulesConfigured_one": "{{count}} regla configurada",
       "any": "cualquiera",
       "empty": "No hay reglas ACL configuradas",
       "columns": {
@@ -339,7 +348,7 @@
       "description": "Probar la calidad del cable en un puerto",
       "portNumber": "Número de puerto",
       "run": "Ejecutar prueba de cable",
-      "running": "Probando...",
+      "running": "Probando…",
       "toastComplete": "Prueba de cable completada",
       "toastFailed": "Error en la prueba de cable"
     },
@@ -348,7 +357,7 @@
       "description": "Hacer ping desde este dispositivo",
       "placeholder": "p. ej. 8.8.8.8",
       "run": "Ejecutar ping",
-      "running": "Haciendo ping...",
+      "running": "Haciendo ping…",
       "toastComplete": "Prueba de ping completada",
       "toastFailed": "Error en la prueba de ping"
     },
@@ -357,7 +366,7 @@
       "description": "Rastrear la ruta desde este dispositivo",
       "placeholder": "p. ej. 1.1.1.1",
       "run": "Ejecutar traceroute",
-      "running": "Rastreando...",
+      "running": "Rastreando…",
       "toastComplete": "Traceroute completado",
       "toastFailed": "Error en traceroute"
     },
@@ -390,12 +399,14 @@
     "alerts": {
       "title": "Alertas activas",
       "count": "{{count}} alertas",
+      "count_one": "{{count}} alerta",
       "noDescription": "Sin descripción",
       "empty": "No hay alertas activas"
     },
     "events": {
       "title": "Registro de eventos",
       "count": "{{count}} eventos recientes",
+      "count_one": "{{count}} evento reciente",
       "empty": "No hay eventos registrados",
       "columns": {
         "time": "Hora",
@@ -410,6 +421,7 @@
     "lldp": {
       "title": "Vecinos LLDP",
       "discovered": "{{count}} vecinos descubiertos",
+      "discovered_one": "{{count}} vecino descubierto",
       "portFallback": "Puerto {{index}}",
       "empty": "No se detectaron vecinos LLDP",
       "columns": {
@@ -422,6 +434,7 @@
     "routes": {
       "title": "Rutas estáticas",
       "configured": "{{count}} rutas configuradas",
+      "configured_one": "{{count}} ruta configurada",
       "empty": "No hay rutas estáticas configuradas",
       "status": {
         "active": "Activa",
@@ -442,6 +455,7 @@
     "mac": {
       "title": "Tabla de direcciones MAC",
       "entries": "{{count}} entradas",
+      "entries_one": "{{count}} entrada",
       "empty": "No hay entradas en la tabla MAC",
       "columns": {
         "macAddress": "Dirección MAC",
@@ -498,7 +512,7 @@
       "temperature": "Temperatura",
       "updateAvailable": "Actualización de firmware disponible",
       "locatorLed": "LED localizador",
-      "ledActivating": "Activando...",
+      "ledActivating": "Activando…",
       "flashLed": "Parpadear LED"
     },
     "lldp": {
@@ -514,7 +528,7 @@
   },
   "PortsTab": {
     "toolbar": {
-      "searchPlaceholder": "Buscar puertos...",
+      "searchPlaceholder": "Buscar puertos…",
       "applyProfile": "Aplicar perfil ({{count}})",
       "clearSelection": "Borrar selección"
     },
@@ -635,7 +649,7 @@
     "unknownDevice": "Dispositivo desconocido",
     "port": "Puerto {{port}}",
     "dbm": "{{value}} dBm",
-    "searchPlaceholder": "Buscar clientes por nombre, IP, MAC, SSID...",
+    "searchPlaceholder": "Buscar clientes por nombre, IP, MAC, SSID…",
     "itemName": "clientes",
     "empty": {
       "title": "No hay clientes conectados",
@@ -649,6 +663,7 @@
     },
     "matrix": {
       "changes": "{{count}} cambios",
+      "changes_one": "{{count}} cambio",
       "title": "Matriz de asignación VLAN a puerto",
       "toggleHint": "Haga clic en las celdas para alternar:",
       "untagged": "Sin etiquetar (nativa)",

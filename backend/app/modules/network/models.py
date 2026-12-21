@@ -48,6 +48,7 @@ class WifiSecurityType(StrEnum):
     WPA3_ENTERPRISE = "wpa3_enterprise"
     WPA_WPA2_PERSONAL = "wpa_wpa2_personal"
     WPA2_WPA3_PERSONAL = "wpa2_wpa3_personal"
+    PPSK = "ppsk"
 
 
 class WifiBand(StrEnum):

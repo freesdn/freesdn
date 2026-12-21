@@ -22,6 +22,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     org_scope_or_platform,
 )
+from app.core.url_secrets import reply_text
 from app.schemas.webhooks import (
     WebhookCreate,
     WebhookDeliveryListResponse,
@@ -57,6 +58,36 @@ def _org_id(user: Any) -> UUID | None:
     either confined to the caller's org or fails closed.
     """
     return org_scope_or_platform(user)
+
+
+def _new_webhook_org(user: Any) -> UUID:
+    """The organization a new webhook belongs to.
+
+    The caller's (``_org_id``), or, for an unscoped super_admin, whose reads have no
+    org filter, the account's own organization. It was None for that admin, which
+    the service refuses (a webhook's events are delivered on one tenant's behalf),
+    so the first admin of an install could not create a webhook at all (lab,
+    2026-12-10).
+    """
+    org = _org_id(user) or getattr(user, "organization_id", None)
+    if org is None:
+        raise HTTPException(
+            status_code=422,
+            detail="A webhook belongs to an organization, and this account has none.",
+        )
+    return org
+
+
+async def _owned_webhook(session: AsyncSession, webhook_id: UUID, user: Any) -> Any:
+    """The webhook if the caller may manage it: its organization's, or any for an
+    unscoped super_admin. The dead-letter routes compared ``organization_id`` with
+    ``_org_id(user)``, which is None for that admin, so they answered 404 for every
+    webhook (lab, 2026-12-10)."""
+    from app.services.webhooks import PersistentWebhookService
+
+    return await PersistentWebhookService.get_webhook(
+        session, webhook_id, organization_id=_org_id(user)
+    )
 
 
 async def _replay_event_id(session: AsyncSession, dlq: Any) -> str:
@@ -130,7 +161,7 @@ async def create_webhook(
     from app.services.webhooks import PersistentWebhookService as svc
 
     create_data = data.model_dump(exclude_unset=True)
-    create_data["organization_id"] = _org_id(user)
+    create_data["organization_id"] = _new_webhook_org(user)
     try:
         wh = await svc.create_webhook(session, create_data, user_id=user.id)
     except ValueError as exc:
@@ -139,7 +170,7 @@ async def create_webhook(
         # ``http://127.0.0.1`` / metadata-IP URL fell through to an
         # uncaught traceback in the ASGI log.
         logger.info("Webhook create rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
     await session.commit()
     return wh
 
@@ -163,7 +194,7 @@ async def update_webhook(
         )
     except ValueError as exc:
         logger.info("Webhook update rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
     await session.commit()
@@ -314,17 +345,10 @@ async def list_dead_letters(
     require_admin(user)
     from sqlalchemy import func, select
 
-    from app.models.webhooks import Webhook, WebhookDeadLetter
+    from app.models.webhooks import WebhookDeadLetter
 
     # Verify the webhook belongs to the caller's org
-    wh = (
-        await session.execute(
-            select(Webhook).where(
-                Webhook.id == webhook_id,
-                Webhook.organization_id == _org_id(user),
-            )
-        )
-    ).scalar_one_or_none()
+    wh = await _owned_webhook(session, webhook_id, user)
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
 
@@ -391,21 +415,13 @@ async def replay_dead_letter(
 
     from app.models.webhooks import (
         DeliveryStatus,
-        Webhook,
         WebhookDeadLetter,
         WebhookDelivery,
     )
     from app.tasks.webhooks import retry_webhook_delivery
 
     # Verify ownership
-    wh = (
-        await session.execute(
-            select(Webhook).where(
-                Webhook.id == webhook_id,
-                Webhook.organization_id == _org_id(user),
-            )
-        )
-    ).scalar_one_or_none()
+    wh = await _owned_webhook(session, webhook_id, user)
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
 
@@ -478,20 +494,12 @@ async def replay_all_dead_letters(
 
     from app.models.webhooks import (
         DeliveryStatus,
-        Webhook,
         WebhookDeadLetter,
         WebhookDelivery,
     )
     from app.tasks.webhooks import retry_webhook_delivery
 
-    wh = (
-        await session.execute(
-            select(Webhook).where(
-                Webhook.id == webhook_id,
-                Webhook.organization_id == _org_id(user),
-            )
-        )
-    ).scalar_one_or_none()
+    wh = await _owned_webhook(session, webhook_id, user)
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
 

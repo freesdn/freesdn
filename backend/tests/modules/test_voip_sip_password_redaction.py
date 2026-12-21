@@ -73,7 +73,10 @@ def test_the_returned_plan_is_built_already_redacted() -> None:
     src = _code()
 
     plan_block = src[src.index("plan = {") : src.index("write_plan")]
-    assert '"P34": "********"' in plan_block, "the returned plan no longer redacts P34"
+    # The account's own password key (P34 on account 1, P406 on account 2, ...).
+    assert 'keys["password"]: "********"' in plan_block, (
+        "the returned plan no longer redacts the password"
+    )
     assert "sip_password" not in plan_block, (
         "sip_password appears in the dict that is returned to the caller"
     )
@@ -86,7 +89,7 @@ def test_only_write_plan_carries_the_real_secret() -> None:
     """
     src = _code()
 
-    assert 'write_plan = {**plan, "P34": str(sip_password)}' in src
+    assert 'write_plan = {**plan, keys["password"]: str(sip_password)}' in src
 
     # every use of the raw secret must be on the write_plan side
     for match in re.finditer(r"^.*str\(sip_password\).*$", src, re.M):

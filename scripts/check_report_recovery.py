@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Qualify report-mail restore safety using disposable exact-image containers.
 
-Runs real PostgreSQL dumps/restores and loopback TLS SMTP. No published ports,
+Runs real PostgreSQL dumps/restores and in-container TLS SMTP. No published ports,
 customer backups, hardware, external mail, existing containers or volume mounts.
 The new private --work-dir holds synthetic credentials/dumps: do not publish it.
 Only report.json is designed for inclusion in release evidence.
@@ -139,6 +139,10 @@ def main():
             "--security-opt=no-new-privileges",
             "--tmpfs",
             "/tmp",
+            # report_smtp_peer.RELAY_HOST: the test relay's name resolves to this
+            # container's network address (FreeSDN refuses a loopback relay).
+            "--hostname",
+            "smtp-relay.example.test",
             "--entrypoint",
             "sleep",
             *[item for k, v in env.items() for item in ("-e", k + "=" + v)],

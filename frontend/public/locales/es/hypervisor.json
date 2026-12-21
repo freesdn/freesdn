@@ -62,7 +62,8 @@
       "keepMonthly": "Conservar mensuales",
       "keepYearly": "Conservar anuales",
       "vmidFilter": "Filtro de VMID (opcional)",
-      "allVMs": "Todas las VM"
+      "allVMs": "Todas las VM",
+      "keepRange": "Cada valor de retención es un número entero de 1 a 365."
     },
     "dialog": {
       "title": "Purgar copias de seguridad",
@@ -218,6 +219,7 @@
   "ClusterLogTab": {
     "title": "Registro del clúster",
     "entriesCount": "{{count}} entradas",
+    "entriesCount_one": "{{count}} entrada",
     "autoRefresh": "Actualización automática: 15s",
     "error": {
       "fetch": "No se pudieron obtener las entradas del registro del clúster."
@@ -263,10 +265,10 @@
       "verifySslHint": "Desactívalo para certificados autofirmados (comunes en Proxmox)"
     },
     "placeholders": {
-      "name": "p. ej., Clúster Proxmox de producción",
+      "name": "p. ej. Clúster Proxmox de producción",
       "site": "Selecciona un sitio",
-      "host": "p. ej., 192.168.1.100 o pve.local",
-      "tokenId": "p. ej., root@pam!freesdn"
+      "host": "p. ej. 192.168.1.100 o pve.local",
+      "tokenId": "p. ej. root@pam!freesdn"
     },
     "authModes": {
       "token": "Token de API",
@@ -286,7 +288,7 @@
       "heading": "Prueba de conexión",
       "hint": "Verifica la conectividad antes de agregar",
       "button": "Probar conexión",
-      "testing": "Probando...",
+      "testing": "Probando…",
       "successful": "Conexión exitosa",
       "failedLabel": "Conexión fallida",
       "failed": "La prueba de conexión falló",
@@ -387,26 +389,35 @@
     },
     "confirm": {
       "start": "¿Iniciar {{count}} VM/CT?",
+      "start_one": "¿Iniciar {{count}} VM/CT?",
       "shutdown": "¿Apagar {{count}} VM/CT?",
+      "shutdown_one": "¿Apagar {{count}} VM/CT?",
       "stop": "¿Forzar la detención de {{count}} VM/CT?",
+      "stop_one": "¿Forzar la detención de {{count}} VM/CT?",
       "reboot": "¿Reiniciar {{count}} VM/CT?",
-      "delete": "¿Eliminar {{count}} VM/CT? Esta acción no se puede deshacer. Asegúrate de que todos estén detenidos."
+      "reboot_one": "¿Reiniciar {{count}} VM/CT?",
+      "delete": "¿Eliminar {{count}} VM/CT? Esta acción no se puede deshacer. Asegúrate de que todos estén detenidos.",
+      "delete_one": "¿Eliminar {{count}} VM/CT? Esta acción no se puede deshacer. Asegúrate de que esté detenido."
     },
     "toast": {
       "actionCompleteTitle": "Solicitudes procesadas",
       "actionCompleteDescription": "{{succeeded}} confirmadas, {{failed}} requieren revisión. Consulte Cambios pendientes para ver los resultados de las operaciones.",
       "actionFailedTitle": "Error en la acción masiva",
-      "migrationStarted": "Migración iniciada para {{count}} VM"
+      "migrationStarted": "Migración iniciada para {{count}} VM",
+      "migrationStarted_one": "Migración iniciada para {{count}} VM"
     },
     "results": {
       "title": "Resultados de la operación masiva",
       "close": "Cerrar",
-      "tracked": "Registrada en Cambios pendientes"
+      "tracked": "Registrada en Cambios pendientes",
+      "description": "El resultado de cada invitado seleccionado."
     },
     "migrate": {
       "title": "Migración masiva de {{count}} VM/CT",
+      "title_one": "Migración masiva de {{count}} VM/CT",
       "description": "Migra los elementos seleccionados a un nodo de destino.",
       "submit": "Migrar {{count}} elementos",
+      "submit_one": "Migrar {{count}} elemento",
       "targetNodeLabel": "Nodo de destino",
       "targetNodePlaceholder": "Selecciona el nodo de destino",
       "targetNodeRequired": "Selecciona un nodo de destino",
@@ -424,7 +435,7 @@
     "ct": "CT",
     "dialogDescription": "Editar la configuración en {{node}}. Los cambios pueden requerir un reinicio para aplicarse.",
     "submit": {
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "save": "Guardar cambios"
     },
     "toast": {
@@ -434,8 +445,8 @@
     },
     "tabs": {
       "general": "General",
-      "disks": "Discos ({{count}})",
-      "network": "Red ({{count}})",
+      "disks": "Discos",
+      "network": "Red",
       "guestAgent": "Agente invitado"
     },
     "fields": {
@@ -447,7 +458,7 @@
       "tags": "Etiquetas",
       "tagsHelp": "Etiquetas separadas por punto y coma",
       "description": "Descripción",
-      "descriptionPlaceholder": "Descripción de la VM...",
+      "descriptionPlaceholder": "Descripción de la VM…",
       "startOnBoot": "Iniciar al arrancar"
     },
     "disks": {
@@ -479,7 +490,7 @@
     },
     "submit": {
       "upload": "Subir",
-      "uploading": "Subiendo..."
+      "uploading": "Subiendo…"
     },
     "errors": {
       "noFileSelected": "No se ha seleccionado ningún archivo"
@@ -525,7 +536,8 @@
     },
     "overview": {
       "cpu": "CPU",
-      "cpuValue": "{{percent}}% de {{cores}} núcleo(s)",
+      "cpuValue_one": "{{percent}}% de {{count}} núcleo",
+      "cpuValue_other": "{{percent}}% de {{count}} núcleos",
       "memory": "Memoria",
       "memoryValue": "{{used}} MB / {{total}} MB",
       "disk": "Disco",
@@ -603,13 +615,14 @@
     },
     "error": {
       "connectionLost": "Conexión perdida · datos del panel no disponibles",
-      "autoRetrying": "Reintentando automáticamente cada 10 segundos..."
+      "autoRetrying": "Reintentando automáticamente cada 10 segundos…"
     },
     "metrics": {
       "cpuUsage": "Uso de CPU",
       "memoryUsage": "Uso de memoria",
       "storageUsage": "Uso de almacenamiento",
       "cores": "{{count}} núcleos",
+      "cores_one": "{{count}} núcleo",
       "total": "{{value}} en total",
       "nodeStatus": "Estado de los nodos",
       "nodesOnline": "{{online}} / {{total}} en línea",
@@ -702,7 +715,8 @@
     "summary": {
       "totalBackups": "Copias de seguridad totales",
       "keep": "Conservar",
-      "remove": "Eliminar"
+      "remove": "Eliminar",
+      "storageRetention": "Estos recuentos siguen la retención propia del almacenamiento. «Depurar copias de seguridad» muestra antes el efecto de los valores que elijas."
     },
     "empty": {
       "noStorage": {
@@ -715,7 +729,8 @@
         "noPbsConfigured": "No hay almacenamiento PBS configurado en este nodo."
       },
       "noStorageOnNode": "No se encontró almacenamiento compatible con copias de seguridad en este nodo.",
-      "noSnapshots": "No se encontraron instantáneas de copia de seguridad en este almacenamiento."
+      "noSnapshots": "No se encontraron instantáneas de copia de seguridad en este almacenamiento.",
+      "noSnapshotsForVmid": "No hay instantáneas de copia de seguridad del VMID {{vmid}} en este almacenamiento."
     },
     "pruneError": "No se pudo cargar la vista previa de depuración. Es posible que el almacenamiento no admita operaciones de depuración.",
     "table": {
@@ -738,7 +753,15 @@
       "keepDaily": "Conservar diarias",
       "keepWeekly": "Conservar semanales",
       "keepMonthly": "Conservar mensuales",
-      "filteringToVmid": "Filtrando por VMID:"
+      "filteringToVmid": "Filtrando por VMID:",
+      "previewNeedsKeep": "Introduce al menos un valor de retención.",
+      "previewLoading": "Comprobando qué eliminan estos valores…",
+      "previewFailed": "La vista previa falló: {{reason}}",
+      "previewNothing_one": "Con estos valores no se elimina nada de {{count}} copia.",
+      "previewNothing_other": "Con estos valores no se elimina nada de {{count}} copias.",
+      "previewResult_one": "Con estos valores se eliminan {{remove}} de {{count}} copia.",
+      "previewResult_other": "Con estos valores se eliminan {{remove}} de {{count}} copias.",
+      "keepRange": "Cada valor de retención es un número entero de 1 a 365."
     }
   },
   "ReplicationTab": {
@@ -922,7 +945,7 @@
   "TemplatesTab": {
     "actions": {
       "deploy": "Desplegar",
-      "deploying": "Desplegando...",
+      "deploying": "Desplegando…",
       "cancel": "Cancelar"
     },
     "error": {
@@ -935,6 +958,7 @@
     "card": {
       "fallbackName": "Plantilla {{vmid}}",
       "cores": "{{count}} núcleos",
+      "cores_one": "{{count}} núcleo",
       "memoryMb": "{{value}} MB",
       "diskGb": "{{value}} GB"
     },
@@ -977,7 +1001,8 @@
     "summary": {
       "title": "Resumen de actualizaciones",
       "updatesAvailable": "actualizaciones disponibles",
-      "ofNodes": "de {{total}} nodos"
+      "ofNodes": "de {{total}} nodos",
+      "ofNodes_one": "de {{total}} nodo"
     },
     "actions": {
       "refreshNode": "Actualizar {{node}}"
@@ -1026,7 +1051,7 @@
       "delete": "Eliminar",
       "cancel": "Cancelar",
       "close": "Cerrar",
-      "creating": "Creando..."
+      "creating": "Creando…"
     },
     "tabs": {
       "fleet": "Vista de flota",
@@ -1063,6 +1088,7 @@
       "cluster": "Clúster",
       "ha": "HA",
       "coresCount": "{{count}} núcleos",
+      "coresCount_one": "{{count}} núcleo",
       "quorate": "Con quórum",
       "noQuorum": "Sin quórum",
       "active": "Activo",
@@ -1092,7 +1118,8 @@
       "emptyTitle": "No hay clústeres Proxmox",
       "emptyDescription": "Agregue controladores Proxmox para ver la vista de flota.",
       "taskStatistics": "Estadísticas de tareas",
-      "nodeCount": "{{count}} nodo(s)",
+      "nodeCount_one": "{{count}} nodo",
+      "nodeCount_other": "{{count}} nodos",
       "noQuorumSuffix": " (¡sin quórum!)",
       "vmsCts": "VMs/CTs"
     },
@@ -1109,6 +1136,7 @@
       "reboot": "Reiniciar",
       "shutdown": "Apagar",
       "cpuCores": "CPU ({{count}} núcleos)",
+      "cpuCores_one": "CPU ({{count}} núcleo)",
       "uptime": "Tiempo activo",
       "guests": "Invitados",
       "version": "Versión",
@@ -1133,9 +1161,12 @@
       "processor": "Procesador",
       "rootFilesystem": "Sistema de archivos raíz",
       "coresUsed": "{{count}} núcleos · {{percent}}% usado",
+      "coresUsed_one": "{{count}} núcleo · {{percent}}% usado",
       "usedPercent": "{{value}} usado ({{percent}}%)",
       "vmsRunning": "{{total}} VMs · {{running}} en ejecución",
+      "vmsRunning_one": "{{total}} VM · {{running}} en ejecución",
       "ctsRunning": "{{total}} CTs · {{running}} en ejecución",
+      "ctsRunning_one": "{{total}} CT · {{running}} en ejecución",
       "pveVersion": "Versión de PVE",
       "topGuestsByMemory": "Principales invitados por memoria",
       "noServices": "No hay datos de servicios disponibles.",
@@ -1161,7 +1192,19 @@
       "active": "Activo",
       "noGuestsOnNode": "No hay {{type}} en este nodo",
       "noSensors": "No hay datos de sensores disponibles para este nodo.",
-      "sensorIndex": "Sensor {{index}}"
+      "sensorIndex": "Sensor {{index}}",
+      "sensorLabels": {
+        "cpuTemp": "Temperatura de la CPU",
+        "load1": "Carga media (1 min)",
+        "load5": "Carga media (5 min)",
+        "load15": "Carga media (15 min)",
+        "cpuCores": "Núcleos de CPU",
+        "cpuSockets": "Zócalos de CPU",
+        "cpuFrequency": "Frecuencia de la CPU",
+        "cpuModel": "Modelo de CPU",
+        "pveVersion": "Versión de PVE",
+        "kernel": "Kernel"
+      }
     },
     "vmTable": {
       "loadError": "No se pudo cargar {{label}}",
@@ -1239,7 +1282,7 @@
       "taskWord": "tarea",
       "stopConfirm": {
         "title": "Detener tarea en ejecución",
-        "description": "Cancela {{type}} {{upid}}... a mitad de ejecución. La operación puede dejar un estado parcial (una instantánea aplicada a medias, una copia de seguridad interrumpida, etc.) que requiere limpieza manual.",
+        "description": "Cancela {{type}} {{upid}}… a mitad de ejecución. La operación puede dejar un estado parcial (una instantánea aplicada a medias, una copia de seguridad interrumpida, etc.) que requiere limpieza manual.",
         "confirmLabel": "Detener tarea"
       }
     },
@@ -1305,6 +1348,30 @@
         "title": "Eliminar grupo HA {{group}}",
         "description": "Elimina el grupo HA \"{{group}}\". Cualquier VM/CT gestionada por HA que hacía referencia a este grupo pierde su configuración de nodos preferidos/prioridad y puede fallar al migrar o reiniciar en el host correcto. Verifique que ningún recurso HA haga referencia a este grupo antes de eliminar.",
         "confirmLabel": "Eliminar grupo"
+      },
+      "rulesHeading": "Reglas de HA",
+      "noRules": "No hay reglas de HA configuradas.",
+      "rule": "Regla",
+      "ruleType": "Tipo",
+      "ruleResources": "Recursos",
+      "ruleTarget": "Nodos o afinidad",
+      "strict": "Estricta",
+      "ruleEnabled": "Activada",
+      "ruleDisabled": "Desactivada",
+      "ruleTypes": {
+        "node-affinity": "Afinidad de nodo",
+        "resource-affinity": "Afinidad de recursos"
+      },
+      "affinities": {
+        "positive": "Mantener juntos",
+        "negative": "Mantener separados"
+      },
+      "groupsLoadError": "No se pudieron cargar los grupos ni las reglas de HA",
+      "rulesIntro": "Proxmox VE 9 sustituyó los grupos HA por reglas HA. Una regla nombra recursos HA, así que primero agregue el invitado a HA.",
+      "addRule": "Agregar regla HA",
+      "nodeAffinities": {
+        "positive": "Ejecutar en estos nodos",
+        "negative": "Mantener fuera de estos nodos"
       }
     },
     "pools": {
@@ -1312,7 +1379,8 @@
       "emptyTitle": "No hay grupos de recursos",
       "emptyDescription": "Cree grupos de recursos en Proxmox VE Centro de datos → Permisos → Grupos.",
       "noDescription": "Sin descripción",
-      "membersCount": "{{count}} miembros"
+      "membersCount": "{{count}} miembros",
+      "membersCount_one": "{{count}} miembro"
     },
     "toast": {
       "vmCreationStarted": "Creación de VM iniciada",
@@ -1360,6 +1428,8 @@
       "restoreFailed": "Error en la restauración",
       "consoleOpened": "Consola abierta en una nueva ventana",
       "consoleFailed": "Error en la consola",
+      "consolePopupBlocked": "El navegador bloqueó la ventana de la consola. Permita las ventanas emergentes para este sitio e inténtelo de nuevo.",
+      "consoleNoTicket": "Proxmox no devolvió un ticket de consola para este invitado.",
       "restoreStaged": {
         "title": "Restauración preparada",
         "description": "Revísela y aplíquela desde Cambios pendientes. Una restauración sobrescribe el invitado de destino."
@@ -1381,7 +1451,8 @@
       "description": "Crear una instantánea en un momento dado para la VM {{vmid}} en {{node}}",
       "nameLabel": "Nombre de la instantánea",
       "descLabel": "Descripción (opcional)",
-      "descPlaceholder": "Antes de actualizar..."
+      "descPlaceholder": "Antes de actualizar…",
+      "nameRule": "Empieza por una letra, seguida de letras, dígitos, \"-\" o \"_\" (al menos 2 caracteres)."
     },
     "snapshotListDialog": {
       "title": "Instantáneas · VM {{vmid}}",
@@ -1390,7 +1461,7 @@
       "created": "Creada",
       "rollbackConfirm": {
         "title": "Revertir a la instantánea {{name}}",
-        "description": "Revierte {{kind}} {{vmid}} en el nodo {{node}} al estado capturado en la instantánea \"{{name}}\". El estado actual en ejecución, incluyendo TODOS los cambios desde que se tomó esta instantánea, se DESCARTARÁ. El operador debe detener la VM primero para evitar corrupción del sistema de archivos."
+        "description": "Revierte {{kind}} {{vmid}} en el nodo {{node}} al estado capturado en la instantánea \"{{name}}\". El estado actual en ejecución, incluyendo TODOS los cambios desde que se tomó esta instantánea, se DESCARTARÁ. El operador debe detener la VM primero para evitar corrupción del sistema de archivos. Proxmox conserva la descripción actual del invitado; el resto de su configuración vuelve a la de la instantánea."
       },
       "deleteConfirm": {
         "title": "Eliminar instantánea {{name}}",
@@ -1404,7 +1475,7 @@
       "newVmid": "Nuevo VMID",
       "vmidPlaceholder": "p. ej. 200",
       "fullClone": "Clon completo (copia independiente)",
-      "cloning": "Clonando..."
+      "cloning": "Clonando…"
     },
     "migrateDialog": {
       "title": "Migrar VM {{vmid}}",
@@ -1412,7 +1483,7 @@
       "targetNode": "Nodo de destino",
       "selectTargetNode": "Seleccionar nodo de destino",
       "onlineMigration": "Migración en línea (en vivo)",
-      "migrating": "Migrando...",
+      "migrating": "Migrando…",
       "restartMigration": "Permitir apagar y reiniciar contenedores",
       "restartWarning": "La migración de contenedores no es en vivo. Active la migración con reinicio para permitir interrupciones en contenedores en ejecución; de lo contrario, solo se pueden migrar contenedores detenidos."
     },
@@ -1420,7 +1491,7 @@
       "title": "Redimensionar disco · VM {{vmid}}",
       "description": "Ampliar el tamaño del disco en {{node}}",
       "sizeHint": "Use +10G para añadir 10GB, o 50G para un tamaño absoluto",
-      "resizing": "Redimensionando...",
+      "resizing": "Redimensionando…",
       "resize": "Redimensionar",
       "reviewedSize": "Tamaño de disco revisado: {{size}} GiB. El sistema de archivos del huésped puede requerir una ampliación aparte."
     },
@@ -1432,7 +1503,7 @@
       "modeSuspend": "Suspender",
       "modeStop": "Detener",
       "compressNone": "Ninguna",
-      "starting": "Iniciando...",
+      "starting": "Iniciando…",
       "startBackup": "Iniciar copia"
     },
     "firewallDialog": {
@@ -1480,7 +1551,8 @@
       "noneAnyNode": "Ninguno (cualquier nodo)",
       "none": "Ninguno",
       "emptyForNoGroup": "Dejar vacío para ningún grupo",
-      "adding": "Agregando..."
+      "adding": "Agregando…",
+      "rulesPlacement": "Proxmox VE 9 ubica los recursos de HA mediante reglas de HA, no grupos. Para preferir o fijar nodos para este recurso, agréguelo a una regla en Proxmox VE."
     },
     "haGroupDialog": {
       "title": "Crear grupo HA",
@@ -1500,6 +1572,26 @@
       "targetStorage": "Almacenamiento de destino",
       "startAfterRestore": "Iniciar tras la restauración",
       "uniqueMac": "Direcciones MAC únicas"
+    },
+    "haRuleDialog": {
+      "createTitle": "Agregar regla HA",
+      "editTitle": "Editar la regla HA {{name}}",
+      "description": "Defina dónde mantiene HA estos invitados. La revisión lee primero el clúster; no se envía nada hasta que confirme.",
+      "name": "Nombre de la regla",
+      "nameHint": "Empieza con una letra; letras, dígitos, - y _; de 2 a 63 caracteres.",
+      "nameTaken": "Ya existe una regla con este nombre.",
+      "typeFixed": "El tipo de una regla no puede cambiar. Para cambiarlo, elimine la regla y agregue una nueva.",
+      "nodeAffinityHint": "Vincula los invitados a los nodos que elija.",
+      "resourceAffinityHint": "Mantiene los invitados en un mismo nodo o en nodos distintos.",
+      "noResources": "Aún no hay invitados en HA. Agregue uno primero en Recursos HA.",
+      "resourcesHint": "Solo se pueden nombrar recursos HA.",
+      "twoResourcesHint": "Elija al menos dos recursos HA.",
+      "affinity": "Afinidad",
+      "priorityFor": "Prioridad en {{node}}",
+      "priorityPlaceholder": "Prioridad",
+      "priorityHint": "Opcional, de 0 a {{max}}; gana el número más alto.",
+      "strict": "Estricta: no ejecutar nunca estos invitados en otro nodo",
+      "disabled": "Deshabilitada: Proxmox conserva la regla pero no la aplica"
     }
   },
   "DeleteGuestDialog": {
@@ -1523,7 +1615,7 @@
     "submit": "Enviar creación",
     "frozen": "Esta revisión está fijada. Si se pierde la respuesta, reenvíe la misma intención; revise Cambios pendientes antes de abrir una nueva solicitud.",
     "receipt": "Recibo de creación registrado. La aceptación no significa que el huésped o sus aplicaciones estén listos. Siga la operación en Cambios pendientes.",
-    "invalid": "Introduzca un VMID, nodo, nombre, tamaño de disco y plantilla (para contenedores) válidos.",
+    "invalid": "Introduzca un VMID, nodo, nombre, tamaño de disco y plantilla (para contenedores) válidos. Una máquina virtual admite de 1 a 512 núcleos de CPU y un contenedor de 1 a 128. Un nombre usa letras, dígitos y guiones, con puntos entre las partes.",
     "suggestFailed": "No se pudo sugerir un ID. Introduzca y revise un ID explícito.",
     "changed": "El controlador cambió. Cierre y revise en el controlador deseado.",
     "password": "Contraseña raíz del contenedor (opcional)",
@@ -1534,7 +1626,7 @@
     "review": "Revisar impacto",
     "warning": "Apagar o reiniciar un nodo puede interrumpir todos sus huéspedes y el acceso al clúster. Los cambios de HA pueden iniciar, detener o mover cargas. Verifique mantenimiento, copias y acceso de recuperación.",
     "limits": "Esta revisión no demuestra el cuórum restante, la disponibilidad del almacenamiento, la seguridad del aislamiento ni la visibilidad completa bajo todas las ACL. Los cambios externos pueden coincidir con la comprobación final.",
-    "manual": "La energía del nodo no tiene ID de tarea del proveedor. El resultado sigue siendo desconocido hasta verificar el host por una vía independiente y resolver el recibo en Cambios pendientes.",
+    "manual": "FreeSDN vigila el nodo desde el clúster durante un máximo de 15 minutos: un reinicio cuenta como hecho cuando el nodo responde con una nueva hora de arranque, y un apagado cuando el clúster indica que el nodo está fuera de línea. Un nodo único, o el nodo con el que habla FreeSDN, no se puede vigilar así: verifíquelo por una vía de gestión independiente y resuelva el recibo en Cambios pendientes. Hasta que el cambio se confirme o se resuelva, FreeSDN rechaza las siguientes escrituras en este controlador Proxmox.",
     "ha": "La lectura de HA verifica solo la configuración, no la salud ni la conmutación. Los grupos requieren la API heredada. Eliminar un recurso nunca purga las reglas de HA.",
     "failed": "No se pudo revisar el impacto. No se envió ningún comando. Cierre este diálogo y revise de nuevo.",
     "loading": "Leyendo el impacto del clúster…",
@@ -1547,7 +1639,32 @@
     "resources": "Configuración de HA",
     "options": "Parámetros de operación fijados",
     "quorum": "Cuórum actual",
-    "retry": "La respuesta se perdió o fue rechazada. Revise Cambios pendientes. Reintentar aquí reutiliza el mismo ID y los parámetros revisados."
+    "retry": "La respuesta se perdió o fue rechazada. Revise Cambios pendientes. Reintentar aquí reutiliza el mismo ID y los parámetros revisados.",
+    "ruleMoves": "Una regla habilitada surte efecto de inmediato: Proxmox puede mover invitados en ejecución para cumplirla.",
+    "actions": {
+      "node": {
+        "reboot": "Reiniciar nodo",
+        "shutdown": "Apagar nodo"
+      },
+      "ha": {
+        "resource": {
+          "create": "Agregar recurso HA",
+          "delete": "Quitar recurso HA"
+        },
+        "group": {
+          "create": "Agregar grupo HA",
+          "delete": "Eliminar grupo HA"
+        },
+        "rule": {
+          "create": "Agregar regla HA",
+          "update": "Cambiar regla HA",
+          "delete": "Eliminar regla HA"
+        }
+      }
+    },
+    "standalone": "nodo independiente, sin clúster",
+    "quorate": "sí",
+    "notQuorate": "no"
   },
   "CertificateOperationDialog": {
     "title": "Revisar operación de certificado",
@@ -1568,7 +1685,9 @@
     "retry": "No se recibió la respuesta. Revise primero Cambios pendientes. Reintentar conserva el identificador y la intención; no inicie otra operación a ciegas.",
     "receipt": "Solicitud registrada. La aceptación no demuestra la activación. Siga la operación en Cambios pendientes y verifique independientemente los resultados inciertos.",
     "submit": "Enviar cambio de certificado revisado",
-    "remove": "Eliminar certificado personalizado"
+    "remove": "Eliminar certificado personalizado",
+    "offEndpoint": "{{node}} no es el nodo al que se conecta FreeSDN ({{endpoint}}), así que FreeSDN no puede comprobar el resultado por sí mismo. El cambio terminará como \"Resultado no verificado\", y las siguientes escrituras en Proxmox esperarán hasta que compruebe {{node}} y lo marque como resuelto en Cambios pendientes.",
+    "afterOffEndpoint": "Durante hasta un minuto tras el cambio, Proxmox puede rechazar las lecturas de {{node}} mientras aprende el nuevo certificado. Compruebe {{node}} y luego marque el cambio como resuelto en Cambios pendientes."
   },
   "StorageOperationDialog": {
     "upload": "Revisar carga al almacenamiento",
@@ -1582,7 +1701,8 @@
     "changed": "El destino ha cambiado. Cierre este diálogo y revise de nuevo.",
     "failed": "No se recibió un comprobante verificado. Consulte los cambios pendientes antes de iniciar otra solicitud. Reintentar aquí conserva el ID y el archivo.",
     "cancel": "Cancelar",
-    "submit": "Enviar operación revisada"
+    "submit": "Enviar operación revisada",
+    "sizeLine": "{{size}} ({{bytes}} bytes) · {{type}}"
   },
   "ReviewedBackupJob": {
     "create": "Crear programación de copias revisada",
@@ -1687,7 +1807,7 @@
     "frr": "Enrutamiento FRR",
     "changed": "Diferencia detectada",
     "unchanged": "Sin diferencias detectadas",
-    "lines": "{{added}} líneas añadidas, {{removed}} líneas eliminadas"
+    "lines": "{{added}}, {{removed}}"
   },
   "SdnDependencies": {
     "title": "Cobertura de dependencias SDN",
@@ -1758,6 +1878,7 @@
     "guest_inventory": "Inventario de invitados visibles",
     "node_inventory": "Inventario de nodos visibles",
     "selection": "Seleccionadas {{selected}} de {{total}} entradas visibles (límite {{limit}}); {{omitted}} omitidas por el límite de selección.",
+    "selection_one": "Seleccionada {{selected}} de {{total}} entrada visible (límite {{limit}}); {{omitted}} omitidas por el límite de selección.",
     "coverage": "No se han verificado invitados y nodos ocultos o no seleccionados, instantáneas, dispositivos passthrough, diferencias pendientes del host, rutas de gestión, políticas SDN anidadas, versiones del proveedor ni conectividad real.",
     "vnets": "VNets · {{view}}",
     "visibleVnets": "Identidades de VNet visibles: {{count}}",
@@ -1809,6 +1930,7 @@
       "unavailable": "No hay observaciones utilizables"
     },
     "collected": "Inicio de recopilación: {{time}} · antigüedad: {{age}} segundos",
+    "collected_one": "Inicio de recopilación: {{time}} · antigüedad: {{age}} segundo",
     "visibleScope": "Los recuentos incluyen solo recursos visibles para la credencial del controlador. La hora de recopilación no establece la antigüedad de las muestras nativas; no es una instantánea atómica.",
     "storageScope": "La capacidad de disco describe los sistemas de archivos de los nodos, no la capacidad de los almacenes ni la ubicación segura de cargas.",
     "registrationScope": "Los totales corresponden a controladores registrados. No se deduplican clústeres físicos; varios registros pueden contar la misma infraestructura más de una vez. La cobertura de nodos excluye controladores fallidos cuyo número de nodos se desconoce.",
@@ -1823,6 +1945,7 @@
       "unavailable": "No disponible"
     },
     "contributors": "Contribuyeron {{observed}} de {{expected}} nodos conocidos",
+    "contributors_one": "Contribuyó {{observed}} de {{expected}} nodo conocido",
     "reasons": {
       "missing_statistics": "Faltan estadísticas",
       "invalid_statistics": "Estadísticas no válidas",
@@ -1834,6 +1957,7 @@
     "readSucceeded": "Lectura correcta",
     "readFailed": "Lectura fallida",
     "controllerCoverage": "{{observed}} de {{total}} controladores observados; {{failed}} fallidos",
+    "controllerCoverage_one": "{{observed}} de {{total}} controlador observado; {{failed}} fallidos",
     "separateTasks": "Los recuentos de tareas tienen un ciclo de recopilación independiente y no quedan validados por la observación del panel anterior.",
     "loading": "Esperando una observación del panel",
     "exitKiosk": "Salir del modo quiosco",
@@ -1844,5 +1968,13 @@
     },
     "haServices": "Servicios HA visibles",
     "haBoundary": "Las entradas visibles no establecen el estado de HA ni la preparación para conmutación por error."
+  },
+  "RefusedReceipt": {
+    "title": "Este cambio falló.",
+    "loading": "Leyendo el motivo en Cambios pendientes.",
+    "seePending": "Cambios pendientes muestra el motivo. Vuelva a leer la configuración y revise el cambio de nuevo antes de reintentar."
+  },
+  "GuestName": {
+    "invalid": "Un nombre usa letras, dígitos y guiones, con puntos entre las partes y sin espacios, como exige Proxmox."
   }
 }

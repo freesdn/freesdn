@@ -97,8 +97,16 @@ async def device_poll(
     breaker_key: str | None,
     holder: str,
     ttl: float | None = None,
+    wait: float = 0.0,
 ) -> AsyncIterator[PollTurn]:
-    """Gate one scheduled poll of one device (see the module docstring)."""
+    """Gate one scheduled poll of one device (see the module docstring).
+
+    ``wait`` is how long a busy slot is waited for before the turn is skipped (default:
+    not at all). For a poller whose schedule lines up with another that holds the
+    device briefly: two interval schedules started by the same beat fire at the same
+    tick whenever one interval divides the other, so "left for the next cycle" can be
+    every cycle.
+    """
     turn = PollTurn()
     if breaker is not None and breaker_key is not None:
         decision = breaker.check(breaker_key)
@@ -111,7 +119,7 @@ async def device_poll(
             yield turn
             return
         turn.probe = decision.probe
-    lease: SlotLease | None = await device_slots.acquire(slot_key, holder, ttl=ttl)
+    lease: SlotLease | None = await device_slots.acquire(slot_key, holder, ttl=ttl, wait=wait)
     if lease is None:
         if turn.probe and breaker is not None and breaker_key is not None:
             breaker.release_probe(breaker_key)

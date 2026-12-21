@@ -184,3 +184,35 @@ async def test_opnsense_nat_rows_are_imported(db_session, monkeypatch):
 
     nat = {n.external_id: n.is_enabled for n in await _rows(db_session, ImportedNATRule, gw)}
     assert nat == {"n1": True, "n2": False}
+
+
+async def test_opnsense_source_nat_row_lands_as_source_nat(db_session, monkeypatch):
+    # OPNsense 26.7's source NAT rows are flat and carry the target as text
+    # ("wanip"): stored as given, the row failed the reply and the imported NAT
+    # list answered 500 (fsdn-lab, 2026-12-19); it was also labelled DNAT.
+    gw = await _gateway(db_session, "opnsense")
+    adapter = _Adapter(
+        nat={
+            "rows": [
+                {
+                    "uuid": "s1",
+                    "enabled": "1",
+                    "description": "outbound lan",
+                    "source_net": "10.251.1.0/24",
+                    "destination_net": "any",
+                    "target": "wanip",
+                    "nonat": "0",
+                }
+            ],
+            "rowCount": 1,
+        }
+    )
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: adapter)
+
+    await SyncService(db_session).sync_gateway(gw.id)
+
+    (row,) = await _rows(db_session, ImportedNATRule, gw)
+    assert row.nat_type == "snat"
+    assert row.source == {"address": "10.251.1.0/24"}
+    assert row.destination == {"address": "any"}
+    assert row.translation == {"address": "wanip"}

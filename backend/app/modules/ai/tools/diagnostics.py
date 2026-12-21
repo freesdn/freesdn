@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
 from app.modules.ai.tools import AITool, register_tool
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ async def _get_device_health(
     try:
         assert_can_access_site(user, device_site_id, detail=f"Device {device_id} not found")
     except HTTPException as exc:
-        return {"error": exc.detail}
+        return {"error": reply_text(exc.detail)}
     from app.models.enterprise import DeviceHealth
 
     # CPU, memory, temperature and uptime are columns of Device (the sync
@@ -129,7 +130,7 @@ async def _get_bandwidth_usage(
     try:
         assert_can_access_site(user, device_site_id, detail=f"Device {device_id} not found")
     except HTTPException as exc:
-        return {"error": exc.detail}
+        return {"error": reply_text(exc.detail)}
     from datetime import datetime, timedelta
 
     from app.db.session import get_logdb_factory

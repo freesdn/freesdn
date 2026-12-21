@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 import app.core.runtime_flags as rf
 from app.adapters.base import AdapterResult
+from app.adapters.exceptions import AdapterRefusedError
 from app.db.models import Controller
 from app.models.core import Organization, Site
 from app.models.staging import AdapterPendingChange
@@ -141,6 +142,21 @@ async def test_an_adapter_error_keeps_its_meaning_and_is_recorded(
         await AdapterStagingService(db_session).apply_now(**_kwargs(scope), perform=_perform)
     (row,) = await _rows(db_session)
     assert row.status == "failed"
+    # A device error's text may carry device diagnostics: its class name only.
+    assert row.failure_reason == "_Boom"
+
+
+async def test_a_device_refusal_keeps_the_device_s_reason(db_session, scope, writable) -> None:
+    reason = "OPNsense refused: Alias in use. Cannot delete alias lan_hosts."
+
+    async def _perform() -> None:
+        raise AdapterRefusedError(reason, adapter_id="opnsense")
+
+    with pytest.raises(AdapterRefusedError):
+        await AdapterStagingService(db_session).apply_now(**_kwargs(scope), perform=_perform)
+    (row,) = await _rows(db_session)
+    assert row.status == "failed"
+    assert row.failure_reason == reason
 
 
 async def test_a_refused_result_is_recorded_and_raised_as_mapped(
@@ -251,3 +267,38 @@ def test_the_ledger_redaction_masks_more_than_the_read_path() -> None:
         "items": [{"admin_password": "***", "name": "keep"}],
         "vlan_id": 10,
     }
+
+
+async def test_a_direct_write_never_stores_a_secret_its_answer_quotes(
+    db_session, scope, writable
+) -> None:
+    """the change holds the payload redacted, so the
+    stored answer's mask knew no secret, and a short passphrase is no longer masked by
+    the client in a successful answer. The request's own secrets mask what is stored."""
+
+    async def _perform() -> dict[str, Any]:
+        return {"wlan": "wlan-1", "note": "took correct horse"}
+
+    out = await AdapterStagingService(db_session).apply_now(**_kwargs(scope), perform=_perform)
+
+    assert out["wlan"] == "wlan-1"
+    (row,) = await _rows(db_session)
+    assert "correct horse" not in repr(row.applied_response)
+    assert row.applied_response["wlan"] == "wlan-1"
+
+
+def test_ledger_secrets_takes_what_the_ledger_hides_and_never_a_flag() -> None:
+    """What the ledger's copy hides is a secret the answer's mask takes; a short flag
+    under a marker's name is not, or it would mask whole every text holding it."""
+    from app.services.adapter_staging import ledger_secrets
+
+    sent = {
+        "new_psk": "correct horse",
+        "private_network": "yes",
+        "nested": [{"api_token": "tok-0123456789"}],
+        "name": "office",
+        "password": "x7",
+        "already": "***",
+    }
+
+    assert ledger_secrets(sent) == {"correct horse", "tok-0123456789", "x7"}

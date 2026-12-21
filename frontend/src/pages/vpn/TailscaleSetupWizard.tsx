@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { useState, useEffect } from 'react';
+import { controlServerProblem, controlServerValue } from './controlServer';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -47,6 +48,7 @@ import {
   type TailscaleConfigureRequest,
 } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 // ─── State Visual Mapping ────────────────────────────────────────────────────
 
@@ -68,37 +70,37 @@ const buildStateConfig = (
   },
   daemon_stopped: {
     label: t('TailscaleSetupWizard.states.daemon_stopped.label'),
-    color: 'text-orange-600 bg-orange-50 border-orange-200 dark:bg-orange-950/30 dark:border-orange-800',
+    color: 'text-warning bg-warning/10 border-warning/20',
     icon: AlertTriangle,
     description: t('TailscaleSetupWizard.states.daemon_stopped.description'),
   },
   needs_login: {
     label: t('TailscaleSetupWizard.states.needs_login.label'),
-    color: 'text-yellow-600 bg-yellow-50 border-yellow-200 dark:bg-yellow-950/30 dark:border-yellow-800',
+    color: 'text-warning bg-warning/10 border-warning/20',
     icon: Key,
     description: t('TailscaleSetupWizard.states.needs_login.description'),
   },
   disconnected: {
     label: t('TailscaleSetupWizard.states.disconnected.label'),
-    color: 'text-orange-600 bg-orange-50 border-orange-200 dark:bg-orange-950/30 dark:border-orange-800',
+    color: 'text-warning bg-warning/10 border-warning/20',
     icon: Power,
     description: t('TailscaleSetupWizard.states.disconnected.description'),
   },
   awaiting_auth: {
     label: t('TailscaleSetupWizard.states.awaiting_auth.label'),
-    color: 'text-blue-600 bg-blue-50 border-blue-200 dark:bg-blue-950/30 dark:border-blue-800',
+    color: 'text-info bg-info/10 border-info/20',
     icon: Loader2,
     description: t('TailscaleSetupWizard.states.awaiting_auth.description'),
   },
   connected: {
     label: t('TailscaleSetupWizard.states.connected.label'),
-    color: 'text-green-600 bg-green-50 border-green-200 dark:bg-green-950/30 dark:border-green-800',
+    color: 'text-success bg-success/10 border-success/20',
     icon: CheckCircle,
     description: t('TailscaleSetupWizard.states.connected.description'),
   },
   error: {
     label: t('TailscaleSetupWizard.states.error.label'),
-    color: 'text-red-600 bg-red-50 border-red-200 dark:bg-red-950/30 dark:border-red-800',
+    color: 'text-destructive bg-destructive/10 border-destructive/20',
     icon: XCircle,
     description: t('TailscaleSetupWizard.states.error.description'),
   },
@@ -125,7 +127,7 @@ function SetupStatusBanner({ status }: { status: TailscaleSetupStatus }) {
               </Badge>
             )}
           </div>
-          <p className="text-sm opacity-80">{config.description}</p>
+          <p className="text-sm">{config.description}</p>
           {status.message && status.state === 'error' && (
             <p className="text-sm mt-1 font-mono">{status.message}</p>
           )}
@@ -154,7 +156,7 @@ function ConnectedInfoPanel({ status }: { status: TailscaleSetupStatus }) {
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex items-center gap-2">
-          <Globe className="h-4 w-4 text-blue-500" />
+          <Globe className="h-4 w-4 text-primary" />
           {t('TailscaleSetupWizard.nodeInfo.title')}
         </CardTitle>
       </CardHeader>
@@ -197,7 +199,7 @@ function ConnectedInfoPanel({ status }: { status: TailscaleSetupStatus }) {
             <span className="text-xs text-muted-foreground uppercase tracking-wide">{t('TailscaleSetupWizard.nodeInfo.magicDns')}</span>
             <div className="flex items-center gap-2">
               {status.magic_dns_enabled ? (
-                <Badge variant="outline" className="text-xs text-green-600 border-green-300">{t('TailscaleSetupWizard.nodeInfo.enabled')}</Badge>
+                <Badge variant="outline" className="text-xs text-success border-success/30">{t('TailscaleSetupWizard.nodeInfo.enabled')}</Badge>
               ) : (
                 <Badge variant="outline" className="text-xs">{t('TailscaleSetupWizard.nodeInfo.disabled')}</Badge>
               )}
@@ -217,7 +219,7 @@ function ConnectedInfoPanel({ status }: { status: TailscaleSetupStatus }) {
           {status.tailscale_ips && status.tailscale_ips.length > 1 && (
             <div className="space-y-1">
               <span className="text-xs text-muted-foreground uppercase tracking-wide">{t('TailscaleSetupWizard.nodeInfo.ipv6')}</span>
-              <span className="font-mono text-xs block truncate">{status.tailscale_ips[1]}</span>
+              <span title={status.tailscale_ips[1]} className="font-mono text-xs block truncate">{status.tailscale_ips[1]}</span>
             </div>
           )}
         </div>
@@ -244,10 +246,11 @@ function AuthKeyLoginForm({
   const [advertiseExitNode, setAdvertiseExitNode] = useState(false);
   const [shieldsUp, setShieldsUp] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [loginServer, setLoginServer] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authKey.trim()) return;
+    if (!authKey.trim() || controlServerProblem(loginServer)) return;
     onLogin({
       auth_key: authKey.trim(),
       hostname: hostname.trim() || undefined,
@@ -255,6 +258,7 @@ function AuthKeyLoginForm({
       advertise_routes: advertiseRoutes ? advertiseRoutes.split(',').map(r => r.trim()).filter(Boolean) : undefined,
       advertise_exit_node: advertiseExitNode,
       shields_up: shieldsUp,
+      login_server: controlServerValue(loginServer),
     });
   };
 
@@ -273,10 +277,11 @@ function AuthKeyLoginForm({
             placeholder="tskey-auth-..."
             value={authKey}
             onChange={(e) => setAuthKey(e.target.value)}
+            maxLength={512}
             className="pr-10 font-mono text-sm"
-            autoComplete="off"
+            autoComplete="new-password"
           />
-          <Button
+          <Button aria-label={showKey ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showKey}
             type="button"
             variant="ghost"
             size="icon"
@@ -290,6 +295,8 @@ function AuthKeyLoginForm({
           {t('TailscaleSetupWizard.authKeyForm.authKeyHelpPrefix')}{' '}
           <a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
             {t('TailscaleSetupWizard.adminConsole')}
+            <ExternalLink className="ml-0.5 inline h-3 w-3 align-baseline" aria-hidden="true" />
+            <NewTabHint />
           </a>
           {t('TailscaleSetupWizard.authKeyForm.authKeyHelpSuffix')}
         </p>
@@ -298,7 +305,7 @@ function AuthKeyLoginForm({
       {/* Hostname */}
       <div className="space-y-2">
         <Label htmlFor="hostname">{t('TailscaleSetupWizard.fields.hostname')}</Label>
-        <Input
+        <Input verbatim
           id="hostname"
           placeholder="freesdn-controller"
           value={hostname}
@@ -312,6 +319,7 @@ function AuthKeyLoginForm({
 
       {/* Advanced Options Toggle */}
       <Button
+        aria-expanded={showAdvanced}
         type="button"
         variant="ghost"
         size="sm"
@@ -332,19 +340,21 @@ function AuthKeyLoginForm({
             exit={{ opacity: 0, height: 0 }}
             className="space-y-4 overflow-hidden"
           >
+            <ControlServerField id="authkey-login-server" value={loginServer} onChange={setLoginServer} />
+
             {/* Accept Routes */}
             <div className="flex items-center justify-between rounded-lg border p-3">
               <div className="space-y-0.5">
                 <Label className="text-sm">{t('TailscaleSetupWizard.options.acceptRoutes.label')}</Label>
                 <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.acceptRoutes.descriptionLogin')}</p>
               </div>
-              <Switch checked={acceptRoutes} onCheckedChange={setAcceptRoutes} />
+              <Switch aria-label={t('TailscaleSetupWizard.options.acceptRoutes.label')} checked={acceptRoutes} onCheckedChange={setAcceptRoutes} />
             </div>
 
             {/* Advertise Routes */}
             <div className="space-y-2">
               <Label>{t('TailscaleSetupWizard.options.advertiseRoutes.label')}</Label>
-              <Input
+              <Input verbatim aria-label={t('TailscaleSetupWizard.options.advertiseRoutes.label')}
                 placeholder="10.0.0.0/24, 192.168.1.0/24"
                 value={advertiseRoutes}
                 onChange={(e) => setAdvertiseRoutes(e.target.value)}
@@ -361,7 +371,7 @@ function AuthKeyLoginForm({
                 <Label className="text-sm">{t('TailscaleSetupWizard.options.exitNode.label')}</Label>
                 <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.exitNode.description')}</p>
               </div>
-              <Switch checked={advertiseExitNode} onCheckedChange={setAdvertiseExitNode} />
+              <Switch aria-label={t('TailscaleSetupWizard.options.exitNode.label')} checked={advertiseExitNode} onCheckedChange={setAdvertiseExitNode} />
             </div>
 
             {/* Shields Up */}
@@ -370,14 +380,14 @@ function AuthKeyLoginForm({
                 <Label className="text-sm">{t('TailscaleSetupWizard.options.shieldsUp.label')}</Label>
                 <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.shieldsUp.descriptionLogin')}</p>
               </div>
-              <Switch checked={shieldsUp} onCheckedChange={setShieldsUp} />
+              <Switch aria-label={t('TailscaleSetupWizard.options.shieldsUp.label')} checked={shieldsUp} onCheckedChange={setShieldsUp} />
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* Submit */}
-      <Button type="submit" className="w-full" disabled={!authKey.trim() || isLoading}>
+      <Button type="submit" className="w-full" disabled={!authKey.trim() || isLoading || controlServerProblem(loginServer)}>
         {isLoading ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -402,12 +412,13 @@ function InteractiveLoginPanel({
   isLoading,
 }: {
   loginUrl?: string;
-  onStartLogin: (hostname?: string) => void;
+  onStartLogin: (login: { hostname?: string; login_server?: string }) => void;
   isLoading: boolean;
 }) {
   const { toast } = useToast();
   const { t } = useTranslation('vpn');
   const [hostname, setHostname] = useState('freesdn-controller');
+  const [loginServer, setLoginServer] = useState('');
 
   const { copy } = useCopyToClipboard();
 
@@ -424,7 +435,7 @@ function InteractiveLoginPanel({
     <div className="space-y-4">
       <div className="space-y-2">
         <Label>{t('TailscaleSetupWizard.fields.hostname')}</Label>
-        <Input
+        <Input verbatim aria-label={t('TailscaleSetupWizard.fields.hostname')}
           placeholder="freesdn-controller"
           value={hostname}
           onChange={(e) => setHostname(e.target.value)}
@@ -432,11 +443,13 @@ function InteractiveLoginPanel({
         />
       </div>
 
+      {!loginUrl && <ControlServerField id="browser-login-server" value={loginServer} onChange={setLoginServer} />}
+
       {!loginUrl ? (
         <Button
-          onClick={() => onStartLogin(hostname.trim() || undefined)}
+          onClick={() => onStartLogin({ hostname: hostname.trim() || undefined, login_server: controlServerValue(loginServer) })}
           className="w-full"
-          disabled={isLoading}
+          disabled={isLoading || controlServerProblem(loginServer)}
         >
           {isLoading ? (
             <>
@@ -468,12 +481,11 @@ function InteractiveLoginPanel({
           </div>
 
           <div className="flex gap-2">
-            <a href={loginUrl} target="_blank" rel="noopener noreferrer" className="flex-1">
-              <Button variant="default" className="w-full">
+            <Button asChild variant="default" className="w-full"><a href={loginUrl} target="_blank" rel="noopener noreferrer" className="flex-1">
                 <ExternalLink className="mr-2 h-4 w-4" />
                 {t('TailscaleSetupWizard.interactive.openInBrowser')}
-              </Button>
-            </a>
+                <NewTabHint />
+              </a></Button>
           </div>
 
           <p className="text-xs text-muted-foreground text-center">
@@ -481,6 +493,31 @@ function InteractiveLoginPanel({
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+// ─── Control server (optional, for Headscale) ────────────────────────────────
+
+function ControlServerField({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
+  const { t } = useTranslation('vpn');
+  const invalid = controlServerProblem(value);
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{t('TailscaleSetupWizard.fields.controlServer')}</Label>
+      <Input verbatim
+        id={id}
+        type="url"
+        placeholder="https://headscale.example.com"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-invalid={invalid}
+        aria-describedby={`${id}-help`}
+        className="font-mono text-sm"
+      />
+      <p id={`${id}-help`} className={invalid ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
+        {invalid ? t('TailscaleSetupWizard.fields.controlServerInvalid') : t('TailscaleSetupWizard.fields.controlServerHelp')}
+      </p>
     </div>
   );
 }
@@ -529,7 +566,7 @@ function ConfigurePanel({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
             <Label>{t('TailscaleSetupWizard.fields.hostname')}</Label>
-            <Input
+            <Input aria-label={t('TailscaleSetupWizard.fields.hostname')}
               value={hostname}
               onChange={(e) => setHostname(e.target.value)}
               className="font-mono text-sm"
@@ -542,12 +579,12 @@ function ConfigurePanel({
               <Label className="text-sm">{t('TailscaleSetupWizard.options.acceptRoutes.label')}</Label>
               <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.acceptRoutes.description')}</p>
             </div>
-            <Switch checked={acceptRoutes} onCheckedChange={setAcceptRoutes} />
+            <Switch aria-label={t('TailscaleSetupWizard.options.acceptRoutes.label')} checked={acceptRoutes} onCheckedChange={setAcceptRoutes} />
           </div>
 
           <div className="space-y-2">
             <Label>{t('TailscaleSetupWizard.options.advertiseRoutes.label')}</Label>
-            <Input
+            <Input verbatim aria-label={t('TailscaleSetupWizard.options.advertiseRoutes.label')}
               value={advertiseRoutes}
               onChange={(e) => setAdvertiseRoutes(e.target.value)}
               className="font-mono text-sm"
@@ -560,7 +597,7 @@ function ConfigurePanel({
               <Label className="text-sm">{t('TailscaleSetupWizard.options.acceptDns.label')}</Label>
               <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.acceptDns.description')}</p>
             </div>
-            <Switch checked={acceptDns} onCheckedChange={setAcceptDns} />
+            <Switch aria-label={t('TailscaleSetupWizard.options.acceptDns.label')} checked={acceptDns} onCheckedChange={setAcceptDns} />
           </div>
 
           <div className="flex items-center justify-between rounded-lg border p-3">
@@ -568,7 +605,7 @@ function ConfigurePanel({
               <Label className="text-sm">{t('TailscaleSetupWizard.options.exitNode.label')}</Label>
               <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.exitNode.description')}</p>
             </div>
-            <Switch checked={advertiseExitNode} onCheckedChange={setAdvertiseExitNode} />
+            <Switch aria-label={t('TailscaleSetupWizard.options.exitNode.label')} checked={advertiseExitNode} onCheckedChange={setAdvertiseExitNode} />
           </div>
 
           <div className="flex items-center justify-between rounded-lg border p-3">
@@ -576,7 +613,7 @@ function ConfigurePanel({
               <Label className="text-sm">{t('TailscaleSetupWizard.options.shieldsUp.label')}</Label>
               <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.shieldsUp.description')}</p>
             </div>
-            <Switch checked={shieldsUp} onCheckedChange={setShieldsUp} />
+            <Switch aria-label={t('TailscaleSetupWizard.options.shieldsUp.label')} checked={shieldsUp} onCheckedChange={setShieldsUp} />
           </div>
 
           <Button type="submit" disabled={isLoading} className="w-full">
@@ -657,8 +694,8 @@ export default function TailscaleSetupWizard() {
   });
 
   const interactiveLoginMutation = useMutation({
-    mutationFn: async (hostname?: string) =>
-      (await vpnApi.tailscale.setup.loginInteractive({ hostname, accept_routes: true })).data,
+    mutationFn: async (login: { hostname?: string; login_server?: string }) =>
+      (await vpnApi.tailscale.setup.loginInteractive({ ...login, accept_routes: true })).data,
     onSuccess: (data) => {
       if (data.login_url) {
         setLoginUrl(data.login_url);
@@ -728,7 +765,7 @@ export default function TailscaleSetupWizard() {
     return (
       <Card className="p-12">
         <div className="flex flex-col items-center justify-center text-center">
-          <Loader2 className="h-8 w-8 text-blue-500 animate-spin mb-4" />
+          <Loader2 className="h-8 w-8 text-primary animate-spin mb-4" />
           <h3 className="text-lg font-semibold mb-2">{t('TailscaleSetupWizard.loading.title')}</h3>
           <p className="text-muted-foreground">{t('TailscaleSetupWizard.loading.description')}</p>
         </div>
@@ -782,7 +819,7 @@ export default function TailscaleSetupWizard() {
         <SetupStatusBanner status={setupStatus} />
         <Card className="p-8">
           <div className="flex flex-col items-center justify-center text-center">
-            <Power className="h-12 w-12 text-orange-500/50 mb-4" />
+            <Power className="h-12 w-12 text-warning/50 mb-4" />
             <h3 className="text-lg font-semibold mb-2">{t('TailscaleSetupWizard.daemonStopped.title')}</h3>
             <p className="text-muted-foreground max-w-md mb-6">
               {t('TailscaleSetupWizard.daemonStopped.descriptionPrefix')}{' '}
@@ -821,7 +858,7 @@ export default function TailscaleSetupWizard() {
         <SetupStatusBanner status={setupStatus} />
         <Card className="p-8">
           <div className="flex flex-col items-center justify-center text-center">
-            <Power className="h-12 w-12 text-orange-500/50 mb-4" />
+            <Power className="h-12 w-12 text-warning/50 mb-4" />
             <h3 className="text-lg font-semibold mb-2">{t('TailscaleSetupWizard.disconnected.title')}</h3>
             <p className="text-muted-foreground max-w-md mb-6">
               {t('TailscaleSetupWizard.disconnected.description')}
@@ -855,7 +892,7 @@ export default function TailscaleSetupWizard() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Key className="h-5 w-5 text-blue-500" />
+              <Key className="h-5 w-5 text-primary" />
               {t('TailscaleSetupWizard.authenticate.title')}
             </CardTitle>
             <CardDescription>
@@ -885,7 +922,7 @@ export default function TailscaleSetupWizard() {
               <TabsContent value="browser">
                 <InteractiveLoginPanel
                   loginUrl={loginUrl || setupStatus.login_url}
-                  onStartLogin={(hostname) => interactiveLoginMutation.mutate(hostname)}
+                  onStartLogin={(login) => interactiveLoginMutation.mutate(login)}
                   isLoading={interactiveLoginMutation.isPending}
                 />
               </TabsContent>
@@ -899,6 +936,8 @@ export default function TailscaleSetupWizard() {
             <strong>{t('TailscaleSetupWizard.authKeyTip.label')}</strong> {t('TailscaleSetupWizard.authKeyTip.prefix')}{' '}
             <a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer" className="underline">
               {t('TailscaleSetupWizard.adminConsole')}
+              <ExternalLink className="ml-0.5 inline h-3 w-3 align-baseline" aria-hidden="true" />
+              <NewTabHint />
             </a>
             {t('TailscaleSetupWizard.authKeyTip.suffix')}
           </AlertDescription>
@@ -935,7 +974,7 @@ export default function TailscaleSetupWizard() {
               <Button
                 variant="outline"
                 size="sm"
-                className="text-orange-600 hover:text-orange-600"
+                className="text-warning hover:text-warning"
                 onClick={async () => {
                   const ok = await confirmAction({
                     title: t('TailscaleSetupWizard.confirm.disconnect'),

@@ -11,6 +11,8 @@ FastAPI middleware for:
 - Request ID tracking
 """
 
+import functools
+import inspect
 import logging
 import re
 import time
@@ -25,6 +27,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from app.core.logging import request_id_var
+from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -318,9 +321,18 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
         # Set ContextVar so structured logs inside this request include it.
         token = request_id_var.set(request_id)
+        # The request is one operation: the controllers it loads, as it loaded them,
+        # are what its staged writes are checked against (US-2,
+        # ``app/core/controller_reach.py``).
+        from app.core.controller_reach import begin_operation, live_action_scope, operation_var
+
+        operation = begin_operation()
         try:
-            response = await call_next(request)
+            # A live device action's hold on the read-only switch lasts the request (RO-2).
+            async with live_action_scope():
+                response = await call_next(request)
         finally:
+            operation_var.reset(operation)
             request_id_var.reset(token)
 
         apply_request_response_headers(request, response, request_id)
@@ -643,10 +655,70 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterError,
     AdapterNotFoundError,
+    AdapterOutcomeUnknownError,
     AdapterRateLimitError,
     AdapterReadOnlyError,
     AdapterTimeoutError,
+    CapabilityNotSupportedError,
+    leaves_outcome_unknown,
+    outcome_unknown_cause,
 )
+
+#: Said for a write whose outcome is unknown when the error's own text is not shown.
+_OUTCOME_UNKNOWN_TEXT = (
+    "The device may have made this change: its answer was lost. Check the device "
+    "before trying again."
+)
+
+
+def _outcome_unknown_response(request: Request, exc: Exception) -> JSONResponse:
+    """A write the device may have made: 502 with ``type`` ``outcome_unknown``, so the
+    page says to check the device before trying again; read as a plain 502 (or as the
+    timeout that stopped it) it invited a retry of a write that was made (SORT row 109).
+    An adapter's error says what it knows; any other's text is not shown."""
+    request_id = getattr(request.state, "request_id", None)
+    logger.warning(
+        "Adapter write outcome unknown: %s", type(exc).__name__, extra={"request_id": request_id}
+    )
+    # An error raised over the one that left the write unknown says neither its own
+    # text ("Failed to update PTZ tour" read as a refusal) nor the inner error's, which
+    # its caller chose not to show (it can hold the controller's address with a login,
+    # 12-18): the fixed text. The error itself says what it knows.
+    cause = outcome_unknown_cause(exc) or exc
+    if cause is not exc:
+        message = _OUTCOME_UNKNOWN_TEXT
+    elif isinstance(exc, AdapterError):
+        message = reply_text(str(exc)) or _OUTCOME_UNKNOWN_TEXT
+    elif isinstance(exc, HTTPException):
+        message = reply_text(str(exc.detail)) if exc.detail else _OUTCOME_UNKNOWN_TEXT
+    else:
+        message = _OUTCOME_UNKNOWN_TEXT
+    return JSONResponse(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        content={
+            "error": {
+                "code": 502,
+                "type": "outcome_unknown",
+                "message": message,
+                "request_id": request_id,
+            }
+        },
+    )
+
+
+def _unknown_outcome_first(handler: Callable[..., Any]) -> Callable[..., Awaitable[Any]]:
+    """``handler``, answering first an error after which a write's outcome is unknown."""
+
+    @functools.wraps(handler)
+    async def answer(request: Request, exc: Exception) -> Any:
+        if leaves_outcome_unknown(exc):
+            return _outcome_unknown_response(request, exc)
+        result = handler(request, exc)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    return answer
 
 
 def setup_exception_handlers(app: FastAPI) -> None:
@@ -658,6 +730,13 @@ def setup_exception_handlers(app: FastAPI) -> None:
     from app.modules.firewall.service import FirewallError
 
     # ── Adapter exceptions → structured HTTP responses ────────────────
+
+    @app.exception_handler(AdapterOutcomeUnknownError)
+    async def adapter_outcome_unknown_handler(
+        request: Request, exc: AdapterOutcomeUnknownError
+    ) -> JSONResponse:
+        """A write the device may have made → 502, type outcome_unknown."""
+        return _outcome_unknown_response(request, exc)
 
     @app.exception_handler(AdapterConnectionError)
     async def adapter_connection_handler(
@@ -672,7 +751,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 502,
                     "type": "adapter_connection_error",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -691,7 +770,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 502,
                     "type": "adapter_authentication_error",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -709,7 +788,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 404,
                     "type": "adapter_not_found",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -726,7 +805,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 504,
                     "type": "adapter_timeout",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -744,7 +823,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 429,
                     "type": "adapter_rate_limit",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -767,6 +846,8 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 409,
                     "type": "confirmation_required",
+                    # Own fixed text (no raise passes a device's or a library's text)
+                    # that the confirm dialog shows; reply_text would hide some of it.
                     "message": str(exc),
                     "request_id": request_id,
                 }
@@ -793,7 +874,32 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 403,
                     "type": "adapter_read_only",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
+                    "request_id": request_id,
+                }
+            },
+        )
+
+    @app.exception_handler(CapabilityNotSupportedError)
+    async def capability_not_supported_handler(
+        request: Request, exc: CapabilityNotSupportedError
+    ) -> JSONResponse:
+        """The device or its API cannot do this at all → 501 Not Implemented.
+
+        Raised before any request is sent (e.g. pfSense REST API v2 has no
+        firmware or traceroute endpoint), so it is not an upstream fault and
+        must not read as a 502. Matches ``raise_for_adapter_result``, which
+        answers an adapter's ``NOT_SUPPORTED`` result with 501. More specific
+        than the AdapterError catch-all below.
+        """
+        request_id = getattr(request.state, "request_id", None)
+        return JSONResponse(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            content={
+                "error": {
+                    "code": 501,
+                    "type": "capability_not_supported",
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -825,7 +931,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 404,
                     "type": "not_found",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -880,7 +986,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": http_status,
                     "type": "adapter_error",
-                    "message": str(exc),
+                    "message": reply_text(str(exc)),
                     "request_id": request_id,
                 }
             },
@@ -923,7 +1029,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                     "code": exc.status_code,
                     "type": exc.error_type,
                     "module_id": exc.module_id,
-                    "message": exc.detail,
+                    "message": reply_text(exc.detail),
                     "request_id": getattr(request.state, "request_id", None),
                 }
             },
@@ -943,7 +1049,9 @@ def setup_exception_handlers(app: FastAPI) -> None:
         """
         return JSONResponse(
             status_code=exc.status_code,
-            content=busy_envelope(str(exc.detail), getattr(request.state, "request_id", None)),
+            content=busy_envelope(
+                reply_text(str(exc.detail)), getattr(request.state, "request_id", None)
+            ),
             headers=exc.headers,
         )
 
@@ -1083,6 +1191,19 @@ def setup_exception_handlers(app: FastAPI) -> None:
             },
         )
 
+    # An error after which a write's outcome is unknown is answered as one whichever
+    # handler its class finds first (UniFi's unsettled 401 is an authentication error
+    # first) and whatever error a caller raised over it (12-18 recheck of row 109).
+    from fastapi.exceptions import WebSocketRequestValidationError
+
+    for key, handler in list(app.exception_handlers.items()):
+        if (
+            isinstance(key, type)
+            and key is not AdapterOutcomeUnknownError
+            and key is not WebSocketRequestValidationError
+        ):
+            app.exception_handlers[key] = _unknown_outcome_first(handler)
+
 
 # ===========================================
 # Middleware Setup Helper
@@ -1126,6 +1247,13 @@ _RELEASE_OPERATION_UPLOAD_PATH = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/upload/?\Z"
 )
 _RELEASE_OPERATION_UPLOAD_MAX_BYTES = 500 * 1024 * 1024 + 300 * 1024 + 65536
+
+# A Proxmox ISO or template upload (release gate 20): its file may be 4 GiB, the
+# handler's limit, so its body may be that plus the multipart framing and form fields.
+_STORAGE_UPLOAD_PATH = re.compile(
+    r"/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?\Z"
+)
+_STORAGE_UPLOAD_MAX_BYTES = 4 * 1024 * 1024 * 1024 + 1024 * 1024
 
 
 class _RequestBodyTooLarge(Exception):
@@ -1173,6 +1301,8 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if request.method == "POST" and _RELEASE_OPERATION_UPLOAD_PATH.fullmatch(path):
             max_bytes = _RELEASE_OPERATION_UPLOAD_MAX_BYTES
+        elif request.method == "POST" and _STORAGE_UPLOAD_PATH.fullmatch(path):
+            max_bytes = _STORAGE_UPLOAD_MAX_BYTES
         elif path.startswith(_LARGE_BODY_PATH_PREFIXES):
             max_bytes = _LARGE_BODY_MAX_BYTES
         else:
@@ -1381,6 +1511,70 @@ class TrailingSlashNormalizeMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class UnhandledExceptionMiddleware:
+    """Answer an exception no handler took with the usual 500, and keep the connection.
+
+    The catch-all ``@app.exception_handler(Exception)`` runs in Starlette's
+    ``ServerErrorMiddleware``, which sends the 500 and then re-raises so the server
+    can log it. Uvicorn answers a re-raise after the response by closing the
+    connection, and the reverse proxy had often already sent the next request on
+    it: when that request was not safe to retry (a POST), it answered 502. On the
+    lab (2026-12-10) every POST straight after a 500 got a 502, 4 of 4, whoever
+    sent it. Caught here, inside the request-ID, logging and CORS middlewares,
+    the 500 is an ordinary response: same body, same log line, connection kept.
+    An exception after the response has started is re-raised as before; nothing
+    else can be sent then.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def _send(message: Any) -> None:
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except Exception as exc:
+            if started:
+                raise
+            if leaves_outcome_unknown(exc):
+                # A write the device may have made, under an error no handler takes (a
+                # caller's own RuntimeError, the database failing to record it): the
+                # catch-all handler runs outside this middleware, so this answered a
+                # plain 500 (12-18). Answered as the handlers answer it.
+                logger.error(
+                    "Unhandled %s over a write whose outcome is unknown",
+                    type(exc).__name__,
+                    exc_info=exc,
+                    extra={"request_id": getattr(Request(scope).state, "request_id", None)},
+                )
+                answer = _outcome_unknown_response(Request(scope), exc)
+                await answer(scope, receive, send)
+                return
+            request_id = getattr(Request(scope).state, "request_id", None)
+            logger.exception(f"Unhandled exception: {exc}", extra={"request_id": request_id})
+            response = JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={
+                    "error": {
+                        "code": 500,
+                        "message": "Internal server error",
+                        "request_id": request_id,
+                    }
+                },
+            )
+            await response(scope, receive, send)
+
+
 def setup_middleware(
     app: FastAPI,
     enable_rate_limiting: bool = True,
@@ -1390,6 +1584,11 @@ def setup_middleware(
     """Add all middleware to the FastAPI app."""
 
     # Order matters - first added = outermost = runs first/last
+
+    # 0. An unhandled exception answers 500 here instead of closing the connection
+    # (Starlette makes the last-added middleware the outermost, so this one sits
+    # inside every middleware below).
+    app.add_middleware(UnhandledExceptionMiddleware)
 
     # 1. Request ID (outermost)
     app.add_middleware(RequestIDMiddleware)

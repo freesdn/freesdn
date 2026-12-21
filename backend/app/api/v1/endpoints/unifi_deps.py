@@ -17,7 +17,9 @@ existence of the controller is not leaked).
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -26,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.exceptions import AdapterConnectionError, AdapterError
 from app.adapters.unifi import UniFiAdapter
 from app.api.v1.deps import CurrentUser, get_current_user, get_session
 from app.core.crypto import decrypt_credential, is_encrypted
@@ -86,6 +89,12 @@ async def _get_controller(
                 status_code=404,
                 detail="UniFi controller not found",
             )
+        from app.core.site_access import assert_can_access_site
+
+        # A grant that only reads changes nothing through the controller (S3).
+        assert_can_access_site(
+            current_user, controller.site_id, detail="UniFi controller not found"
+        )
 
     ctype = (controller.type or "").lower()
     if ctype not in ("unifi", "ubiquiti"):
@@ -160,43 +169,216 @@ async def get_adapter_for_controller(
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(controller))
+    return await shared_unifi_adapter(controller)
+
+
+async def shared_unifi_adapter(controller: Controller) -> UniFiAdapter:
+    """The controller's one shared, connected UniFi session, from the adapter pool.
+
+    The only way to the pool for UniFi: the pages here and the gateway services
+    (``GatewayServiceBase``) alike, so every session is built with the controller's
+    site and mode and bound to the settings it logged in with (an address, account,
+    site or mode change gives a new one; a request that read older settings is
+    refused). The client pins the address itself (resolved and checked once, the
+    name kept for the Host header and TLS): the helper passes the name as saved.
+
+    Every route that talks to a UniFi controller takes its adapter here: the
+    controller pages' own routes (``controllers.py``) built one per request and
+    logged in each time, and the lab console answered 401 to every login after a
+    page's eight routes had logged in within three seconds (2026-12-12).
+
+    Falls back to a fresh adapter if the pool itself fails, so a pool bug cannot 502
+    every UniFi request; an answer from the console (a refused login, an unreachable
+    host) is not retried with a second login.
+    """
+    from app.adapters.pool import adapter_pool
+
+    # The name, not an address resolved here: the client resolves and checks it once
+    # and keeps the name for the Host header and TLS; an address in its place sent a
+    # console behind a name-routed proxy the wrong host.
+    host = (controller.host or "").strip()
     cfg: dict[str, Any] = controller.config or {}
-    common_kwargs: dict[str, Any] = {
-        "port": controller.port or 8443,
-        "use_ssl": bool(controller.use_ssl),
-        "verify_ssl": bool(controller.verify_ssl),
-        "site": cfg.get("site", "default"),
-    }
-    if "is_unifi_os" in cfg:
-        common_kwargs["is_unifi_os"] = bool(cfg["is_unifi_os"])
+    common_kwargs = _unifi_kwargs(controller.port, controller.use_ssl, controller.verify_ssl, cfg)
+    key = _settings_key_of(controller.host, cfg, common_kwargs)
+    # A request that read the controller before a save, through this API worker or
+    # another, takes no session and logs nothing in.
+    await _refuse_older_settings(controller, key)
 
     try:
-        from app.adapters.pool import adapter_pool
-
         adapter = await adapter_pool.get_or_create_shared(
             adapter_id="unifi",
             controller_id=str(controller.id),
-            host=controller.host,
+            host=host,
             username=(controller.username or ""),
             password=_decrypt_if_needed(controller.password),
+            settings_key=key,
             **common_kwargs,
         )
-        # Pool seeds connect() on first creation; reuse path skips it.
-        # Belt-and-braces: if the cached adapter somehow ended up
-        # disconnected (controller restarted), reconnect now.
+        # The pool logs a new session in (and refuses one that did not take); a
+        # reused one that has since lost its session logs in again here.
         if not getattr(adapter, "_connected", False):
-            await adapter.connect()
-        return adapter  # type: ignore[no-any-return]
+            try:
+                await adapter.connect()
+            except AdapterError:
+                # This session only: another request may have put a newer one in the
+                # pool meanwhile.
+                adapter_pool.retire(str(controller.id), adapter)
+                raise
+        if not getattr(adapter, "_connected", False):
+            # A login that did not take is never handed out, nor kept for the next
+            # request.
+            adapter_pool.retire(str(controller.id), adapter)
+            raise AdapterConnectionError("The UniFi console did not accept the login.")
+    except AdapterError:
+        # The console answered: another adapter would only log in once more against
+        # its login limit.
+        raise
     except Exception:
         logger.exception("UniFi adapter pool failed for %s — falling back", controller.id)
         adapter = _build_adapter(controller)
         if not getattr(adapter, "_connected", False):
             await adapter.connect()
-        return adapter
+        if not getattr(adapter, "_connected", False):
+            raise AdapterConnectionError("The UniFi console did not accept the login.")
+        # The pool closes it later, as the gateway's own fallback did; never left open
+        # with the console.
+        with contextlib.suppress(Exception):
+            await adapter_pool.adopt(adapter, "unifi", str(controller.id), host)
+    # A save made while this request logged in (or found the session): the session
+    # holds the settings before it, in this API worker or another.
+    await _refuse_older_settings(controller, key, adapter)
+    _bind_relogin_guard(adapter, controller.id, key)
+    return adapter  # type: ignore[no-any-return]
+
+
+def _unifi_kwargs(port: Any, use_ssl: Any, verify_ssl: Any, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The connection settings a UniFi session is built with, from a controller's."""
+    common: dict[str, Any] = {
+        "port": port or 8443,
+        "use_ssl": bool(use_ssl),
+        "verify_ssl": bool(verify_ssl),
+        "site": cfg.get("site", "default"),
+    }
+    if "is_unifi_os" in cfg:
+        common["is_unifi_os"] = bool(cfg["is_unifi_os"])
+    return common
+
+
+def _settings_key_of(host: Any, cfg: dict[str, Any], common_kwargs: dict[str, Any]) -> str:
+    """What a pooled UniFi session logged in with: the address as saved, the account
+    (its secret as stored, encrypted; never the plaintext), the mode and the site, as a
+    digest."""
+    import hashlib
+    import json
+
+    parts = {
+        "host": host,
+        "username": cfg.get("username") or "",
+        "secret": cfg.get("password") or "",
+        **{key: common_kwargs[key] for key in sorted(common_kwargs)},
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _settings_key(controller: Controller, common_kwargs: dict[str, Any]) -> str:
+    """The settings key of the controller as this request read it."""
+    return _settings_key_of(controller.host, controller.config or {}, common_kwargs)
+
+
+async def _saved_settings_key(controller: Controller) -> str | None:
+    """The settings key of the controller as saved in the database now (None if it is
+    gone): its columns read afresh, not the row this request loaded, which a save made
+    since (by another request, in this API worker or another) leaves older."""
+    from sqlalchemy.ext.asyncio import async_object_session
+
+    return await _saved_settings_key_of(controller.id, async_object_session(controller))
+
+
+async def _saved_settings_key_of(controller_id: Any, session: Any = None) -> str | None:
+    """The saved settings key of controller ``controller_id``, read in ``session`` or,
+    with none, in a session of its own."""
+    stmt = select(
+        Controller.host,
+        Controller.port,
+        Controller.use_ssl,
+        Controller.verify_ssl,
+        Controller.config,
+    ).where(Controller.id == controller_id, Controller.deleted_at.is_(None))
+    if session is not None:
+        row = (await session.execute(stmt)).one_or_none()
+    else:
+        from app.db.session import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as fresh:
+            row = (await fresh.execute(stmt)).one_or_none()
+    if row is None:
+        return None
+    cfg = row.config or {}
+    return _settings_key_of(
+        row.host, cfg, _unifi_kwargs(row.port, row.use_ssl, row.verify_ssl, cfg)
+    )
+
+
+def _relogin_guard(
+    controller_id: Any, key: str
+) -> Callable[[], contextlib.AbstractAsyncContextManager[None]]:
+    """What a pooled session enters around a 401 re-login (US-4): the session is bound
+    to the settings it logged in with (``key``), and a save made after the request's
+    own checks would otherwise have the old account sent to the old address again.
+    The controller's lock is held shared first, as a write's is: a save being made is
+    waited for, and one made after waits until the login is over. A save between the
+    check and the login had the old account sent all the same. It
+    reads in a session of its own: the client outlives the request that set it, and a
+    request's session is never shared with another request's coroutine."""
+
+    @contextlib.asynccontextmanager
+    async def guard() -> AsyncIterator[None]:
+        from app.adapters.pool import SettingsChangedError
+        from app.core.controller_reach import hold_for_write
+
+        hold = await hold_for_write(controller_id, switch=False)
+        try:
+            if await _saved_settings_key_of(controller_id) != key:
+                raise SettingsChangedError(
+                    "The controller's settings changed since this session logged in; it "
+                    "does not log in again with the old ones. Try again.",
+                    adapter_id="unifi",
+                )
+            yield
+        finally:
+            if hold is not None:
+                await hold.release()
+
+    return guard
+
+
+def _bind_relogin_guard(adapter: Any, controller_id: Any, key: str) -> None:
+    """Set the session's re-login guard once: a pooled session has one settings key."""
+    client = getattr(adapter, "_api", None)
+    if client is not None and hasattr(client, "relogin_guard") and client.relogin_guard is None:
+        client.relogin_guard = _relogin_guard(controller_id, key)
+
+
+async def _refuse_older_settings(controller: Controller, key: str, adapter: Any = None) -> None:
+    """Refuse a request whose settings (``key``) are not the saved ones, and retire the
+    session it holds (``adapter``). Equal or not, never older or newer: a save's time
+    does not order saves that overlap."""
+    from app.adapters.pool import SettingsChangedError, adapter_pool
+
+    if await _saved_settings_key(controller) == key:
+        return
+    if adapter is not None and not adapter_pool.retire(str(controller.id), adapter):
+        with contextlib.suppress(Exception):
+            await adapter.disconnect()
+    raise SettingsChangedError(
+        "The controller's settings changed while this request ran; try again.",
+        adapter_id="unifi",
+    )
 
 
 __all__ = [
     "_get_controller",
     "_build_adapter",
     "get_adapter_for_controller",
+    "shared_unifi_adapter",
 ]

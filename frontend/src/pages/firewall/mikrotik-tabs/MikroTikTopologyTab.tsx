@@ -39,6 +39,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  AlertTriangle,
   Loader2,
   Network,
   Pencil,
@@ -74,6 +75,7 @@ import {
 } from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { editToStage, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -81,7 +83,11 @@ import {
   type MikroTikTopologyEdge,
   type MikroTikTopologyNode,
 } from '@/lib/api';
+import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
+import { neighborPosition } from './topologyLayout';
+import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikTopologyTabProps {
   controllerId: string;
   isActive: boolean;
@@ -92,16 +98,41 @@ const NEIGHBORS_KEY = (cid: string) => ['mikrotik', cid, 'neighbors'];
 const SETTINGS_KEY = (cid: string) => ['mikrotik', cid, 'neighbor-settings'];
 const LLDP_KEY = (cid: string) => ['mikrotik', cid, 'lldp-interfaces'];
 
+// One theme chart colour per discovery protocol, so the edges follow light and dark mode.
 const PROTOCOL_COLORS: Record<string, string> = {
-  lldp: '#10b981', // emerald
-  cdp: '#3b82f6', // blue
-  mndp: '#f59e0b', // amber
-  unknown: '#94a3b8', // slate
+  lldp: 'hsl(var(--chart-2))',
+  cdp: 'hsl(var(--chart-1))',
+  mndp: 'hsl(var(--chart-3))',
+  unknown: 'hsl(var(--muted-foreground))',
 };
 
 function protocolColor(p: string): string {
   return PROTOCOL_COLORS[p.toLowerCase()] ?? PROTOCOL_COLORS.unknown;
 }
+
+/** The adapter's names for its four topology reads (`_unwrap(..., name)`), each with a label. */
+const TOPOLOGY_READS = ['identity', 'interfaces', 'neighbors', 'lldp_neighbors'] as const;
+
+/**
+ * The topology answered with `warnings`: some of its reads failed, so the graph shows only what did answer. Names the
+ * reads (never the device's raw error text) and offers a retry.
+ */
+function PartialTopology({ reads, onRetry }: { reads: string[]; onRetry: () => void }) {
+  const { t } = useTranslation('firewall');
+  const names = reads.map((r) =>
+    (TOPOLOGY_READS as readonly string[]).includes(r) ? t(`MikroTikTopologyTab.graph.partial.reads.${r}`) : r,
+  );
+  return (
+    <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+      <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+      <span className="flex-1">{t('MikroTikTopologyTab.graph.partial.message', { reads: names.join(', ') })}</span>
+      <Button variant="outline" size="sm" onClick={onRetry}>{t('MikroTikTopologyTab.graph.partial.retry')}</Button>
+    </div>
+  );
+}
+
+/** What a discovery settings edit may empty: the protocol (empty = discovery off). */
+const DISCOVERY_CLEARABLE: ReadonlySet<string> = new Set(['protocol']);
 
 function asStr(value: unknown): string {
   if (value === undefined || value === null) return '-';
@@ -110,26 +141,12 @@ function asStr(value: unknown): string {
   return '-';
 }
 
-/**
- * Place neighbor nodes on a circle around the device node. Returns a
- * tuple of (x, y) for a given index out of `count` neighbors.
- */
-function ringPosition(index: number, count: number, radius = 220): {
-  x: number;
-  y: number;
-} {
-  if (count === 0) return { x: 0, y: 0 };
-  const angle = (2 * Math.PI * index) / count;
-  return {
-    x: Math.cos(angle) * radius,
-    y: Math.sin(angle) * radius,
-  };
-}
-
 export function MikroTikTopologyTab({
   controllerId,
   isActive,
 }: MikroTikTopologyTabProps) {
+  const flowColorMode = useResolvedColorMode();
+  const flowAriaLabels = useFlowAriaLabels();
   const { t } = useTranslation('firewall');
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -142,31 +159,37 @@ export function MikroTikTopologyTab({
     queryKey: TOPOLOGY_KEY(controllerId),
     queryFn: () => mikrotikApi.buildTopology(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const neighborsQuery = useQuery({
     queryKey: NEIGHBORS_KEY(controllerId),
     queryFn: () => mikrotikApi.getNeighbors(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const settingsQuery = useQuery({
     queryKey: SETTINGS_KEY(controllerId),
     queryFn: () => mikrotikApi.getNeighborDiscoverySettings(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const lldpQuery = useQuery({
     queryKey: LLDP_KEY(controllerId),
     queryFn: () => mikrotikApi.getLldpInterfaces(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const topology = topologyQuery.data?.data;
+  // Reads that failed, by the adapter's name: the router node's degraded_reasons, else the "name: error" warnings.
+  const partialReads = useMemo(() => {
+    const root = topology?.nodes?.find((n) => n.type === 'router' || n.type === 'device');
+    if (root?.degraded_reasons?.length) return root.degraded_reasons;
+    return (topology?.warnings ?? []).map((w) => w.split(':')[0].trim()).filter(Boolean);
+  }, [topology]);
   // Backend returns a bare settings dict (not a {item} envelope).
   const settings = settingsQuery.data?.data;
   // Backend returns a bare LLDP-interface list (not an {items} envelope);
@@ -198,12 +221,11 @@ export function MikroTikTopologyTab({
   const { rfNodes, rfEdges } = useMemo(() => {
     const responseNodes = topology?.nodes ?? [];
     const responseEdges = topology?.edges ?? [];
-    // Identify the device node (type === 'device') and place it at the
-    // origin; lay neighbors on a ring around it.
-    const deviceNode = responseNodes.find((n: MikroTikTopologyNode) => n.type === 'device');
-    const others = responseNodes.filter(
-      (n: MikroTikTopologyNode) => n.type !== 'device',
-    );
+    // The router itself (the adapter's `type: "router"`; "device" read before) sits at the origin; neighbours are laid
+    // in rows below it. Reading only "device", the router was laid out as one more neighbour.
+    const isRoot = (n: MikroTikTopologyNode) => n.type === 'router' || n.type === 'device';
+    const deviceNode = responseNodes.find(isRoot);
+    const others = responseNodes.filter((n: MikroTikTopologyNode) => !isRoot(n));
 
     const nodes: Node[] = [];
     if (deviceNode) {
@@ -215,9 +237,9 @@ export function MikroTikTopologyTab({
         },
         type: 'default',
         style: {
-          background: '#1e293b',
-          color: '#f1f5f9',
-          border: '2px solid #3b82f6',
+          background: 'hsl(var(--card))',
+          color: 'hsl(var(--card-foreground))',
+          border: '2px solid hsl(var(--primary))',
           borderRadius: 8,
           padding: '6px 10px',
           fontSize: 12,
@@ -225,18 +247,18 @@ export function MikroTikTopologyTab({
       });
     }
     others.forEach((n: MikroTikTopologyNode, i: number) => {
-      const pos = ringPosition(i, others.length || 1);
+      const pos = neighborPosition(i, others.length);
       nodes.push({
         id: n.id,
         position: pos,
         data: {
-          label: `${n.label}${n.platform ? `\n(${n.platform})` : ''}`,
+          label: [n.label, [n.platform, n.version].filter(Boolean).join(' ')].filter(Boolean).join('\n'),
         },
         type: 'default',
         style: {
-          background: '#f8fafc',
-          color: '#0f172a',
-          border: '1px solid #cbd5e1',
+          background: 'hsl(var(--card))',
+          color: 'hsl(var(--card-foreground))',
+          border: '1px solid hsl(var(--border))',
           borderRadius: 6,
           padding: '6px 8px',
           fontSize: 11,
@@ -246,16 +268,19 @@ export function MikroTikTopologyTab({
       });
     });
 
-    const edges: Edge[] = responseEdges.map((e: MikroTikTopologyEdge) => ({
-      id: e.id,
+    const edges: Edge[] = responseEdges.map((e: MikroTikTopologyEdge, i: number) => ({
+      // An edge without an id (the adapter sends none yet) or a protocol still draws.
+      id: e.id || `${e.source}->${e.target}:${e.interface ?? i}`,
       source: e.source,
       target: e.target,
-      label: e.protocol.toUpperCase(),
-      style: { stroke: protocolColor(e.protocol), strokeWidth: 2 },
-      labelStyle: { fontSize: 10, fill: protocolColor(e.protocol) },
+      label: [e.interface, (e.protocol || '').toUpperCase()].filter(Boolean).join(' · '),
+      style: { stroke: protocolColor(e.protocol ?? ''), strokeWidth: 2 },
+      // The edge carries the protocol colour; its label stays in the text colour, readable on the plate.
+      labelStyle: { fontSize: 10, fill: 'hsl(var(--foreground))' },
+      labelBgStyle: { fill: 'hsl(var(--card))', fillOpacity: 0.85 },
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: protocolColor(e.protocol),
+        color: protocolColor(e.protocol ?? ''),
       },
     }));
 
@@ -277,10 +302,19 @@ export function MikroTikTopologyTab({
   }
 
   function submitSettings() {
-    const payload: Record<string, unknown> = {};
-    if (protocolForm.trim()) payload.protocol = protocolForm.trim();
-    if (scopeForm.trim()) payload['discover-interface-list'] = scopeForm.trim();
-    updateSettingsMut.mutate(payload);
+    // Only what changed: an emptied protocol or interface list stayed on the router while the page said saved. An
+    // empty protocol switches discovery off (RouterOS 7.25.2, main agent's lab check, 3d0db6bf4); an empty interface
+    // list the router reads as a name prefix, so it is not staged.
+    const current = (value: unknown) => (asStr(value) === '-' ? '' : asStr(value));
+    const edit = routerosEdit(
+      { protocol: protocolForm.trim(), 'discover-interface-list': scopeForm.trim() },
+      settings
+        ? { protocol: current(settings.protocol), 'discover-interface-list': current(settings['discover-interface-list']) }
+        : {},
+      DISCOVERY_CLEARABLE,
+    );
+    if (!editToStage(edit, t, toast, () => setSettingsDialogOpen(false))) return;
+    updateSettingsMut.mutate(edit.payload);
   }
 
   if (
@@ -332,18 +366,28 @@ export function MikroTikTopologyTab({
               )}
               onRetry={() => topologyQuery.refetch()}
             />
-          ) : rfNodes.length === 0 ? (
+          ) : partialReads.length > 0 && rfNodes.length <= 1 ? (
+            // A failed neighbour read is not "no neighbours": say which reads failed instead of the empty state.
+            <PartialTopology reads={partialReads} onRetry={() => topologyQuery.refetch()} />
+          ) : rfNodes.length <= 1 ? (
+            // The adapter always sends the router itself; with nothing else, no neighbour was discovered.
             <EmptyState
               variant="compact"
               title={t('MikroTikTopologyTab.graph.empty.title')}
               description={t('MikroTikTopologyTab.graph.empty.description')}
             />
           ) : (
+            <>
+            {partialReads.length > 0 && (
+              <PartialTopology reads={partialReads} onRetry={() => topologyQuery.refetch()} />
+            )}
             <div className="border rounded-md bg-background" style={{ height: 420 }}>
               <ReactFlowProvider>
                 <ReactFlow
+                  ariaLabelConfig={flowAriaLabels}
+                  colorMode={flowColorMode}
                   nodes={rfNodes}
-                  edges={rfEdges}
+                  edges={labelFlowEdges(rfEdges, rfNodes)}
                   fitView
                   nodesDraggable={true}
                   nodesConnectable={false}
@@ -361,11 +405,12 @@ export function MikroTikTopologyTab({
                       className="inline-block h-2 w-3 rounded-sm"
                       style={{ background: color }}
                     />
-                    {proto.toUpperCase()}
+                    {proto === 'unknown' ? t('MikroTikTopologyTab.graph.otherProtocol') : proto.toUpperCase()}
                   </span>
                 ))}
               </div>
             </div>
+            </>
           )}
         </CardContent>
       </Card>
@@ -498,6 +543,7 @@ export function MikroTikTopologyTab({
               {t('MikroTikTopologyTab.dialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitSettings(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-disc-protocol">{t('MikroTikTopologyTab.dialog.protocolLabel')}</Label>
@@ -528,14 +574,14 @@ export function MikroTikTopologyTab({
             {t('MikroTikTopologyTab.dialog.badge')}
           </Badge>
           <DialogFooter>
-            <Button
+            <Button type="button"
               variant="outline"
               onClick={() => setSettingsDialogOpen(false)}
             >
               {t('MikroTikTopologyTab.dialog.cancel')}
             </Button>
             <Button
-              onClick={submitSettings}
+              type="submit"
               disabled={updateSettingsMut.isPending}
             >
               {updateSettingsMut.isPending && (
@@ -544,6 +590,7 @@ export function MikroTikTopologyTab({
               {t('MikroTikTopologyTab.dialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

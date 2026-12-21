@@ -34,11 +34,12 @@ const Alert = React.forwardRef<
 ))
 Alert.displayName = "Alert"
 
+// A div, not an h5: an alert is a callout inside a section, and the h5 jumped from the page's h1 to level 5.
 const AlertTitle = React.forwardRef<
-  HTMLParagraphElement,
-  React.HTMLAttributes<HTMLHeadingElement>
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <h5
+  <div
     ref={ref}
     className={cn("mb-1 font-medium leading-none tracking-tight", className)}
     {...props}

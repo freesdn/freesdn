@@ -85,6 +85,9 @@ class DiscoveryProbe:
                     trust_env=False,
                     timeout=REQUEST_SECONDS,
                     follow_redirects=False,
+                    # A redirect is part of what a device answers, wherever it
+                    # points; it is never followed.
+                    observe_redirects=True,
                     headers={"Accept-Encoding": "identity", "User-Agent": "FreeSDN-discovery"},
                 ) as client:
                     async with client.stream("GET", target) as response:

@@ -18,6 +18,7 @@ import { motion } from 'framer-motion';
 import { Sunrise, Sun, Sunset, Moon, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { formatLocale } from '@/lib/formatLocale';
 
 interface GreetingCardProps {
   /** First name (or display name fallback). Renders without name if blank. */
@@ -96,7 +97,7 @@ export function GreetingCard({ name, dateOverride, className }: GreetingCardProp
   const fullGreeting = name?.trim()
     ? t('GreetingCard.fullGreeting', { greeting: greetingText, name: name.trim() })
     : greetingText;
-  const dateLabel = date.toLocaleDateString(undefined, {
+  const dateLabel = date.toLocaleDateString(formatLocale(), {
     weekday: 'long',
     month: 'long',
     day: 'numeric',

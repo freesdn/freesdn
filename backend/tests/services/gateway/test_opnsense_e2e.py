@@ -57,6 +57,11 @@ def _fw_service(client: MagicMock) -> GatewayOpnsenseFirewallService:
 
     fw._resolve_controller_or_gateway = _resolve  # type: ignore[assignment]
     fw._get_client = _get_client  # type: ignore[assignment]
+    # The load looks up the first unloaded write in the database (covered with
+    # real PostgreSQL in test_opnsense_staged_restore_point.py).
+    fw._restore_point_for_load = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    if not isinstance(getattr(client, "config_restore_point", None), AsyncMock):
+        client.config_restore_point = AsyncMock(return_value=None)
     return fw
 
 
@@ -145,6 +150,7 @@ class TestOpnsenseFirewallE2E:
     async def test_apply_commit_invalidates_cache(self) -> None:
         client = MagicMock()
         client.apply_firewall_changes = AsyncMock(return_value={"status": "ok"})
+        client.apply_alias_changes = AsyncMock(return_value={"status": "ok"})
         client.close = AsyncMock()
         fw = _fw_service(client)
         change = _make_change(feature="opnsense.firewall.apply", operation="create", payload={})
@@ -153,7 +159,7 @@ class TestOpnsenseFirewallE2E:
         applied = await _staging_for(change).apply_change(
             change.id, force=True, applier=fw.build_applier(change)
         )
-        client.apply_firewall_changes.assert_awaited_once_with(force=True)
+        client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=None)
         assert applied.status == "applied"
         # The commit invalidates this controller's cached listings.
         assert _cache_key(change.controller_id, "get_firewall_rules") not in _LIST_CACHE

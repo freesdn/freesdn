@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.services.correlation import EventCorrelationService
 
@@ -49,7 +50,7 @@ async def _correlate_events_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Correlation error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(
@@ -111,7 +112,7 @@ async def _auto_resolve_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Auto-resolve error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(

@@ -15,8 +15,14 @@ dispatcher.
 
 Supported features::
 
-    pfsense.dns.override   create | delete   (Unbound host A/AAAA override)
+    pfsense.dns.override   create | delete   (Unbound host A/AAAA override;
+                                             delete: payload {"host": ...,
+                                             "domain": ...})
     pfsense.dns.apply      create  (reconfigure Unbound)
+
+REST API v2 ids are list positions that shift, so an override is deleted by
+its host and domain, never by a number: see ``adapter_pfsense_keys``. The key
+is checked when the delete is staged and again when it is applied.
 
 The applier passes ``force=True`` to the pfSense client so the write
 actually reaches the firewall — every write outside the applier is
@@ -36,7 +42,9 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_pfsense_keys import host_override_key, host_override_label
 
 # Allowlist of keys accepted on a ``pfsense.dns.override`` create
 # payload. Anything outside this set is rejected at the applier so a
@@ -76,6 +84,9 @@ class GatewayPfsenseDnsService(GatewayServiceBase):
     """Live reads + staged writes for pfSense Unbound DNS config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -88,6 +99,37 @@ class GatewayPfsenseDnsService(GatewayServiceBase):
             "items": overrides,
             "fetched_at": datetime.now(UTC),
         }
+
+    # ── Stage path ───────────────────────────────────────────────────
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """A host-override delete is stored as its stable key.
+
+        A delete without host and domain (or with a numeric ``target_id``) is
+        refused when it is staged, not when it is applied. The stored payload
+        is exactly ``{"host", "domain"}``; ``target_id`` is the FQDN when it
+        fits an id.
+        """
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if feature == "pfsense.dns.override" and operation == "delete":
+            host, domain = host_override_key(target_id, payload)
+            label = host_override_label(host, domain)
+            try:
+                label = validate_id(label, label="target_id")
+            except HTTPException:
+                # A long FQDN does not fit an id; the payload is the key.
+                return {"host": host, "domain": domain}, None
+            return {"host": host, "domain": domain}, label
+        return payload, target_id
 
     # ── Apply path ───────────────────────────────────────────────────
 
@@ -153,21 +195,11 @@ class GatewayPfsenseDnsService(GatewayServiceBase):
                         )
                     return await method(payload, force=True)
                 if c.operation == "delete":
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                "delete on pfsense.dns.override requires target_id (override id)"
-                            ),
-                        )
-                    try:
-                        host_id = int(target_id)
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(
-                            400,
-                            detail=("pfsense.dns.override target_id must be a numeric override id"),
-                        ) from exc
-                    return await method(host_id, force=True)
+                    # Re-validated from the stored row. The client resolves
+                    # the override's current position from host + domain
+                    # right before it deletes.
+                    host, domain = host_override_key(target_id, payload)
+                    return await method({"host": host, "domain": domain}, force=True)
             if c.feature == "pfsense.dns.apply":
                 # No payload, no target — just commit.
                 return await method(force=True)

@@ -57,6 +57,46 @@ _BRAIN_IMPORT_FIELDS = {
 _VPN_SERVER_ID_RE = re.compile(r"^[\w\-]{1,128}$")
 
 
+def _wg_server_id(row: dict[str, Any]) -> str:
+    """One WireGuard server's id in every brain's gateway view (``get_wireguard_servers``):
+    OPNsense's uuid, the tunnel device on pfSense (``tun_wg0``), the interface or UCI
+    section name on MikroTik and OpenWrt."""
+    return str(row.get("uuid") or row.get("device") or row.get("name") or "")
+
+
+def _wg_public_key(row: dict[str, Any]) -> str:
+    """The server's public key; "" when the brain does not give one (a masked ``***``)."""
+    key = str(row.get("public_key") or row.get("pubkey") or "").strip()
+    return "" if not key.strip("*") else key
+
+
+def _wg_port(row: dict[str, Any]) -> int | None:
+    try:
+        port = int(str(row.get("listen_port") or row.get("port") or "").strip())
+    except ValueError:
+        return None
+    return port if 0 < port < 65536 else None
+
+
+# A Linux interface name: wg-quick brings the import up under it (vpn_reconnect).
+_LOCAL_WG_NAME_RE = re.compile(r"^[a-zA-Z0-9][\w\-]{0,14}$")
+
+
+def _local_wg_name(row: dict[str, Any]) -> str:
+    """The name FreeSDN's own WireGuard client gives the imported tunnel: the brain's
+    name for it when that is a usable interface name (pfSense's is free text: then its
+    tunnel device), else ``wg0``."""
+    for value in (row.get("name"), row.get("device")):
+        if isinstance(value, str) and _LOCAL_WG_NAME_RE.match(value):
+            return value
+    return "wg0"
+
+
+def _can(adapter: Any, method: str) -> bool:
+    """The adapter has the method (BaseAdapter has neither import fetch)."""
+    return callable(getattr(adapter, method, None))
+
+
 def _decrypt(val: str | None) -> str:
     if not val:
         return ""
@@ -71,12 +111,13 @@ def _request_can_access_site(site_id: UUID | None) -> bool:
     background context (no request user), or for a ``None`` site. Used by
     ``get_brain_controller`` to gate the brain VPN flows at a single chokepoint.
     """
-    from app.core.site_access import current_user_var
+    from app.core.site_access import can_reach_site, current_user_var
 
     user = current_user_var.get()
     if user is None or site_id is None:
         return True
-    return bool(user.can_access_site(site_id))
+    # Held to what the request needs: a grant that only reads provisions nothing (S3).
+    return can_reach_site(user, site_id)
 
 
 async def _get_adapter_for_controller(ctrl: Controller) -> Any:
@@ -100,6 +141,148 @@ async def _get_adapter_for_controller(ctrl: Controller) -> Any:
         mode=ctrl.connection_mode or "local",
         **cloud_kwargs,
     )
+
+
+# Interface kinds (OpenWrt ``proto``, RouterOS ``type``, OPNsense ``link_type``) and
+# device names that are tunnels or provider links: their networks lead to other sites
+# or to the provider, not to this site's LAN.
+_TUNNEL_KINDS = frozenset(
+    {
+        "wireguard",
+        "wg",
+        "openvpn",
+        "ovpn-in",
+        "ovpn-out",
+        "ppp",
+        "pppoe",
+        "pppoe-in",
+        "pppoe-out",
+        "l2tp",
+        "l2tp-in",
+        "l2tp-out",
+        "pptp",
+        "pptp-in",
+        "pptp-out",
+        "sstp-in",
+        "sstp-out",
+        "gre",
+        "gre-tunnel",
+        "ipip",
+        "ipip-tunnel",
+        "eoip-tunnel",
+        "6to4-tunnel",
+        "vti",
+        "6in4",
+        "gif",
+    }
+)
+_TUNNEL_DEVICE = re.compile(r"^(tun_wg|wg|tun|ovpns|ovpnc|ipsec|gre|gif|ppp|l2tp|pptp)\d")
+
+
+def _as_rows(value: Any) -> list[dict[str, Any]]:
+    return [r for r in value if isinstance(r, dict)] if isinstance(value, list) else []
+
+
+def _row_network(row: dict[str, Any]) -> Any:
+    """The IPv4 network a brain's interface row (or RouterOS address row) is on.
+
+    OpenWrt and OPNsense give ``ipv4_address`` and a prefix length in ``ipv4_subnet``,
+    pfSense ``ipaddr`` and ``subnet`` (a length or a dotted mask), RouterOS ``address``
+    as a CIDR."""
+    for addr_key, length_key in (("ipv4_address", "ipv4_subnet"), ("ipaddr", "subnet")):
+        addr, length = row.get(addr_key), row.get(length_key)
+        if isinstance(addr, str) and addr:
+            text = addr if "/" in addr else f"{addr}/{length}"
+            with contextlib.suppress(ValueError, TypeError):
+                return ipaddress.ip_interface(text).network
+    addr = row.get("address")
+    if isinstance(addr, str) and "/" in addr:
+        with contextlib.suppress(ValueError):
+            return ipaddress.ip_interface(addr).network
+    return None
+
+
+def _is_disabled(row: dict[str, Any]) -> bool:
+    return (
+        row.get("enabled") is False
+        or row.get("enable") is False
+        or str(row.get("disabled", "")).lower() in ("true", "yes")
+    )
+
+
+def _is_uplink(row: dict[str, Any]) -> bool:
+    """A row that carries the brain's way out: a gateway on it (OpenWrt's default
+    route, OPNsense's and pfSense's interface gateway), OPNsense's WAN flag, or a
+    RouterOS address a DHCP client got (``dynamic``)."""
+    gateway = row.get("ipv4_gateway") or row.get("gateway")
+    return (
+        (isinstance(gateway, str) and bool(gateway.strip()))
+        or row.get("is_wan") is True
+        or str(row.get("dynamic", "")).lower() == "true"
+    )
+
+
+def _default_gateways(routes: Any) -> set[Any]:
+    """The next hops of a brain's default routes (RouterOS ``/ip/route``)."""
+    hops: set[Any] = set()
+    for route in _as_rows(routes):
+        dst = str(
+            route.get("dst-address") or route.get("network") or route.get("destination") or ""
+        )
+        if dst not in ("0.0.0.0/0", "default"):
+            continue
+        for hop in str(route.get("gateway") or "").replace(",", " ").split():
+            with contextlib.suppress(ValueError):
+                hops.add(ipaddress.ip_address(hop.split("%", 1)[0]))
+    return hops
+
+
+def brain_site_networks(interfaces: Any, routes: Any = None) -> tuple[list[str], bool]:
+    """The site networks on a brain's interfaces, and whether its uplink was found.
+
+    ``Site.subnets`` is a trust boundary (VoIP provisioning hands configs to any address
+    in it, and a site-to-site tunnel routes it), so the uplink's network, tunnels,
+    loopback and anything :func:`is_safe_site_cidr` refuses stay out."""
+    from app.schemas.core import is_safe_site_cidr
+
+    if isinstance(interfaces, dict) and isinstance(interfaces.get("addresses"), list):
+        # RouterOS: addresses carry the networks, interfaces their kinds.
+        rows = _as_rows(interfaces["addresses"])
+        kinds = {
+            str(i.get("name")): str(i.get("type") or "").lower()
+            for i in _as_rows(interfaces.get("interfaces"))
+        }
+    else:
+        rows = _as_rows(
+            interfaces.get("interfaces") if isinstance(interfaces, dict) else interfaces
+        )
+        kinds = {}
+    hops = _default_gateways(routes)
+    networks: set[Any] = set()
+    uplinks: set[Any] = set()
+    for row in rows:
+        network = _row_network(row)
+        if network is None or _is_disabled(row):
+            continue
+        kind = str(
+            row.get("proto")
+            or row.get("type")
+            or row.get("link_type")
+            or kinds.get(str(row.get("interface")))
+            or ""
+        ).lower()
+        device = str(row.get("device") or row.get("if") or row.get("interface") or "").lower()
+        if _is_uplink(row) or any(hop in network for hop in hops):
+            uplinks.add(network)
+        elif kind not in _TUNNEL_KINDS and not _TUNNEL_DEVICE.match(device):
+            networks.add(network)
+    found = [
+        str(n)
+        for n in sorted(networks - uplinks, key=lambda n: (n.version, n))
+        if not (n.is_loopback or n.is_link_local or n.prefixlen == n.max_prefixlen)
+        and is_safe_site_cidr(n)
+    ]
+    return found, bool(uplinks)
 
 
 class BrainVPNService:
@@ -185,8 +368,10 @@ class BrainVPNService:
                 "ipsec": [],
             }
 
-            # Normalize OpenVPN instances (filter to servers)
-            ovpn_data = data.get("openvpn", {})
+            # Normalize OpenVPN instances (filter to servers). Listed only where the
+            # import can fetch one (OPNsense's get_openvpn_instance): a pfSense server
+            # was listed and its import failed on a missing method.
+            ovpn_data = data.get("openvpn", {}) if _can(adapter, "get_openvpn_instance") else []
             instances = ovpn_data if isinstance(ovpn_data, list) else ovpn_data.get("instances", [])
             for inst in instances if isinstance(instances, list) else []:
                 if isinstance(inst, dict):
@@ -207,21 +392,10 @@ class BrainVPNService:
                             }
                         )
 
-            # Normalize WireGuard servers
-            wg_data = data.get("wireguard", {})
-            wg_servers = wg_data if isinstance(wg_data, list) else wg_data.get("servers", [])
-            for srv in wg_servers if isinstance(wg_servers, list) else []:
-                if isinstance(srv, dict):
-                    servers["wireguard"].append(
-                        {
-                            "id": srv.get("uuid", srv.get("id", "")),
-                            "name": srv.get("name", "WireGuard"),
-                            "listen_port": srv.get("port", srv.get("listen_port", "51820")),
-                            "public_key": srv.get("pubkey", srv.get("public_key", "")),
-                            "peers": srv.get("peers", []),
-                            "address": srv.get("tunneladdress", srv.get("address", "")),
-                        }
-                    )
+            # WireGuard servers from the gateway page's view, which every brain has
+            # (OPNsense, pfSense, MikroTik, OpenWrt). The VPN status's WireGuard
+            # section is OPNsense's shape only: the other three listed none.
+            servers["wireguard"] = await self._discover_wireguard(adapter)
 
             # Normalize IPsec tunnels
             ipsec_data = data.get("ipsec", {})
@@ -248,6 +422,29 @@ class BrainVPNService:
         finally:
             if hasattr(adapter, "close"):
                 await adapter.close()
+
+    async def _discover_wireguard(self, adapter: Any) -> list[dict[str, Any]]:
+        result = await adapter.get_wireguard_servers()
+        if not result.success:
+            logger.warning("Brain WireGuard servers unavailable: %s", result.error)
+            return []
+        data = result.data if isinstance(result.data, dict) else {}
+        found = []
+        for srv in data.get("servers", []) if isinstance(data.get("servers"), list) else []:
+            server_id = _wg_server_id(srv) if isinstance(srv, dict) else ""
+            if not _VPN_SERVER_ID_RE.match(server_id):
+                continue
+            found.append(
+                {
+                    "id": server_id,
+                    "name": srv.get("name") or server_id,
+                    "listen_port": _wg_port(srv),
+                    "public_key": _wg_public_key(srv),
+                    "peers": srv.get("peers", []),
+                    "address": ", ".join(self._extract_wg_allowed_ips(srv)),
+                }
+            )
+        return found
 
     # ── VPN Import ──────────────────────────────────────────────
 
@@ -377,30 +574,60 @@ class BrainVPNService:
     ) -> dict[str, Any]:
         """Fetch config for a specific VPN server from the brain adapter."""
         if vpn_type == VPNType.OPENVPN:
+            if not _can(adapter, "get_openvpn_instance"):
+                raise ValueError(
+                    f"OpenVPN import from a {ctrl.controller_type} brain is not supported yet"
+                )
             result = await adapter.get_openvpn_instance(server_id)
             if not result.success:
-                raise ValueError(f"Failed to fetch OpenVPN instance: {result.message}")
-            inst = result.data or {}
+                raise ValueError(
+                    f"Failed to fetch OpenVPN instance: {result.error or result.message}"
+                )
+            inst = result.data if isinstance(result.data, dict) else {}
+            if str(inst.get("role") or "").lower() == "client":
+                # A client instance on the brain has nothing for a site to connect to.
+                raise ValueError(
+                    "That OpenVPN instance is a client on the brain, not a server; "
+                    "choose a server instance"
+                )
             return {
                 "openvpn_protocol": inst.get("proto", inst.get("protocol", "udp")),
                 "openvpn_mode": "client",
                 "vpn_endpoint": ctrl.host,
-                "vpn_port": int(inst.get("port", inst.get("local_port", 1194))),
+                "vpn_port": int(str(inst.get("port") or inst.get("local_port") or 1194)),
                 "health_check_ip": ctrl.host,
                 "remote_subnets": self._extract_subnets(inst),
             }
 
         elif vpn_type == VPNType.WIREGUARD:
-            result = await adapter.get_wireguard_server(server_id)
+            # The server's row in the gateway page's view, on every brain. This read
+            # OPNsense's getServer before, whose answer nests under "server" (checked
+            # on 26.7): the import stored wg0, port 51820 and no public key whatever
+            # the server was, and the other brains have no such read.
+            result = await adapter.get_wireguard_servers()
             if not result.success:
-                raise ValueError(f"Failed to fetch WireGuard server: {result.message}")
-            srv = result.data or {}
+                raise ValueError(f"Failed to read the brain's WireGuard servers: {result.error}")
+            data = result.data if isinstance(result.data, dict) else {}
+            listed = data.get("servers")
+            rows: list[Any] = listed if isinstance(listed, list) else []
+            srv = next(
+                (r for r in rows if isinstance(r, dict) and _wg_server_id(r) == server_id),
+                None,
+            )
+            if srv is None:
+                raise ValueError("WireGuard server not found on the brain")
+            public_key, port = _wg_public_key(srv), _wg_port(srv)
+            if not public_key or port is None:
+                raise ValueError(
+                    "The brain does not give this WireGuard server's public key or listen "
+                    "port, so FreeSDN cannot connect to it"
+                )
             return {
-                "wireguard_interface": srv.get("name", "wg0"),
-                "wireguard_endpoint": f"{ctrl.host}:{srv.get('port', srv.get('listen_port', 51820))}",
-                "wireguard_peer_public_key": srv.get("pubkey", srv.get("public_key", "")),
+                "wireguard_interface": _local_wg_name(srv),
+                "wireguard_endpoint": f"{ctrl.host}:{port}",
+                "wireguard_peer_public_key": public_key,
                 "vpn_endpoint": ctrl.host,
-                "vpn_port": int(srv.get("port", srv.get("listen_port", 51820))),
+                "vpn_port": port,
                 "health_check_ip": ctrl.host,
                 "remote_subnets": self._extract_wg_allowed_ips(srv),
             }
@@ -419,8 +646,10 @@ class BrainVPNService:
     def _extract_subnets(ovpn_inst: dict[str, Any]) -> list[str]:
         """Extract remote subnets from an OpenVPN instance config."""
         subnets: list[str] = []
-        # OPNsense: local_network field contains pushed routes
-        for field in ("local_network", "server_push", "push_routes"):
+        # OPNsense: the networks a server pushes to its clients. 26.x instances call
+        # the field push_route ("Local Network" in the GUI); local_network is the
+        # older servers' name for it.
+        for field in ("push_route", "local_network", "server_push", "push_routes"):
             val = ovpn_inst.get(field, "")
             if isinstance(val, str) and val:
                 for part in val.replace(",", " ").split():
@@ -442,19 +671,27 @@ class BrainVPNService:
 
     @staticmethod
     def _extract_wg_allowed_ips(wg_server: dict[str, Any]) -> list[str]:
-        """Extract subnets from WireGuard server tunnel address / allowed IPs."""
+        """The tunnel networks of a WireGuard server, from its tunnel address / allowed
+        IPs (a comma-separated string, or OpenWrt's ``addresses`` list).
+
+        A server's tunnel address is its own address with the prefix
+        (``198.18.44.1/24``); the site's remote subnet is the network
+        (``198.18.44.0/24``): it was stored in host form (fsdn-lab, 2026-12-10). The
+        brain's LANs are left out on purpose: where FreeSDN sits on that LAN, routing it
+        into the tunnel would cut FreeSDN's own path to it; the admin adds them."""
         subnets: list[str] = []
-        for field in ("tunneladdress", "address", "allowed_ips"):
+        for field in ("tunnel_address", "tunneladdress", "addresses", "address", "allowed_ips"):
             val = wg_server.get(field, "")
+            if isinstance(val, list):
+                val = ",".join(str(v) for v in val)
             if isinstance(val, str) and val:
                 for part in val.replace(",", " ").split():
-                    part = part.strip()
-                    if part:
-                        try:
-                            ipaddress.ip_network(part, strict=False)
-                            subnets.append(part)
-                        except ValueError:
-                            pass
+                    try:
+                        network = str(ipaddress.ip_network(part.strip(), strict=False))
+                    except ValueError:
+                        continue
+                    if network not in subnets:
+                        subnets.append(network)
         return subnets
 
     # ── Subnet Sync ─────────────────────────────────────────────
@@ -517,7 +754,7 @@ class BrainVPNService:
                         "cidr": cidr,
                         "name": f"Brain ({ctrl.name})",
                         "vlan_id": None,
-                        "description": f"Discovered from {ctrl.controller_type} routing table",
+                        "description": f"Discovered on the {ctrl.controller_type} brain's interfaces",
                     }
                 )
                 existing_cidrs.add(cidr)
@@ -542,107 +779,35 @@ class BrainVPNService:
         adapter: Any,
         controller_type: str,
     ) -> list[str]:
-        """
-        Pull network interfaces / routing data from the brain to discover site subnets.
-        """
-        subnets: set[str] = set()
+        """The brain's site networks, from its interfaces (see ``brain_site_networks``).
 
-        # Try different methods depending on what the adapter supports
-        methods = [
-            ("get_interfaces", self._parse_interfaces),
-            ("get_vpn_status", self._parse_vpn_subnets),
-        ]
-
-        for method_name, parser in methods:
-            if not hasattr(adapter, method_name):
-                continue
+        This parsed fields no brain gives (a CIDR in ``address`` or ``subnet`` on a list
+        or dict of interfaces) and found nothing on any of the four (the lab OpenWrt,
+        2026-12-10); it also took every network, the uplink's included, and the VPN
+        status's peer networks, which are other sites'. A brain whose uplink cannot be
+        told apart is refused, so the provider's network never lands in the site."""
+        if not _can(adapter, "get_interfaces"):
+            raise ValueError(f"A {controller_type} brain does not list its interfaces")
+        result = await adapter.get_interfaces()
+        if not result.success:
+            raise ValueError(f"Failed to read the brain's interfaces: {result.error}")
+        routes: Any = None
+        routes_read = False
+        if _can(adapter, "get_static_routes"):
             try:
-                result = await getattr(adapter, method_name)()
-                if result.success and result.data:
-                    found = parser(result.data)
-                    subnets.update(found)
+                got = await adapter.get_static_routes()
             except Exception as exc:
-                logger.warning("Brain subnet discovery via %s failed: %s", method_name, exc)
-
-        # Filter out non-routable / meta networks
-        filtered: list[str] = []
-        for cidr in sorted(subnets):
-            try:
-                net = ipaddress.ip_network(cidr, strict=False)
-                # Skip loopback, link-local, multicast, and very large ranges
-                if (
-                    net.is_loopback
-                    or net.is_link_local
-                    or net.is_multicast
-                    or net.prefixlen < 8  # /8 or larger — too broad
-                    or str(net) == "0.0.0.0/0"
-                ):
-                    continue
-                filtered.append(str(net))
-            except ValueError:
-                pass
-
-        return filtered
-
-    @staticmethod
-    def _parse_interfaces(data: Any) -> set[str]:
-        """Extract CIDRs from interface data."""
-        subnets: set[str] = set()
-        if isinstance(data, list):
-            for iface in data:
-                if isinstance(iface, dict):
-                    for field in ("address", "subnet", "ipaddr", "network"):
-                        val = iface.get(field, "")
-                        if isinstance(val, str) and "/" in val:
-                            try:
-                                net = ipaddress.ip_network(val, strict=False)
-                                subnets.add(str(net))
-                            except ValueError:
-                                pass
-        elif isinstance(data, dict):
-            for _name, iface in data.items():
-                if isinstance(iface, dict):
-                    for field in ("address", "subnet", "ipaddr", "network"):
-                        val = iface.get(field, "")
-                        if isinstance(val, str) and "/" in val:
-                            try:
-                                net = ipaddress.ip_network(val, strict=False)
-                                subnets.add(str(net))
-                            except ValueError:
-                                pass
-        return subnets
-
-    @staticmethod
-    def _parse_vpn_subnets(data: Any) -> set[str]:
-        """Extract subnets advertised through VPN servers."""
-        subnets: set[str] = set()
-        if not isinstance(data, dict):
-            return subnets
-        # Check OpenVPN local_network / push routes
-        for section in ("openvpn", "wireguard", "ipsec"):
-            section_data = data.get(section, {})
-            if isinstance(section_data, dict):
-                for _key, items in section_data.items():
-                    if isinstance(items, list):
-                        for item in items:
-                            if isinstance(item, dict):
-                                for field in (
-                                    "local_network",
-                                    "tunneladdress",
-                                    "local_subnet",
-                                    "allowed_ips",
-                                ):
-                                    val = item.get(field, "")
-                                    if isinstance(val, str):
-                                        for part in val.replace(",", " ").split():
-                                            try:
-                                                net = ipaddress.ip_network(
-                                                    part.strip(), strict=False
-                                                )
-                                                subnets.add(str(net))
-                                            except ValueError:
-                                                pass
-        return subnets
+                logger.warning("Brain routes unavailable for the subnet sync: %s", exc)
+            else:
+                routes_read = bool(got.success)
+                routes = got.data if got.success else None
+        found, uplink_known = brain_site_networks(result.data, routes)
+        if found and not uplink_known and not routes_read:
+            raise ValueError(
+                "FreeSDN cannot tell which of the brain's networks is its uplink (its "
+                "routes could not be read), so it added none. Nothing was changed"
+            )
+        return found
 
     # ── OpenVPN Config Import ───────────────────────────────────
 

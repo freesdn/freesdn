@@ -36,7 +36,7 @@ async def owned_hls(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cls,
         "_build_ffmpeg_args",
-        staticmethod(lambda *_args: [sys.executable, "-c", "import time;time.sleep(180)"]),
+        staticmethod(lambda *_args, **_kw: [sys.executable, "-c", "import time;time.sleep(180)"]),
     )
     service = cls()
     camera, organization = uuid4(), uuid4()

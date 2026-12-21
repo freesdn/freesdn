@@ -14,7 +14,6 @@ export function registerServiceWorker(): void {
 
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch((err) => {
-      // eslint-disable-next-line no-console
       console.warn('[pwa] service worker registration failed:', err);
     });
   });

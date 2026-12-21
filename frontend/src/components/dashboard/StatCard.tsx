@@ -9,6 +9,9 @@
 import { motion } from 'framer-motion';
 import { LucideIcon, TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { formatLocale } from '@/lib/formatLocale';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { formatPercent } from '@/lib/number';
 
 interface StatCardProps {
   title: string;
@@ -89,23 +92,28 @@ export function StatCard({
       transition={{ duration: 0.3 }}
       whileHover={onClick ? { scale: 1.02 } : undefined}
       onClick={onClick}
+      {...pressable(onClick)}
       className={cn(
         // Tighter padding on phones; restore generous spacing at sm+
-        'relative overflow-hidden rounded-xl border bg-card p-4 sm:p-6 shadow-sm transition-all',
-        onClick && 'cursor-pointer hover:shadow-md hover:border-primary/20',
+        '@container relative overflow-hidden rounded-xl border bg-card p-4 sm:p-6 shadow-sm transition-all',
+        onClick && cn('cursor-pointer hover:shadow-md hover:border-primary/20', PRESSABLE_FOCUS),
         className
       )}
     >
-      <div className="relative flex items-start justify-between gap-3">
-        <div className="flex-1 min-w-0">
-          <p className="text-sm font-medium text-muted-foreground truncate">{title}</p>
+      {/* A narrow card (a quarter of the row at 1024 px with the sidebar open)
+          puts the icon above the text: beside it, the value had 62 px and
+          "64/69" was cut. The switch follows the card's width, not the screen's. */}
+      <div className="relative flex flex-col-reverse items-start gap-3 @[13rem]:flex-row @[13rem]:justify-between">
+        <div className="w-full min-w-0 @[13rem]:w-auto @[13rem]:flex-1">
+          <p title={title} className="text-sm font-medium text-muted-foreground truncate">{title}</p>
           <motion.p
-            className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight truncate"
+            className="mt-2 text-2xl @[13rem]:text-3xl font-bold tracking-tight truncate"
+            title={typeof value === 'number' ? value.toLocaleString(formatLocale()) : value}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ delay: 0.1 }}
           >
-            {value}
+            {typeof value === 'number' ? value.toLocaleString(formatLocale()) : value}
           </motion.p>
           
           {(subtitle || trend) && (
@@ -113,7 +121,7 @@ export function StatCard({
               {trend && (
                 <span className={cn('flex items-center gap-1 text-xs font-medium', trendColor)}>
                   <TrendIcon className="h-3 w-3" />
-                  {Math.abs(trend.value)}%
+                  {formatPercent(Math.abs(trend.value))}
                 </span>
               )}
               {subtitle && (

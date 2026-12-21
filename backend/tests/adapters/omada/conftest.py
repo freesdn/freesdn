@@ -124,6 +124,12 @@ def mock_client(
 
     # VLANs / Networks
     client.get_networks = AsyncMock(return_value=mock_vlans)
+    client.get_networks_fresh = AsyncMock(return_value=mock_vlans)
+    client.get_network_for_write = AsyncMock(
+        side_effect=lambda _site, nid: next(
+            (dict(n) for n in mock_vlans if str(n.get("id")) == str(nid)), None
+        )
+    )
     client.create_network = AsyncMock(return_value={"id": "net-new", "vlanId": 50, "name": "New VLAN"})
     client.update_network = AsyncMock(return_value={})
     client.delete_network = AsyncMock(return_value={})
@@ -160,6 +166,11 @@ def mock_client(
 
     # Port profiles
     client.get_port_profiles = AsyncMock(return_value=mock_port_profiles)
+    client.get_port_profile = AsyncMock(
+        side_effect=lambda _site, pid, **_kw: next(
+            (dict(p) for p in mock_port_profiles if p.get("id") == pid), None
+        )
+    )
     client.create_port_profile = AsyncMock(return_value={"id": "prof-new", "name": "New Profile"})
     client.update_port_profile = AsyncMock(return_value={})
     client.delete_port_profile = AsyncMock(return_value={})

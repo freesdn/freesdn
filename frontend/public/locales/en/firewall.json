@@ -15,18 +15,16 @@
       "orchestration": "Orchestration"
     },
     "actions": {
-      "addGateway": "Add Gateway",
-      "testConnection": "Test Connection",
-      "saveChanges": "Save Changes",
+      "addGateway": "Add gateway",
+      "testConnection": "Test connection",
+      "saveChanges": "Save changes",
       "refresh": "Refresh",
-      "viewDetails": "View Details",
-      "editGateway": "Edit Gateway",
-      "syncNow": "Sync Now",
+      "viewDetails": "View details",
+      "editGateway": "Edit gateway",
+      "syncNow": "Sync now",
       "delete": "Delete",
-      "editRule": "Edit Rule",
-      "viewLogs": "View Logs",
-      "deleteRule": "Delete Rule",
-      "viewTraffic": "View Traffic",
+      "viewLogs": "View logs",
+      "viewTraffic": "View traffic",
       "settings": "Settings",
       "acknowledge": "Acknowledge"
     },
@@ -69,25 +67,31 @@
       "open": "Open"
     },
     "addDialog": {
-      "title": "Add Firewall Gateway",
-      "description": "Integrate an OPNsense, pfSense, MikroTik, or OpenWRT firewall to manage it from FreeSDN."
+      "title": "Add firewall gateway",
+      "description": "Integrate an OPNsense, pfSense, MikroTik, or OpenWrt firewall to manage it from FreeSDN."
     },
     "editDialog": {
-      "title": "Edit Gateway · {{name}}",
-      "description": "Update connection settings, credentials, or sync configuration."
+      "title": "Edit gateway · {{name}}",
+      "description": "Update connection settings, credentials, or sync configuration.",
+      "moveNeedsSecret": {
+        "apiSecret": "A new address needs the API secret again: the stored one is never sent to a new address.",
+        "apiKey": "A new address needs the API key again: the stored one is never sent to a new address.",
+        "password": "A new address needs the password again: the stored one is never sent to a new address.",
+        "username": "A new address needs the username again."
+      }
     },
     "fields": {
       "name": "Name",
-      "namePlaceholder": "e.g. Main Office Firewall",
-      "firewallSoftware": "Firewall Software",
+      "namePlaceholder": "e.g. Main office firewall",
+      "firewallSoftware": "Firewall software",
       "selectFirewallType": "Select firewall type",
       "hostIp": "Host / IP",
       "hostPlaceholder": "e.g. 192.168.1.1 or fw.example.com",
       "port": "Port",
-      "apiKey": "API Key",
+      "apiKey": "API key",
       "apiKeyPlaceholder": "API key from System → Users → API keys",
       "apiKeyKeepPlaceholder": "Leave blank to keep existing key",
-      "apiSecret": "API Secret",
+      "apiSecret": "API secret",
       "apiSecretPlaceholder": "API secret",
       "apiSecretKeepPlaceholder": "Leave blank to keep existing secret",
       "username": "Username",
@@ -98,77 +102,80 @@
       "keepCurrentCredentials": "Leave empty to keep current credentials",
       "descriptionOptional": "Description (optional)",
       "descriptionPlaceholder": "Brief description",
-      "siteLocationOptional": "Site / Location (optional)",
-      "siteLocation": "Site / Location",
-      "assignToSite": "Assign to a site...",
+      "siteLocationOptional": "Site / location (optional)",
+      "siteLocation": "Site / location",
+      "assignToSite": "Assign to a site…",
       "noSite": "No site",
       "siteBindHint": "Bind this gateway to a site for cross-device referencing",
       "siteBindHintOmada": "Bind to a site for cross-device referencing with Omada and other controllers",
       "cannotBeChanged": "(cannot be changed)",
       "verifySsl": "Verify SSL certificate",
       "insecureTlsWarning": "Certificate verification is disabled. The gateway identity will not be checked, exposing credentials to interception. Prefer a trusted certificate or install the device CA in the backend trust store.",
-      "syncConfiguration": "Sync Configuration",
+      "syncConfiguration": "Sync configuration",
       "enableAutoSync": "Enable automatic sync",
-      "syncInterval": "Sync Interval (seconds)"
+      "syncInterval": "Sync interval (seconds)"
     },
     "vendorFilter": {
-      "all": "All Vendors"
+      "all": "All vendors"
     },
     "stats": {
       "gateways": "Gateways",
       "online": "Online",
       "offline": "Offline",
       "rules": "Rules",
-      "vpnUp": "VPN Up",
-      "idsAlerts": "IDS Alerts",
-      "firewallRules": "Firewall Rules",
-      "natRules": "NAT Rules",
-      "vpnConnected": "VPN Connected",
-      "totalGateways": "Total Gateways",
+      "vpnUp": "VPN up",
+      "idsAlerts": "IDS alerts",
+      "firewallRules": "Firewall rules",
+      "natRules": "NAT rules",
+      "vpnConnected": "VPN connected",
+      "totalGateways": "Total gateways",
       "syncOk": "Sync OK",
-      "totalTunnels": "Total Tunnels",
+      "totalTunnels": "Total tunnels",
       "connected": "Connected",
       "disconnected": "Disconnected",
       "errors": "Errors",
-      "totalAlerts": "Total Alerts",
+      "totalAlerts": "Total alerts",
       "critical": "Critical",
       "high": "High",
       "medium": "Medium",
       "unacknowledged": "Unacknowledged"
     },
     "dashboard": {
-      "gatewayIntegrations": "Gateway Integrations",
+      "gatewayIntegrations": "Gateway integrations",
       "emptyTitle": "No firewalls connected",
       "emptyDescription": "Add an OPNsense, pfSense, or MikroTik gateway to start managing your network security.",
-      "securityOverview": "Security Overview",
-      "recentAlerts": "Recent Alerts",
-      "recentTraffic": "Recent Traffic"
+      "securityOverview": "Security overview",
+      "recentAlerts": "Recent alerts",
+      "recentTraffic": "Recent traffic"
     },
     "gateways": {
       "title": "Gateways",
-      "searchPlaceholder": "Search gateways..."
+      "searchPlaceholder": "Search gateways…"
     },
     "rules": {
-      "title": "Firewall Rules",
-      "searchPlaceholder": "Search rules..."
+      "title": "Firewall rules",
+      "searchPlaceholder": "Search rules…",
+      "recordOnly": "These are FreeSDN's records of rules. They are not sent to a gateway.",
+      "gatewayRulesLink": "To change a gateway's own rules, open it from Gateways.",
+      "readOnly": "The list is read-only."
     },
     "nat": {
-      "title": "NAT Rules",
-      "searchPlaceholder": "Search NAT rules..."
+      "title": "NAT rules",
+      "searchPlaceholder": "Search NAT rules…"
     },
     "vpn": {
-      "title": "VPN Tunnels",
+      "title": "VPN tunnels",
       "description": "Site-to-site and remote access VPN connections",
-      "searchPlaceholder": "Search VPN tunnels..."
+      "searchPlaceholder": "Search VPN tunnels…"
     },
     "ids": {
-      "title": "IDS/IPS Alerts",
+      "title": "IDS/IPS alerts",
       "description": "Intrusion detection and prevention alerts",
-      "searchPlaceholder": "Search IDS alerts..."
+      "searchPlaceholder": "Search IDS alerts…"
     },
     "logs": {
-      "title": "Firewall Logs",
-      "searchPlaceholder": "Search logs by IP, protocol..."
+      "title": "Firewall logs",
+      "searchPlaceholder": "Search logs by IP, protocol…"
     },
     "gatewayColumns": {
       "gateway": "Gateway",
@@ -177,7 +184,7 @@
       "address": "Address",
       "status": "Status",
       "sync": "Sync",
-      "lastSeen": "Last Seen"
+      "lastSeen": "Last seen"
     },
     "ruleColumns": {
       "rule": "Rule",
@@ -232,11 +239,9 @@
     },
     "confirm": {
       "deleteGateway": "Delete gateway \"{{name}}\"? This cannot be undone.",
-      "deleteRule": "Delete rule \"{{name}}\"?",
       "deleteGatewayTitle": "Delete gateway \"{{name}}\"?",
       "deleteGatewayBody": "FreeSDN stops managing and monitoring this gateway and removes it from the device list and site role maps. Nothing is changed on the gateway itself.",
-      "deleteGatewayAction": "Delete gateway",
-      "deleteRuleBody": "This removes FreeSDN's record of the rule only. Nothing is changed on the gateway."
+      "deleteGatewayAction": "Delete gateway"
     },
     "errors": {
       "partialLoad": "Some data failed to load. Results may be incomplete."
@@ -248,7 +253,9 @@
       "connectionFailed": "Connection failed",
       "testFailed": "Test failed",
       "connectionTestFailed": "Connection test failed",
-      "gatewayFallback": "Gateway"
+      "gatewayFallback": "Gateway",
+      "syncDone": "Sync finished",
+      "syncFailed": "Sync failed"
     }
   },
   "MikroTikFirewallTab": {
@@ -300,14 +307,14 @@
     },
     "filter": {
       "title": "Filter rules",
-      "description": "``/ip/firewall/filter`` chains · drag the grip to reorder, then stage the new order",
+      "description": "Filter rules by chain. Drag the grip to reorder, then stage the new order.",
       "loadError": "Failed to load filter rules",
       "emptyTitle": "No filter rules",
       "emptyDescription": "The /ip/firewall/filter chain is empty."
     },
     "nat": {
       "title": "NAT rules",
-      "description": "``/ip/firewall/nat`` chains · srcnat & dstnat",
+      "description": "Source and destination NAT rules by chain.",
       "loadError": "Failed to load NAT rules",
       "emptyTitle": "No NAT rules",
       "emptyDescription": "The /ip/firewall/nat chains are empty."
@@ -341,12 +348,12 @@
     "filterDialog": {
       "editTitle": "Edit filter rule",
       "addTitle": "Add filter rule",
-      "description": "Stage a change to RouterOS ``/ip/firewall/filter``."
+      "description": "Stage a change to RouterOS /ip/firewall/filter."
     },
     "natDialog": {
       "editTitle": "Edit NAT rule",
       "addTitle": "Add NAT rule",
-      "description": "Stage a change to RouterOS ``/ip/firewall/nat``."
+      "description": "Stage a change to RouterOS /ip/firewall/nat."
     },
     "deleteDialog": {
       "title": "Stage delete · {{kind}}?",
@@ -363,11 +370,11 @@
       "test": "Test",
       "reboot": "Reboot",
       "cancel": "Cancel",
-      "rebootNow": "Reboot Now"
+      "rebootNow": "Reboot now"
     },
     "notFound": {
       "title": "Gateway not found",
-      "back": "Back to Gateways"
+      "back": "Back to gateways"
     },
     "errors": {
       "partialLoad": "Some data failed to load. Results may be incomplete."
@@ -379,15 +386,13 @@
       "unknown": "Unknown",
       "version": "Version",
       "storedVersion": "{{version}} (stored)",
-      "lastSync": "Last Sync",
-      "never": "Never",
-      "capabilities": "Capabilities",
-      "noneDetected": "None detected"
+      "lastSync": "Last sync",
+      "never": "Never"
     },
     "tabs": {
       "overview": "Overview",
-      "firewallRules": "Firewall Rules",
-      "natPortFwd": "NAT / Port Fwd",
+      "firewallRules": "Firewall rules",
+      "natPortFwd": "NAT / port fwd",
       "vpn": "VPN",
       "interfaces": "Interfaces",
       "dhcp": "DHCP",
@@ -395,14 +400,14 @@
       "aliases": "Aliases",
       "routingArp": "Routing / ARP",
       "idsIps": "IDS / IPS",
-      "trafficShaper": "Traffic Shaper",
+      "trafficShaper": "Traffic shaper",
       "services": "Services",
       "backups": "Backups",
       "system": "System",
       "monitoring": "Monitoring",
       "diagnostics": "Diagnostics",
       "logs": "Logs",
-      "syncLog": "Sync Log",
+      "syncLog": "Sync log",
       "ip": "IP",
       "firewall": "Firewall",
       "hotspot": "Hotspot",
@@ -416,9 +421,9 @@
       "started": "Started",
       "status": "Status",
       "duration": "Duration",
-      "itemsSynced": "Items Synced",
-      "failed": "Failed",
-      "error": "Error"
+      "itemsSynced": "Items synced",
+      "error": "Error",
+      "notStored": "Not stored: {{sections}}"
     },
     "logColumns": {
       "time": "Time",
@@ -435,8 +440,6 @@
       "connectionFailed": "Connection failed",
       "error": "Error",
       "testFailed": "Test failed",
-      "syncTriggered": "Sync triggered",
-      "syncTriggeredDesc": "Full sync has been started.",
       "syncFailed": "Sync failed",
       "syncFailedDesc": "Could not start sync",
       "operationFailed": "Operation failed",
@@ -450,21 +453,23 @@
       "rebootInitiatedDesc": "The gateway is rebooting · it will be offline briefly.",
       "rebootFailed": "Reboot failed",
       "diagnosticFailed": "{{label}} failed",
-      "deviceBusy": "Gateway busy"
+      "deviceBusy": "Gateway busy",
+      "syncDone": "Sync finished",
+      "syncStatusOnly": "FreeSDN read the gateway's status. A full rule sync is not available yet."
     },
     "resources": {
-      "firewallRule": "Firewall Rule",
-      "natRule": "NAT Rule",
-      "portForward": "Port Forward",
-      "wireguardServer": "WireGuard Server",
-      "wireguardPeer": "WireGuard Peer",
-      "openvpnInstance": "OpenVPN Instance",
-      "staticMapping": "Static Mapping",
-      "dnsOverride": "DNS Override",
-      "domainOverride": "Domain Override",
+      "firewallRule": "Firewall rule",
+      "natRule": "NAT rule",
+      "portForward": "Port forward",
+      "wireguardServer": "WireGuard server",
+      "wireguardPeer": "WireGuard peer",
+      "openvpnInstance": "OpenVPN instance",
+      "staticMapping": "Static mapping",
+      "dnsOverride": "DNS override",
+      "domainOverride": "Domain override",
       "alias": "Alias",
-      "staticRoute": "Static Route",
-      "shaperPipe": "Shaper Pipe",
+      "staticRoute": "Static route",
+      "shaperPipe": "Shaper pipe",
       "queue": "Queue",
       "rule": "Rule",
       "backup": "Backup"
@@ -489,10 +494,23 @@
       "gatewayHalted": "Gateway halted"
     },
     "rebootDialog": {
-      "title": "Reboot Gateway?",
+      "title": "Reboot gateway?",
       "intro": "This will reboot",
       "target": "({{vendor}} at {{host}}).",
       "warning": "The gateway will be offline for 1-3 minutes. All active VPN tunnels and sessions will be interrupted."
+    },
+    "syncSections": {
+      "firewall_rules": "firewall rules",
+      "nat_rules": "NAT rules",
+      "interfaces": "interfaces",
+      "dhcp_leases": "DHCP leases",
+      "vpn_tunnels": "VPN tunnels"
+    },
+    "download": {
+      "started": "Configuration download started",
+      "protect": "Protect this file: it may contain gateway passwords, keys and other secrets.",
+      "failed": "Configuration download failed",
+      "failureHelp": "The configuration could not be downloaded. Check your permissions and the gateway connection."
     }
   },
   "GatewaySystemTab": {
@@ -504,24 +522,24 @@
       "enabled": "Enabled"
     },
     "actions": {
-      "checkUpdates": "Check Updates",
-      "downloadConfig": "Download Config",
+      "checkUpdates": "Check updates",
+      "downloadConfig": "Download config",
       "halt": "Halt",
-      "haltConfirm": "This will HALT (power off) the gateway. Are you sure?",
+      "haltConfirm": "This will halt the gateway. Are you sure?",
       "haltTitle": "Halt this gateway?",
-      "haltBody": "The gateway powers off right away. Every network that routes through it loses connectivity, and FreeSDN cannot turn it back on: someone has to power it on at the device.",
+      "haltBody": "The gateway stops right away. Every network that routes through it loses connectivity, and FreeSDN cannot start it again: someone has to do that at the device. A gateway may stay powered on after it halts (a virtual machine often does); then it has to be powered off and on.",
       "haltAction": "Halt gateway"
     },
     "packages": {
-      "title": "Installed Packages",
+      "title": "Installed packages",
       "empty": "No packages found"
     },
     "plugins": {
-      "title": "Installed Plugins",
+      "title": "Installed plugins",
       "empty": "No plugins found"
     },
     "cron": {
-      "title": "Cron Jobs",
+      "title": "Cron jobs",
       "columns": {
         "description": "Description",
         "schedule": "Schedule",
@@ -530,19 +548,20 @@
       }
     },
     "trust": {
-      "title": "Certificate Management",
+      "title": "Certificate management",
       "description": "Trust store: certificates, CAs, and CRLs",
       "certificates": "Certificates",
-      "certificateAuthorities": "Certificate Authorities",
-      "revocationLists": "Revocation Lists",
+      "certificateAuthorities": "Certificate authorities",
+      "revocationLists": "Revocation lists",
       "empty": "No certificates, CAs or configured revocation lists were returned.",
       "columns": {
         "name": "Name",
         "dn": "DN",
-        "keyLength": "Key Length",
-        "inUse": "In Use",
+        "keyLength": "Key",
+        "inUse": "In use",
         "ca": "CA",
-        "type": "Type"
+        "type": "Type",
+        "expires": "Expires"
       },
       "unavailable": "Trust-store inventory is unavailable. No counts can be confirmed.",
       "retry": "Retry trust-store check"
@@ -554,14 +573,14 @@
       "accounts": "Accounts",
       "validations": "Validations",
       "actions": "Actions",
-      "certificatesHeading": "ACME Certificates",
-      "accountsHeading": "ACME Accounts",
+      "certificatesHeading": "ACME certificates",
+      "accountsHeading": "ACME accounts",
       "empty": "No ACME certificates, accounts, validations or actions were returned.",
       "columns": {
         "name": "Name",
         "domains": "Domain(s)",
         "account": "Account",
-        "lastUpdate": "Last Update",
+        "lastUpdate": "Last update",
         "status": "Configuration",
         "email": "Email",
         "ca": "CA"
@@ -572,7 +591,7 @@
       "disabled": "Disabled in configuration"
     },
     "syslog": {
-      "title": "Syslog Destinations",
+      "title": "Syslog destinations",
       "description": "Remote syslog forwarding targets",
       "empty": "No syslog destinations configured.",
       "defaultDestination": "Destination {{n}}",
@@ -586,24 +605,51 @@
       }
     },
     "ha": {
-      "title": "High Availability & Config Sync",
+      "title": "High availability & config sync",
       "description": "CARP HA status and configuration synchronization",
-      "empty": "HA/Config Sync not available. This may require CARP configuration."
+      "empty": "HA/Config Sync not available. This may require CARP configuration.",
+      "fields": {
+        "enabled": "Enabled",
+        "disable_preempt": "Preemption disabled",
+        "disconnect_dialup": "Disconnect dial-up on failover",
+        "pfsync_enabled": "State sync (pfsync)",
+        "pfsync_interface": "pfsync interface",
+        "pfsync_peer": "pfsync peer",
+        "sync_interface": "Sync interface",
+        "remote_system": "Sync target",
+        "remote_user": "Sync user",
+        "sync_config_to_ip": "Sync config to",
+        "sync_rules": "Sync firewall rules",
+        "sync_schedules": "Sync schedules",
+        "sync_aliases": "Sync aliases",
+        "sync_nat": "Sync NAT",
+        "sync_dhcpd": "Sync DHCP server",
+        "sync_openvpn": "Sync OpenVPN",
+        "sync_ipsec": "Sync IPsec",
+        "sync_static_routes": "Sync static routes",
+        "sync_users": "Sync users and groups",
+        "sync_auth_servers": "Sync authentication servers",
+        "sync_vlans": "Sync virtual IPs",
+        "pfsync_version": "pfsync version",
+        "pfsync_defer": "Defer packets until synced",
+        "verify_peer": "Verify peer certificate",
+        "sync_items": "Synced sections"
+      }
     },
     "lifecycle": {
-      "title": "Certificate Lifecycle",
+      "title": "Certificate lifecycle",
       "description": "Certificates expiring within 30 days",
       "checking": "Checking certificates…",
-      "totalCertificates": "Total Certificates",
+      "totalCertificates": "Total certificates",
       "valid": "Valid",
-      "expiringSoon": "Expiring Soon",
+      "expiringSoon": "Expiring soon",
       "expired": "Expired",
       "allValid": "All certificates are valid",
       "columns": {
         "certificate": "Certificate",
         "cn": "CN",
         "status": "Status",
-        "daysRemaining": "Days Remaining",
+        "daysRemaining": "Days remaining",
         "expires": "Expires"
       },
       "unavailable": "Certificate status is unavailable. No health assessment can be made.",
@@ -611,42 +657,63 @@
       "unknown": "Unknown expiry",
       "unknownExpiry": "Some certificate expiry dates could not be read. Verify them on the gateway.",
       "empty": "No certificates were returned."
+    },
+    "changelog": {
+      "title": "Firmware changelogs",
+      "description": "The release notes this firewall has downloaded from its update mirror.",
+      "empty": "None downloaded yet. OPNsense lists its changelogs once it has fetched them from its update mirror.",
+      "fields": {
+        "version": "Version",
+        "date": "Date"
+      }
     }
   },
   "GatewayServicesTab": {
     "haproxy": {
-      "title": "HAProxy · Load Balancer",
+      "title": "HAProxy · load balancer",
       "description": "Frontends, backends, and real servers",
       "frontends": "Frontends",
       "backends": "Backends",
       "servers": "Servers",
-      "realServers": "Real Servers",
+      "realServers": "Real servers",
       "empty": "No HAProxy configuration found. Install and configure os-haproxy to use the load balancer."
     },
     "captivePortal": {
-      "title": "Captive Portal",
+      "title": "Captive portal",
       "description": "Guest WiFi zones and active sessions",
-      "zoneFallback": "Zone {{n}}"
+      "zoneFallback": "Zone {{n}}",
+      "sessionsTitle": "Signed in now",
+      "sessionsEmpty": "No one is signed in to the portal.",
+      "anonymous": "Not named",
+      "col": {
+        "user": "User",
+        "ip": "IP address",
+        "mac": "MAC address",
+        "zone": "Zone",
+        "since": "Signed in",
+        "in": "In",
+        "out": "Out"
+      }
     },
     "services": {
-      "title": "System Services",
+      "title": "System services",
       "description": "Running services on {{vendor}} · click to start / stop / restart",
       "running": "Running",
       "stopped": "Stopped",
       "empty": "No services data available"
     },
     "proxy": {
-      "title": "Web Proxy (Squid)",
+      "title": "Web proxy (Squid)",
       "description": "HTTP/HTTPS proxy settings and status",
       "loading": "Loading proxy settings…",
-      "proxyStatus": "Proxy Status",
+      "proxyStatus": "Proxy status",
       "service": "Service",
-      "sslBumping": "SSL Bumping",
+      "sslBumping": "SSL bumping",
       "cache": "Cache",
-      "cacheSize": "Cache Size"
+      "cacheSize": "Cache size"
     },
     "blacklists": {
-      "title": "Proxy Blacklists",
+      "title": "Proxy blacklists",
       "description": "Remote ACL / blacklist feeds",
       "loading": "Loading blacklists…",
       "empty": "No remote blacklists configured"
@@ -655,20 +722,20 @@
       "name": "Name",
       "bind": "Bind",
       "mode": "Mode",
-      "defaultBackend": "Default Backend",
+      "defaultBackend": "Default backend",
       "ssl": "SSL",
       "status": "Status",
       "algorithm": "Algorithm",
-      "healthCheck": "Health Check",
+      "healthCheck": "Health check",
       "persistence": "Persistence",
       "address": "Address",
       "port": "Port",
       "weight": "Weight",
       "zoneId": "Zone ID",
       "interfaces": "Interfaces",
-      "authServers": "Auth Servers",
-      "idleTimeout": "Idle Timeout",
-      "hardTimeout": "Hard Timeout",
+      "authServers": "Auth servers",
+      "idleTimeout": "Idle timeout",
+      "hardTimeout": "Hard timeout",
       "concurrent": "Concurrent",
       "enabled": "Enabled",
       "filename": "Filename",
@@ -737,11 +804,11 @@
       "description": "Physical ports · read-only counters and link state",
       "loadError": "Failed to load ethernet interfaces",
       "emptyTitle": "No ethernet interfaces",
-      "emptyDescription": "RouterOS returned no /interface/ethernet rows."
+      "emptyDescription": "RouterOS returned no Ethernet interfaces."
     },
     "bridges": {
       "title": "Bridges",
-      "description": "L2 bridge interfaces · CRUD operations stage via Pending Changes",
+      "description": "Layer 2 bridges. Changes are staged in Pending changes.",
       "loadError": "Failed to load bridges",
       "emptyTitle": "No bridges configured",
       "emptyDescription": "Add a bridge to group ports into a single L2 segment."
@@ -751,7 +818,7 @@
       "description": "Wireless interfaces from /interface · read-only with enable/disable toggle",
       "loadError": "Failed to load interfaces",
       "emptyTitle": "No wireless interfaces",
-      "emptyDescription": "No wireless-type rows found. The wireless package may not be installed on this RouterOS."
+      "emptyDescription": "No wireless interfaces found. The wireless package may not be installed on this router."
     },
     "bridgeDialog": {
       "addTitle": "Add bridge",
@@ -799,17 +866,17 @@
     },
     "simple": {
       "title": "Simple queues",
-      "description": "``/queue/simple`` rows · per-target rate caps · full CRUD",
+      "description": "Rate limits per target. Add, edit and delete.",
       "loadError": "Failed to load simple queues",
       "emptyTitle": "No simple queues",
-      "emptyDescription": "No /queue/simple rows on this router."
+      "emptyDescription": "No simple queues on this router."
     },
     "tree": {
       "title": "Queue tree (HTB)",
-      "description": "``/queue/tree`` rows · read-only for now. A hierarchical editor is planned; shown here so operators can review the active tree.",
+      "description": "Read-only for now. A hierarchical editor is planned; the active tree is shown here for review.",
       "loadError": "Failed to load queue tree",
       "emptyTitle": "No queue tree",
-      "emptyDescription": "No /queue/tree rows on this router."
+      "emptyDescription": "No queue tree on this router."
     },
     "columns": {
       "name": "Name",
@@ -832,7 +899,7 @@
     "dialog": {
       "editTitle": "Edit simple queue",
       "addTitle": "Add simple queue",
-      "description": "Stage a change to RouterOS ``/queue/simple``."
+      "description": "Stage a change to RouterOS /queue/simple."
     },
     "form": {
       "name": "Name",
@@ -891,14 +958,14 @@
     },
     "static": {
       "title": "Static DNS entries",
-      "description": "/ip/dns/static rows · full CRUD",
+      "description": "Static DNS entries. Add, edit and delete.",
       "loadError": "Failed to load DNS static",
       "emptyTitle": "No static DNS entries",
-      "emptyDescription": "No /ip/dns/static rows on this router."
+      "emptyDescription": "No static DNS entries on this router."
     },
     "cache": {
       "title": "DNS cache",
-      "description": "/ip/dns/cache rows · read-only · refresh on demand",
+      "description": "Cached DNS answers. Read-only; refresh on demand.",
       "loadError": "Failed to load DNS cache",
       "emptyTitle": "DNS cache is empty",
       "emptyDescription": "No cached entries, RouterOS hasn't resolved anything recently."
@@ -933,12 +1000,12 @@
   },
   "GatewayDhcpTab": {
     "leases": {
-      "title": "DHCP Leases",
+      "title": "DHCP leases",
       "description": "Active DHCP assignments",
-      "searchPlaceholder": "Search leases...",
+      "searchPlaceholder": "Search leases…",
       "unknownStatus": "unknown",
       "columns": {
-        "ipAddress": "IP Address",
+        "ipAddress": "IP address",
         "mac": "MAC",
         "hostname": "Hostname",
         "interface": "Interface",
@@ -947,10 +1014,10 @@
       }
     },
     "static": {
-      "title": "Static Mappings",
+      "title": "Static mappings",
       "description": "Reserved DHCP addresses (MAC → IP)",
-      "addMapping": "Add Mapping",
-      "searchPlaceholder": "Search static maps...",
+      "addMapping": "Add mapping",
+      "searchPlaceholder": "Search static maps…",
       "columns": {
         "mac": "MAC",
         "ip": "IP",
@@ -960,7 +1027,7 @@
       }
     },
     "keaSubnets": {
-      "title": "Kea · DHCPv4 Subnets",
+      "title": "Kea · DHCPv4 subnets",
       "description": "Kea DHCP server subnet configurations",
       "empty": "No Kea DHCPv4 subnets configured. Use Kea DHCP server (os-kea) for subnet management.",
       "columns": {
@@ -969,32 +1036,57 @@
         "pools": "Pools",
         "interface": "Interface",
         "gateway": "Gateway",
-        "dnsServers": "DNS Servers"
+        "dnsServers": "DNS servers"
+      }
+    },
+    "keaV6Subnets": {
+      "title": "Kea · DHCPv6 subnets",
+      "description": "IPv6 subnets the Kea DHCP server hands out addresses and prefixes in",
+      "empty": "No Kea DHCPv6 subnets configured.",
+      "columns": {
+        "pdPools": "Prefix delegation"
       }
     },
     "keaLeases": {
-      "title": "Kea · Active Leases",
-      "description": "Active IPv4 leases from the Kea DHCP server",
-      "empty": "No active Kea DHCP leases found.",
+      "title": "Kea · leases",
+      "description": "IPv4 leases from the Kea DHCP server, with their state",
+      "empty": "No Kea DHCP leases found.",
       "columns": {
-        "ipAddress": "IP Address",
-        "macAddress": "MAC Address",
+        "ipAddress": "IP address",
+        "macAddress": "MAC address",
         "hostname": "Hostname",
         "state": "State",
         "expires": "Expires",
         "subnetId": "Subnet ID"
+      },
+      "states": {
+        "active": "Active",
+        "declined": "Declined",
+        "expired": "Expired"
+      }
+    },
+    "keaReservations": {
+      "title": "Kea · static reservations",
+      "description": "Fixed addresses the Kea DHCP server gives known devices",
+      "empty": "No Kea static reservations.",
+      "columns": {
+        "ipAddress": "IP address",
+        "macAddress": "MAC address",
+        "hostname": "Hostname",
+        "subnet": "Subnet",
+        "description": "Description"
       }
     },
     "relay": {
-      "title": "DHCP Relay",
+      "title": "DHCP relay",
       "description": "DHCP relay agent configuration",
       "loading": "Loading DHCP relay…",
       "status": "Status",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "relayServers": "Relay Servers",
+      "relayServers": "Relay servers",
       "interface": "Interface",
-      "agentInfo": "Agent Info (Option 82)"
+      "agentInfo": "Agent info (option 82)"
     }
   },
   "GatewayNatTab": {
@@ -1006,35 +1098,38 @@
       "target": "Target",
       "description": "Description",
       "interface": "Interface",
-      "destPort": "Dest Port",
+      "destPort": "Dest port",
       "enabled": "Enabled",
       "externalIp": "External IP",
       "internalIp": "Internal IP"
     },
     "actions": {
       "sourceNat": "Source NAT",
-      "addForward": "Add Forward"
+      "addForward": "Add forward"
     },
     "natRules": {
-      "title": "NAT Rules",
+      "title": "NAT rules",
       "description": "Source and destination NAT rules"
     },
     "portForwards": {
-      "title": "Port Forwards",
+      "title": "Port forwards",
       "description": "DNAT / port forwarding rules"
     },
     "binat": {
-      "title": "1:1 NAT (Binat) Rules",
+      "title": "1:1 NAT (Binat) rules",
       "description": "Static one-to-one network address translations",
       "loading": "Loading 1:1 NAT rules…"
     },
     "values": {
       "yes": "Yes",
       "no": "No"
-    }
+    },
+    "automatic": "Automatic",
+    "readOnly": "Read only",
+    "automaticHint": "OPNsense makes or keeps this rule itself and its API cannot change it. Change it in OPNsense itself."
   },
   "UniFiDevicesTab": {
-    "title": "UniFi Devices",
+    "title": "UniFi devices",
     "loading": "Loading devices…",
     "empty": "No adopted devices on this controller. Use the \"Stage by MAC\" form above to stage actions against a specific device.",
     "subtitle": {
@@ -1046,7 +1141,7 @@
     },
     "fields": {
       "port": "Port",
-      "poeMode": "PoE Mode"
+      "poeMode": "PoE mode"
     },
     "actions": {
       "restart": "Restart",
@@ -1086,26 +1181,26 @@
   },
   "GatewayOverviewTab": {
     "stats": {
-      "cpuUsage": "CPU Usage",
+      "cpuUsage": "CPU usage",
       "memory": "Memory",
       "disk": "Disk",
       "uptime": "Uptime",
       "version": "Version",
       "wanIp": "WAN IP",
-      "wanIpDescription": "Latency: {{latency}}, Loss: {{loss}}",
+      "wanIpDescription": "Latency: {{latency}}, loss: {{loss}}",
       "latencyValue": "{{value}} ms",
       "lossValue": "{{value}}%",
       "services": "Services",
       "servicesRunning": "{{count}} running",
       "servicesStopped": "{{count}} stopped",
-      "vpnTunnels": "VPN Tunnels"
+      "vpnTunnels": "VPN tunnels"
     },
     "gatewayInfo": {
-      "title": "Gateway Information",
+      "title": "Gateway information",
       "name": "Name",
       "vendor": "Vendor",
       "host": "Host",
-      "sslVerify": "SSL Verify",
+      "sslVerify": "SSL verify",
       "hostname": "Hostname",
       "version": "Version",
       "model": "Model",
@@ -1116,23 +1211,22 @@
       "updated": "Updated"
     },
     "firmware": {
-      "title": "Firmware & Sync",
+      "title": "Firmware & sync",
       "firmware": "Firmware",
-      "latestVersion": "Latest Version",
-      "updateAvailable": "Update Available",
+      "latestVersion": "Latest version",
+      "updateAvailable": "Update available",
       "updateYes": "Yes ({{version}})",
-      "autoSync": "Auto Sync",
+      "autoSync": "Auto sync",
       "interval": "Interval",
-      "syncStatus": "Sync Status",
-      "lastSync": "Last Sync",
+      "syncStatus": "Sync status",
+      "lastSync": "Last sync",
       "never": "Never",
-      "lastError": "Last Error",
-      "lastSeen": "Last Seen",
-      "capabilities": "Capabilities",
-      "lastSkipped": "Last Sync Skipped"
+      "lastError": "Last error",
+      "lastSeen": "Last seen",
+      "lastSkipped": "Last sync skipped"
     },
     "wanHealth": {
-      "title": "WAN Gateway Health",
+      "title": "WAN gateway health",
       "gatewayFallback": "GW {{index}}",
       "unknown": "Unknown",
       "ip": "IP:",
@@ -1153,8 +1247,24 @@
       }
     },
     "liveStatus": {
-      "title": "Live System Status",
-      "description": "Real-time data from the gateway"
+      "title": "Live system status",
+      "description": "Real-time data from the gateway",
+      "system": {
+        "messages": "System messages",
+        "platform": "Platform",
+        "cpu": "CPU",
+        "cpuUsage": "CPU usage",
+        "loadAverage": "Load average (1 / 5 / 15 min)",
+        "memory": "Memory",
+        "swap": "Swap",
+        "disk": "Disk",
+        "mbuf": "Network buffers (mbuf)",
+        "temperature": "Temperature",
+        "uptime": "Uptime",
+        "kernelPti": "Kernel PTI",
+        "mdsMitigation": "MDS mitigation"
+      },
+      "fullReply": "Full reply"
     },
     "common": {
       "unknown": "Unknown",
@@ -1172,53 +1282,77 @@
     },
     "actions": {
       "revert": "Revert",
-      "createBackup": "Create Backup",
+      "createBackup": "Create backup",
       "cancel": "Cancel",
-      "deleteBackup": "Delete backup {{filename}}"
+      "deleteBackup": "Delete backup {{filename}}",
+      "exportConfig": "Export configuration"
     },
     "backups": {
       "creationUnsupported": "Creating a saved backup is not supported by this adapter. Available history and configuration export are separate operations.",
-      "title": "Configuration Backups",
+      "title": "Configuration backups",
       "description": "Gateway configuration snapshots",
       "loading": "Loading backup history…",
       "unavailable": "Backup history is unavailable. No conclusion can be made about saved backups.",
       "retry": "Retry backup history"
     },
     "diff": {
-      "title": "Configuration Diff",
+      "title": "Configuration diff",
       "description": "Compare running config vs last backup",
       "generating": "Generating diff…",
       "unavailable": "Comparison unavailable. Both configuration documents must be retrieved successfully; no conclusion about changes can be made.",
       "retry": "Retry comparison",
-      "changesDetected": "Changes Detected",
-      "noChanges": "No Changes"
+      "comparedWith": "Compared with the configuration saved {{timestamp}}: {{description}}",
+      "changesDetected": "Changes detected",
+      "noChanges": "No changes"
     },
     "revertDialog": {
       "title": "Revert configuration?",
       "prefix": "Revert configuration to backup",
       "suffix": "? This overwrites the running config (rules, certs, users, VPNs), destructive and not undoable."
-    }
+    },
+    "sizeExact": "{{bytes}} bytes"
   },
   "GatewayAliasesTab": {
-    "title": "Firewall Aliases",
+    "title": "Firewall aliases",
     "description": "Named groups of hosts, networks, or ports used in rules",
-    "searchPlaceholder": "Search aliases...",
+    "descriptionOpenwrt": "Named address sets (fw4 ipsets) of hosts or networks used in rules",
+    "searchPlaceholder": "Search aliases…",
     "columns": {
       "name": "Name",
       "type": "Type",
+      "family": "Family",
       "content": "Content",
       "description": "Description",
       "enabled": "Enabled"
     },
     "actions": {
-      "addAlias": "Add Alias"
+      "addAlias": "Add alias"
+    },
+    "builtIn": "Built in",
+    "builtInHint": "OPNsense makes this alias itself and its API cannot change it. Change it in OPNsense itself.",
+    "types": {
+      "host": "Host(s)",
+      "network": "Network(s)",
+      "port": "Port(s)",
+      "url": "URL (IPs)",
+      "urltable": "URL table (IPs)",
+      "urljson": "URL table in JSON (IPs)",
+      "geoip": "GeoIP",
+      "mac": "MAC address",
+      "external": "External (advanced)",
+      "dynipv6host": "Dynamic IPv6 host",
+      "networkgroup": "Network group",
+      "asn": "BGP ASN",
+      "authgroup": "Authentication group",
+      "internal": "Internal (automatic)"
     }
   },
   "GatewayResourceDialogs": {
     "toast": {
       "successTitle": "Success",
       "errorTitle": "Error",
-      "operationFailed": "Operation failed"
+      "operationFailed": "Operation failed",
+      "alreadyExisted": "It was already there; nothing was changed."
     },
     "actions": {
       "cancel": "Cancel",
@@ -1229,7 +1363,7 @@
       "saving": "Saving…",
       "creating": "Creating…",
       "pushing": "Pushing…",
-      "pushRule": "Push Rule"
+      "pushRule": "Push rule"
     },
     "options": {
       "allow": "Allow",
@@ -1241,49 +1375,71 @@
       "yes": "Yes",
       "no": "No",
       "active": "Active",
-      "alertOnly": "Alert only"
+      "alertOnly": "Alert only",
+      "both": "Both",
+      "in": "In",
+      "out": "Out",
+      "targetPipe": "Pipe: {{name}}",
+      "targetQueue": "Queue: {{name}}",
+      "matcher": {
+        "default": "Default",
+        "ac": "Aho-Corasick",
+        "ac-ks": "Aho-Corasick, Ken Steele variant",
+        "hs": "Hyperscan"
+      }
     },
     "fields": {
       "action": "Action",
       "protocol": "Protocol",
       "source": "Source",
-      "sourcePort": "Source Port",
+      "sourcePort": "Source port",
       "destination": "Destination",
-      "destinationPort": "Destination Port",
+      "destinationPort": "Destination port",
       "interface": "Interface",
       "description": "Description",
       "hostname": "Hostname",
       "domain": "Domain",
-      "ipAddress": "IP Address",
-      "dnsServer": "DNS Server",
+      "ipAddress": "IP address",
+      "dnsServer": "DNS server",
       "port": "Port",
-      "macAddress": "MAC Address",
-      "extPort": "Ext. Port (dst)",
+      "macAddress": "MAC address",
+      "extPort": "Ext. port (dst)",
       "targetIp": "Target IP",
-      "targetPort": "Target Port",
-      "srcAddressOpt": "Src Address (opt)",
-      "sourceNetwork": "Source Network",
-      "destinationNetwork": "Destination Network",
-      "natTarget": "NAT Target (IP)",
+      "targetPort": "Target port",
+      "srcAddressOpt": "Src address (opt)",
+      "sourceNetwork": "Source network",
+      "destinationNetwork": "Destination network",
+      "natTarget": "NAT target (IP)",
       "name": "Name",
       "type": "Type",
-      "listenPort": "Listen Port",
-      "tunnelAddresses": "Tunnel Address (CIDR)",
-      "publicKey": "Public Key",
+      "listenPort": "Listen port",
+      "tunnelAddresses": "Tunnel address (CIDR)",
+      "publicKey": "Public key",
       "allowedIps": "Allowed IPs (one CIDR)",
       "endpointOptional": "Endpoint (optional)",
       "keepalive": "Keep-alive (sec)",
       "role": "Role",
-      "tunnelNetwork": "Tunnel Network",
-      "localNetwork": "Local Network",
+      "tunnelNetwork": "Tunnel network",
+      "wireGuardServer": "Server",
+      "localNetwork": "Local network",
       "gateway": "Gateway",
       "bandwidth": "Bandwidth",
       "unit": "Unit",
       "mask": "Mask",
-      "idsEnabled": "IDS Enabled",
-      "ipsMode": "IPS Mode (drop packets)",
-      "patternMatcher": "Pattern Matcher",
-      "interfacesCsv": "Interfaces (comma-separated)"
+      "idsEnabled": "IDS enabled",
+      "ipsMode": "IPS mode (drop packets)",
+      "patternMatcher": "Pattern matcher",
+      "interfacesCsv": "Interfaces (comma-separated)",
+      "pipe": "Pipe",
+      "weight": "Weight",
+      "shaperTarget": "Pipe or queue",
+      "direction": "Direction (on the interface)",
+      "sequence": "Order",
+      "sqmInterface": "Interface (OpenWrt SQM)",
+      "certificate": "Certificate",
+      "remoteServer": "Server address",
+      "ruleEnabled": "Enabled",
+      "logMatches": "Log matches"
     },
     "placeholders": {
       "any": "any",
@@ -1293,7 +1449,12 @@
       "base64PublicKey": "Base64 public key",
       "officeVpn": "Office VPN",
       "uploadLimit": "Upload limit",
-      "aliasEntry": "10.0.0.1 or 192.168.1.0/24"
+      "aliasEntry": "10.0.0.1 or 192.168.1.0/24",
+      "chooseServer": "Choose a server",
+      "choosePipe": "Choose a pipe",
+      "chooseTarget": "Choose a pipe or queue",
+      "positionLast": "After the last rule",
+      "chooseCertificate": "Choose a certificate"
     },
     "delete": {
       "title": "Delete {{resource}}",
@@ -1302,94 +1463,131 @@
       "confirmAfter": "? This will apply immediately to the gateway and cannot be undone."
     },
     "rule": {
-      "title": "Push Firewall Rule",
+      "title": "Push firewall rule",
       "description": "Create a new firewall rule on the gateway",
-      "successMsg": "Firewall rule pushed"
+      "successMsg": "Firewall rule pushed",
+      "positionHint": "Lower numbers are checked first; the Order column on the rules tab shows the current numbers. Left empty, OPNsense adds the rule after every existing rule, where a block rule does not affect traffic an earlier rule already allows.",
+      "titleEdit": "Edit firewall rule",
+      "descriptionEdit": "Change the rule on the gateway. Only the fields you change are written.",
+      "updated": "Firewall rule updated",
+      "moveHint": "Lower numbers are checked first; the Order column on the rules tab shows the current numbers. Change the number to move the rule."
     },
     "dnsOverride": {
-      "titleNew": "New DNS Host Override",
-      "titleEdit": "Edit DNS Host Override",
+      "titleNew": "New DNS host override",
+      "titleEdit": "Edit DNS host override",
       "description": "Map a hostname to an IP address",
       "created": "DNS override created",
       "updated": "DNS override updated"
     },
     "dnsDomainOverride": {
-      "titleNew": "New DNS Domain Override",
-      "titleEdit": "Edit DNS Domain Override",
+      "titleNew": "New DNS domain override",
+      "titleEdit": "Edit DNS domain override",
       "description": "Forward queries for a domain to a specific server",
       "created": "Domain override created",
       "updated": "Domain override updated"
     },
     "dhcpStatic": {
-      "titleNew": "New DHCP Static Mapping",
-      "titleEdit": "Edit DHCP Static Mapping",
+      "titleNew": "New DHCP static mapping",
+      "titleEdit": "Edit DHCP static mapping",
       "description": "Reserve an IP for a specific MAC address",
       "created": "Static mapping created",
       "updated": "Static mapping updated"
     },
     "portForward": {
-      "titleNew": "New Port Forward",
-      "titleEdit": "Edit Port Forward",
+      "titleNew": "New port forward",
+      "titleEdit": "Edit port forward",
       "description": "Forward external traffic to an internal host",
       "created": "Port forward created",
       "updated": "Port forward updated"
     },
     "sourceNat": {
-      "title": "New Source NAT Rule",
+      "title": "New source NAT rule",
       "description": "Masquerade or translate outbound traffic",
-      "created": "Source NAT rule created"
+      "created": "Source NAT rule created",
+      "titleEdit": "Edit source NAT rule",
+      "updated": "Source NAT rule updated"
     },
     "alias": {
-      "titleNew": "New Alias",
-      "titleEdit": "Edit Alias",
+      "titleNew": "New alias",
+      "titleEdit": "Edit alias",
       "description": "Named group of hosts, networks, or ports",
+      "descriptionOpenwrt": "Named set of hosts or networks",
       "created": "Alias created",
       "updated": "Alias updated",
       "addEntry": "Add entry",
       "contentLabel": "Content",
       "contentDescription": "Add one host, network, or port per row.",
+      "contentDescriptionOpenwrt": "Add one host or network per row, all IPv4 or all IPv6. A set keeps its family once created.",
       "emptyTitle": "No entries yet",
       "emptyDescription": "Click Add entry to create the first item.",
       "entryLabel": "Entry {{index}}",
       "removeEntry": "Remove entry {{index}}"
     },
-    "aliasTypes": {
-      "host": "Host(s)",
-      "network": "Network(s)",
-      "port": "Port(s)",
-      "url": "URL Table",
-      "external": "External"
-    },
     "wireGuardServer": {
-      "title": "New WireGuard Server",
+      "title": "New WireGuard server",
       "description": "Create a new WireGuard tunnel interface",
-      "created": "WireGuard server created"
+      "created": "WireGuard server created",
+      "titleEdit": "Edit WireGuard server",
+      "updated": "WireGuard server updated"
     },
     "wireGuardPeer": {
-      "title": "New WireGuard Peer",
+      "title": "New WireGuard peer",
       "description": "Add a peer to a WireGuard server",
-      "created": "WireGuard peer created"
+      "created": "WireGuard peer created",
+      "titleEdit": "Edit WireGuard peer",
+      "updated": "WireGuard peer updated"
     },
     "openVpn": {
-      "title": "New OpenVPN Instance",
+      "title": "New OpenVPN instance",
       "description": "Create an OpenVPN server or client",
-      "created": "OpenVPN instance created"
+      "created": "OpenVPN instance created",
+      "noCertificates": "The firewall has no certificate signed by a certificate authority. Make one under System > Trust in OPNsense, then come back.",
+      "noCertificatesPfsense": "The firewall has no certificate signed by a certificate authority. Make one under System > Certificates in pfSense, then come back.",
+      "certificatesFailed": "Could not read the firewall's certificates. Close this dialog and try again.",
+      "titleEdit": "Edit OpenVPN instance",
+      "descriptionEdit": "Change the instance as the firewall keeps it. A server stays a server.",
+      "updated": "OpenVPN instance updated",
+      "keepCertificate": "Keep the current certificate"
     },
     "staticRoute": {
-      "title": "New Static Route",
+      "title": "New static route",
       "description": "Add a manually configured route",
-      "created": "Static route created"
+      "created": "Static route created",
+      "titleEdit": "Edit static route",
+      "descriptionEdit": "Change the route as the gateway keeps it",
+      "updated": "Static route updated",
+      "interfaceHint": "The network the route leaves through. A new route goes on lan unless you pick another."
     },
     "shaperPipe": {
-      "title": "New Shaper Pipe",
+      "title": "New shaper pipe",
       "description": "Bandwidth limiter pipe",
-      "created": "Shaper pipe created"
+      "created": "Shaper pipe created",
+      "titleEdit": "Edit shaper pipe",
+      "descriptionEdit": "Change the pipe as the firewall keeps it",
+      "updated": "Shaper pipe updated"
+    },
+    "shaperQueue": {
+      "title": "New shaper queue",
+      "description": "Shares a pipe's bandwidth by weight",
+      "created": "Shaper queue created",
+      "titleEdit": "Edit shaper queue",
+      "descriptionEdit": "Change the queue as the firewall keeps it",
+      "updated": "Shaper queue updated"
+    },
+    "shaperRule": {
+      "title": "New shaper rule",
+      "description": "Sends matching traffic to a pipe or queue",
+      "created": "Shaper rule created",
+      "titleEdit": "Edit shaper rule",
+      "descriptionEdit": "Change the rule as the firewall keeps it.",
+      "updated": "Shaper rule updated"
     },
     "ids": {
-      "title": "Edit IDS/IPS Settings",
+      "title": "Edit IDS/IPS settings",
       "description": "Update intrusion detection configuration",
       "updated": "IDS settings updated"
-    }
+    },
+    "writesNow": "Saving writes this to the gateway at once. It is not staged for review."
   },
   "MikroTikIpTab": {
     "loading": "Loading RouterOS L3 config…",
@@ -1443,11 +1641,11 @@
     },
     "addresses": {
       "title": "IP addresses",
-      "description": "/ip/address rows · create + delete (RouterOS has no stable PATCH for this table)",
+      "description": "Add and delete only: RouterOS has no stable way to edit an address in place.",
       "add": "Add address",
       "loadError": "Failed to load IP addresses",
       "emptyTitle": "No IP addresses",
-      "emptyDescription": "No /ip/address rows on this router.",
+      "emptyDescription": "No IP addresses on this router.",
       "fallbackLabel": "address",
       "deleteAria": "Delete IP address {{label}}",
       "columns": {
@@ -1460,11 +1658,11 @@
     },
     "routes": {
       "title": "Static routes",
-      "description": "/ip/route rows · full CRUD",
+      "description": "Static routes. Add, edit and delete.",
       "add": "Add route",
       "loadError": "Failed to load routes",
       "emptyTitle": "No routes",
-      "emptyDescription": "No /ip/route rows on this router.",
+      "emptyDescription": "No routes on this router.",
       "fallbackLabel": "route",
       "rowLabel": "{{dst}} via {{gateway}}",
       "editAria": "Edit route {{label}}",
@@ -1479,7 +1677,7 @@
     },
     "pools": {
       "title": "IP pools",
-      "description": "/ip/pool rows · used by DHCP and PPP",
+      "description": "Address pools used by DHCP and PPP.",
       "add": "Add pool",
       "loadError": "Failed to load IP pools",
       "emptyTitle": "No IP pools",
@@ -1564,11 +1762,11 @@
     },
     "servers": {
       "title": "DHCP servers",
-      "description": "`/ip/dhcp-server` instances · full CRUD",
+      "description": "DHCP servers. Add, edit and delete.",
       "add": "Add server",
       "loadError": "Failed to load DHCP servers",
       "emptyTitle": "No DHCP servers",
-      "emptyDescription": "No /ip/dhcp-server rows on this router.",
+      "emptyDescription": "No DHCP servers on this router.",
       "fallbackLabel": "server",
       "editAria": "Edit DHCP server {{label}}",
       "deleteAria": "Delete DHCP server {{label}}"
@@ -1588,7 +1786,7 @@
       "description": "Dynamic leases from RouterOS · read-only with \"Make static\" action",
       "loadError": "Failed to load DHCP leases",
       "emptyTitle": "No active leases",
-      "emptyDescription": "No dynamic lease rows on this router right now."
+      "emptyDescription": "No dynamic leases on this router right now."
     },
     "leaseColumns": {
       "ip": "IP",
@@ -1601,7 +1799,7 @@
     },
     "static": {
       "title": "Static mappings",
-      "description": "`/ip/dhcp-server/lease` rows with dynamic=false · full CRUD",
+      "description": "Leases pinned to a MAC address. Add, edit and delete.",
       "add": "Add mapping",
       "emptyTitle": "No static mappings",
       "emptyDescription": "Add one to bind a MAC to an IP.",
@@ -1620,7 +1818,7 @@
     "serverDialog": {
       "editTitle": "Edit DHCP server",
       "addTitle": "Add DHCP server",
-      "description": "Stage a change to RouterOS `/ip/dhcp-server`."
+      "description": "Stage a change to RouterOS /ip/dhcp-server."
     },
     "serverForm": {
       "name": "Name",
@@ -1632,7 +1830,7 @@
     "staticDialog": {
       "editTitle": "Edit static mapping",
       "addTitle": "Add static mapping",
-      "description": "Stage a change to RouterOS `/ip/dhcp-server/lease` (dynamic=false)."
+      "description": "Stage a static lease on this router."
     },
     "staticForm": {
       "address": "IP address",
@@ -1693,7 +1891,7 @@
     },
     "currentState": {
       "title": "Current state",
-      "description": "/system/package/update · installed RouterOS version + last check.",
+      "description": "The installed RouterOS version and the last update check.",
       "loadError": "Failed to load firmware status",
       "empty": {
         "title": "Firmware status unavailable",
@@ -1720,7 +1918,7 @@
     },
     "packages": {
       "title": "Installed packages",
-      "description": "/system/package · per-package enable / disable / uninstall. Disabling a package takes effect on next reboot.",
+      "description": "Enable, disable or uninstall each package. Disabling a package takes effect on the next reboot.",
       "loadError": "Failed to load installed packages",
       "empty": {
         "title": "No packages reported",
@@ -1745,13 +1943,21 @@
       "tokenLabel": "Confirmation token",
       "targetVersion": "Target version:",
       "from": "from"
+    },
+    "packageDialog": {
+      "disableTitle": "Disable package {{name}}?",
+      "disableDescription": "RouterOS disables the package at its next reboot, not now. Until it is enabled again and the router reboots, everything the package provides stops working.",
+      "disableConfirm": "Stage disable",
+      "uninstallTitle": "Uninstall package {{name}}?",
+      "uninstallDescription": "RouterOS removes the package at its next reboot, not now. Getting it back means uploading its .npk for the same RouterOS version and rebooting again.",
+      "uninstallConfirm": "Stage uninstall"
     }
   },
   "AddGatewayPage": {
     "header": {
       "title": "Add Gateway",
       "subtitle": "Connect a firewall or router to FreeSDN",
-      "backToGateways": "Back to Gateways"
+      "backToGateways": "Back to gateways"
     },
     "steps": {
       "platform": "Platform",
@@ -1762,21 +1968,22 @@
     "actions": {
       "back": "Back",
       "next": "Next",
-      "saving": "Saving...",
-      "addGateway": "Add Gateway"
+      "saving": "Saving…",
+      "addGateway": "Add gateway"
     },
     "vendors": {
       "auth": {
-        "apiKey": "API Key Auth",
-        "basic": "Username/Password"
+        "apiKey": "API key auth",
+        "basic": "Username/password",
+        "apiKeyOrBasic": "API key or username/password"
       },
       "opnsense": {
         "description": "Open-source firewall and routing platform by Deciso B.V.",
         "docs": "Create API key in System → Access → Users → API keys"
       },
       "pfsense": {
-        "description": "Enterprise-grade firewall by Netgate (requires pfSense Plus w/ REST API)",
-        "docs": "Generate API credentials in System → REST API → Settings"
+        "description": "Netgate's open-source firewall (pfSense CE 2.8.1 or 2.9.x with the REST API package v2)",
+        "docs": "Install the pfSense REST API package (v2). Use a local pfSense user, or an API key from System → REST API → Keys."
       },
       "mikrotik": {
         "description": "RouterOS-powered networking platform (v7.1+ REST API)",
@@ -1789,14 +1996,14 @@
     },
     "credentials": {
       "connectionTitle": "{{vendor}} Connection",
-      "hostLabel": "Host / IP Address",
+      "hostLabel": "Host / IP address",
       "hostPlaceholder": "192.168.1.1 or firewall.local",
       "hostError": "Invalid host · use a hostname or IP address without spaces",
       "portLabel": "Port",
       "portError": "Port must be between 1 and 65535",
-      "apiKeyLabel": "API Key",
+      "apiKeyLabel": "API key",
       "apiKeyPlaceholder": "Enter API key",
-      "apiSecretLabel": "API Secret",
+      "apiSecretLabel": "API secret",
       "apiSecretPlaceholder": "Enter API secret",
       "usernameLabel": "Username",
       "passwordLabel": "Password",
@@ -1804,17 +2011,16 @@
       "verifySsl": "Verify SSL certificate"
     },
     "test": {
-      "title": "Test Connection",
+      "title": "Test connection",
       "description": "Verify that FreeSDN can reach your {{vendor}} at {{host}}:{{port}}",
       "prompt": "Click the button below to test the connection",
-      "testing": "Testing...",
-      "testButton": "Test Connection",
-      "connecting": "Connecting to {{host}}...",
-      "resultSuccess": "Connection Successful",
-      "resultFailed": "Connection Failed",
+      "testing": "Testing…",
+      "testButton": "Test connection",
+      "connecting": "Connecting to {{host}}…",
+      "resultSuccess": "Connection successful",
+      "resultFailed": "Connection failed",
       "failedFallback": "Connection test failed",
       "retest": "Re-test",
-      "detectedCapabilities": "Detected Capabilities",
       "details": {
         "hostname": "Hostname",
         "version": "Version",
@@ -1824,14 +2030,14 @@
       }
     },
     "configure": {
-      "title": "Configure Gateway",
+      "title": "Configure gateway",
       "description": "Set a name and sync preferences for this {{vendor}} integration",
-      "nameLabel": "Gateway Name",
+      "nameLabel": "Gateway name",
       "nameHelper": "A friendly name to identify this gateway in FreeSDN",
       "descriptionLabel": "Description (optional)",
       "descriptionPlaceholder": "e.g. Main office perimeter firewall",
       "sync": {
-        "heading": "Sync Settings",
+        "heading": "Sync settings",
         "enableLabel": "Enable automatic sync",
         "enableHelper": "Periodically pull status and configuration from this gateway",
         "intervalLabel": "Sync interval (seconds)",
@@ -1841,9 +2047,9 @@
         "heading": "Summary",
         "platform": "Platform",
         "host": "Host",
-        "detectedHostname": "Detected Hostname",
+        "detectedHostname": "Detected hostname",
         "version": "Version",
-        "autoSync": "Auto Sync",
+        "autoSync": "Auto sync",
         "everyN": "Every {{n}}s",
         "disabled": "Disabled"
       }
@@ -1883,7 +2089,7 @@
       "fields": {
         "name": "Name",
         "board": "Board",
-        "version": "RouterOS Version",
+        "version": "RouterOS version",
         "architecture": "Architecture",
         "serial": "Serial",
         "factoryFirmware": "Factory firmware",
@@ -1901,7 +2107,9 @@
         "dst": "DST"
       },
       "dstUnknown": "unknown",
-      "ntpNotice": "NTP servers are managed via the staged-change pipeline. The current values are not surfaced in this aggregated read, edit to overwrite primary / secondary servers and apply via the Pending Changes panel."
+      "ntpNotice": "NTP servers are managed via the staged-change pipeline. The current values are not surfaced in this aggregated read, edit to overwrite primary / secondary servers and apply via the Pending Changes panel.",
+      "dstOn": "In effect",
+      "dstOff": "Not in effect"
     },
     "resource": {
       "title": "Resource usage",
@@ -1936,14 +2144,14 @@
     "toasts": {
       "identityStaged": {
         "title": "Identity update staged",
-        "description": "Apply via Pending Changes."
+        "description": "Apply via pending changes."
       },
       "identityFailed": {
         "title": "Failed to stage identity change"
       },
       "ntpStaged": {
         "title": "NTP update staged",
-        "description": "Apply via Pending Changes."
+        "description": "Apply via pending changes."
       },
       "ntpFailed": {
         "title": "Failed to stage NTP change"
@@ -1957,16 +2165,18 @@
     },
     "status": {
       "running": "Running",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "disabled": "Disabled"
     },
     "actions": {
       "start": "Start",
       "stop": "Stop",
       "restart": "Restart",
-      "updateRules": "Update Rules",
+      "updateRules": "Update rules",
       "edit": "Edit",
-      "clearAlerts": "Clear Alerts",
-      "cancel": "Cancel"
+      "clearAlerts": "Clear alerts",
+      "cancel": "Cancel",
+      "editNeedsRead": "The IDS settings must be read from the gateway before they can be edited."
     },
     "alertColumns": {
       "time": "Time",
@@ -1977,12 +2187,12 @@
       "action": "Action"
     },
     "settings": {
-      "title": "IDS/IPS Settings",
+      "title": "IDS/IPS settings",
       "empty": "No IDS settings available",
       "fields": {
         "enabled": "Enabled",
-        "ipsMode": "IPS Mode",
-        "patternMatcher": "Pattern Matcher",
+        "ipsMode": "IPS mode",
+        "patternMatcher": "Pattern matcher",
         "interfaces": "Interfaces"
       },
       "values": {
@@ -1991,23 +2201,27 @@
       }
     },
     "alerts": {
-      "title": "IDS Alerts ({{count}})",
+      "title": "IDS alerts ({{count}})",
       "description": "Recent intrusion detection alerts",
-      "searchPlaceholder": "Search alerts..."
+      "searchPlaceholder": "Search alerts…"
     },
     "rulesets": {
-      "title": "IDS Rulesets",
-      "description": "Installed rule categories",
+      "title": "IDS rulesets",
+      "description": "Rule sets the firewall can download",
       "columns": {
         "name": "Name",
         "description": "Description",
-        "enabled": "Enabled"
-      }
+        "enabled": "Enabled",
+        "downloaded": "Downloaded"
+      },
+      "summary": "{{enabled}} of {{count}} enabled. Only enabled rule sets are used for detection.",
+      "documentation": "Documentation",
+      "notDownloaded": "Not downloaded"
     },
     "rules": {
-      "title": "IDS Rules ({{count}})",
+      "title": "IDS rules ({{count}})",
       "description": "Individual detection rules",
-      "searchPlaceholder": "Search IDS rules...",
+      "searchPlaceholder": "Search IDS rules…",
       "toggle": "Toggle",
       "columns": {
         "sid": "SID",
@@ -2024,16 +2238,18 @@
       "service": "Service",
       "unknown": "Unknown",
       "alerts": "Alerts",
-      "activeDecisions": "Active Decisions",
+      "activeDecisions": "Active decisions",
       "columns": {
-        "ipRange": "IP/Range",
+        "ipRange": "IP/range",
         "reason": "Origin / scope",
         "action": "Action",
         "expires": "Duration",
         "source": "Source"
       },
       "alertWindow": "Showing {{shown}} of {{total}} alerts. Only the first 50 records are retrieved.",
-      "decisionWindow": "Showing {{shown}} of {{total}} decisions. Only the first 50 records are retrieved."
+      "alertWindow_one": "Showing {{shown}} of {{total}} alert. Only the first 50 records are retrieved.",
+      "decisionWindow": "Showing {{shown}} of {{total}} decisions. Only the first 50 records are retrieved.",
+      "decisionWindow_one": "Showing {{shown}} of {{total}} decision. Only the first 50 records are retrieved."
     },
     "dialogs": {
       "clearAlerts": {
@@ -2056,40 +2272,49 @@
     },
     "stats": {
       "temperature": "Temperature",
-      "diskUsage": "Disk Usage",
+      "diskUsage": "Disk usage",
       "health": "Health",
       "healthy": "Healthy",
       "degraded": "Degraded",
-      "pfStates": "PF States"
+      "pfStates": "PF states",
+      "hottestSensor_one": "Hottest of {{count}} sensor",
+      "hottestSensor_other": "Hottest of {{count}} sensors",
+      "diskUsedOf": "{{used}} of {{total}} used",
+      "pfLimit": "Limit {{limit}}"
     },
     "traffic": {
-      "title": "Traffic Statistics",
+      "title": "Traffic statistics",
       "address": "Address",
-      "rateIn": "Rate In",
-      "rateOut": "Rate Out",
+      "rateIn": "Rate in",
+      "rateOut": "Rate out",
       "cumulative": "Cumulative",
       "noData": "No traffic data"
     },
     "healthCheck": {
-      "title": "Health Check Details"
+      "title": "Health check details",
+      "fields": {
+        "reachable": "Reachable",
+        "hostname": "Host name",
+        "uptime": "Uptime"
+      }
     },
     "gatewayHealth": {
-      "title": "Gateway Health",
+      "title": "Gateway health",
       "gatewayN": "Gateway {{n}}",
       "ip": "IP",
       "monitor": "Monitor",
       "latency": "Latency",
       "loss": "Loss",
-      "stddev": "Stddev"
+      "stddev": "Jitter"
     },
     "monit": {
       "title": "Monit",
       "description": "Service and system health monitoring",
       "loading": "Loading Monit…",
       "service": "Service",
-      "monitoredServices": "Monitored Services",
+      "monitoredServices": "Monitored services",
       "tests": "Tests",
-      "alertRules": "Alert Rules",
+      "alertRules": "Alert rules",
       "table": {
         "name": "Name",
         "type": "Type",
@@ -2103,9 +2328,9 @@
       "loading": "Loading Telegraf…",
       "enabled": "Enabled",
       "service": "Service",
-      "graphiteServer": "Graphite Server",
+      "graphiteServer": "Graphite server",
       "influxUrl": "InfluxDB URL",
-      "influxDatabase": "InfluxDB Database",
+      "influxDatabase": "InfluxDB database",
       "influxV2Url": "InfluxDB v2 URL"
     },
     "netflow": {
@@ -2115,8 +2340,8 @@
       "capture": "Capture",
       "service": "Service",
       "interfaces": "Interfaces",
-      "version": "NetFlow Version",
-      "listenPort": "Listen Port"
+      "version": "NetFlow version",
+      "listenPort": "Listen port"
     }
   },
   "MikroTikTopologyTab": {
@@ -2130,13 +2355,25 @@
     },
     "graph": {
       "title": "Topology graph",
-      "description": "Discovered neighbors across LLDP, CDP, and MNDP. {{count}} neighbor(s) reported by the device.",
+      "description_one": "Discovered neighbors across LLDP, CDP, and MNDP. {{count}} neighbor reported by the device.",
+      "description_other": "Discovered neighbors across LLDP, CDP, and MNDP. {{count}} neighbors reported by the device.",
       "loadError": "Failed to load topology",
       "legend": "Legend:",
       "empty": {
         "title": "No neighbors discovered",
         "description": "The device has not yet seen any L2 neighbors. This is normal on isolated networks (lab CHR) or before LLDP/CDP/MNDP traffic flows. Verify discovery is enabled on the right interface scope."
-      }
+      },
+      "partial": {
+        "message": "Part of the topology could not be read ({{reads}}). The graph shows what did answer.",
+        "retry": "Retry",
+        "reads": {
+          "identity": "router identity",
+          "interfaces": "interfaces",
+          "neighbors": "neighbors",
+          "lldp_neighbors": "LLDP neighbors"
+        }
+      },
+      "otherProtocol": "Other"
     },
     "settings": {
       "title": "Neighbor discovery settings",
@@ -2152,7 +2389,7 @@
     },
     "lldp": {
       "title": "LLDP per-interface",
-      "description": "/interface/lldp/interface, every interface with an LLDP neighbor visible.",
+      "description": "Every interface with an LLDP neighbor in view.",
       "loadError": "Failed to load LLDP interfaces",
       "empty": {
         "title": "No LLDP neighbors",
@@ -2167,9 +2404,9 @@
     },
     "dialog": {
       "title": "Edit neighbor discovery settings",
-      "description": "Stages a change to /ip/neighbor/discovery-settings. Empty fields leave the existing value unchanged.",
+      "description": "Stages a change to /ip/neighbor/discovery-settings. Only the fields you change are sent.",
       "protocolLabel": "Protocols enabled",
-      "protocolHelp": "Comma-separated list. RouterOS supports lldp, cdp, mndp.",
+      "protocolHelp": "Comma-separated list. RouterOS supports lldp, cdp, mndp. Leave empty to switch neighbor discovery off.",
       "scopeLabel": "Interface list",
       "scopeHelp": "Use all to listen everywhere, or a defined interface-list name.",
       "badge": "Edges in the topology graph are colored by source protocol.",
@@ -2190,6 +2427,7 @@
       "protocol": "Protocol",
       "source": "Source",
       "destination": "Destination",
+      "direction": "Direction",
       "queue": "Queue"
     },
     "values": {
@@ -2197,25 +2435,25 @@
       "no": "No"
     },
     "pipes": {
-      "title": "Shaper Pipes",
+      "title": "Shaper pipes",
       "description": "Bandwidth pipes"
     },
     "queues": {
-      "title": "Shaper Queues ({{count}})",
+      "title": "Shaper queues ({{count}})",
       "description": "Weighted fair queuing"
     },
     "rules": {
-      "title": "Shaper Rules ({{count}})",
+      "title": "Shaper rules ({{count}})",
       "description": "Traffic classification rules"
     },
     "actions": {
-      "addPipe": "Add Pipe",
-      "addQueue": "Add Queue",
-      "addRule": "Add Rule"
+      "addPipe": "Add pipe",
+      "addQueue": "Add queue",
+      "addRule": "Add rule"
     }
   },
   "UniFiNetworksTab": {
-    "title": "UniFi Networks",
+    "title": "UniFi networks",
     "siteLabel": "Site:",
     "description": "Stage VLAN create, plus per-network rename and delete. Subnet + DHCP fields are optional, leave empty for a VLAN-only (no L3) network.",
     "loading": "Loading…",
@@ -2307,10 +2545,12 @@
     }
   },
   "GatewayRulesTab": {
-    "title": "Firewall Rules",
+    "title": "Firewall rules",
     "liveRulesFrom": "Live rules from {{vendor}}",
-    "pushRule": "Push Rule",
-    "searchPlaceholder": "Search rules...",
+    "orderNote": "OPNsense checks its automatic rules (listed under the table) first, then the others by order number; a new rule without an order goes after them.",
+    "automatic": "Automatic",
+    "pushRule": "Push rule",
+    "searchPlaceholder": "Search rules…",
     "notSuffix": " (not)",
     "columns": {
       "action": "Action",
@@ -2322,18 +2562,23 @@
       "gateway": "Gateway",
       "description": "Description",
       "enabled": "Enabled",
-      "log": "Log"
-    }
+      "log": "Log",
+      "order": "Order"
+    },
+    "automaticGroup": "Automatic rules ({{count}})",
+    "automaticNote": "OPNsense makes these rules itself. They can be changed only in OPNsense.",
+    "readOnly": "Read only",
+    "readOnlyHint": "OPNsense's API cannot change this rule (its old rules page keeps it). Change it in OPNsense itself."
   },
   "GatewayLogsTab": {
-    "title": "System & Firewall Logs",
+    "title": "System & firewall logs",
     "description": "Recent log entries from the gateway",
     "tabs": {
       "firewall": "Firewall",
       "system": "System"
     },
-    "searchFirewall": "Search firewall logs...",
-    "searchSystem": "Search system logs...",
+    "searchFirewall": "Search firewall logs…",
+    "searchSystem": "Search system logs…",
     "loading": "Loading current logs…",
     "unavailable": "Logs are unavailable. A successful empty read has not been confirmed.",
     "retry": "Retry logs"
@@ -2348,10 +2593,13 @@
       "overview": "Overview",
       "interfaces": "Interfaces",
       "firewall": "Firewall",
-      "portForwards": "Port Forwards",
-      "dhcpLeases": "DHCP Leases",
-      "dhcpStatic": "DHCP Static",
-      "arp": "ARP / Neighbors"
+      "portForwards": "Port forwards",
+      "sourceNat": "Source NAT",
+      "routes": "Static routes",
+      "dhcpLeases": "DHCP leases",
+      "dhcpStatic": "DHCP static",
+      "aliases": "Aliases",
+      "arp": "ARP / neighbors"
     },
     "actions": {
       "refresh": "Refresh"
@@ -2391,8 +2639,9 @@
       "used": "Used"
     },
     "interfaces": {
-      "title": "Network Interfaces",
+      "title": "Network interfaces",
       "count": "{{n}} interfaces",
+      "count_one": "{{n}} interface",
       "empty": "No interfaces.",
       "col": {
         "interface": "Interface",
@@ -2403,22 +2652,24 @@
       }
     },
     "firewall": {
-      "title": "Firewall Rules",
+      "title": "Firewall rules",
       "count": "{{n}} rules",
+      "count_one": "{{n}} rule",
       "newRule": "New rule",
       "empty": "No firewall rules.",
       "confirmDelete": "Stage delete of rule '{{name}}'?",
       "col": {
         "name": "Name",
-        "srcDest": "Src → Dest",
+        "srcDest": "Src → dest",
         "target": "Target",
         "proto": "Proto",
         "status": "Status"
       }
     },
     "portForwards": {
-      "title": "Port Forwards",
+      "title": "Port forwards",
       "count": "{{n}} forwards",
+      "count_one": "{{n}} forward",
       "newForward": "New forward",
       "empty": "No port forwards configured.",
       "confirmDelete": "Stage delete of port forward '{{name}}'?",
@@ -2431,46 +2682,61 @@
       }
     },
     "dhcp": {
-      "title": "DHCP Leases",
+      "title": "DHCP leases",
       "count": "{{n}} leases",
+      "count_one": "{{n}} lease",
       "empty": "No active DHCP leases.",
       "col": {
         "hostname": "Hostname",
-        "ipAddress": "IP Address",
+        "ipAddress": "IP address",
         "mac": "MAC",
         "expires": "Expires"
+      },
+      "expiry": {
+        "unlimited": "Unlimited",
+        "expired": "Expired",
+        "in": "in {{span}}"
       }
     },
     "arp": {
-      "title": "ARP / Neighbors",
+      "title": "ARP / neighbors",
       "count": "{{n}} entries",
+      "count_one": "{{n}} entry",
       "empty": "ARP table empty.",
       "col": {
-        "ipAddress": "IP Address",
-        "macAddress": "MAC Address",
+        "ipAddress": "IP address",
+        "macAddress": "MAC address",
         "interface": "Interface"
       }
     },
     "dhcpStatic": {
-      "title": "DHCP Static Hosts",
+      "title": "DHCP static hosts",
       "count": "{{n}} reservations",
+      "count_one": "{{n}} reservation",
       "newReservation": "New reservation",
       "emptyPrefix": "No static reservations. Click",
       "emptySuffix": "to add one.",
       "confirmDelete": "Stage delete of reservation '{{name}}'?",
       "col": {
         "hostname": "Hostname",
-        "macAddress": "MAC Address",
-        "ipAddress": "IP Address"
+        "macAddress": "MAC address",
+        "ipAddress": "IP address"
       }
     },
     "ruleDialog": {
       "title": "New firewall rule",
       "name": "Name",
-      "zoneSrc": "Zone (src)",
+      "zoneSrc": "Source zone",
+      "zoneDest": "Destination zone",
+      "zoneDestEmpty": "Empty: this router",
       "target": "Target",
+      "targets": {
+        "accept": "Accept",
+        "drop": "Drop",
+        "reject": "Reject"
+      },
       "protocol": "Protocol",
-      "destPort": "Dest port",
+      "destPort": "Destination port",
       "submit": "Stage rule"
     },
     "pfDialog": {
@@ -2493,7 +2759,45 @@
     "confirmStaged": {
       "body": "Nothing changes on the router yet. The delete waits in Pending Changes until you apply it there.",
       "action": "Stage delete"
-    }
+    },
+    "protocols": {
+      "tcpUdp": "TCP and UDP",
+      "tcp": "TCP",
+      "udp": "UDP",
+      "icmp": "ICMP",
+      "any": "Any"
+    },
+    "sourceNat": {
+      "title": "Source NAT",
+      "description": "fw4 redirects that rewrite the source of traffic leaving through a zone. Port forwards are on their own tab.",
+      "add": "New source NAT",
+      "empty": "No source NAT rules on this router.",
+      "any": "any",
+      "col": {
+        "name": "Name",
+        "zone": "Out zone",
+        "source": "Source",
+        "destination": "Destination",
+        "proto": "Proto",
+        "rewrite": "Rewrite to",
+        "enabled": "Enabled"
+      }
+    },
+    "routes": {
+      "title": "Static routes",
+      "description": "netifd routes, each on a logical interface.",
+      "empty": "No static routes on this router.",
+      "col": {
+        "network": "Network",
+        "gateway": "Gateway",
+        "interface": "Interface",
+        "metric": "Metric",
+        "description": "Description",
+        "enabled": "Enabled"
+      },
+      "add": "New route"
+    },
+    "stagedHint": "Saving stages the change; the router changes only when you apply it from Pending changes."
   },
   "MikroTikSnmpTab": {
     "loading": "Loading RouterOS SNMP…",
@@ -2522,7 +2826,7 @@
     },
     "server": {
       "title": "SNMP server",
-      "description": "/snmp singleton · enable the daemon and set trap-community / contact / location metadata.",
+      "description": "Turn on the SNMP service and set the trap community, contact and location.",
       "body": "Use the dialog to update SNMP server enable state and basic metadata. The /snmp/settings read is part of the existing security domain, operators can verify the staged change in the pending-changes queue before applying."
     },
     "traps": {
@@ -2540,7 +2844,7 @@
     },
     "v3Users": {
       "title": "SNMPv3 users",
-      "description": "/snmp/community v3 rows · per-user auth + encryption. Passwords are write-only and never displayed.",
+      "description": "SNMPv3 users, each with its own authentication and encryption. Passwords are write-only and never shown.",
       "loadError": "Failed to load SNMPv3 users",
       "empty": {
         "title": "No SNMPv3 users defined",
@@ -2560,7 +2864,9 @@
       "trapCommunity": "Trap community",
       "contact": "Contact",
       "location": "Location",
-      "locationPlaceholder": "rack-3 / floor 2"
+      "locationPlaceholder": "rack-3 / floor 2",
+      "loading": "Loading the router's current SNMP settings…",
+      "loadError": "Could not read the router's current SNMP settings"
     },
     "trapDialog": {
       "addTitle": "Add trap target",
@@ -2620,7 +2926,6 @@
       "pool": "Pool",
       "profile": "Profile",
       "enabled": "Enabled",
-      "comment": "Comment",
       "actions": "Actions",
       "rateLimit": "Rate limit",
       "sessionTimeout": "Session timeout",
@@ -2637,7 +2942,6 @@
       "interface": "Interface",
       "addressPool": "Address pool",
       "profile": "Profile",
-      "comment": "Comment",
       "rateLimit": "Rate limit (rx/tx)",
       "sessionTimeout": "Session timeout",
       "idleTimeout": "Idle timeout",
@@ -2645,17 +2949,17 @@
     },
     "servers": {
       "title": "Hotspot servers",
-      "description": "per-interface bindings · full CRUD",
+      "description": "Hotspot servers per interface. Add, edit and delete.",
       "loadError": "Failed to load hotspot servers",
       "emptyTitle": "No hotspot servers",
-      "emptyDescription": "No /ip/hotspot rows on this router."
+      "emptyDescription": "No hotspot servers on this router."
     },
     "profiles": {
       "title": "User profiles",
-      "description": "rate / quota templates · full CRUD",
+      "description": "Rate and quota templates. Add, edit and delete.",
       "loadError": "Failed to load hotspot user profiles",
       "emptyTitle": "No user profiles",
-      "emptyDescription": "No /ip/hotspot/user/profile rows on this router."
+      "emptyDescription": "No hotspot user profiles on this router."
     },
     "active": {
       "title": "Active users",
@@ -2670,17 +2974,20 @@
       "editServer": "Edit hotspot server {{name}}",
       "deleteServer": "Delete hotspot server {{name}}",
       "editProfile": "Edit hotspot profile {{name}}",
-      "deleteProfile": "Delete hotspot profile {{name}}"
+      "deleteProfile": "Delete hotspot profile {{name}}",
+      "switchOnServer": "Switch on hotspot server {{name}}",
+      "switchOffServer": "Switch off hotspot server {{name}}"
     },
     "serverDialog": {
       "addTitle": "Add hotspot server",
       "editTitle": "Edit hotspot server",
-      "description": "Stage a change to RouterOS ``/ip/hotspot``."
+      "description": "Stage a change to RouterOS /ip/hotspot.",
+      "startsOff": "RouterOS creates the server switched off: switch it on from its row once the change is applied."
     },
     "profileDialog": {
       "addTitle": "Add user profile",
       "editTitle": "Edit user profile",
-      "description": "Stage a change to RouterOS ``/ip/hotspot/user/profile``."
+      "description": "Stage a change to RouterOS /ip/hotspot/user/profile."
     },
     "deleteDialog": {
       "title": "Stage delete?",
@@ -2710,7 +3017,10 @@
       "profileDeleteStaged": "Hotspot user-profile delete staged",
       "profileCreateFailed": "Failed to stage profile create",
       "profileUpdateFailed": "Failed to stage profile update",
-      "profileDeleteFailed": "Failed to stage profile delete"
+      "profileDeleteFailed": "Failed to stage profile delete",
+      "serverSwitchOnStaged": "Hotspot server switch-on staged",
+      "serverSwitchOffStaged": "Hotspot server switch-off staged",
+      "serverSwitchFailed": "Failed to stage the server switch"
     }
   },
   "MikroTikBackupTab": {
@@ -2721,12 +3031,11 @@
     "actions": {
       "createBinary": "Create binary backup",
       "exportConfig": "Export config (.rsc)",
-      "uploadBackup": "Upload backup",
       "refresh": "Refresh"
     },
     "savedBackups": {
       "title": "Saved backups",
-      "description": "`/file` filtered to `.backup` and `.rsc`. Restore requires typed confirmation and reboots the device into the saved config."
+      "description": "Saved .backup and .rsc files. A restore asks you to type a confirmation and reboots the router into the saved configuration."
     },
     "errors": {
       "loadBackups": "Failed to load backups"
@@ -2753,8 +3062,6 @@
       "createError": "Failed to stage backup",
       "exportSuccess": "Text export staged",
       "exportError": "Failed to stage export",
-      "uploadSuccess": "Backup upload staged",
-      "uploadError": "Failed to stage upload",
       "deleteSuccess": "Backup delete staged",
       "deleteError": "Failed to stage delete",
       "restoreSuccess": "Backup restore staged",
@@ -2765,7 +3072,7 @@
     },
     "createDialog": {
       "title": "Create binary backup",
-      "description": "Stages a `/system/backup/save` call. The resulting `.backup` file lives in RouterOS storage and contains the full system state.",
+      "description": "Stages a /system/backup/save call. The resulting .backup file lives in RouterOS storage and contains the full system state.",
       "nameLabel": "Filename (no extension)",
       "namePlaceholder": "pre-upgrade",
       "passwordLabel": "Password (optional · encrypts the backup)",
@@ -2774,21 +3081,12 @@
     },
     "exportDialog": {
       "title": "Export config as .rsc",
-      "description": "Stages an `/export` call. The result is a human-readable RouterOS script saved to a `.rsc` file you can review before re-importing.",
-      "commentLabel": "Comment",
-      "commentPlaceholder": "config snapshot",
-      "encryptedLabel": "Encrypted export (passwords + keys included as ciphertext)",
+      "description": "Stages a RouterOS /export into a .rsc file on the router: a readable script of the configuration. Passwords and keys are left out.",
+      "fileLabel": "File name (optional)",
+      "filePlaceholder": "config-snapshot",
+      "fileHint": "RouterOS adds .rsc. Leave empty for freesdn-export with the date and time.",
+      "fileInvalid": "Use a plain file name, without folders or \"..\".",
       "submit": "Stage export"
-    },
-    "uploadDialog": {
-      "title": "Upload backup",
-      "description": "Uploads a backup file to RouterOS storage. The file is parsed as utf-8 text, for `.backup` binaries, copy via SCP / Winbox instead.",
-      "chooseFileLabel": "Choose file",
-      "nameLabel": "Destination filename",
-      "namePlaceholder": "restore.rsc",
-      "charsLoaded": "{{count}} chars loaded",
-      "noFileSelected": "No file selected.",
-      "submit": "Stage upload"
     },
     "deleteDialog": {
       "title": "Delete backup",
@@ -2810,9 +3108,9 @@
     "columns": {
       "name": "Name",
       "port": "Port",
-      "tunnelAddress": "Tunnel Address",
+      "tunnelAddress": "Tunnel address",
       "enabled": "Enabled",
-      "publicKey": "Public Key",
+      "publicKey": "Public key",
       "allowedIps": "Allowed IPs",
       "endpoint": "Endpoint",
       "keepalive": "Keepalive",
@@ -2822,9 +3120,13 @@
       "protocol": "Protocol",
       "status": "Status",
       "peer": "Peer",
-      "lastHandshake": "Last Handshake",
+      "lastHandshake": "Last handshake",
       "transferRx": "Transfer RX",
-      "transferTx": "Transfer TX"
+      "transferTx": "Transfer TX",
+      "localNetwork": "Local network",
+      "remoteNetwork": "Remote network",
+      "mode": "Mode",
+      "proposal": "Proposal"
     },
     "actions": {
       "server": "Server",
@@ -2833,7 +3135,7 @@
       "kill": "Kill",
       "connect": "Connect",
       "disconnect": "Disconnect",
-      "applyChanges": "Apply Changes"
+      "applyChanges": "Apply changes"
     },
     "status": {
       "connected": "Connected",
@@ -2842,7 +3144,9 @@
       "disabled": "Disabled",
       "enabled": "Enabled",
       "running": "Running",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "online": "Online",
+      "offline": "Offline"
     },
     "common": {
       "yes": "Yes",
@@ -2856,163 +3160,181 @@
       "empty": "No WireGuard configuration"
     },
     "handshakes": {
-      "title": "WireGuard Handshakes",
-      "description": "Latest peer handshake timestamps"
+      "title": "WireGuard handshakes",
+      "description": "Latest peer handshake timestamps",
+      "never": "Never"
     },
     "openvpn": {
       "title": "OpenVPN",
-      "summary": "{{instances}} instances, {{sessions}} active sessions",
+      "summary": "{{instances}}, {{sessions}}",
+      "instanceCount_one": "{{count}} instance",
+      "instanceCount_other": "{{count}} instances",
+      "sessionCount_one": "{{count}} active session",
+      "sessionCount_other": "{{count}} active sessions",
       "instanceFallback": "Instance {{index}}",
       "tunnel": "Tunnel",
       "protocol": "Protocol",
       "port": "Port",
       "local": "Local",
-      "activeSessions": "Active Sessions",
+      "activeSessions": "Active sessions",
       "connected": "Connected",
-      "empty": "No OpenVPN instances configured"
+      "empty": "No OpenVPN instances configured",
+      "mode": "Mode",
+      "roles": {
+        "server": "Server",
+        "client": "Client"
+      },
+      "modes": {
+        "p2p_tls": "Peer to peer (SSL/TLS)",
+        "p2p_shared_key": "Peer to peer (shared key)",
+        "server_tls": "Remote access (SSL/TLS)",
+        "server_user": "Remote access (user auth)",
+        "server_tls_user": "Remote access (SSL/TLS + user auth)"
+      }
     },
     "ipsec": {
       "title": "IPsec",
+      "activeSas_one": "{{count}} active SA",
+      "activeSas_other": "{{count}} active SAs",
       "description": "Phase 1 and Phase 2 tunnels",
       "phase1": "Phase 1",
       "phase2": "Phase 2",
       "empty": "No IPsec tunnels configured"
     },
     "ipsecStatus": {
-      "title": "IPsec Live Status",
-      "description": "Real-time tunnel status from gateway"
+      "title": "IPsec live status",
+      "description": "Real-time tunnel status from gateway",
+      "sad": "Security associations (SAD)",
+      "spd": "Policies (SPD)",
+      "noSas": "No security associations are installed.",
+      "noPolicies": "No policies are installed.",
+      "spdNotReported": "pfSense does not report its IPsec policies.",
+      "fields": {
+        "src": "Source",
+        "dst": "Destination",
+        "dir": "Direction",
+        "proto": "Protocol",
+        "spi": "SPI",
+        "reqid": "Request ID",
+        "connection": "Connection",
+        "state": "State",
+        "version": "IKE version",
+        "local_host": "Local address",
+        "local_id": "Local ID",
+        "remote_host": "Remote address",
+        "remote_id": "Remote ID",
+        "encryption": "Encryption",
+        "integrity": "Integrity",
+        "dh_group": "DH group",
+        "established": "Established (s)",
+        "child_sas": "Child SAs"
+      }
     },
     "tailscale": {
       "title": "Tailscale",
       "description": "Mesh VPN via Tailscale",
       "enabled": "Enabled",
-      "listenPort": "Listen Port",
+      "listenPort": "Listen port",
       "acceptDns": "Accept DNS",
-      "exitNode": "Exit Node",
-      "subnetRoutes": "Subnet Routes",
+      "exitNode": "Exit node",
+      "subnetRoutes": "Subnet routes",
       "ssh": "SSH",
       "snat": "SNAT",
       "advertising": "Advertising",
       "accepting": "Accepting",
-      "exitNodePeers": "Exit Node Peers"
+      "exitNodePeers": "Exit node peers"
     },
     "rawStatus": {
-      "title": "VPN Raw Status"
+      "title": "Full VPN reply",
+      "description": "Everything the gateway answered for VPN, including what the tables above show. Private keys and secrets are hidden.",
+      "show": "Show the full reply"
+    },
+    "copyPublicKey": "Copy public key",
+    "tailnet": {
+      "title": "Tailnet",
+      "unread": "The gateway's Tailscale client did not report its tailnet: it is stopped, or its status could not be read.",
+      "state": "State",
+      "thisNode": "This gateway",
+      "addresses": "Tailscale addresses",
+      "magicDns": "MagicDNS suffix",
+      "peersOnline": "Peers online",
+      "noPeers": "No other devices in the tailnet.",
+      "peersCaption": "Tailnet peers seen by this gateway",
+      "os": "OS",
+      "exitNode": "Exit node"
+    },
+    "netbird": {
+      "title": "NetBird",
+      "description": "The os-netbird plugin on this gateway: its settings, the service and the mesh as its client reports it.",
+      "enabled": "Enabled",
+      "wireguardPort": "WireGuard port",
+      "accessLan": "LAN access",
+      "serverRoutes": "Accepts server routes",
+      "clientRoutes": "Accepts client routes",
+      "blockInbound": "Blocks inbound",
+      "noMesh": "No mesh status: the NetBird daemon is stopped or not logged in.",
+      "management": "Management",
+      "signal": "Signal",
+      "managementUrl": "Management server",
+      "thisPeer": "This gateway",
+      "address": "NetBird address",
+      "version": "Client version",
+      "peersConnected": "Peers connected",
+      "noPeers": "No other peers in the mesh.",
+      "peersCaption": "NetBird peers seen by this gateway",
+      "routes": "Networks"
+    },
+    "mesh": {
+      "name": "Name",
+      "address": "Address",
+      "status": "Status",
+      "path": "Path",
+      "online": "Online",
+      "offline": "Offline",
+      "connected": "Connected",
+      "disconnected": "Disconnected",
+      "connecting": "Connecting",
+      "idle": "Idle",
+      "direct": "Direct",
+      "relayed": "Relayed",
+      "relayedVia": "Relayed via {{relay}}",
+      "ofTotal": "{{n}} of {{total}}",
+      "shownOf": "Showing {{shown}} of {{total}} peers."
     }
   },
   "GatewayListPage": {
-    "header": {
-      "title": "Gateways",
-      "subtitle": "Manage firewall and router integrations"
-    },
-    "actions": {
-      "addGateway": "Add Gateway",
-      "viewDetails": "View Details",
-      "testConnection": "Test Connection",
-      "syncNow": "Sync Now",
-      "delete": "Delete"
-    },
-    "errors": {
-      "partialLoad": "Some data failed to load. Results may be incomplete."
-    },
-    "stats": {
-      "totalGateways": "Total Gateways",
-      "online": "Online",
-      "offlineCount": "{{count}} offline",
-      "allReachable": "All gateways reachable",
-      "syncOk": "Sync OK",
-      "failedCount": "{{count}} failed",
-      "platforms": "Platforms",
-      "noGateways": "No gateways yet"
-    },
-    "table": {
-      "title": "Firewall Gateways",
-      "description": "Integrated firewall and router platforms connected to FreeSDN",
-      "searchPlaceholder": "Search gateways..."
-    },
-    "filter": {
-      "allPlatforms": "All Platforms"
-    },
-    "columns": {
-      "gateway": "Gateway",
-      "platform": "Platform",
-      "status": "Status",
-      "version": "Version",
-      "sync": "Sync"
-    },
-    "status": {
-      "online": "Online",
-      "offline": "Offline",
-      "unknown": "Unknown"
-    },
     "syncStatus": {
       "idle": "Idle",
       "syncing": "Syncing",
       "success": "Synced",
       "failed": "Failed",
-      "never": "Never"
-    },
-    "gatewayFallback": "Gateway",
-    "toasts": {
-      "error": "Error",
-      "deleteFailed": "Failed to delete gateway",
-      "deleted": {
-        "title": "Gateway deleted",
-        "description": "The gateway integration has been removed."
-      },
-      "syncStarted": {
-        "title": "Sync started",
-        "description": "Gateway sync has been triggered."
-      },
-      "syncFailed": {
-        "title": "Sync failed",
-        "description": "Sync could not be started"
-      },
-      "connectionOk": {
-        "title": "Connection OK",
-        "description": "{{hostname}} · {{version}} ({{latency}}ms)"
-      },
-      "connectionFailed": {
-        "title": "Connection failed"
-      },
-      "testFailed": {
-        "title": "Test failed",
-        "description": "Connection test failed"
-      }
-    },
-    "dialogs": {
-      "delete": {
-        "title": "Delete Gateway",
-        "confirmPrefix": "Are you sure you want to remove",
-        "confirmSuffix": "? This will disconnect the gateway integration. The actual firewall appliance will not be affected.",
-        "cancel": "Cancel",
-        "confirm": "Delete"
-      }
+      "never": "Never",
+      "partial": "Partial"
     }
   },
   "GatewayInterfacesTab": {
     "interfaces": {
-      "title": "Network Interfaces",
+      "title": "Network interfaces",
       "description": "Physical and virtual interfaces"
     },
     "vlan": {
-      "title": "VLAN Devices",
+      "title": "VLAN devices",
       "description": "802.1Q VLAN configurations"
     },
     "lagg": {
-      "title": "LAGG (Link Aggregation)",
+      "title": "LAGG (link aggregation)",
       "description": "Bonded interface groups"
     },
     "virtualIps": {
-      "title": "Virtual IPs (CARP / Alias)",
+      "title": "Virtual IPs (CARP / alias)",
       "description": "HA and static IP aliases · {{count}} configured"
     },
     "ndp": {
-      "title": "IPv6 NDP Table",
+      "title": "IPv6 NDP table",
       "description": "Neighbour Discovery Protocol entries"
     },
     "bridges": {
-      "title": "Network Bridges",
+      "title": "Network bridges",
       "description": "Bridge interface configurations",
       "loading": "Loading bridges…",
       "empty": "No bridges configured"
@@ -3034,7 +3356,7 @@
       "status": "Status",
       "address": "Address",
       "vlan": "VLAN",
-      "vlanTag": "VLAN Tag",
+      "vlanTag": "VLAN tag",
       "parent": "Parent",
       "device": "Device",
       "type": "Type",
@@ -3044,14 +3366,15 @@
       "description": "Description",
       "protocol": "Protocol",
       "members": "Members",
-      "memberDetails": "Member Details",
+      "memberDetails": "Member details",
       "interface": "Interface",
       "mode": "Mode",
       "vhid": "VHID",
-      "ipv6Address": "IPv6 Address",
+      "ipv6Address": "IPv6 address",
       "expire": "Expire",
       "linkLocal": "Link-local",
-      "bridgeId": "Bridge ID"
+      "bridgeId": "Bridge ID",
+      "traffic": "Traffic in / out"
     }
   },
   "MikroTikVpnTab": {
@@ -3078,7 +3401,7 @@
     },
     "l2tp": {
       "title": "L2TP server",
-      "description": "``/interface/l2tp-server/server`` · singleton settings",
+      "description": "Settings for the L2TP service.",
       "loadError": "Failed to load L2TP server",
       "emptyTitle": "L2TP server not available",
       "emptyDescription": "No /interface/l2tp-server/server response, the L2TP server package may not be installed."
@@ -3086,7 +3409,7 @@
     "pptp": {
       "title": "PPTP server",
       "deprecated": "Deprecated",
-      "description": "``/interface/pptp-server/server`` · kept for legacy clients · MS-CHAPv2 only, prefer L2TP/IPsec or WireGuard.",
+      "description": "Settings for the PPTP service, kept for legacy clients. MS-CHAPv2 only; prefer L2TP/IPsec or WireGuard.",
       "loadError": "Failed to load PPTP server",
       "emptyTitle": "PPTP server not available",
       "emptyDescription": "No /interface/pptp-server/server response, the PPTP server package may not be installed."
@@ -3113,6 +3436,11 @@
       "l2tpStageFailed": "Failed to stage L2TP update",
       "pptpStaged": "PPTP server update staged",
       "pptpStageFailed": "Failed to stage PPTP update"
+    },
+    "ipsecModes": {
+      "no": "Off",
+      "yes": "On",
+      "required": "Required"
     }
   },
   "GatewayDnsTab": {
@@ -3136,20 +3464,20 @@
       "description": "Description"
     },
     "resolverStatus": {
-      "title": "DNS Resolver Status",
+      "title": "DNS resolver status",
       "description": "Unbound DNS resolver live status from the gateway",
       "unavailable": "Unbound status not available"
     },
     "hostOverrides": {
-      "title": "Host Overrides",
+      "title": "Host overrides",
       "description": "Custom DNS A/AAAA records",
-      "add": "Add Override",
-      "searchPlaceholder": "Search host overrides..."
+      "add": "Add override",
+      "searchPlaceholder": "Search host overrides…"
     },
     "domainOverrides": {
-      "title": "Domain Overrides",
+      "title": "Domain overrides",
       "description": "DNS forwarding per domain",
-      "add": "Add Domain"
+      "add": "Add domain"
     },
     "dynamicDns": {
       "title": "Dynamic DNS",
@@ -3170,7 +3498,7 @@
     }
   },
   "UniFiClientsTab": {
-    "title": "UniFi Clients",
+    "title": "UniFi clients",
     "description": {
       "sitePrefix": "Site:",
       "rest": "· Stage block / unblock / forget. Changes appear in the Pending Changes drawer until applied."
@@ -3223,7 +3551,7 @@
     }
   },
   "UniFiFirewallTab": {
-    "title": "UniFi Firewall",
+    "title": "UniFi firewall",
     "siteLabel": "Site:",
     "description": "Stage zone-based policy, zone, NAT, group, and classic rule create/delete. The zone matrix is read-only. Changes appear in the Pending Changes drawer until applied.",
     "loading": "Loading…",
@@ -3257,10 +3585,12 @@
     "fields": {
       "view": "View",
       "name": "Name",
-      "namePlaceholder": "e.g. Allow LAN to WAN"
+      "namePlaceholder": "e.g. Allow LAN to WAN",
+      "groupType": "Group type"
     },
     "form": {
-      "create": "Create {{resource}}"
+      "create": "Create {{resource}}",
+      "createOnConsole": "A {{resource}} needs settings this form does not collect yet, and the controller refuses one made from a name alone. Create it on the UniFi console."
     },
     "actions": {
       "stageCreate": "Stage create",
@@ -3284,10 +3614,16 @@
       "stageFailed": {
         "title": "Failed to stage change"
       }
-    }
+    },
+    "groupTypes": {
+      "address-group": "IPv4 addresses",
+      "ipv6-address-group": "IPv6 addresses",
+      "port-group": "Ports"
+    },
+    "emptyNoCreate": "No entries for this resource."
   },
   "UniFiTrafficTab": {
-    "title": "UniFi Traffic",
+    "title": "UniFi traffic",
     "siteLabel": "Site:",
     "description": "Stage traffic rule, traffic route, and QoS create/delete. Changes appear in the Pending Changes drawer until applied.",
     "loading": "Loading…",
@@ -3313,7 +3649,8 @@
       "namePlaceholder": "e.g. Throttle guest VLAN"
     },
     "form": {
-      "create": "Create {{resource}}"
+      "create": "Create {{resource}}",
+      "createOnConsole": "A {{resource}} needs settings this form does not collect yet, and the controller refuses one made from a name alone. Create it on the UniFi console."
     },
     "actions": {
       "stageCreate": "Stage create",
@@ -3337,7 +3674,8 @@
       "stageFailed": {
         "title": "Failed to stage change"
       }
-    }
+    },
+    "emptyNoCreate": "No entries for this resource."
   },
   "UniFiDnsTab": {
     "title": "UniFi DNS",
@@ -3364,7 +3702,8 @@
     },
     "form": {
       "createStatic": "Create static record",
-      "createDynamic": "Create dynamic record"
+      "createDynamic": "Create dynamic record",
+      "dynamicOnConsole": "Dynamic DNS needs the provider, its login and password, which this form does not collect yet. Set it up on the UniFi console."
     },
     "actions": {
       "stageCreate": "Stage create",
@@ -3388,10 +3727,11 @@
       "stageFailed": {
         "title": "Failed to stage change"
       }
-    }
+    },
+    "emptyNoCreate": "No records for this kind."
   },
   "UniFiRoutingTab": {
-    "title": "UniFi Routing",
+    "title": "UniFi routing",
     "siteLabel": "Site:",
     "description": "Stage static-route create / delete. The change appears in the Pending Changes drawer until applied.",
     "loading": "Loading…",
@@ -3437,11 +3777,11 @@
   "UniFiVpnTab": {
     "title": "UniFi VPN",
     "siteLabel": "Site:",
-    "description": "Stage VPN-network create / delete. Peer and key details are refined in the drawer payload preview.",
+    "description": "Lists VPN networks and stages deletes.",
     "loading": "Loading…",
     "loadError": "Failed to load VPN networks:",
     "unknownError": "Unknown error",
-    "empty": "No VPN networks. Stage a create using the form above.",
+    "empty": "No VPN networks.",
     "status": {
       "disabled": "disabled"
     },
@@ -3475,10 +3815,11 @@
       "stageFailed": {
         "title": "Failed to stage change"
       }
-    }
+    },
+    "createOnConsole": "A VPN needs its purpose and type as the controller names them, which this page does not collect yet. Create VPNs on the UniFi console; they are listed here and can be deleted."
   },
   "UniFiSwitchTab": {
-    "title": "UniFi Switch Ports",
+    "title": "UniFi switch ports",
     "siteLabel": "Site:",
     "description": "Stage per-port PoE, profile, rename and power-cycle. All actions stage against a switch MAC + port.",
     "loading": "Loading…",
@@ -3488,6 +3829,7 @@
     "portLabel": "port {{port}}",
     "portShort": "P{{port}}",
     "portCount": "{{count}} ports",
+    "portCount_one": "{{count}} port",
     "status": {
       "disabled": "disabled"
     },
@@ -3534,7 +3876,7 @@
     }
   },
   "UniFiPortProfilesTab": {
-    "title": "UniFi Port Profiles",
+    "title": "UniFi port profiles",
     "siteLabel": "Site:",
     "description": "Stage port-profile create / delete. Forwarding, VLAN and PoE details are refined in the drawer payload preview.",
     "loading": "Loading…",
@@ -3543,7 +3885,7 @@
     "empty": "No port profiles. Stage a create using the form above.",
     "fields": {
       "name": "Name",
-      "namePlaceholder": "All / Native"
+      "namePlaceholder": "All / native"
     },
     "form": {
       "createProfile": "Create port profile"
@@ -3573,7 +3915,7 @@
     }
   },
   "UniFiRadiosTab": {
-    "title": "UniFi Radios",
+    "title": "UniFi radios",
     "siteLabel": "Site:",
     "description": "Stage per-radio channel, TX power and width on APs. Blank fields are omitted from the payload.",
     "loading": "Loading…",
@@ -3621,7 +3963,7 @@
     }
   },
   "UniFiWlanGroupsTab": {
-    "title": "UniFi WLAN Groups",
+    "title": "UniFi WLAN groups",
     "siteLabel": "Site:",
     "description": "Stage WLAN-group create / delete. SSID membership is assigned in the drawer payload preview.",
     "loading": "Loading…",
@@ -3629,6 +3971,7 @@
     "unknownError": "Unknown error",
     "empty": "No WLAN groups. Stage a create using the form above.",
     "wlanCount": "{{count}} SSIDs",
+    "wlanCount_one": "{{count}} SSID",
     "fields": {
       "name": "Name",
       "namePlaceholder": "Default"
@@ -3662,9 +4005,9 @@
   },
   "GatewayRoutingTab": {
     "staticRoutes": {
-      "title": "Static Routes",
+      "title": "Static routes",
       "description": "Manually configured routes",
-      "addRoute": "Add Route",
+      "addRoute": "Add route",
       "columns": {
         "network": "Network",
         "gateway": "Gateway",
@@ -3673,25 +4016,27 @@
       }
     },
     "routingTable": {
-      "title": "Routing Table",
+      "title": "Routing table",
       "description": "Full kernel routing table",
-      "searchPlaceholder": "Search routes...",
+      "searchPlaceholder": "Search routes…",
       "columns": {
         "destination": "Destination",
         "gateway": "Gateway",
         "interface": "Interface",
         "flags": "Flags",
+        "metric": "Metric",
+        "mtu": "MTU",
         "type": "Type"
       }
     },
     "arpTable": {
-      "title": "ARP Table",
+      "title": "ARP table",
       "description": "IP-to-MAC address mappings",
-      "searchPlaceholder": "Search ARP...",
+      "searchPlaceholder": "Search ARP…",
       "permanent": "Permanent",
       "dynamic": "Dynamic",
       "columns": {
-        "ip": "IP Address",
+        "ip": "IP address",
         "mac": "MAC",
         "hostname": "Hostname",
         "interface": "Interface",
@@ -3702,36 +4047,42 @@
   },
   "GatewayDiagnosticsTab": {
     "diagnostics": {
-      "title": "Network Diagnostics",
+      "title": "Network diagnostics",
       "description": "Run ping, traceroute, and DNS lookups from the gateway",
       "hostPlaceholder": "Enter hostname or IP (e.g. 8.8.8.8, google.com)"
     },
     "actions": {
       "ping": "Ping",
       "traceroute": "Traceroute",
-      "dnsLookup": "DNS Lookup"
+      "dnsLookup": "DNS lookup"
     },
     "results": {
-      "ping": "Ping Result",
-      "traceroute": "Traceroute Result",
-      "dnsLookup": "DNS Lookup Result"
+      "ping": "Ping result",
+      "traceroute": "Traceroute result",
+      "dnsLookup": "DNS lookup result"
     },
     "connections": {
-      "title": "Active Connections (PF States)",
+      "title": "Active connections (PF states)",
       "description": "Current network connections tracked by the firewall",
-      "searchPlaceholder": "Search connections...",
+      "truncated": "Showing the first {{shown}} of {{count}} states: the firewall stopped the list at that limit.",
+      "searchPlaceholder": "Search connections…",
       "columns": {
         "protocol": "Protocol",
         "source": "Source",
         "destination": "Destination",
         "state": "State",
         "direction": "Direction",
-        "bytes": "Bytes"
-      }
+        "bytes": "Bytes",
+        "interface": "Interface",
+        "rule": "Rule",
+        "age": "Age",
+        "expiresIn": "Expires in"
+      },
+      "natAs": "as {{address}}"
     }
   },
   "UniFiRadiusTab": {
-    "title": "RADIUS Users",
+    "title": "RADIUS users",
     "siteLabel": "Site:",
     "description": "Stage built-in RADIUS user create / delete (WPA-Enterprise + port auth). Changes apply via the Pending Changes drawer.",
     "form": {
@@ -3836,10 +4187,10 @@
       "dns": "DNS",
       "routing": "Routing",
       "vpn": "VPN",
-      "switch": "Switch Ports",
-      "portProfiles": "Port Profiles",
+      "switch": "Switch ports",
+      "portProfiles": "Port profiles",
       "radios": "Radios",
-      "wlanGroups": "WLAN Groups",
+      "wlanGroups": "WLAN groups",
       "radius": "RADIUS",
       "hotspot": "Hotspot"
     },
@@ -3855,19 +4206,59 @@
     }
   },
   "GatewaySyncTab": {
-    "title": "Sync History",
+    "title": "Sync history",
     "description": "Recent synchronization events",
     "actions": {
-      "syncNow": "Sync Now"
-    }
+      "syncNow": "Sync now"
+    },
+    "empty": "No syncs recorded yet."
   },
   "GatewayLiveRead": {
-    "loading": "Loading gateway status...",
+    "loading": "Loading gateway status…",
+    "reading": "Reading from the gateway…",
+    "readFailed": "Could not read this from the gateway.",
     "unavailable": "Gateway status is unavailable. Retry the read or check the device connection and support.",
     "retry": "Retry",
     "running": "Running",
     "stopped": "Stopped",
     "summary": "Live device summary",
-    "busy": "The gateway is busy with another request. Nothing was sent to it; retrying shortly."
+    "busy": "The gateway is busy with another request. Nothing was sent to it; retrying shortly.",
+    "notSupported": "Not supported on this gateway.",
+    "none": "The gateway returned none."
+  },
+  "GatewayCredentials": {
+    "mode": {
+      "label": "Sign in with",
+      "api_key": "API key",
+      "basic": "Username and password"
+    },
+    "hint": {
+      "pfsense": {
+        "api_key": "A REST API v2 key on its own (v2 keys have no secret). Turn on key authentication in System → REST API → Settings first.",
+        "basic": "A local pfSense user. HTTP Basic is the REST API's default authentication method."
+      }
+    },
+    "pfsenseApiKeyPlaceholder": "REST API key from System → REST API → Keys",
+    "editReplaceHint": "A new API key replaces a saved username and password, and a new username and password replace a saved API key."
+  },
+  "MikroTikServicesCard": {
+    "title": "IP services",
+    "description": "Management services RouterOS listens on, and the addresses it accepts them from.",
+    "columns": {
+      "service": "Service",
+      "port": "Port",
+      "allowedFrom": "Allowed from",
+      "certificate": "Certificate",
+      "state": "State"
+    },
+    "anyAddress": "Any address",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "unavailable": "IP services are unavailable."
+  },
+  "MikroTikEdit": {
+    "cannotClearTitle": "This field cannot be cleared from here",
+    "cannotClear": "RouterOS does not take {{fields}} empty: it refuses the value, or reads it as the start of a name. Nothing was staged: give a value, or change it on the router.",
+    "nothingChanged": "Nothing changed, so nothing was staged"
   }
 }

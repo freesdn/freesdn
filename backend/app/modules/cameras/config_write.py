@@ -28,6 +28,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.core.url_secrets import reply_text
 from app.services.audit import AuditAction, AuditService, ResourceType
 from app.services.device_writes import write_through_staging
 
@@ -125,7 +126,7 @@ async def staged_camera_write(
             "failure",
             before,
             None,
-            error=str(exc),
+            error=reply_text(str(exc)),
             rolled_back=rolled_back,
         )
         raise

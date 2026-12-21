@@ -15,7 +15,7 @@
  *   traffic   · port utilisation, PoE, per-site breakdown
  */
 
-import { useState, useMemo } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -60,7 +60,7 @@ import {
   PolarAngleAxis,
   PolarRadiusAxis,
 } from 'recharts';
-import { format } from 'date-fns';
+
 
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
@@ -71,6 +71,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { cn } from '@/lib/utils';
 import { analyticsApi, type EnterpriseAnalytics } from '@/lib/api';
+import { resourceTypeText, statusText } from '@/lib/statusText';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { formatPercent } from '@/lib/number';
+import { typeLabel } from '@/components/ui/type-badge';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -86,29 +92,21 @@ const TIME_RANGES: TimeRange[] = [
   { value: '1M', label: '30d', hours: 720 },
 ];
 
+// Theme tokens, so the charts follow light and dark mode: states in their status colours, everything else in the
+// chart palette (secondary and accent were two more blues and violets, now the palette's own violet and cyan).
 const COLORS = {
-  primary: '#3b82f6',
-  secondary: '#6366f1',
-  accent: '#8b5cf6',
-  warning: '#f59e0b',
-  danger: '#ef4444',
-  success: '#22c55e',
-  info: '#06b6d4',
-  muted: '#6b7280',
+  primary: 'hsl(var(--chart-1))',
+  secondary: 'hsl(var(--chart-4))',
+  accent: 'hsl(var(--chart-5))',
+  warning: 'hsl(var(--warning))',
+  danger: 'hsl(var(--destructive))',
+  success: 'hsl(var(--success))',
+  info: 'hsl(var(--chart-6))',
+  muted: 'hsl(var(--muted-foreground))',
 };
 
-const CHART_COLORS = [
-  '#3b82f6',
-  '#6366f1',
-  '#8b5cf6',
-  '#ec4899',
-  '#f59e0b',
-  '#22c55e',
-  '#06b6d4',
-  '#f97316',
-  '#14b8a6',
-  '#a855f7',
-];
+/** One colour per series, in order; past eight they repeat. */
+const CHART_COLORS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `hsl(var(--chart-${n}))`);
 
 const tooltipStyle = {
   backgroundColor: 'hsl(var(--card))',
@@ -121,10 +119,13 @@ const tooltipStyle = {
 
 function formatBytes(bytes: number, decimals = 1): string {
   if (!bytes || bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  const i = Math.floor(Math.log(Math.abs(bytes)) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(decimals)) + ' ' + sizes[i];
+  return formatByteSize(bytes, { decimals });
+}
+
+// Recharts copies every row field onto the bar's SVG path, `id` included, so the same device in the CPU and
+// memory charts produced duplicate element ids. The charts only need the name and the value.
+function withoutId<T extends { id?: unknown }>(rows: T[]): Omit<T, 'id'>[] {
+  return rows.map(({ id: _id, ...rest }) => rest);
 }
 
 function getHealthColor(score: number): string {
@@ -246,7 +247,7 @@ function MiniPie({
             <div key={item.name} className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 min-w-0">
                 <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
-                <span className="text-muted-foreground truncate">{item.name}</span>
+                <span title={item.name} className="text-muted-foreground truncate">{item.name}</span>
               </span>
               <span className="font-medium tabular-nums shrink-0">{item.value}</span>
             </div>
@@ -265,6 +266,7 @@ function TimeRangeSelector({ value, onChange }: { value: string; onChange: (v: s
     <div className="inline-flex items-center rounded-lg border bg-card p-0.5">
       {TIME_RANGES.map((r) => (
         <button
+          aria-pressed={value === r.value}
           key={r.value}
           type="button"
           onClick={() => onChange(r.value)}
@@ -333,7 +335,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
   const typeData = useMemo(
     () =>
       Object.entries(fleet.by_type)
-        .map(([type, counts]) => ({ type: type.replace(/_/g, ' '), ...counts }))
+        .map(([type, counts]) => ({ type: typeLabel(type), ...counts }))
         .sort((a, b) => b.total - a.total),
     [fleet.by_type],
   );
@@ -388,21 +390,21 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
       value: d.incidents.open + d.incidents.investigating,
       icon: AlertTriangle,
       variant: d.incidents.open > 0 ? 'warning' : 'success',
-      description: t('AnalyticsPage.overview.stats.activeAlertsDesc', { total: d.incidents.total }),
+      description: t('AnalyticsPage.overview.stats.activeAlertsDesc', { count: d.incidents.total, total: d.incidents.total }),
     },
   ];
 
   const resourceStats: StatItem[] = [
     {
       title: t('AnalyticsPage.overview.stats.avgCpu'),
-      value: `${fleet.avg_cpu}%`,
+      value: `${formatPercent(fleet.avg_cpu)}`,
       icon: Cpu,
       variant: getResourceVariant(fleet.avg_cpu),
       description: fleet.max_cpu != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_cpu }) : '-',
     },
     {
       title: t('AnalyticsPage.overview.stats.avgMemory'),
-      value: `${fleet.avg_memory}%`,
+      value: `${formatPercent(fleet.avg_memory)}`,
       icon: MemoryStick,
       variant: getResourceVariant(fleet.avg_memory),
       description: fleet.max_memory != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_memory }) : '-',
@@ -422,7 +424,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
       value: `${d.ports.up}/${d.ports.total}`,
       icon: Cable,
       variant: d.ports.down > 0 ? 'warning' : 'success',
-      description: t('AnalyticsPage.overview.stats.portHealthDesc', {
+      description: t('AnalyticsPage.overview.stats.portHealthDesc', { count: d.ports.total_errors,
         down: d.ports.down,
         errors: d.ports.total_errors,
       }),
@@ -473,7 +475,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                   tick={{ fontSize: 11 }}
                   tickLine={false}
                   axisLine={false}
-                  tickFormatter={(v) => `${v}%`}
+                  tickFormatter={(v) => `${formatPercent(v)}`}
                 />
                 <Tooltip contentStyle={tooltipStyle} formatter={(v) => [`${Number(v)}%`, t('AnalyticsPage.overview.siteHealth.tooltip')]} />
                 <Bar dataKey="health" name={t('AnalyticsPage.overview.siteHealth.barName')} radius={[4, 4, 0, 0]}>
@@ -511,7 +513,10 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                 <Tooltip contentStyle={tooltipStyle} />
                 <Bar dataKey="online" name={t('AnalyticsPage.overview.online')} stackId="a" fill={COLORS.success} />
                 <Bar dataKey="offline" name={t('AnalyticsPage.overview.offline')} stackId="a" fill={COLORS.danger} radius={[0, 4, 4, 0]} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend
+                  wrapperStyle={{ fontSize: 11 }}
+                  formatter={(value) => <span className="text-muted-foreground">{value}</span>}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -539,10 +544,10 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
             {d.controllers.map((c) => {
               const dotColor =
                 c.status === 'connected' || c.status === 'online'
-                  ? 'bg-green-500'
+                  ? 'bg-success'
                   : c.status === 'error'
-                    ? 'bg-red-500'
-                    : 'bg-yellow-500';
+                    ? 'bg-destructive'
+                    : 'bg-warning';
               return (
                 <div
                   key={c.id}
@@ -551,7 +556,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                   <div className="flex items-center gap-3 min-w-0">
                     <span className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
                     <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{c.name}</p>
+                      <p title={c.name} className="text-sm font-medium truncate">{c.name}</p>
                       <p className="text-xs text-muted-foreground truncate font-mono">
                         {c.type} · {c.host}
                       </p>
@@ -575,7 +580,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
         >
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={d.top_devices_cpu} layout="vertical" margin={{ left: 100 }}>
+              <BarChart data={withoutId(d.top_devices_cpu)} layout="vertical" margin={{ left: 100 }}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" horizontal={false} />
                 <XAxis
                   type="number"
@@ -583,7 +588,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                   tick={{ fontSize: 10 }}
                   tickLine={false}
                   axisLine={false}
-                  tickFormatter={(v) => `${v}%`}
+                  tickFormatter={(v) => `${formatPercent(v)}`}
                 />
                 <YAxis
                   dataKey="name"
@@ -617,7 +622,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
       >
         <div className="h-72">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={d.top_devices_memory} layout="vertical" margin={{ left: 100 }}>
+            <BarChart data={withoutId(d.top_devices_memory)} layout="vertical" margin={{ left: 100 }}>
               <CartesianGrid strokeDasharray="3 3" className="stroke-border" horizontal={false} />
               <XAxis
                 type="number"
@@ -625,7 +630,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                 tick={{ fontSize: 10 }}
                 tickLine={false}
                 axisLine={false}
-                tickFormatter={(v) => `${v}%`}
+                tickFormatter={(v) => `${formatPercent(v)}`}
               />
               <YAxis
                 dataKey="name"
@@ -665,19 +670,19 @@ function InsightsTab({ d }: { d: EnterpriseAnalytics }) {
   const auditLevelData = useMemo(
     () =>
       Object.entries(d.audit.by_level).map(([level, count], i) => ({
-        name: level,
+        name: statusText(t, level),
         value: count,
         color: CHART_COLORS[i % CHART_COLORS.length],
       })),
-    [d.audit.by_level],
+    [d.audit.by_level, t],
   );
 
   const auditSourceData = useMemo(
     () =>
       Object.entries(d.audit.by_source)
-        .map(([source, count]) => ({ source, count }))
+        .map(([source, count]) => ({ source: resourceTypeText(t, source), count }))
         .sort((a, b) => b.count - a.count),
-    [d.audit.by_source],
+    [d.audit.by_source, t],
   );
 
   const incidentData = useMemo(() => {
@@ -769,9 +774,9 @@ function InsightsTab({ d }: { d: EnterpriseAnalytics }) {
       <StatsGrid columns={4} stats={headlineStats} />
 
       <div>
-        <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
           {t('AnalyticsPage.insights.securityPosture')}
-        </h3>
+        </h2>
         <StatsGrid columns={4} stats={securityStats} />
       </div>
 
@@ -1313,7 +1318,7 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
           variant={s.health >= 80 ? 'default' : s.health >= 60 ? 'secondary' : 'destructive'}
           className="font-mono tabular-nums"
         >
-          {s.health}%
+          {formatPercent(s.health)}
         </Badge>
       ),
     },
@@ -1458,7 +1463,7 @@ function AnalyticsSkeleton() {
 
 export default function AnalyticsPage() {
   const { t } = useTranslation('analytics');
-  const [timeRange, setTimeRange] = useState('1D');
+  const [timeRange, setTimeRange] = useRememberedState<string>('timeRange', '1D');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const hours = TIME_RANGES.find((r) => r.value === timeRange)?.hours ?? 24;
 
@@ -1475,7 +1480,7 @@ export default function AnalyticsPage() {
 
   const subtitle = data
     ? t('AnalyticsPage.subtitle.updated', {
-        timestamp: format(new Date(data.timestamp), 'MMM d, HH:mm'),
+        timestamp: formatDateTime(new Date(data.timestamp), 'dayTime'),
         window: TIME_RANGES.find((r) => r.value === timeRange)?.label,
       })
     : t('AnalyticsPage.subtitle.default');

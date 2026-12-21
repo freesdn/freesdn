@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2024-2026 FreeSDN
+"""Turning an agent schedule off and on keeps its notification settings.
+
+PATCH /agents/schedules/{id} overwrote every field, and the page's
+enable/disable toggle sends the schedule without its notification settings, so a
+toggle cleared the schedule's notification channels and thresholds (agent walk on
+the lab, 2026-12-10). Only what the caller sends changes now. A name clash is a
+clean 409: create sent the database's own error text (the SQL statement),
+and a rename onto another schedule's name answered 500. Real PostgreSQL.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from app.api.v1.endpoints import agent_schedules
+from app.api.v1.endpoints.agent_schedules import (
+    AgentScheduleIn,
+    create_schedule,
+    update_schedule_endpoint,
+)
+from app.core.dependencies import CurrentUser
+from app.models.agents import AgentSchedule
+from app.models.core import Organization, Site, User
+
+
+@pytest.fixture
+async def schedule(db_session, monkeypatch: pytest.MonkeyPatch):
+    org = Organization(id=uuid4(), name="Toggle", slug="toggle-" + uuid4().hex[:10])
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(id=uuid4(), organization_id=org.id, name="Core", slug="core-" + uuid4().hex[:8])
+    db_session.add(site)
+    await db_session.flush()
+    row = AgentSchedule(
+        organization_id=org.id,
+        site_id=site.id,
+        name="nightly",
+        scan_type="quick",
+        cron="0 3 * * *",
+        targets=["10.0.0.0/30"],
+        notification_channels={"email": {"to": ["noc@example.com"]}},
+        notify_on_failure=True,
+        notify_on_new_devices=3,
+    )
+    db_session.add(row)
+    await db_session.commit()
+    push = AsyncMock()
+    monkeypatch.setattr(agent_schedules, "push_schedules_to_agents", push)
+    user = CurrentUser(
+        user=User(
+            id=uuid4(),
+            email=f"{uuid4().hex[:10]}@example.com",
+            organization_id=org.id,
+            role="org_admin",
+            hashed_password="x",
+            is_active=True,
+        ),
+        permissions=["*"],
+    )
+    return row, user, push
+
+
+async def test_the_pages_toggle_keeps_the_notification_settings(db_session, schedule) -> None:
+    row, user, push = schedule
+    # Exactly what AgentSchedulesPanel's toggle sends.
+    toggle = AgentScheduleIn(
+        name=row.name,
+        scan_type=row.scan_type,
+        cron=row.cron,
+        targets=row.targets,
+        interface=None,
+        enabled=False,
+        agent_id=None,
+    )
+
+    answer = await update_schedule_endpoint(row.id, toggle, db_session, user)
+
+    assert answer.enabled is False
+    assert answer.notification_channels == {"email": {"to": ["noc@example.com"]}}
+    assert answer.notify_on_failure is True
+    assert answer.notify_on_new_devices == 3
+    push.assert_awaited_once_with(db_session, site_id=row.site_id)
+
+
+async def test_a_notification_setting_the_caller_sends_still_changes(db_session, schedule) -> None:
+    row, user, _push = schedule
+    change = AgentScheduleIn(
+        name=row.name,
+        cron=row.cron,
+        notification_channels={},
+        notify_on_failure=False,
+        notify_on_new_devices=0,
+    )
+
+    answer = await update_schedule_endpoint(row.id, change, db_session, user)
+
+    assert (answer.notification_channels, answer.notify_on_failure) == ({}, False)
+    assert answer.notify_on_new_devices == 0
+    assert answer.targets == ["10.0.0.0/30"], "a field the caller left out changed"
+
+
+async def test_a_second_schedule_of_the_same_name_is_a_clean_409(db_session, schedule) -> None:
+    row, user, _push = schedule
+    clash = AgentScheduleIn(
+        name=row.name,
+        cron="0 5 * * *",
+        notification_channels={"webhook": {"url": "https://hooks.example.com/T0/secret"}},
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await create_schedule(clash, row.site_id, db_session, user)
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == "Schedule name already in use for this site"
+
+
+async def test_renaming_onto_another_schedules_name_is_a_409(db_session, schedule) -> None:
+    row, user, _push = schedule
+    other = await create_schedule(
+        AgentScheduleIn(name="weekly", cron="0 6 * * 0"), row.site_id, db_session, user
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await update_schedule_endpoint(
+            other.id, AgentScheduleIn(name=row.name, cron="0 6 * * 0"), db_session, user
+        )
+
+    assert refused.value.status_code == 409

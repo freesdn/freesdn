@@ -29,8 +29,11 @@ async def profiles(db_session, monkeypatch):
                             host="198.51.100.10", port=443)
     db_session.add(controller)
     await db_session.flush()
-    adapter = SimpleNamespace(get_wireguard_server=AsyncMock(return_value=SimpleNamespace(
-        success=True, data={"name": "wg0", "port": 51820, "pubkey": "synthetic-public-key"},
+    adapter = SimpleNamespace(get_wireguard_servers=AsyncMock(return_value=SimpleNamespace(
+        success=True, data={"servers": [
+            {"uuid": uuid, "name": "wg0", "listen_port": 51820, "public_key": "synthetic-public-key"}
+            for uuid in ("server-a", "server-b")
+        ]},
     )), close=AsyncMock())
     monkeypatch.setattr("app.services.brain_vpn._get_adapter_for_controller", AsyncMock(return_value=adapter))
     return BrainVPNService(db_session), org, site, controller

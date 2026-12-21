@@ -16,18 +16,21 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { PhoneStatus, LifecycleState, ProvisionStatus, ScanStatus } from './types';
+import { relativeTime } from '@/lib/relativeTime';
+import { formatSpan, formatUnit } from '@/lib/duration';
+import { TypeBadge, typeAccent, vendorLabel } from '@/components/ui/type-badge';
 
 // =============================================================================
 // Phone Status Badge
 // =============================================================================
 
 const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle; labelKey: string; className: string }> = {
-  online: { icon: CheckCircle, labelKey: 'phoneStatus.online', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-  offline: { icon: XCircle, labelKey: 'phoneStatus.offline', className: 'bg-red-500/10 text-red-500 border-red-500/20' },
-  in_call: { icon: PhoneCall, labelKey: 'phoneStatus.inCall', className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
-  ringing: { icon: PhoneIncoming, labelKey: 'phoneStatus.ringing', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20 animate-pulse' },
+  online: { icon: CheckCircle, labelKey: 'phoneStatus.online', className: 'bg-success/10 text-success border-success/20' },
+  offline: { icon: XCircle, labelKey: 'phoneStatus.offline', className: 'bg-destructive/10 text-destructive border-destructive/20' },
+  in_call: { icon: PhoneCall, labelKey: 'phoneStatus.inCall', className: 'bg-warning/10 text-warning border-warning/20' },
+  ringing: { icon: PhoneIncoming, labelKey: 'phoneStatus.ringing', className: 'bg-info/10 text-info border-info/20 animate-pulse' },
   dnd: { icon: PhoneOff, labelKey: 'phoneStatus.dnd', className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
-  warning: { icon: AlertCircle, labelKey: 'phoneStatus.warning', className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
+  warning: { icon: AlertCircle, labelKey: 'phoneStatus.warning', className: 'bg-warning/10 text-warning border-warning/20' },
   unknown: { icon: AlertCircle, labelKey: 'phoneStatus.unknown', className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
 };
 
@@ -47,11 +50,11 @@ export function PhoneStatusBadge({ status }: { status: PhoneStatus }) {
 // =============================================================================
 
 const LIFECYCLE_CONFIG: Record<string, { icon: typeof CircleDot; labelKey: string; className: string }> = {
-  discovered: { icon: Radar, labelKey: 'lifecycle.discovered', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
-  onboarding: { icon: Upload, labelKey: 'lifecycle.onboarding', className: 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20' },
-  managed: { icon: CheckCircle, labelKey: 'lifecycle.managed', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-  maintenance: { icon: Wrench, labelKey: 'lifecycle.maintenance', className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
-  firmware_updating: { icon: Download, labelKey: 'lifecycle.firmwareUpdating', className: 'bg-purple-500/10 text-purple-500 border-purple-500/20 animate-pulse' },
+  discovered: { icon: Radar, labelKey: 'lifecycle.discovered', className: 'bg-info/10 text-info border-info/20' },
+  onboarding: { icon: Upload, labelKey: 'lifecycle.onboarding', className: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/20' },
+  managed: { icon: CheckCircle, labelKey: 'lifecycle.managed', className: 'bg-success/10 text-success border-success/20' },
+  maintenance: { icon: Wrench, labelKey: 'lifecycle.maintenance', className: 'bg-warning/10 text-warning border-warning/20' },
+  firmware_updating: { icon: Download, labelKey: 'lifecycle.firmwareUpdating', className: 'bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/20 animate-pulse' },
   decommissioned: { icon: XCircle, labelKey: 'lifecycle.decommissioned', className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
 };
 
@@ -73,11 +76,11 @@ export function LifecycleBadge({ state }: { state?: LifecycleState }) {
 
 const PROVISION_CONFIG: Record<string, { labelKey: string; className: string }> = {
   pending: { labelKey: 'provision.pending', className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
-  generated: { labelKey: 'provision.generated', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
-  pushed: { labelKey: 'provision.pushed', className: 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20' },
-  applied: { labelKey: 'provision.applied', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-  failed: { labelKey: 'provision.failed', className: 'bg-red-500/10 text-red-500 border-red-500/20' },
-  stale: { labelKey: 'provision.stale', className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
+  generated: { labelKey: 'provision.generated', className: 'bg-info/10 text-info border-info/20' },
+  pushed: { labelKey: 'provision.pushed', className: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/20' },
+  applied: { labelKey: 'provision.applied', className: 'bg-success/10 text-success border-success/20' },
+  failed: { labelKey: 'provision.failed', className: 'bg-destructive/10 text-destructive border-destructive/20' },
+  stale: { labelKey: 'provision.stale', className: 'bg-warning/10 text-warning border-warning/20' },
 };
 
 export function ProvisionBadge({ status }: { status?: ProvisionStatus }) {
@@ -93,9 +96,9 @@ export function ProvisionBadge({ status }: { status?: ProvisionStatus }) {
 
 const SCAN_CONFIG: Record<string, { labelKey: string; className: string }> = {
   pending: { labelKey: 'scan.pending', className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
-  running: { labelKey: 'scan.running', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20 animate-pulse' },
-  completed: { labelKey: 'scan.completed', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-  failed: { labelKey: 'scan.failed', className: 'bg-red-500/10 text-red-500 border-red-500/20' },
+  running: { labelKey: 'scan.running', className: 'bg-info/10 text-info border-info/20 animate-pulse' },
+  completed: { labelKey: 'scan.completed', className: 'bg-success/10 text-success border-success/20' },
+  failed: { labelKey: 'scan.failed', className: 'bg-destructive/10 text-destructive border-destructive/20' },
   cancelled: { labelKey: 'scan.cancelled', className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
 };
 
@@ -112,8 +115,8 @@ export function ScanStatusBadge({ status }: { status: ScanStatus }) {
 export function CallDirectionBadge({ direction }: { direction: 'inbound' | 'outbound' | 'internal' }) {
   const { t } = useTranslation('voip');
   const config = {
-    inbound: { icon: PhoneIncoming, label: t('components.callDirection.inbound'), className: 'text-blue-500' },
-    outbound: { icon: PhoneOutgoing, label: t('components.callDirection.outbound'), className: 'text-emerald-500' },
+    inbound: { icon: PhoneIncoming, label: t('components.callDirection.inbound'), className: 'text-info' },
+    outbound: { icon: PhoneOutgoing, label: t('components.callDirection.outbound'), className: 'text-success' },
     internal: { icon: Phone, label: t('components.callDirection.internal'), className: 'text-muted-foreground' },
   };
   const { icon: Icon, label, className } = config[direction] || config.internal;
@@ -132,13 +135,13 @@ export function CallDirectionBadge({ direction }: { direction: 'inbound' | 'outb
 export function CallStatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('voip');
   const cfg: Record<string, { label: string; className: string }> = {
-    answered: { label: t('components.callStatus.answered'), className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
+    answered: { label: t('components.callStatus.answered'), className: 'bg-success/10 text-success border-success/20' },
     // FreePBX CDR dispositions emit 'completed' for an answered call, treat it as answered.
-    completed: { label: t('components.callStatus.completed'), className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-    missed: { label: t('components.callStatus.missed'), className: 'bg-red-500/10 text-red-500 border-red-500/20' },
-    no_answer: { label: t('components.callStatus.noAnswer'), className: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
-    busy: { label: t('components.callStatus.busy'), className: 'bg-yellow-500/10 text-yellow-600 border-yellow-500/20' },
-    voicemail: { label: t('components.callStatus.voicemail'), className: 'bg-purple-500/10 text-purple-500 border-purple-500/20' },
+    completed: { label: t('components.callStatus.completed'), className: 'bg-success/10 text-success border-success/20' },
+    missed: { label: t('components.callStatus.missed'), className: 'bg-destructive/10 text-destructive border-destructive/20' },
+    no_answer: { label: t('components.callStatus.noAnswer'), className: 'bg-warning/10 text-warning border-warning/20' },
+    busy: { label: t('components.callStatus.busy'), className: 'bg-warning/10 text-warning border-warning/20' },
+    voicemail: { label: t('components.callStatus.voicemail'), className: 'bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/20' },
     failed: { label: t('components.callStatus.failed'), className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
   const { label, className } = cfg[status] || cfg.failed;
@@ -151,32 +154,35 @@ export function CallStatusBadge({ status }: { status: string }) {
 
 export function PBXTypeBadge({ type }: { type: string }) {
   const { t } = useTranslation('voip');
-  const cfg: Record<string, { label: string; className: string }> = {
-    freepbx: { label: 'FreePBX', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
-    asterisk: { label: 'Asterisk', className: 'bg-orange-500/10 text-orange-500 border-orange-500/20' },
-    '3cx': { label: '3CX', className: 'bg-green-500/10 text-green-500 border-green-500/20' },
-    freeswitch: { label: 'FreeSWITCH', className: 'bg-purple-500/10 text-purple-500 border-purple-500/20' },
-    other: { label: t('components.pbxType.other'), className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
-  };
-  const { label, className } = cfg[type] || cfg.other;
-  return <Badge variant="outline" className={cn('gap-1', className)}>{label}</Badge>;
+  // The shared registry's colours (this badge and the VoIP page's own copy gave FreePBX blue and orange).
+  const known = ['freepbx', 'asterisk', '3cx', 'freeswitch'].includes(type);
+  return known
+    ? <TypeBadge type={type} hideIcon />
+    : <TypeBadge type="unknown" hideIcon>{t('components.pbxType.other')}</TypeBadge>;
 }
 
 // =============================================================================
 // SIP Registration Indicator
 // =============================================================================
 
-export function SIPIndicator({ registered }: { registered?: boolean }) {
-  if (registered === undefined || registered === null) return null;
+// Registered or not is said in words, not by colour alone; a phone that has not reported it reads "-" (it used to
+// leave its row blank).
+export function SIPIndicator({ registered }: { registered?: boolean | null }) {
+  const { t } = useTranslation('voip');
+  if (registered === undefined || registered === null) {
+    return <span className="text-xs text-muted-foreground" title={t('components.sip.unknown')}>-</span>;
+  }
   return registered ? (
-    <div className="flex items-center gap-1 text-emerald-500">
-      <Wifi className="h-3.5 w-3.5" />
+    <div className="flex items-center gap-1 text-success" title={t('components.sip.registered')}>
+      <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
       <span className="text-xs">SIP</span>
+      <span className="sr-only">{t('components.sip.registered')}</span>
     </div>
   ) : (
-    <div className="flex items-center gap-1 text-red-500">
-      <WifiOff className="h-3.5 w-3.5" />
+    <div className="flex items-center gap-1 text-destructive" title={t('components.sip.notRegistered')}>
+      <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
       <span className="text-xs">SIP</span>
+      <span className="sr-only">{t('components.sip.notRegistered')}</span>
     </div>
   );
 }
@@ -187,17 +193,14 @@ export function SIPIndicator({ registered }: { registered?: boolean }) {
 
 export function VendorLabel({ vendor }: { vendor?: string }) {
   if (!vendor) return <span className="text-muted-foreground">-</span>;
-  const colors: Record<string, string> = {
-    grandstream: 'text-blue-500',
-    yealink: 'text-green-500',
-    polycom: 'text-orange-500',
-    poly: 'text-orange-500',
-    cisco: 'text-cyan-500',
-    fanvil: 'text-purple-500',
-    snom: 'text-red-500',
-  };
-  const color = colors[vendor.toLowerCase()] || 'text-foreground';
-  return <span className={cn('font-medium capitalize', color)}>{vendor}</span>;
+  // The maker's colour as a dot (from the shared registry); the name stays in the text colour, readable on both
+  // themes (green and orange names were about 2:1 on the light card).
+  return (
+    <span className="inline-flex items-center gap-1.5 font-medium">
+      <span className={cn('h-2 w-2 shrink-0 rounded-full bg-current', typeAccent(vendor))} aria-hidden="true" />
+      {vendorLabel(vendor)}
+    </span>
+  );
 }
 
 // =============================================================================
@@ -205,32 +208,15 @@ export function VendorLabel({ vendor }: { vendor?: string }) {
 // =============================================================================
 
 export function formatDuration(seconds: number): string {
-  if (!seconds || seconds < 0) return '0s';
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
+  if (!seconds || seconds < 0) return formatUnit(0, 'second');
+  return formatSpan(seconds, { smallest: 'second' });
 }
 
 export function formatUptime(seconds: number | undefined): string {
   if (!seconds) return '-';
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  if (d > 0) return `${d}d ${h}h`;
-  const m = Math.floor((seconds % 3600) / 60);
-  return `${h}h ${m}m`;
+  return formatSpan(seconds);
 }
 
 export function formatTimeAgo(dateStr: string | undefined): string {
-  if (!dateStr) return '-';
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
+  return relativeTime(dateStr) ?? '-';
 }

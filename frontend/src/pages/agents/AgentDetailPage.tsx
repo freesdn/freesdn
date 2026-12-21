@@ -16,7 +16,8 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, Link } from 'react-router-dom';
+import { statusText } from '@/lib/statusText';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bot,
@@ -35,6 +36,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import {
   Dialog,
@@ -49,6 +51,7 @@ import { useToast } from '@/hooks/use-toast';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { ErrorState } from '@/components/ui/empty-state';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { vendorLabel } from '@/components/ui/type-badge';
 import {
   Table,
   TableBody,
@@ -69,13 +72,15 @@ import { RunScanDialog } from '@/components/agent/RunScanDialog';
 import { AdHocScansPanel } from '@/components/agent/AdHocScansPanel';
 import { AgentSettingsPanel } from '@/components/agent/AgentSettingsPanel';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
 
 function _formatRelative(iso: string | null, t: TFn): string {
   if (!iso) return t('AgentDetailPage.relative.never');
   const ms = Date.now() - new Date(iso).getTime();
-  if (ms < 0) return new Date(iso).toLocaleString();
+  if (ms < 0) return formatDateTime(new Date(iso));
   const s = Math.floor(ms / 1000);
   if (s < 60) return t('AgentDetailPage.relative.secondsAgo', { n: s });
   const m = Math.floor(s / 60);
@@ -86,9 +91,16 @@ function _formatRelative(iso: string | null, t: TFn): string {
   return t('AgentDetailPage.relative.daysAgo', { n: d });
 }
 
+const AGENT_TABS = new Set(['overview', 'schedules', 'runs', 'discoveries', 'topology', 'ad-hoc', 'settings']);
+
+const AGENT_TYPE_KEYS = new Set(['site', 'scanner', 'collector', 'gateway']);
+
 export function AgentDetailPage() {
   const { t } = useTranslation('agents');
-  const { id: agentId } = useParams<{ id: string }>();
+  const { id: agentId, tab: urlTab } = useParams<{ id: string; tab?: string }>();
+  // The tab lives in the address, so a reload or a shared link opens it.
+  const navigate = useNavigate();
+  const activeTab = urlTab && AGENT_TABS.has(urlTab) ? urlTab : 'overview';
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [alertDialogOpen, setAlertDialogOpen] = useState(false);
@@ -226,9 +238,9 @@ export function AgentDetailPage() {
               </div>
               <div className="text-xs text-muted-foreground">
                 {t('AgentDetailPage.offlineAlert.body', {
-                  when: new Date(
+                  when: formatDateTime(new Date(
                     (agent as any).offline_notified_at,
-                  ).toLocaleString(),
+                  )),
                 })}
               </div>
             </div>
@@ -241,7 +253,7 @@ export function AgentDetailPage() {
         stats={[
           {
             title: t('AgentDetailPage.stats.status'),
-            value: agent.status,
+            value: statusText(t, agent.status),
             icon: isOnline ? Wifi : WifiOff,
             variant: isOnline ? 'success' : 'warning',
             description: isOnline
@@ -279,7 +291,7 @@ export function AgentDetailPage() {
         ]}
       />
 
-      <Tabs defaultValue="overview">
+      <Tabs value={activeTab} onValueChange={(v) => navigate(v === 'overview' ? `/agents/${agentId}` : `/agents/${agentId}/${v}`, { replace: true })}>
         <TabsList>
           <TabsTrigger value="overview">{t('AgentDetailPage.tabs.overview')}</TabsTrigger>
           <TabsTrigger value="schedules">
@@ -321,9 +333,9 @@ export function AgentDetailPage() {
         <TabsContent value="overview" className="mt-4 space-y-4">
           <Card>
             <CardHeader>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <CardTitle>{t('AgentDetailPage.details.title')}</CardTitle>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <RunScanDialog
                     agentId={agent.id}
                     agentName={agent.name}
@@ -369,13 +381,14 @@ export function AgentDetailPage() {
                         })}
                       </DialogTitle>
                     </DialogHeader>
+                    <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); alertMutation.mutate(); }}>
                     <div className="space-y-3 pt-2">
                       <div className="text-xs text-muted-foreground">
                         {t('AgentDetailPage.alertsDialog.description')}
                       </div>
                       <div>
                         <Label>{t('AgentDetailPage.alertsDialog.emailLabel')}</Label>
-                        <Input
+                        <Input inputMode="email" aria-label={t('AgentDetailPage.alertsDialog.emailLabel')}
                           placeholder="ops@example.com"
                           value={alertEmails}
                           onChange={(e) => setAlertEmails(e.target.value)}
@@ -383,7 +396,7 @@ export function AgentDetailPage() {
                       </div>
                       <div>
                         <Label>{t('AgentDetailPage.alertsDialog.slackLabel')}</Label>
-                        <Input
+                        <Input aria-label={t('AgentDetailPage.alertsDialog.slackLabel')}
                           placeholder="#alerts"
                           value={alertSlack}
                           onChange={(e) => setAlertSlack(e.target.value)}
@@ -393,27 +406,28 @@ export function AgentDetailPage() {
                         <Label>
                           {t('AgentDetailPage.alertsDialog.thresholdLabel')}
                         </Label>
-                        <Input
-                          type="number"
+                        <IntegerInput
+                          aria-label={t('AgentDetailPage.alertsDialog.thresholdLabel')}
                           min={60}
                           value={alertThreshold}
-                          onChange={(e) =>
-                            setAlertThreshold(parseInt(e.target.value, 10) || 180)
+                          onValueChange={(n) =>
+                            setAlertThreshold(n)
                           }
                         />
                       </div>
                     </div>
                     <DialogFooter>
-                      <Button variant="outline" onClick={() => setAlertDialogOpen(false)}>
+                      <Button type="button" variant="outline" onClick={() => setAlertDialogOpen(false)}>
                         {t('AgentDetailPage.alertsDialog.cancel')}
                       </Button>
                       <Button
-                        onClick={() => alertMutation.mutate()}
+                        type="submit"
                         disabled={alertMutation.isPending}
                       >
                         {t('AgentDetailPage.alertsDialog.save')}
                       </Button>
                     </DialogFooter>
+                    </form>
                   </DialogContent>
                 </Dialog>
                 </div>
@@ -424,7 +438,10 @@ export function AgentDetailPage() {
                 <dt className="text-muted-foreground">{t('AgentDetailPage.details.id')}</dt>
                 <dd className="font-mono">{agent.id}</dd>
                 <dt className="text-muted-foreground">{t('AgentDetailPage.details.type')}</dt>
-                <dd>{agent.agent_type}</dd>
+                <dd>
+                  {/* The type by its name in the page language; it showed the raw key ("scanner") in every language. */}
+                  {AGENT_TYPE_KEYS.has(agent.agent_type) ? t(`AgentsPage.agentTypes.${agent.agent_type}`) : agent.agent_type}
+                </dd>
                 <dt className="text-muted-foreground">{t('AgentDetailPage.details.version')}</dt>
                 <dd>{agent.version || '-'}</dd>
                 <dt className="text-muted-foreground">{t('AgentDetailPage.details.site')}</dt>
@@ -481,7 +498,7 @@ export function AgentDetailPage() {
                           className="text-xs text-muted-foreground"
                           title={
                             s.last_fired_at
-                              ? new Date(s.last_fired_at).toLocaleString()
+                              ? formatDateTime(new Date(s.last_fired_at))
                               : ''
                           }
                         >
@@ -536,12 +553,12 @@ export function AgentDetailPage() {
                       <TableRow key={r.id}>
                         <TableCell>
                           {r.status === 'completed' ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                            <CheckCircle2 className="h-4 w-4 text-success" />
                           ) : r.status === 'failed' ? (
                             <XCircle className="h-4 w-4 text-destructive" />
                           ) : (
                             <Badge variant="outline" className="text-xs">
-                              {r.status}
+                              {statusText(t, r.status)}
                             </Badge>
                           )}
                         </TableCell>
@@ -550,13 +567,13 @@ export function AgentDetailPage() {
                         </TableCell>
                         <TableCell
                           className="text-xs text-muted-foreground"
-                          title={new Date(r.started_at).toLocaleString()}
+                          title={formatDateTime(new Date(r.started_at))}
                         >
                           {_formatRelative(r.started_at, t)}
                         </TableCell>
                         <TableCell className="text-xs">
                           {r.duration_seconds != null
-                            ? `${r.duration_seconds.toFixed(1)}s`
+                            ? formatUnit(r.duration_seconds, 'second', 1)
                             : '-'}
                         </TableCell>
                         <TableCell className="text-xs tabular-nums">
@@ -603,7 +620,7 @@ export function AgentDetailPage() {
                           {d.mac_address || '-'}
                         </TableCell>
                         <TableCell className="text-xs">
-                          {d.vendor || '-'}
+                          {vendorLabel(d.vendor) || '-'}
                         </TableCell>
                         <TableCell className="text-xs">
                           {d.hostname || '-'}
@@ -612,7 +629,7 @@ export function AgentDetailPage() {
                           className="text-xs text-muted-foreground"
                           title={
                             d.last_seen
-                              ? new Date(d.last_seen).toLocaleString()
+                              ? formatDateTime(new Date(d.last_seen))
                               : ''
                           }
                         >
@@ -622,7 +639,7 @@ export function AgentDetailPage() {
                           {d.is_adopted && d.adopted_device_id ? (
                             <Link
                               to={`/devices/${d.adopted_device_id}`}
-                              className="text-emerald-600 hover:underline text-xs flex items-center gap-1"
+                              className="text-primary hover:underline text-xs flex items-center gap-1"
                             >
                               <CheckCircle2 className="h-3 w-3" />
                               {t('AgentDetailPage.discoveries.adopted')}
@@ -690,7 +707,7 @@ export function AgentDetailPage() {
                           className="text-xs text-muted-foreground"
                           title={
                             e.last_seen
-                              ? new Date(e.last_seen).toLocaleString()
+                              ? formatDateTime(new Date(e.last_seen))
                               : ''
                           }
                         >

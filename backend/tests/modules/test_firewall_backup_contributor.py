@@ -101,7 +101,7 @@ def _gw(org, **kw):
         "id": uuid4(), "org_id": org, "site_id": None, "device_id": None,
         "name": "OPN-Conn", "description": None, "vendor": "opnsense",
         "host": "fw.example.com", "port": 443, "verify_ssl": False,
-        "sync_enabled": True, "sync_interval_seconds": 300, "capabilities": ["rules"],
+        "sync_enabled": True, "sync_interval_seconds": 300,
         "settings": {"poll": 30},
     }
     base.update(kw)
@@ -149,6 +149,8 @@ class TestCollect:
         # Non-secret gateway fields ARE carried.
         assert gw_out["host"] == "fw.example.com"
         assert gw_out["vendor"] == "opnsense"
+        # The dropped capabilities column (038) is not exported.
+        assert "capabilities" not in gw_out
 
     @pytest.mark.asyncio
     async def test_no_devices_skips_child_queries(self) -> None:
@@ -253,6 +255,28 @@ class TestRestore:
         assert len(gw) == 1
         # credentials was NOT passed to the constructor (blocked).
         assert not hasattr(gw[0], "credentials") or gw[0].credentials in (None, {})
+
+    @pytest.mark.asyncio
+    async def test_archive_from_before_the_capabilities_drop_restores(self) -> None:
+        """Archives made before 038 carry a ``capabilities`` list; the gateway
+        still restores and the field, no longer a column, is ignored."""
+        org, site = uuid4(), uuid4()
+        session = FakeAsyncSession(execute_results=[[site]])
+        data = {
+            "devices": [], "rules": [], "nat_rules": [], "vpn_tunnels": [],
+            "gateway_connections": [
+                {"id": str(uuid4()), "org_id": str(org), "name": "GW",
+                 "vendor": "opnsense", "host": "fw", "capabilities": ["rules"]},
+            ],
+        }
+        result = await FirewallBackupContributor().restore(
+            session, org, self._payload(data), dry_run=False, options={},
+        )
+        assert result.created["gateway_connections"] == 1
+        gw = [o for o in session.added
+              if type(o).__name__ == "GatewayConnection"]
+        assert len(gw) == 1 and gw[0].host == "fw"
+        assert not hasattr(gw[0], "capabilities")
 
     @pytest.mark.asyncio
     async def test_dry_run_writes_nothing(self) -> None:

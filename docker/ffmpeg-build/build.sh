@@ -41,6 +41,9 @@ cd ffmpeg-9.1
 # reversed. With --batch alone, patch(1) takes an already-applied patch for a
 # reversed one and silently undoes it, still exiting 0.
 patch -p1 --forward --batch --fuzz=0 < ../posix-ioctl.patch
+# FreeSDN's own: 9.1 follows an RTSP redirect to any host and only drops the
+# credentials; refuse one that changes the protocol, host or port.
+patch -p1 --forward --batch --fuzz=0 < ../rtsp-same-origin-redirect.patch
 # 9.1 contains every upstream fix FreeSDN backported onto 9.0.2 (the 18
 # cve-2026-*.patch files and the MPEG-TS thread-stack fix), so none is applied.
 # Cameras send H.264, H.265, MJPEG, MPEG-4, MPEG-1/2 or AV1 (libdav1d) video,

@@ -164,6 +164,10 @@ class RemoteBackupWrite:
         # sends no remote bytes. Never infer mutation from this phase alone.
         await self.check_destination()
 
+    async def cancel_before_dispatch(self) -> None:
+        """Close a reservation that will not be sent (nothing reached the destination)."""
+        await self.journal.advance(self.intent, "cancel_before_dispatch")
+
     async def acknowledge(self) -> None:
         # Record the actual network acknowledgment even if authority ends next.
         # It is not file verification or permission to publish the catalogue.

@@ -42,9 +42,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { editToStage, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -52,8 +55,10 @@ import {
   type MikroTikIPPool,
   type MikroTikRoute,
 } from '@/lib/api';
-import { CidrInput, IpInput, isValidCidr, isValidIp } from './_shared';
+import { CidrInput, isValidCidr } from './_shared';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikIpTabProps {
   controllerId: string;
   isActive: boolean;
@@ -69,6 +74,36 @@ type AddressForm = { address: string; iface: string; comment: string };
 type RouteForm = { dst: string; gateway: string; distance: string; comment: string };
 type PoolForm = { name: string; ranges: string; comment: string };
 
+/** A route as RouterOS names it, trimmed. */
+function routeRos(f: RouteForm): Record<string, string> {
+  return { 'dst-address': f.dst.trim(), gateway: f.gateway.trim(), distance: f.distance.trim(), comment: f.comment.trim() };
+}
+
+function routeFormOf(row: MikroTikRoute): RouteForm {
+  return {
+    dst: typeof row['dst-address'] === 'string' ? row['dst-address'] : '',
+    gateway: typeof row.gateway === 'string' ? row.gateway : '',
+    distance:
+      row.distance !== undefined && row.distance !== null && row.distance !== ''
+        ? String(row.distance)
+        : '1',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+  };
+}
+
+/** A pool as RouterOS names it, trimmed. */
+function poolRos(f: PoolForm): Record<string, string> {
+  return { name: f.name.trim(), ranges: f.ranges.trim(), comment: f.comment.trim() };
+}
+
+function poolFormOf(row: MikroTikIPPool): PoolForm {
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    ranges: typeof row.ranges === 'string' ? row.ranges : '',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+  };
+}
+
 const BLANK_ADDR: AddressForm = { address: '', iface: '', comment: '' };
 const BLANK_ROUTE: RouteForm = { dst: '', gateway: '', distance: '1', comment: '' };
 const BLANK_POOL: PoolForm = { name: '', ranges: '', comment: '' };
@@ -78,12 +113,6 @@ function asStr(value: unknown): string {
   if (typeof value === 'string') return value || '-';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
 }
 
 type DeleteTarget =
@@ -114,21 +143,21 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
     queryKey: ADDR_KEY(controllerId),
     queryFn: () => mikrotikApi.getIPAddresses(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const routes = useQuery({
     queryKey: ROUTE_KEY(controllerId),
     queryFn: () => mikrotikApi.getRoutes(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const pools = useQuery({
     queryKey: POOL_KEY(controllerId),
     queryFn: () => mikrotikApi.getIPPools(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const addrRows: MikroTikIPAddress[] = addresses.data?.data.items ?? [];
@@ -284,32 +313,13 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
 
   function openEditRoute(row: MikroTikRoute) {
     setEditingRoute(row);
-    setRouteForm({
-      dst: typeof row['dst-address'] === 'string' ? row['dst-address'] : '',
-      gateway: typeof row.gateway === 'string' ? row.gateway : '',
-      distance:
-        row.distance !== undefined && row.distance !== null && row.distance !== ''
-          ? String(row.distance)
-          : '1',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setRouteForm(routeFormOf(row));
     setRouteFormOpen(true);
   }
 
   function submitRoute() {
-    const trimmed = {
-      dst: routeForm.dst.trim(),
-      gateway: routeForm.gateway.trim(),
-      distance: routeForm.distance.trim(),
-      comment: routeForm.comment.trim(),
-    };
-    if (!trimmed.dst || !trimmed.gateway) return;
-    const payload: Record<string, unknown> = {
-      'dst-address': trimmed.dst,
-      gateway: trimmed.gateway,
-    };
-    if (trimmed.distance) payload.distance = trimmed.distance;
-    if (trimmed.comment) payload.comment = trimmed.comment;
+    const next = routeRos(routeForm);
+    if (!next['dst-address'] || !next.gateway) return;
 
     if (editingRoute) {
       const id = (editingRoute['.id'] as string | undefined) ?? '';
@@ -321,13 +331,15 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
         });
         return;
       }
-      updateRouteMut.mutate({ id, payload });
+      const edit = routerosEdit(next, routeRos(routeFormOf(editingRoute)));
+      if (!editToStage(edit, t, toast, () => setRouteFormOpen(false))) return;
+      updateRouteMut.mutate({ id, payload: edit.payload });
     } else {
       createRouteMut.mutate({
-        'dst-address': trimmed.dst,
-        gateway: trimmed.gateway,
-        ...(trimmed.distance ? { distance: trimmed.distance } : {}),
-        ...(trimmed.comment ? { comment: trimmed.comment } : {}),
+        'dst-address': next['dst-address'],
+        gateway: next.gateway,
+        ...(next.distance ? { distance: next.distance } : {}),
+        ...(next.comment ? { comment: next.comment } : {}),
       });
     }
   }
@@ -340,21 +352,13 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
 
   function openEditPool(row: MikroTikIPPool) {
     setEditingPool(row);
-    setPoolForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      ranges: typeof row.ranges === 'string' ? row.ranges : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setPoolForm(poolFormOf(row));
     setPoolFormOpen(true);
   }
 
   function submitPool() {
-    const trimmed = {
-      name: poolForm.name.trim(),
-      ranges: poolForm.ranges.trim(),
-      comment: poolForm.comment.trim(),
-    };
-    if (!trimmed.name || !trimmed.ranges) return;
+    const next = poolRos(poolForm);
+    if (!next.name || !next.ranges) return;
 
     if (editingPool) {
       const id = (editingPool['.id'] as string | undefined) ?? '';
@@ -366,17 +370,14 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
         });
         return;
       }
-      const payload: Record<string, unknown> = {
-        name: trimmed.name,
-        ranges: trimmed.ranges,
-      };
-      if (trimmed.comment) payload.comment = trimmed.comment;
-      updatePoolMut.mutate({ id, payload });
+      const edit = routerosEdit(next, poolRos(poolFormOf(editingPool)));
+      if (!editToStage(edit, t, toast, () => setPoolFormOpen(false))) return;
+      updatePoolMut.mutate({ id, payload: edit.payload });
     } else {
       createPoolMut.mutate({
-        name: trimmed.name,
-        ranges: trimmed.ranges,
-        ...(trimmed.comment ? { comment: trimmed.comment } : {}),
+        name: next.name,
+        ranges: next.ranges,
+        ...(next.comment ? { comment: next.comment } : {}),
       });
     }
   }
@@ -516,15 +517,15 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row.network)}</td>
                         <td className="px-3 py-2">{asStr(row['actual-interface'] ?? row.interface)}</td>
                         <td className="px-3 py-2">
-                          {asBool(row.dynamic) ? (
+                          {flagOn(row.dynamic) ? (
                             <Badge variant="secondary">{t('MikroTikIpTab.badges.dynamic')}</Badge>
                           ) : (
                             <Badge>{t('MikroTikIpTab.badges.static')}</Badge>
                           )}
                         </td>
                         <td className="px-3 py-2">
-                          <Badge variant={asBool(row.disabled) ? 'secondary' : 'default'}>
-                            {asBool(row.disabled) ? t('MikroTikIpTab.badges.yes') : t('MikroTikIpTab.badges.no')}
+                          <Badge variant={flagOn(row.disabled) ? 'secondary' : 'default'}>
+                            {flagOn(row.disabled) ? t('MikroTikIpTab.badges.yes') : t('MikroTikIpTab.badges.no')}
                           </Badge>
                         </td>
                         <td className="px-3 py-2 text-xs text-muted-foreground">
@@ -534,8 +535,8 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                           <Button
                             variant="ghost"
                             size="sm"
-                            disabled={!id || asBool(row.dynamic)}
-                            aria-label={t('MikroTikIpTab.addresses.deleteAria', { label: addrLabel })}
+                            disabled={!id || flagOn(row.dynamic)}
+                            aria-label={t('MikroTikIpTab.addresses.deleteAria', { label: addrLabel })} title={t('MikroTikIpTab.addresses.deleteAria', { label: addrLabel })}
                             onClick={() => setDeleteTarget({ kind: 'address', row })}
                           >
                             <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -598,7 +599,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                 <tbody>
                   {routeRows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
-                    const isStatic = asBool(row.static);
+                    const isStatic = flagOn(row.static);
                     const routeLabel =
                       asStr(row['dst-address']) !== '-'
                         ? t('MikroTikIpTab.routes.rowLabel', {
@@ -612,8 +613,8 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                         <td className="px-3 py-2 font-mono">{asStr(row.gateway)}</td>
                         <td className="px-3 py-2">{asStr(row.distance)}</td>
                         <td className="px-3 py-2">
-                          <Badge variant={asBool(row.active) ? 'default' : 'secondary'}>
-                            {asBool(row.active) ? t('MikroTikIpTab.badges.yes') : t('MikroTikIpTab.badges.no')}
+                          <Badge variant={flagOn(row.active) ? 'default' : 'secondary'}>
+                            {flagOn(row.active) ? t('MikroTikIpTab.badges.yes') : t('MikroTikIpTab.badges.no')}
                           </Badge>
                         </td>
                         <td className="px-3 py-2">
@@ -630,7 +631,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                               variant="ghost"
                               size="sm"
                               disabled={!id || !isStatic}
-                              aria-label={t('MikroTikIpTab.routes.editAria', { label: routeLabel })}
+                              aria-label={t('MikroTikIpTab.routes.editAria', { label: routeLabel })} title={t('MikroTikIpTab.routes.editAria', { label: routeLabel })}
                               onClick={() => openEditRoute(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -639,7 +640,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                               variant="ghost"
                               size="sm"
                               disabled={!id || !isStatic}
-                              aria-label={t('MikroTikIpTab.routes.deleteAria', { label: routeLabel })}
+                              aria-label={t('MikroTikIpTab.routes.deleteAria', { label: routeLabel })} title={t('MikroTikIpTab.routes.deleteAria', { label: routeLabel })}
                               onClick={() => setDeleteTarget({ kind: 'route', row })}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -715,7 +716,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikIpTab.pools.editAria', { label: poolLabel })}
+                              aria-label={t('MikroTikIpTab.pools.editAria', { label: poolLabel })} title={t('MikroTikIpTab.pools.editAria', { label: poolLabel })}
                               onClick={() => openEditPool(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -724,7 +725,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikIpTab.pools.deleteAria', { label: poolLabel })}
+                              aria-label={t('MikroTikIpTab.pools.deleteAria', { label: poolLabel })} title={t('MikroTikIpTab.pools.deleteAria', { label: poolLabel })}
                               onClick={() => setDeleteTarget({ kind: 'pool', row })}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -742,7 +743,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
       </Card>
 
       {/* Address create dialog */}
-      <Dialog open={addrFormOpen} onOpenChange={setAddrFormOpen}>
+      <Dialog open={addrFormOpen} onOpenChange={(o) => { if (!createAddrMut.isPending) setAddrFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('MikroTikIpTab.addressDialog.title')}</DialogTitle>
@@ -750,6 +751,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               {t('MikroTikIpTab.addressDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitAddress(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-addr">{t('MikroTikIpTab.addressDialog.addressLabel')}</Label>
@@ -763,7 +765,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-iface">{t('MikroTikIpTab.addressDialog.interfaceLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-iface"
                 value={addrForm.iface}
                 onChange={(e) => setAddrForm((f) => ({ ...f, iface: e.target.value }))}
@@ -781,11 +783,11 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddrFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setAddrFormOpen(false)}>
               {t('MikroTikIpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitAddress}
+              type="submit"
               disabled={
                 createAddrMut.isPending ||
                 addrForm.address.trim().length === 0 ||
@@ -797,11 +799,12 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               {t('MikroTikIpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Route form dialog */}
-      <Dialog open={routeFormOpen} onOpenChange={setRouteFormOpen}>
+      <Dialog open={routeFormOpen} onOpenChange={(o) => { if (!(createRouteMut.isPending || updateRouteMut.isPending)) setRouteFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -813,6 +816,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               {t('MikroTikIpTab.routeDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitRoute(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-route-dst">{t('MikroTikIpTab.routeDialog.destinationLabel')}</Label>
@@ -826,7 +830,9 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-route-gw">{t('MikroTikIpTab.routeDialog.gatewayLabel')}</Label>
-              <IpInput
+              {/* RouterOS takes an address or an interface (ether1, pppoe-out1) as a route's gateway. */}
+              <CheckedInput
+                check="address"
                 id="mikrotik-route-gw"
                 value={routeForm.gateway}
                 onChange={(e) => setRouteForm((f) => ({ ...f, gateway: e.target.value }))}
@@ -835,7 +841,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-route-dist">{t('MikroTikIpTab.routeDialog.distanceLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-route-dist"
                 value={routeForm.distance}
                 onChange={(e) => setRouteForm((f) => ({ ...f, distance: e.target.value }))}
@@ -854,18 +860,18 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRouteFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setRouteFormOpen(false)}>
               {t('MikroTikIpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitRoute}
+              type="submit"
               disabled={
                 createRouteMut.isPending ||
                 updateRouteMut.isPending ||
                 routeForm.dst.trim().length === 0 ||
                 routeForm.gateway.trim().length === 0 ||
                 !isValidCidr(routeForm.dst.trim()) ||
-                !isValidIp(routeForm.gateway.trim())
+                netProblem('address', routeForm.gateway)
               }
             >
               {(createRouteMut.isPending || updateRouteMut.isPending) && (
@@ -876,11 +882,12 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                 : t('MikroTikIpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Pool form dialog */}
-      <Dialog open={poolFormOpen} onOpenChange={setPoolFormOpen}>
+      <Dialog open={poolFormOpen} onOpenChange={(o) => { if (!(createPoolMut.isPending || updatePoolMut.isPending)) setPoolFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -892,10 +899,11 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               {t('MikroTikIpTab.poolDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitPool(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-pool-name">{t('MikroTikIpTab.poolDialog.nameLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-pool-name"
                 value={poolForm.name}
                 onChange={(e) => setPoolForm((f) => ({ ...f, name: e.target.value }))}
@@ -905,7 +913,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-pool-ranges">{t('MikroTikIpTab.poolDialog.rangesLabel')}</Label>
-              <Input
+              <CheckedInput check="addressList"
                 id="mikrotik-pool-ranges"
                 value={poolForm.ranges}
                 onChange={(e) => setPoolForm((f) => ({ ...f, ranges: e.target.value }))}
@@ -923,16 +931,17 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPoolFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setPoolFormOpen(false)}>
               {t('MikroTikIpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitPool}
+              type="submit"
               disabled={
                 createPoolMut.isPending ||
                 updatePoolMut.isPending ||
                 poolForm.name.trim().length === 0 ||
-                poolForm.ranges.trim().length === 0
+                poolForm.ranges.trim().length === 0 ||
+                netProblem('addressList', poolForm.ranges)
               }
             >
               {(createPoolMut.isPending || updatePoolMut.isPending) && (
@@ -943,6 +952,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                 : t('MikroTikIpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

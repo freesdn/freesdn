@@ -234,5 +234,6 @@ class HypervisorTaskControlService:
             change_id=change_id,
             status=change.status,
             provider_task=ProviderTaskResponse.model_validate(task) if task else None,
+            failure_reason=change.failure_reason if change.status == "failed" else None,
             message="Request recorded. Check Pending Changes; a stopped task does not verify or undo its effects.",
         )

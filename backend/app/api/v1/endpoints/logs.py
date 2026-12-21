@@ -249,15 +249,18 @@ def _level_for_audit(row: AuditLogRecord) -> str:
     return _ACTION_LEVEL.get(row.action, "info")
 
 
+#: The levels the log viewer filters on (``level`` query parameter).
+_LEVELS = ("debug", "info", "warning", "error", "critical", "success")
+
+
+def _audit_source(action: Any, resource_type: Any) -> str:
+    """A row's one source: its action's, else its resource type's, else ``api``."""
+    return _ACTION_SOURCE.get(action) or _RESOURCE_SOURCE.get(resource_type) or "api"
+
+
 def _source_for_audit(row: AuditLogRecord) -> str:
     """Derive log source from an audit record."""
-    src = _ACTION_SOURCE.get(row.action)
-    if src:
-        return src
-    src = _RESOURCE_SOURCE.get(row.resource_type)
-    if src:
-        return src
-    return "api"
+    return _audit_source(row.action, row.resource_type)
 
 
 def _message_for_audit(row: AuditLogRecord) -> str:
@@ -385,6 +388,13 @@ async def list_logs(
     # This prevents a scoped super_admin key (organization_id None) from falling
     # through to an unfiltered cross-tenant audit/security/log query.
     org_filter = org_scope_or_platform(current_user)
+    # An unknown level added no condition, so a typo listed every row (lab,
+    # 2026-12-10: level=bogus answered all 3271).
+    if level is not None and level not in _LEVELS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"level must be one of: {', '.join(_LEVELS)}",
+        )
 
     # ── Build audit query ────────────────────────────────────
     audit_conditions: list[Any] = []
@@ -623,12 +633,16 @@ async def get_log_stats(
         )
     ).all()
 
-    # By resource type (map to source)
-    resource_rows = (
+    # By action and resource type, for the source each row shows in the list
+    source_rows = (
         await session.execute(
-            select(AuditLogRecord.resource_type, func.count(AuditLogRecord.id))
+            select(
+                AuditLogRecord.action,
+                AuditLogRecord.resource_type,
+                func.count(AuditLogRecord.id),
+            )
             .where(audit_where)
-            .group_by(AuditLogRecord.resource_type)
+            .group_by(AuditLogRecord.action, AuditLogRecord.resource_type)
         )
     ).all()
 
@@ -714,12 +728,12 @@ async def get_log_stats(
         by_level[lvl] = by_level.get(lvl, 0) + cnt
 
     # Source distribution
+    # Each row once, under the source the list shows for it. Counting every row
+    # by its action and again by its resource type doubled the audit rows: on the
+    # lab ``api`` alone (967) exceeded the total (966).
     by_source: dict[str, int] = {}
-    for action, _st, cnt in action_rows:
-        src = _ACTION_SOURCE.get(action, "api")
-        by_source[src] = by_source.get(src, 0) + cnt
-    for rtype, cnt in resource_rows:
-        src = _RESOURCE_SOURCE.get(rtype, "api")
+    for action, rtype, cnt in source_rows:
+        src = _audit_source(action, rtype)
         by_source[src] = by_source.get(src, 0) + cnt
     for _etype, cnt in sec_type_rows:
         by_source["auth"] = by_source.get("auth", 0) + cnt

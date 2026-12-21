@@ -134,12 +134,26 @@ def test_a_vpn_ping_skips_a_target_another_poller_has_and_pings_each_target_once
     assert results["192.0.2.40"] is vpn._SKIPPED and results["192.0.2.41"] is True
 
 
+def _provisioned_as_recorded(monkeypatch) -> None:
+    """The stand-in database answers no change ledger: a pushed tunnel is provisioned
+    as its record says. ``provisioned`` reads the ledger, and is tested on a real
+    database (tests/services/test_change_groups.py); the health task's own file stubs
+    it the same way (tests/services/test_vpn_tunnel_status_honesty.py)."""
+    from app.services.vpn_orchestration import VPNOrchestrationService
+
+    async def _as_recorded(self, tunnel):
+        return tunnel.provisioned_at is not None
+
+    monkeypatch.setattr(VPNOrchestrationService, "provisioned", _as_recorded)
+
+
 def test_a_tunnel_whose_gateway_is_busy_keeps_its_status_and_records_nothing(monkeypatch):
     from app.tasks import vpn as vpn_task
     from tests.services.test_vpn_tunnel_status_honesty import _run_health_check, _tunnel
 
     tunnel = _tunnel(status="active", pushed=True)
     tunnel.config_a = {"health_check_ip": "192.0.2.42"}
+    _provisioned_as_recorded(monkeypatch)
     pinged: list[str] = []
 
     async def no_ping(target: str) -> bool:
@@ -183,6 +197,11 @@ class _Session:
     async def rollback(self) -> None:
         return None
 
+    def begin_nested(self) -> Any:
+        import contextlib
+
+        return contextlib.nullcontext()
+
 
 class _Scalars(list):
     def all(self) -> list[Any]:
@@ -204,8 +223,10 @@ def test_the_radius_probe_skips_a_server_another_poller_has(monkeypatch):
     from app.services.radius import RadiusProfileService
     from app.tasks import radius
 
-    busy = SimpleNamespace(id=uuid4(), host="192.0.2.43", port=1812, name="fw radius")
-    free = SimpleNamespace(id=uuid4(), host="192.0.2.44", port=1812, name="nps")
+    busy = SimpleNamespace(
+        id=uuid4(), host="192.0.2.43", port=1812, name="fw radius", timeout_seconds=5
+    )
+    free = SimpleNamespace(id=uuid4(), host="192.0.2.44", port=1812, name="nps", timeout_seconds=5)
     probed: list[str] = []
 
     async def probe(self, profile):
@@ -221,6 +242,50 @@ def test_the_radius_probe_skips_a_server_another_poller_has(monkeypatch):
         device_slots.release(held)
     assert probed == ["192.0.2.44"]
     assert out["checked"] == 1 and out["skipped"] == 1
+
+
+def test_the_radius_check_starts_a_probe_only_when_it_can_finish(monkeypatch):
+    from app.services.radius import RadiusProfileService
+    from app.tasks import radius
+
+    def profile(n: int, timeout: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=uuid4(), host=f"192.0.2.{n}", port=1812, name=f"r{n}", timeout_seconds=timeout
+        )
+
+    profiles = [profile(51, 5), profile(52, 60), profile(53, 5)]
+    now = [0.0]  # the task's clock, in seconds
+    probed: list[str] = []
+
+    async def probe(self, p):
+        probed.append(p.host)
+        now[0] += 10.0
+        return {"is_healthy": False}
+
+    class _Recording(_Session):
+        committed = False
+
+        async def execute(self, stmt: Any) -> Any:
+            self.stmt = str(stmt)
+            now[0] += 30.0  # a slow query counts against the budget too
+            return await super().execute(stmt)
+
+        async def commit(self) -> None:
+            self.committed = True
+
+    session = _Recording([_Result(profiles)])
+    monkeypatch.setattr(RadiusProfileService, "health_check_profile", probe)
+    monkeypatch.setattr(radius, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(radius, "_HEALTH_CHECK_BUDGET_SECONDS", 90.0)
+    monkeypatch.setattr(radius, "_clock", lambda: now[0])
+    out = radius.check_radius_health.run()
+
+    # 30 s query + 10 s probe: a 60 s probe starting at 40 s could end at 100 s
+    assert probed == ["192.0.2.51"]
+    assert out["checked"] == 1 and out["deferred"] == 2
+    assert session.committed  # what was measured is saved
+    # the profiles left over are the oldest-checked ones next cycle
+    assert "ORDER BY" in session.stmt and "last_health_check ASC NULLS FIRST" in session.stmt
 
 
 def test_the_8021x_event_sync_takes_the_controller_turn_and_respects_its_breaker(monkeypatch):
@@ -313,3 +378,60 @@ def test_the_overlay_monitor_holds_no_database_session_while_the_daemon_answers(
     out = asyncio.run(overlay_monitor._poll_overlay_health())
     assert out["success"] is True and overlay.read == 1
     assert overlay.open_during_read is False
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["127.0.0.1", "169.254.169.254", "::1", "224.0.0.1", "0.0.0.0", "::ffff:169.254.169.254"],
+)
+def test_a_tunnel_health_address_no_far_side_has_is_never_pinged(monkeypatch, address):
+    """the health task pinged any address a
+    tunnel's config named, and its answer told a vpn:write caller what the server
+    reaches. Loopback, link-local (cloud metadata), multicast, reserved and unspecified
+    addresses are no tunnel's far side, and are not pinged; a private one is."""
+    from app.tasks import vpn as vpn_task
+    from tests.services.test_vpn_tunnel_status_honesty import _run_health_check, _tunnel
+
+    pinged: list[str] = []
+
+    async def ping(target: str) -> bool:
+        pinged.append(target)
+        return True
+
+    real = vpn_task._ping_targets
+
+    async def spy(targets, _ping, holder):
+        return await real(targets, ping, holder)
+
+    monkeypatch.setattr(vpn_task, "_ping_targets", spy)
+    _provisioned_as_recorded(monkeypatch)
+    for health, expected in ((address, []), ("10.8.0.1", ["10.8.0.1"])):
+        pinged.clear()
+        tunnel = _tunnel(status="active", pushed=True)
+        tunnel.config_a = {"health_check_ip": health}
+        _run_health_check(monkeypatch, tunnel)
+        assert pinged == expected, health
+
+
+def test_a_vpn_connection_is_never_pinged_at_an_address_no_far_side_has():
+    from app.tasks.vpn import _health_target
+
+    for kind in ("wireguard", "tailscale"):
+        refused = SimpleNamespace(vpn_type=kind, remote_ip="169.254.169.254", endpoint=None)
+        assert _health_target(refused) is None
+        loop = SimpleNamespace(vpn_type=kind, remote_ip=None, endpoint="127.0.0.1")
+        assert _health_target(loop) is None
+    far = SimpleNamespace(vpn_type="wireguard", remote_ip="10.8.0.1", endpoint=None)
+    assert _health_target(far) == ("icmp", "10.8.0.1")
+
+
+@pytest.mark.parametrize("address", ["0.0.0.0", "100.100.100.200", "::1", "169.254.169.254"])
+def test_the_vpn_preflight_refuses_what_every_health_check_refuses(address):
+    """the preflight's own ping check let the
+    unspecified address and the CGNAT cloud-metadata one through."""
+    from app.services.vpn_preflight import VPNPreflightService
+
+    with pytest.raises(ValueError, match="restricted"):
+        VPNPreflightService._validate_ping_target(address)
+    VPNPreflightService._validate_ping_target("10.8.0.1")
+    VPNPreflightService._validate_ping_target("100.64.0.7")

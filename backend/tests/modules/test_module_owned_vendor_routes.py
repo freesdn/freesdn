@@ -110,6 +110,9 @@ def test_the_ownership_map_matches_whole_router_families() -> None:
     assert module_owner_for_router_prefix("/gateway-storage") == "storage"
     assert module_owner_for_router_prefix("/gateway-opnsense-firewall") == "firewall"
     assert module_owner_for_router_prefix("/gateway-pfsense-nat") == "firewall"
+    assert module_owner_for_router_prefix("/gateway-mikrotik-firewall") == "firewall"
+    assert module_owner_for_router_prefix("/gateway-openwrt-firewall") == "firewall"
+    assert module_owner_for_router_prefix("/gateway-firewall") == "firewall"
     # A shared prefix that is not followed by "-" is a different family.
     assert module_owner_for_router_prefix("/gateway-storagebox") is None
     for unowned in ("/gateway-vpn", "/gateway-unifi-devices", "/gateway-mikrotik-ip", None):
@@ -169,6 +172,54 @@ async def test_vendor_routers_with_no_single_owner_are_not_refused_by_the_module
             method, path = _first_route(routers[prefix])
             resp = await client.request(method, _concrete(path), json={})
             assert "module_disabled" not in resp.text, (prefix, resp.status_code, resp.text)
+
+
+async def test_the_firewall_routers_of_shared_vendors_close_with_the_firewall_module() -> None:
+    """Omada, MikroTik, OpenWrt and UniFi serve several modules, so their routers
+    have no single owner, but their firewall routers serve the firewall module alone.
+    Security review 2026-12-12: with the firewall module off they still answered.
+    """
+    from app.api.v1 import api_router
+    from app.api.v1.endpoints import (
+        adapter_mikrotik_firewall,
+        adapter_omada_firewall,
+        adapter_openwrt_firewall,
+        unifi_devices,
+        unifi_firewall,
+    )
+
+    app = _app_with(api_router, _DisabledEverywhere())
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    open_routes: list[str] = []
+    async with AsyncClient(transport=transport, base_url="http://t") as client:
+        for endpoints in (
+            adapter_omada_firewall,
+            adapter_mikrotik_firewall,
+            adapter_openwrt_firewall,
+            unifi_firewall,
+        ):
+            for route in endpoints.router.routes:
+                if not isinstance(route, APIRoute):
+                    continue
+                method = sorted(route.methods)[0]
+                resp = await client.request(method, _concrete(route.path), json={})
+                error = resp.json().get("error") or {} if resp.content else {}
+                if not (
+                    resp.status_code == 403
+                    and error.get("type") == "module_disabled"
+                    and error.get("module_id") == "firewall"
+                ):
+                    open_routes.append(f"{method} {route.path} -> {resp.status_code}")
+
+        # The rest of UniFi is not the firewall module's: its device routes stay open.
+        method, path = _first_route(unifi_devices.router)
+        resp = await client.request(method, _concrete(path), json={})
+        assert "module_disabled" not in resp.text, (path, resp.status_code, resp.text)
+
+    assert not open_routes, (
+        "these firewall routes still answer while the firewall module is disabled:\n"
+        + "\n".join(open_routes)
+    )
 
 
 async def test_the_refusal_names_the_module_in_a_typed_envelope() -> None:

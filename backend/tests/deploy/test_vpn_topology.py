@@ -213,10 +213,10 @@ def _profiles(env_file: pathlib.Path) -> str:
     return ""
 
 
-def _render(env_file: pathlib.Path, *, with_vpn: bool) -> dict:
+def _render(env_file: pathlib.Path, *, with_vpn: bool, extra_profiles: str = "") -> dict:
     assert COMPOSE_DIR is not None
     files = ["-f", "docker-compose.yml"]
-    profiles = _profiles(env_file)
+    profiles = ",".join(p for p in (_profiles(env_file), extra_profiles) if p)
     if with_vpn:
         files += ["-f", "docker-compose.vpn.yml"]
         profiles = ",".join(p for p in (profiles, "vpn") if p)
@@ -355,3 +355,21 @@ def test_every_vpn_queue_consumer_shares_the_sidecar_namespace(tier: str) -> Non
         f"{tier}: no rendered service consumes any VPN queue {sorted(vpn_queues)}. "
         "Either the -Q parse broke or the tier ships no worker - both make this test blind."
     )
+
+
+@pytest.mark.parametrize("tier", sorted(TIERS))
+def test_go2rtc_opens_cameras_from_inside_the_sidecar_namespace(tier: str) -> None:
+    """FFmpeg and ffprobe read cameras through go2rtc (the login stays off their
+    command line), so go2rtc must reach a camera behind a tunnel wherever the api
+    could; the api and workers then reach go2rtc on the shared loopback."""
+    plain = _render(TIERS[tier], with_vpn=False, extra_profiles="cameras")["services"]
+    overlaid = _render(TIERS[tier], with_vpn=True, extra_profiles="cameras")["services"]
+
+    assert plain["go2rtc"].get("network_mode") is None
+    assert "default" in (plain["go2rtc"].get("networks") or {})
+    assert overlaid["go2rtc"].get("network_mode") == "service:vpn"
+    assert "vpn" in (overlaid["go2rtc"].get("depends_on") or {})
+    for name, service in overlaid.items():
+        if service.get("network_mode") == "service:vpn" and name != "go2rtc":
+            url = (service.get("environment") or {}).get("GO2RTC_URL")
+            assert url == "http://127.0.0.1:1984", f"{tier}: `{name}` reaches go2rtc at {url}"

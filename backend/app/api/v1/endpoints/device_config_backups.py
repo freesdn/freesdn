@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_min_role, require_permissions
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.backup.models import DeviceConfigBackupTarget, DeviceConfigSnapshot
 from app.services.device_config_backup import (
@@ -250,7 +251,7 @@ async def capture_config_now(
     try:
         claim = await service.claim_manual(target)
     except CaptureRefused as exc:
-        raise HTTPException(exc.status_code, exc.detail) from None
+        raise HTTPException(exc.status_code, reply_text(exc.detail)) from None
     await session.commit()
     from app.tasks.config_backup import capture
 

@@ -42,6 +42,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -49,7 +50,10 @@ import {
   type MikroTikEthernetInterface,
   type MikroTikGenericInterface,
 } from '@/lib/api';
+import { formatLocale } from '@/lib/formatLocale';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikInterfacesTabProps {
   controllerId: string;
   isActive: boolean;
@@ -65,13 +69,7 @@ function fmtNumber(value: unknown): string {
   if (value === undefined || value === null || value === '') return '-';
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return String(value);
-  return num.toLocaleString();
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
+  return num.toLocaleString(formatLocale());
 }
 
 /**
@@ -79,11 +77,11 @@ function asBool(value: unknown): boolean {
  * Treat a row as enabled when ``disabled`` is falsy.
  */
 function isEnabled(row: { disabled?: unknown }): boolean {
-  return !asBool(row.disabled);
+  return !flagOn(row.disabled);
 }
 
 function isRunning(row: { running?: unknown }): boolean {
-  return asBool(row.running);
+  return flagOn(row.running);
 }
 
 function asStr(value: unknown): string {
@@ -96,6 +94,19 @@ function asStr(value: unknown): string {
 type BridgeFormState = { name: string; comment: string; mtu: string };
 
 const BLANK_BRIDGE: BridgeFormState = { name: '', comment: '', mtu: '' };
+
+/** The bridge as RouterOS names it, trimmed. */
+function bridgeRos(f: BridgeFormState): Record<string, string> {
+  return { name: f.name.trim(), comment: f.comment.trim(), mtu: f.mtu.trim() };
+}
+
+function bridgeFormOf(row: MikroTikBridgeInterface): BridgeFormState {
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+    mtu: row.mtu !== undefined && row.mtu !== null && row.mtu !== '' ? String(row.mtu) : '',
+  };
+}
 
 export function MikroTikInterfacesTab({
   controllerId,
@@ -127,21 +138,21 @@ export function MikroTikInterfacesTab({
     queryKey: ETHERNET_KEY(controllerId),
     queryFn: () => mikrotikApi.getEthernet(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const bridges = useQuery({
     queryKey: BRIDGES_KEY(controllerId),
     queryFn: () => mikrotikApi.getBridges(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const allInterfaces = useQuery({
     queryKey: ALL_IFACE_KEY(controllerId),
     queryFn: () => mikrotikApi.getAllInterfaces(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const ethRows: MikroTikEthernetInterface[] = ethernet.data?.data.items ?? [];
@@ -236,23 +247,12 @@ export function MikroTikInterfacesTab({
 
   function openEditBridge(row: MikroTikBridgeInterface) {
     setEditingBridge(row);
-    setBridgeForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-      mtu:
-        row.mtu !== undefined && row.mtu !== null && row.mtu !== ''
-          ? String(row.mtu)
-          : '',
-    });
+    setBridgeForm(bridgeFormOf(row));
     setBridgeFormOpen(true);
   }
 
   function submitBridge() {
-    const payload: Record<string, unknown> = {
-      name: bridgeForm.name.trim(),
-    };
-    if (bridgeForm.comment.trim()) payload.comment = bridgeForm.comment.trim();
-    if (bridgeForm.mtu.trim()) payload.mtu = bridgeForm.mtu.trim();
+    const next = bridgeRos(bridgeForm);
 
     if (editingBridge) {
       const id = (editingBridge['.id'] as string | undefined) ?? '';
@@ -264,9 +264,11 @@ export function MikroTikInterfacesTab({
         });
         return;
       }
-      updateBridgeMut.mutate({ id, payload });
+      const edit = routerosEdit(next, bridgeRos(bridgeFormOf(editingBridge)));
+      if (!editToStage(edit, t, toast, () => setBridgeFormOpen(false))) return;
+      updateBridgeMut.mutate({ id, payload: edit.payload });
     } else {
-      createBridgeMut.mutate(payload);
+      createBridgeMut.mutate(givenFields(next));
     }
   }
 
@@ -354,7 +356,7 @@ export function MikroTikInterfacesTab({
                       <td className="px-3 py-2">{asStr(row.mtu)}</td>
                       <td className="px-3 py-2">
                         {isRunning(row) ? (
-                          <CheckCircle className="h-4 w-4 text-green-600" />
+                          <CheckCircle className="h-4 w-4 text-success" />
                         ) : (
                           <XCircle className="h-4 w-4 text-muted-foreground" />
                         )}
@@ -431,13 +433,13 @@ export function MikroTikInterfacesTab({
                         <td className="px-3 py-2">{asStr(row.protocol)}</td>
                         <td className="px-3 py-2">{asStr(row.mtu)}</td>
                         <td className="px-3 py-2">
-                          <Badge variant={asBool(row['vlan-filtering']) ? 'default' : 'secondary'}>
-                            {asBool(row['vlan-filtering']) ? t('MikroTikInterfacesTab.common.on') : t('MikroTikInterfacesTab.common.off')}
+                          <Badge variant={flagOn(row['vlan-filtering']) ? 'default' : 'secondary'}>
+                            {flagOn(row['vlan-filtering']) ? t('MikroTikInterfacesTab.common.on') : t('MikroTikInterfacesTab.common.off')}
                           </Badge>
                         </td>
                         <td className="px-3 py-2">
                           {isRunning(row) ? (
-                            <CheckCircle className="h-4 w-4 text-green-600" />
+                            <CheckCircle className="h-4 w-4 text-success" />
                           ) : (
                             <XCircle className="h-4 w-4 text-muted-foreground" />
                           )}
@@ -453,7 +455,7 @@ export function MikroTikInterfacesTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              aria-label={t('MikroTikInterfacesTab.actions.editBridgeAria', { name: bridgeLabel })}
+                              aria-label={t('MikroTikInterfacesTab.actions.editBridgeAria', { name: bridgeLabel })} title={t('MikroTikInterfacesTab.actions.editBridgeAria', { name: bridgeLabel })}
                               onClick={() => openEditBridge(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -462,7 +464,7 @@ export function MikroTikInterfacesTab({
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikInterfacesTab.actions.deleteBridgeAria', { name: bridgeLabel })}
+                              aria-label={t('MikroTikInterfacesTab.actions.deleteBridgeAria', { name: bridgeLabel })} title={t('MikroTikInterfacesTab.actions.deleteBridgeAria', { name: bridgeLabel })}
                               onClick={() => confirmDeleteBridge(row)}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -528,7 +530,7 @@ export function MikroTikInterfacesTab({
                         <td className="px-3 py-2">{asStr(row.mtu)}</td>
                         <td className="px-3 py-2">
                           {isRunning(row) ? (
-                            <CheckCircle className="h-4 w-4 text-green-600" />
+                            <CheckCircle className="h-4 w-4 text-success" />
                           ) : (
                             <XCircle className="h-4 w-4 text-muted-foreground" />
                           )}
@@ -577,7 +579,7 @@ export function MikroTikInterfacesTab({
       </Card>
 
       {/* Bridge create/edit dialog */}
-      <Dialog open={bridgeFormOpen} onOpenChange={setBridgeFormOpen}>
+      <Dialog open={bridgeFormOpen} onOpenChange={(o) => { if (!(createBridgeMut.isPending || updateBridgeMut.isPending)) setBridgeFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{editingBridge ? t('MikroTikInterfacesTab.bridgeDialog.editTitle') : t('MikroTikInterfacesTab.bridgeDialog.addTitle')}</DialogTitle>
@@ -585,10 +587,11 @@ export function MikroTikInterfacesTab({
               {t('MikroTikInterfacesTab.bridgeDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitBridge(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-bridge-name">{t('MikroTikInterfacesTab.columns.name')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-bridge-name"
                 value={bridgeForm.name}
                 onChange={(e) => setBridgeForm((f) => ({ ...f, name: e.target.value }))}
@@ -598,7 +601,7 @@ export function MikroTikInterfacesTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-bridge-mtu">{t('MikroTikInterfacesTab.bridgeDialog.mtuLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-bridge-mtu"
                 value={bridgeForm.mtu}
                 onChange={(e) => setBridgeForm((f) => ({ ...f, mtu: e.target.value }))}
@@ -617,11 +620,11 @@ export function MikroTikInterfacesTab({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setBridgeFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setBridgeFormOpen(false)}>
               {t('MikroTikInterfacesTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitBridge}
+              type="submit"
               disabled={
                 createBridgeMut.isPending ||
                 updateBridgeMut.isPending ||
@@ -634,6 +637,7 @@ export function MikroTikInterfacesTab({
               {editingBridge ? t('MikroTikInterfacesTab.actions.stageUpdate') : t('MikroTikInterfacesTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

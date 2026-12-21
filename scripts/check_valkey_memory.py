@@ -20,11 +20,24 @@ import uuid
 from pathlib import Path
 
 PROBE = r"""
-import hashlib, json, os, sys, threading, time
+import hashlib, json, os, socket, sys, threading, time
 import redis
 
-r = redis.Redis(host="redis", password=os.environ["REDIS_PASSWORD"], socket_timeout=10)
-queue = redis.Redis(host="redis", password=os.environ["REDIS_PASSWORD"], db=1, socket_timeout=10)
+def resolve(name, seconds=60):
+    # Docker's embedded DNS can answer EAI_AGAIN ("Try again") for a moment
+    # after a container joins a network. Wait for the name once, then use the
+    # address for every client: a DNS hiccup is not a memory finding.
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return socket.getaddrinfo(name, 6379, type=socket.SOCK_STREAM)[0][4][0]
+        except socket.gaierror:
+            if time.monotonic() >= deadline: raise
+            time.sleep(.5)
+
+host = resolve("redis")
+r = redis.Redis(host=host, password=os.environ["REDIS_PASSWORD"], socket_timeout=10)
+queue = redis.Redis(host=host, password=os.environ["REDIS_PASSWORD"], db=1, socket_timeout=10)
 state_path = "/tmp/memory-state.json"
 def digest_queue():
     digest = hashlib.sha256()
@@ -79,7 +92,7 @@ for operation, active, status in [(r.bgrewriteaof,"aof_rewrite_in_progress","aof
     faults = []
     writes = [0]
     def churn():
-        client = redis.Redis(host="redis", password=os.environ["REDIS_PASSWORD"], socket_timeout=10)
+        client = redis.Redis(host=host, password=os.environ["REDIS_PASSWORD"], socket_timeout=10)
         try:
             while not stop.is_set():
                 with client.pipeline(transaction=False) as p:

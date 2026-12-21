@@ -10,6 +10,7 @@
     "columns": {
       "driver": "Controlador",
       "version": "Versión",
+      "maturity": "Madurez",
       "deviceTypes": "Tipos de dispositivo",
       "capabilities": "Funciones"
     },

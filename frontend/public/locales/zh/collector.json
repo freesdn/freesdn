@@ -11,7 +11,7 @@
       "title": "筛选",
       "startTime": "开始时间",
       "endTime": "结束时间",
-      "searchPlaceholder": "搜索消息...",
+      "searchPlaceholder": "搜索消息…",
       "allTypes": "所有类型",
       "typeSyslog": "Syslog",
       "typeSnmpTrap": "SNMP Trap",
@@ -128,6 +128,13 @@
     "empty": {
       "title": "尚未采集到任何事件",
       "description": "请在上方启用采集器服务，并配置设备以发送 SNMP traps、syslog 消息或 NetFlow 数据。"
+    },
+    "sourceTypes": {
+      "syslog": "Syslog",
+      "snmp_trap": "SNMP Trap",
+      "netflow": "NetFlow",
+      "sflow": "sFlow",
+      "ipfix": "IPFIX"
     }
   }
 }

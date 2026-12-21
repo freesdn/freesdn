@@ -25,11 +25,23 @@ from fastapi import HTTPException
 
 from app.services.adapter_unifi_common import GatewayUniFiServiceBase
 
+# (feature, operation) -> the adapter method the applier calls. It dispatches by hand: a
+# voucher takes keywords (count, expiry, quota), not an object body.
+_APPLY: dict[tuple[str, str], str] = {
+    ("unifi.hotspot.create_operator", "create"): "create_hotspot_operator",
+    ("unifi.hotspot.delete_operator", "delete"): "delete_hotspot_operator",
+    ("unifi.hotspot.create_voucher", "create"): "create_voucher",
+    ("unifi.hotspot.revoke_voucher", "delete"): "revoke_voucher",
+}
+
 
 class GatewayUniFiHotspotService(GatewayUniFiServiceBase):
     """Live reads + staged writes for UniFi hotspot operators + guest vouchers."""
 
     FEATURE_PREFIX = "unifi.hotspot."
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def list_operators(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

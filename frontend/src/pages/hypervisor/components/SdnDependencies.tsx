@@ -10,6 +10,8 @@ import { Badge } from '@/components/ui/badge';
 import { ErrorState } from '@/components/ui/empty-state';
 import { Label } from '@/components/ui/label';
 import type { SdnDependencyInspection } from '@/lib/api/hypervisor';
+import { formatDateTime } from '@/lib/formatLocale';
+import { NativeSelect } from '@/components/ui/native-select';
 
 type Resource = SdnDependencyInspection['collections'][number]['resource'];
 type View = SdnDependencyInspection['collections'][number]['view'];
@@ -45,9 +47,9 @@ function DependencyPanel({ controllerId }: { controllerId: string }) {
         if (requested) void query.refetch(); else setRequested(true);
       }}>{t(requested ? 'SdnDependencies.refresh' : 'SdnDependencies.inspect')}</Button>
       {requested && query.isFetching && <p role="status">{t('SdnInspection.refreshing')}</p>}
-      {requested && (query.isError || wrongController) && <ErrorState message={t('SdnInspection.failed')} />}
+      {requested && (query.isError || wrongController) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void query.refetch()} />}
       {visible && <>
-        <p className="text-sm">{t('SdnInspection.observed', { time: new Date(visible.finished_at).toLocaleString() })}</p>
+        <p className="text-sm">{t('SdnInspection.observed', { time: formatDateTime(new Date(visible.finished_at)) })}</p>
         <div className="flex flex-wrap gap-2">
           <Badge variant="outline">{t(`SdnInspection.pending.${visible.pending_state}`)}</Badge>
           <Badge variant="outline">{t('SdnDependencies.reads', { used: visible.requests_made, limit: visible.request_limit })}</Badge>
@@ -57,19 +59,19 @@ function DependencyPanel({ controllerId }: { controllerId: string }) {
         <p className="text-sm text-muted-foreground">{visible.unobserved_dependencies?.length ? t('SdnDependencies.unobserved', { resources: visible.unobserved_dependencies.map(name => t(`SdnDependencies.unobservedNames.${name}`)).join(', ') }) : t('SdnDependencies.unobservedFallback')}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <div><Label htmlFor={id + '-resource'}>{t('SdnDependencies.resource')}</Label>
-            <select id={id + '-resource'} value={resource} onChange={event => setResource(event.target.value as Resource)} className="block w-full rounded-md border bg-background p-2 text-sm">
+            <NativeSelect id={id + '-resource'} value={resource} onChange={event => setResource(event.target.value as Resource)} className="block w-full">
               {resources.map(name => <option key={name} value={name}>{t(`SdnDependencies.resources.${name}`)}</option>)}
-            </select>
+            </NativeSelect>
           </div>
           <div><Label htmlFor={id + '-view'}>{t('SdnDependencies.view')}</Label>
-            <select id={id + '-view'} value={view} onChange={event => setView(event.target.value as View)} className="block w-full rounded-md border bg-background p-2 text-sm">
+            <NativeSelect id={id + '-view'} value={view} onChange={event => setView(event.target.value as View)} className="block w-full">
               {views.map(name => <option key={name} value={name}>{t(`SdnInspection.views.${name}`)}</option>)}
-            </select>
+            </NativeSelect>
           </div>
         </div>
         {collections.length === 0 && <p>{t('SdnDependencies.noCollection')}</p>}
         {collections.map((c, index) => <section key={`${c.parent_id ?? ''}-${index}`} className="space-y-2 rounded-md border p-3">
-          {c.parent_id && <h4 className="font-medium">{t('SdnDependencies.parent', { name: c.parent_id })}</h4>}
+          {c.parent_id && <h3 className="font-medium">{t('SdnDependencies.parent', { name: c.parent_id })}</h3>}
           <Badge variant="outline">{c.status === 'not_observed' ? t('SdnDependencies.notObserved') : t(`SdnInspection.status.${c.status}`)}</Badge>
           {c.reason && <p className="text-sm">{t(`SdnDependencies.reasons.${c.reason}`)}</p>}
           {(c.resource === 'prefix-list-entries' || c.resource === 'route-map-entries') && <p className="text-sm text-muted-foreground">{t('SdnDependencies.policyBoundary')}</p>}
@@ -81,10 +83,10 @@ function DependencyPanel({ controllerId }: { controllerId: string }) {
             {c.items.length > 50 && <p>{t('SdnDependencies.displayLimit', { limit: 50, total: c.items.length })}</p>}
             {c.omitted_fields > 0 && <p className="text-sm text-muted-foreground">{t('SdnInspection.omitted', { count: c.omitted_fields })}</p>}
           </>}
-          <p className="text-xs text-muted-foreground">{new Date(c.observed_at).toLocaleString()}</p>
+          <p className="text-xs text-muted-foreground">{formatDateTime(new Date(c.observed_at))}</p>
         </section>)}
         <div className="space-y-2">
-          <h4 className="font-medium">{t('SdnDependencies.references')}</h4>
+          <h3 className="font-medium">{t('SdnDependencies.references')}</h3>
           <p className="text-sm text-muted-foreground">{t('SdnDependencies.referenceBoundary')}</p>
           {references.length === 0 && <p className="text-sm">{t('SdnDependencies.noReferences')}</p>}
           {references.slice(0, 100).map((ref, index) => <div key={index} className="rounded border p-2 text-sm">

@@ -1,0 +1,142 @@
+{
+  "FabricPage": {
+    "header": {
+      "title": "Fabric",
+      "description": "Wire any app to any other: an event in one module triggers an action in another, as config, no code.",
+      "create": "Create connection"
+    },
+    "errors": {
+      "loadFailed": "Could not load Fabric connections."
+    },
+    "tabs": {
+      "connections": "Connections",
+      "catalog": "Catalog",
+      "catalogCounts": "{{sources}} · {{ops}}"
+    },
+    "columns": {
+      "connection": "Connection",
+      "wire": "Wire",
+      "status": "Status",
+      "runs": "Runs"
+    },
+    "status": {
+      "enabled": "Enabled",
+      "disabled": "Disabled"
+    },
+    "runCount_one": "{{n}} run",
+    "runCount_other": "{{n}} runs",
+    "itemNamePlural": "connections",
+    "actions": {
+      "test": "Test",
+      "runs": "Runs",
+      "edit": "Edit",
+      "enable": "Enable",
+      "disable": "Disable",
+      "delete": "Delete {{name}}"
+    },
+    "empty": {
+      "title": "No connections yet",
+      "description": "Wire a source event to a step chain, for example a camera motion event to a snapshot saved on TrueNAS."
+    },
+    "catalog": {
+      "search": "Search sources and operations…",
+      "eventsTitle": "Event sources",
+      "eventsSubtitle": "Things that happen; wire these as a connection's trigger.",
+      "opsTitle": "Operations",
+      "opsSubtitle": "Things you can do; wire these as a connection's steps.",
+      "writesStaged": "writes (staged)",
+      "loading": "Loading…"
+    },
+    "toast": {
+      "created": "Connection created",
+      "createdDescription": "It is live on the event bus.",
+      "createFailed": "Could not create connection",
+      "updated": "Connection updated",
+      "updatedDescription": "The live wire was refreshed.",
+      "updateFailed": "Could not update connection",
+      "toggleFailed": "Update failed",
+      "deleted": "Connection deleted",
+      "deleteFailed": "Delete failed",
+      "testSucceeded": "Test run succeeded",
+      "testWithErrors": "Test run completed with errors",
+      "testSteps_one": "{{count}} step executed. Writes stage for sign-off; they are not auto-applied.",
+      "testSteps_other": "{{count}} steps executed. Writes stage for sign-off; they are not auto-applied.",
+      "testFailed": "Test failed",
+      "nameRequired": "Name is required",
+      "pickSource": "Pick a source event",
+      "stepPickOperation": "Step {{n}}: pick an operation",
+      "stepParamsJson": "Step {{n}}: params must be a valid JSON object",
+      "conditionsJson": "Conditions must be a valid JSON object"
+    },
+    "dialog": {
+      "createTitle": "Create connection",
+      "editTitle": "Edit connection",
+      "description": "When the source event fires, the steps run in order. Device-write steps stage a change for operator sign-off; they are never auto-applied.",
+      "name": "Name",
+      "namePlaceholder": "Motion → snapshot → TrueNAS",
+      "descriptionLabel": "Description (optional)",
+      "sourceEvent": "Source event",
+      "sourcePlaceholder": "Pick an event source…",
+      "compatible_one": "{{count}} compatible operation, {{allowed}} you can author.",
+      "compatible_other": "{{count}} compatible operations, {{allowed}} you can author.",
+      "produces": "Produces <code>{{media}}</code>.",
+      "flow": "Flow",
+      "flowHelp": "Click a node to edit that step; the dashed <strong>Add step</strong> node extends the chain. A blue <clip/> edge means the upstream artifact is handed to the next operation.",
+      "steps": "Steps",
+      "addStep": "Add step",
+      "stepNumber": "Step {{n}}",
+      "removeStep": "Remove step {{n}}",
+      "pickOperation": "Pick an operation…",
+      "writes": "writes",
+      "needsPermission": "needs {{permission}}",
+      "notWirable": "not wirable",
+      "browseCompatible": "Browse compatible operations",
+      "stepParams": "Step {{n}} parameters (JSON)",
+      "continueOnError": "Continue the chain even if this step fails",
+      "paramsHelp": "<clip/> = the source's artifact can be handed to this operation. Params accept templates: <code>{{trigger}}</code> and <code>{{steps}}</code>.",
+      "conditions": "Conditions (optional)",
+      "conditionsHelp": "A JSON condition group evaluated against the trigger payload. Leave empty to fire on every matching event.",
+      "cooldown": "Cooldown (seconds)",
+      "cooldownHelp": "Minimum seconds between firings; guards against floods and self-amplifying loops. 0 means no cooldown.",
+      "enabled": "Enabled",
+      "enableNow": "Enable immediately",
+      "cancel": "Cancel",
+      "save": "Save changes",
+      "create": "Create"
+    },
+    "deleteDialog": {
+      "title": "Delete connection?",
+      "description": "\"{{name}}\" will stop firing and its run history will be removed. This cannot be undone.",
+      "cancel": "Cancel",
+      "confirm": "Delete"
+    },
+    "runsDialog": {
+      "title": "Run history: {{name}}",
+      "description": "Most recent firings of this connection.",
+      "loading": "Loading…",
+      "empty": "No runs yet.",
+      "success": "Succeeded",
+      "failed": "Failed",
+      "trigger": "Trigger",
+      "step": "Step {{n}}",
+      "staged": "Staged: {{id}}"
+    },
+    "flow": {
+      "trigger": "Trigger",
+      "pickEvent": "pick an event…",
+      "pickOperation": "pick an operation…",
+      "staged": "staged",
+      "needs": "needs <code>{{permission}}</code>",
+      "addStep": "Add step",
+      "data": "data",
+      "searchCompatible": "Search compatible operations…",
+      "noMatch": "No compatible operations match.",
+      "needsPermission": "Needs {{permission}}",
+      "notWirable": "Not wirable",
+      "needsPlain": "needs {{permission}}",
+      "requires": "This connection requires",
+      "writesStage": "device writes stage for sign-off",
+      "blocked": "Some steps need a permission you do not hold. You cannot save this connection until they are replaced or you are granted access."
+    }
+  }
+}

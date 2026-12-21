@@ -43,6 +43,8 @@ import asyncio
 import contextvars
 import logging
 import time
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 import httpx
@@ -60,7 +62,7 @@ _active_site: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "unifi_active_site", default=None
 )
 
-from app.adapters.apply_context import in_apply_window
+from app.adapters.apply_context import count_device_read, count_device_write, in_apply_window
 from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterTimeoutError,
@@ -71,8 +73,11 @@ from app.adapters.unifi.exceptions import (
     UniFiAPIError,
     UniFiAuthError,
     UniFiConnectionError,
+    UniFiUnsettledAuthError,
+    UniFiUnsettledWriteError,
 )
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +93,26 @@ _DEFAULT_TIMEOUT = 30.0
 # sanctioned ``AdapterStagingService.apply_change`` (which opens the window)
 # may. No-op when read-only is off (live-write deployments unaffected).
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+#: Reads a controller answers only to a POST, on the v2 lane: Network 9 and later keep
+#: alarms and events in the System Log, queried with a POST that changes nothing (lab
+#: Network 11.1.61, 2026-12-15). Only these paths go out as reads: never counted as a
+#: device write, not refused in read-only mode, replayed after a re-login like a GET.
+#: Only the list the alarm read asks for: no other System Log POST is exempt.
+_READ_QUERY_PATHS = frozenset({"/system-log/critical"})
+#: How far back the System Log alarm read looks.
+_ALERT_WINDOW_MS = 30 * 86_400_000
+
+
+def _writes(method: str, path: str, lane: str) -> bool:
+    """Whether a request may change the controller (a System Log query does not)."""
+    verb = method.upper()
+    if verb == "POST" and lane == "v2" and path in _READ_QUERY_PATHS:
+        return False
+    return verb in _WRITE_METHODS
+
+
+#: The answers to a write that are the controller's verdict on it.
+_WRITE_DONE = frozenset({200, 201, 204})
 
 
 def _is_adapter_read_only() -> bool:
@@ -198,10 +223,15 @@ class UniFiClient:
                 adapter_id="unifi",
             ) from exc
         if pinned != host:
-            default_headers = {"Host": host if port in (80, 443) else f"{host}:{port}"}
+            default_headers = {
+                "Host": url_host(host) if port in (80, 443) else f"{url_host(host)}:{port}"
+            }
             if verify_ssl:
                 self._req_extensions = {"sni_hostname": host}
-        self.base_url = f"{scheme}://{pinned}:{port}"
+        self.base_url = f"{scheme}://{url_host(pinned)}:{port}"
+        # The login backoff follows the controller as configured, not the address its
+        # name resolved to this time (``_login_backoff_key``).
+        self._login_address = f"{scheme}://{url_host(host)}:{port}"
 
         self._client = build_async_client(
             base_url=self.base_url,
@@ -230,6 +260,20 @@ class UniFiClient:
         # of N stampeding the controller's Identity layer (which 429s / 403s
         # a login storm and would trip the breaker).
         self._auth_generation = 0
+        # Logins answered, taken or not. A request that waited for a peer's re-login
+        # sees it here even when it failed (the generation moves only on success), and
+        # does not send the credentials again: N requests waiting on one expired
+        # session made N logins when the first failed (a 5xx or a timeout records no
+        # backoff). Counted when the login ends: counted when it began, a request sent
+        # while it ran took it for one before its own time and sent the credentials
+        # again after it failed (12-17 evening logic review, Medium).
+        self._login_tries = 0
+        # Entered around a 401 re-login: raises when the controller's saved settings
+        # are no longer the ones this session logged in with, and keeps a save off
+        # until the login is over, so a request past the helper's checks never sends
+        # the old account to the old address after a save (US-4; a save between the
+        # check and the login). The pooled-session helper sets it.
+        self.relogin_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None
 
         self._breaker = breaker or CircuitBreaker(
             failure_threshold=5,
@@ -294,8 +338,13 @@ class UniFiClient:
     # Lifecycle
     # ─────────────────────────────────────────────────────────────────
 
-    async def login(self) -> bool:
+    async def login(self, *, force: bool = False) -> bool:
         """Authenticate, auto-detecting UniFi OS vs Classic if needed.
+
+        A refused login backs off (``app/core/login_backoff.py``): the same address and
+        credentials are not tried again for 15 minutes, doubling to 6 hours, so a poller
+        does not keep a console's account lockout alive. ``force`` (an operator's
+        connection test) tries once anyway.
 
         Idempotent — if a session is already established (``TOKEN``
         cookie present + ``_authenticated`` flag set), return True
@@ -329,7 +378,63 @@ class UniFiClient:
             # the single source of truth for session liveness.
             if self._authenticated:
                 return True
-            return await self._do_login()
+            return await self._guarded_login(force=force)
+
+    def _login_backoff_key(self) -> str:
+        from app.core.login_backoff import login_key
+
+        return login_key("unifi", self._login_address, self.username, self.password)
+
+    async def _guarded_login(self, *, force: bool = False) -> bool:
+        """Log in unless these credentials are backing off; record the outcome."""
+        from app.core.login_backoff import in_operator_login_test, login_backoff
+
+        key = self._login_backoff_key()
+        turn = False
+        if not (force or in_operator_login_test()):
+            # The first round too: one caller sends the credentials, the rest wait for
+            # its answer (``LoginBackoff.admit_or_wait``).
+            wait, refusals, turn = await login_backoff.admit_or_wait(key)
+            if wait > 0 and not refusals:
+                # Another login with these credentials still has no answer: nothing is
+                # sent, and the next poll tries again.
+                raise UniFiAPIError(
+                    f"UniFi login to {self.base_url}: another FreeSDN login with these "
+                    "credentials is still waiting for the console's answer, so this one "
+                    "sent nothing. It is tried again on the next poll."
+                )
+            if wait > 0:
+                raise UniFiAuthError(
+                    f"UniFi login to {self.base_url} was refused {refusals} time(s) in a "
+                    f"row; FreeSDN does not try these credentials again for "
+                    f"{int(wait // 60) + 1} min, so the console does not lock the account. "
+                    "Change the credentials, or test the connection to try now.",
+                    adapter_id="unifi",
+                )
+        # The store's calls run off the event loop (row 126); a login ending in a
+        # cancellation or the like hands its release over without waiting.
+        try:
+            ok = await self._do_login()
+        except UniFiAuthError:
+            await login_backoff.arefused(key)
+            raise
+        except UniFiAPIError as exc:
+            if getattr(exc, "status_code", None) == 429:
+                await login_backoff.arefused(key)
+            elif turn:
+                await login_backoff.arelease(key)
+            raise
+        except BaseException:
+            if turn:
+                login_backoff.release_soon(key)
+            raise
+        finally:
+            self._login_tries += 1
+        if ok:
+            await login_backoff.asucceeded(key)
+        elif turn:
+            await login_backoff.arelease(key)
+        return ok
 
     async def _do_login(self) -> bool:
         # Cookie-jar hygiene: the httpx client jar
@@ -366,8 +471,12 @@ class UniFiClient:
             # probe would fail identically against the same host, so surface it
             # now instead of paying a second connect timeout.
             raise
-        except UniFiAPIError:
-            # 404 / 400 — reachable but not UniFi-OS; fall through to Classic.
+        except UniFiAPIError as exc:
+            if getattr(exc, "status_code", None) == 429:
+                # Too many logins: the Classic path would send the same credentials
+                # again at once. The caller backs off (``_guarded_login``).
+                raise
+            # A 5xx or an unexpected answer on the UniFi OS path; try Classic.
             logger.debug("UniFi OS login probe failed, trying Classic mode")
 
         ok = await self._attempt_login(udm=False)
@@ -463,8 +572,14 @@ class UniFiClient:
         """End the controller session (best-effort)."""
         if not self._authenticated:
             return
+        # UniFi OS refuses a POST without the session's CSRF token, logout included:
+        # without it the console answers 403 and the session stays live (lab
+        # Network 11.1.61, 2026-12-15), one more toward the console's login limit.
+        headers = (
+            {"X-CSRF-Token": self._csrf_token} if self.is_unifi_os and self._csrf_token else {}
+        )
         try:
-            await self._client.post(self._logout_url())
+            await self._client.post(self._logout_url(), headers=headers)
         except Exception:
             # Logout failures are non-fatal; the session will expire
             # on its own and we don't want teardown to mask the
@@ -472,6 +587,11 @@ class UniFiClient:
             pass
         self._authenticated = False
         self._csrf_token = None
+
+    @property
+    def closed(self) -> bool:
+        """Whether :meth:`aclose` closed the HTTP client: nothing is sent on it again."""
+        return bool(getattr(self._client, "is_closed", False))
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client + session.
@@ -496,7 +616,15 @@ class UniFiClient:
     # Core request path
     # ─────────────────────────────────────────────────────────────────
 
-    async def _request(
+    async def _request(self, method: str, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """``_request_uncounted``, each write counted for the staged apply that sends
+        it (``count_device_write``)."""
+        send = self._request_uncounted(method, path, *args, **kwargs)
+        if not _writes(method, path, kwargs.get("lane", "v1")):
+            return await count_device_read(send)
+        return await count_device_write(send)
+
+    async def _request_uncounted(
         self,
         method: str,
         path: str,
@@ -533,7 +661,8 @@ class UniFiClient:
         # window opened by AdapterStagingService.apply_change. Login uses
         # self._client.post directly (not _request), so auth is unaffected.
         # No-op when read-only is off.
-        if method.upper() in _WRITE_METHODS and _is_adapter_read_only() and not in_apply_window():
+        writes = _writes(method, path, lane)
+        if writes and _is_adapter_read_only() and not in_apply_window():
             raise AdapterReadOnlyError(
                 "ADAPTER_READ_ONLY is set — UniFi write refused outside an "
                 "approved staged apply. Route the change through "
@@ -561,6 +690,7 @@ class UniFiClient:
         # path can tell whether the session it used has already been refreshed
         # by another concurrent coroutine (see ``_auth_generation``).
         session_gen = self._auth_generation
+        session_tries = self._login_tries
         started = time.monotonic()
         try:
             resp = await self._client.request(
@@ -615,12 +745,36 @@ class UniFiClient:
             # the controller's Identity layer with N logins (which it 429s/403s,
             # tripping the breaker). Under the lock, only re-login if the session
             # we used hasn't already been refreshed by a peer; otherwise reuse it.
-            async with self._auth_lock:
-                if self._auth_generation == session_gen:
-                    self._authenticated = False
-                    await self._do_login()
-                # else: a concurrent coroutine already refreshed the session —
-                # skip the redundant login and just retry with the new one.
+            try:
+                async with self._auth_lock:
+                    if self._auth_generation == session_gen and self._login_tries != session_tries:
+                        # A peer logged in again after this request was sent, and it
+                        # did not take: its answer stands for this request as well.
+                        raise UniFiAuthError(
+                            f"UniFi session to {self.base_url} expired and the login "
+                            "another request just made did not take; FreeSDN does not "
+                            "send the credentials again for this request.",
+                            adapter_id="unifi",
+                        )
+                    if self._auth_generation == session_gen:
+                        if self.relogin_guard is None:
+                            self._authenticated = False
+                            await self._guarded_login()
+                        else:
+                            async with self.relogin_guard():
+                                self._authenticated = False
+                                await self._guarded_login()
+                    # else: a concurrent coroutine already refreshed the session —
+                    # skip the redundant login and just retry with the new one.
+            except Exception as exc:
+                if not writes:
+                    raise
+                raise UniFiUnsettledAuthError(
+                    f"UniFi session expired during a {method} write, and logging in again "
+                    f"failed ({type(exc).__name__}). The write may have been made: check "
+                    "the controller before applying the change again.",
+                    adapter_id="unifi",
+                ) from exc
             # Only AUTO-REPLAY idempotent reads. A non-idempotent write (POST create;
             # conservatively every non-GET) must NOT be blindly replayed: the original
             # may have reached the device before the COMPLETING response carried
@@ -629,7 +783,7 @@ class UniFiClient:
             # so the operator's re-apply of the staged change succeeds — and surfacing
             # the failure makes any half-applied write VISIBLE (operator re-checks
             # device state) instead of silently duplicated.
-            if method.upper() in ("GET", "HEAD"):
+            if not writes:
                 return await self._request(
                     method,
                     path,
@@ -639,10 +793,10 @@ class UniFiClient:
                     lane=lane,
                     _retried_auth=_retried_auth + 1,
                 )
-            raise UniFiAuthError(
+            raise UniFiUnsettledAuthError(
                 f"UniFi session expired during a {method} write; re-authenticated. "
-                "Re-apply the change — the write was NOT auto-replayed to avoid "
-                "creating a duplicate object.",
+                "The write was NOT replayed: it may have been made, so check the "
+                "controller before applying the change again.",
                 adapter_id="unifi",
             )
 
@@ -653,8 +807,13 @@ class UniFiClient:
                 msg = body.get("meta", {}).get("msg", "")
             except Exception:
                 msg = resp.text[:200]
-            raise UniFiAPIError(
-                f"UniFi HTTP {resp.status_code} on {method} {path}: {msg}",
+            # A write answered with a server error may have been made, and so may one
+            # answered 408: a proxy in front of the controller (UniFi OS) can give up
+            # on a request the controller went on to carry out. 429 refused it.
+            unsettled = (resp.status_code >= 500 or resp.status_code == 408) and writes
+            raise (UniFiUnsettledWriteError if unsettled else UniFiAPIError)(
+                f"UniFi HTTP {resp.status_code} on {method} {path}: {msg}"
+                + ("; the change may have been made, check the device" if unsettled else ""),
                 status_code=resp.status_code,
             )
 
@@ -680,8 +839,27 @@ class UniFiClient:
                 meta_msg=msg,
             )
 
+        if not 200 <= resp.status_code < 300:
+            # A redirect (this client follows none) or a 1xx is not the controller's
+            # verdict: an empty 302 read as success counted a write made.
+            wrote = writes
+            raise (UniFiUnsettledWriteError if wrote else UniFiAPIError)(
+                f"UniFi answered {method} {path} with HTTP {resp.status_code}"
+                + ("; the change may have been made, check the device" if wrote else ""),
+                status_code=resp.status_code,
+            )
+
         # 2xx
         self._breaker.record_success()
+
+        if writes and resp.status_code not in _WRITE_DONE:
+            # 202 is "accepted, to be done later": the controller may still fail the
+            # change, so it is no verdict.
+            raise UniFiUnsettledWriteError(
+                f"UniFi answered {method} {path} with HTTP {resp.status_code}, not a "
+                "finished result; the change may have been made, check the device",
+                status_code=resp.status_code,
+            )
 
         # v2 DELETE (and a few commands) answer 204 No Content / empty body.
         # Calling resp.json() on that raises; short-circuit to an ok envelope.
@@ -691,8 +869,10 @@ class UniFiClient:
         try:
             data = resp.json()
         except Exception as exc:
-            raise UniFiAPIError(
-                f"UniFi returned non-JSON body on {method} {path}",
+            wrote = writes
+            raise (UniFiUnsettledWriteError if wrote else UniFiAPIError)(
+                f"UniFi returned non-JSON body on {method} {path}"
+                + ("; the change may have been made, check the device" if wrote else ""),
             ) from exc
 
         if lane == "v2":
@@ -834,36 +1014,42 @@ class UniFiClient:
         return await self.get("/stat/remoteuservpn")
 
     async def get_alerts(self, limit: int = 50) -> dict[str, Any]:
-        # UniFi 10.x renamed the alerts endpoint: ``/stat/alarm`` 404s,
-        # ``/list/alarm`` returns the standard ``{meta, data: [...]}``
-        # envelope. The classic path is left as a fallback for older
-        # controllers (UniFi 7.x and earlier still expose ``/stat/alarm``).
-        path = (
-            f"/list/alarm?_limit={int(limit)}"
-            if self.is_unifi_os
-            else f"/stat/alarm?_limit={int(limit)}"
-        )
-        return await self.get(path)
+        """The site's recent alarms.
 
-    async def get_events(self, limit: int = 100) -> dict[str, Any]:
-        # UniFi OS 10.x removed the classic ``/stat/event`` endpoint
-        # (HTTP 404) and the obvious renames (``/list/event``,
-        # ``/rest/event``) all return ``api.err.InvalidObject`` —
-        # event-log retrieval moved to an unannounced new shape on
-        # the 10.x line and Ubiquiti hasn't published a migration
-        # path yet. Until that surfaces, swallow the not-found from
-        # the legacy path so callers see an empty list rather than
-        # a fatal 4xx. Classic-mode
-        # controllers (UniFi 7.x and earlier) keep working via the
-        # original path.
-        from app.adapters.unifi.exceptions import UniFiAPIError
-
+        Classic controllers (7.x and earlier) serve ``/stat/alarm``; Network 10.x serves
+        ``/list/alarm`` (seen on a UCG Fiber, 10.4.57). Network 11 (the lab's 11.1.61)
+        answers ``api.err.InvalidObject`` to ``/list/alarm`` and 404 to ``/stat/alarm``: its
+        alarms are the System Log's Critical list, a POST query over a time window.
+        """
+        if not self.is_unifi_os:
+            return await self.get(f"/stat/alarm?_limit={int(limit)}")
         try:
-            return await self.get(f"/stat/event?_limit={int(limit)}")
+            return await self.get(f"/list/alarm?_limit={int(limit)}")
         except UniFiAPIError as exc:
-            if exc.status_code in (400, 404):
-                return {"meta": {"rc": "ok"}, "data": []}
-            raise
+            if exc.status_code not in (400, 404):
+                raise
+        now = int(time.time() * 1000)
+        result = await self._request(
+            "POST",
+            "/system-log/critical",
+            lane="v2",
+            json={
+                "timestampFrom": now - _ALERT_WINDOW_MS,
+                "timestampTo": now,
+                "pageSize": int(limit),
+                "pageNumber": 0,
+            },
+        )
+        body = result.get("data")
+        # The Critical list answers a bare list; the other System Log lists a page
+        # ({"data": [...], "page_number", "total_element_count", ...}).
+        rows = body.get("data") if isinstance(body, dict) else body
+        if not isinstance(rows, list):
+            raise UniFiAPIError(
+                "UniFi answered the System Log alarm read with an unexpected shape",
+                status_code=502,
+            )
+        return {"meta": {"rc": "ok"}, "data": rows}
 
     async def get_routing(self) -> dict[str, Any]:
         return await self.get("/rest/routing")

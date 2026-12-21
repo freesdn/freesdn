@@ -8,7 +8,7 @@
       "syncRegistry": "同步注册表"
     },
     "filters": {
-      "searchPlaceholder": "搜索插件..."
+      "searchPlaceholder": "搜索插件…"
     },
     "categories": {
       "all": "所有类别",
@@ -64,7 +64,7 @@
     }
   },
   "PluginDetailPage": {
-    "loading": "正在加载插件...",
+    "loading": "正在加载插件…",
     "notFound": "未找到插件",
     "backToMarketplace": "返回市场",
     "verified": "已验证",
@@ -87,12 +87,14 @@
     "noChangelog": "无可用的更新日志",
     "reviews": "评价",
     "writeReview": "撰写评价",
-    "reviewPlaceholder": "分享你对此插件的使用体验...",
+    "reviewPlaceholder": "分享你对此插件的使用体验…",
     "submitReview": "提交评价",
     "submitReviewFailed": "提交评价失败",
     "restartRequired": {
       "title": "已安装。重启 API 以完成。",
       "body": "此版本更改了它的 HTTP 端点。其余部分已切换到新版本，但在 API 重启之前，这些端点仍会提供旧版本。"
-    }
+    },
+    "reviewTitle": "评价标题",
+    "reviewBody": "评价内容"
   }
 }

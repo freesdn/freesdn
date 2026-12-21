@@ -50,3 +50,12 @@ async def test_create_update_delete_persist_tier_and_activity(db_session):
     row = await _reload(db_session, org.id)
     assert row.deleted_at is not None
     assert row.is_active is False
+
+
+def test_the_service_offers_no_permanent_delete() -> None:
+    """SORT row 100: a permanent delete removed the organization's automation rules with
+    it, past the guard that keeps a rule with an unfinished run, and nothing called it."""
+    import inspect
+
+    params = inspect.signature(OrganizationService.delete_organization).parameters
+    assert list(params) == ["self", "org_id"]

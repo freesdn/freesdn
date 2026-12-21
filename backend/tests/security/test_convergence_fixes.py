@@ -663,10 +663,11 @@ async def test_mikrotik_backup_download_enforces_extension_whitelist():
 
     c.get = _get
     # non-backup extension → rejected BEFORE any GET
-    assert await c.download_backup_content("config.txt") == ""
+    with pytest.raises(ValueError, match="Only backup"):
+        await c.download_backup_file("config.txt")
     assert hits["get"] == 0
     # whitelisted backup extension → proceeds
-    assert await c.download_backup_content("daily.backup") == "SECRET"
+    assert await c.download_backup_file("daily.backup") == b"SECRET"
     assert hits["get"] == 1
 
 
@@ -1231,22 +1232,6 @@ async def test_controller_batch_firmware_upgrade_requires_confirm():
             confirm=False,
         )
     assert exc.value.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_actions_reboot_requires_confirm():
-    """The actions-module reboot must require confirm=true (parity with the
-    canonical POST /devices/{id}/reboot)."""
-    from app.api.v1.endpoints.actions import DeviceRebootRequest, reboot_device
-
-    with pytest.raises(HTTPException) as exc:
-        await reboot_device(
-            DeviceRebootRequest(device_id=uuid4()),
-            _user(role="org_admin"),
-            MagicMock(),
-            confirm=False,
-        )
-    assert exc.value.status_code == 400
 
 
 async def _straight_through(_db, **kwargs):

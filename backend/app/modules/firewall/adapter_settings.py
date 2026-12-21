@@ -9,7 +9,8 @@ sync, drift, distribution and passthrough paths) passed it whole, and
 ``GatewayService._build_adapter`` dropped only a short block-list. Every other
 key became a constructor argument. A key the adapter knows changes how it
 connects: ``use_ssl`` switches TLS, ``timeout`` sets how long a sync may hold a
-worker, and pfSense's ``api_version`` is pasted into every request path. A key
+worker, and pfSense's ``api_version`` picks the REST API (only ``v2`` exists in
+the client). A key
 that collides with an explicit argument (``verify_ssl``, ``port``) did not
 override it but raised ``TypeError`` instead, breaking every sync of that
 gateway.
@@ -52,9 +53,10 @@ def _timeout(value: Any) -> Any:
 
 
 def _pfsense_api_version(value: Any) -> Any:
-    # Pasted into every request path (/api/{api_version}/...), so only the two
-    # versions the client implements.
-    return value if value in ("v1", "v2") else _DROP
+    # The client speaks the REST API package v2 only and refuses any other
+    # version before a request, so only "v2" is forwarded. A stored "v1" (the
+    # retired package) is dropped and logged; the adapter then uses v2.
+    return value if value == "v2" else _DROP
 
 
 def _interface_name(value: Any) -> Any:
@@ -66,8 +68,13 @@ GATEWAY_ADAPTER_SETTINGS: dict[str, dict[str, Callable[[Any], Any]]] = {
     # OPNsense is HTTPS-only; its adapter refuses use_ssl=False with a clear
     # error, so the key is forwarded for that message.
     "opnsense": {"use_ssl": _bool, "timeout": _timeout, "parent_interface": _interface_name},
-    "pfsense": {"use_ssl": _bool, "timeout": _timeout, "api_version": _pfsense_api_version},
-    "mikrotik": {"use_ssl": _bool, "timeout": _timeout},
+    "pfsense": {
+        "use_ssl": _bool,
+        "timeout": _timeout,
+        "api_version": _pfsense_api_version,
+        "parent_interface": _interface_name,
+    },
+    "mikrotik": {"use_ssl": _bool, "timeout": _timeout, "parent_interface": _interface_name},
     "openwrt": {"timeout": _timeout, "parent_interface": _interface_name},
 }
 

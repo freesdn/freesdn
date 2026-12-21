@@ -21,7 +21,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.api.v1.endpoints import auth as auth_endpoints
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.models.core import User
 
@@ -90,9 +90,15 @@ async def test_a_local_account_can_still_reset(
 async def test_no_reset_link_is_issued_for_an_sso_account(
     async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # DEBUG with no email provider returns the link in the response, which
-    # makes "was a link minted" observable without an outbox.
-    monkeypatch.setattr(settings, "DEBUG", True)
+    # Which accounts a link is made for is read from the token minting itself.
+    minted: list[str] = []
+    real = auth_endpoints.create_access_token
+
+    def _recording(*args: object, **kwargs: object) -> str:
+        minted.append(str(kwargs.get("subject")))
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(auth_endpoints, "create_access_token", _recording)
     sso = await _user(db_session, sso=True)
     local = await _user(db_session, sso=False)
 
@@ -105,6 +111,7 @@ async def test_no_reset_link_is_issued_for_an_sso_account(
 
     assert sso_resp.status_code == 200
     assert local_resp.status_code == 200
-    assert "reset_url" in local_resp.json(), "control: a local account gets a link"
+    assert minted == [str(local.id)], "a link for the local account only"
     assert "reset_url" not in sso_resp.json()
+    assert "reset_url" not in local_resp.json()
     assert sso_resp.json()["message"] == local_resp.json()["message"]

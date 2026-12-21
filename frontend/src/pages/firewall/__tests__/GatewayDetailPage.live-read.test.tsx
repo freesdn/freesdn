@@ -39,7 +39,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   const getById = vi.fn(async (id: string) => ({ data: {
     id, name: 'Busy gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443,
-    is_online: true, capabilities: [], settings: {}, sync_enabled: true, sync_status: 'success',
+    is_online: true, settings: {}, sync_enabled: true, sync_status: 'success',
     sync_interval_seconds: 300, created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
     ...api.gateway,
   } }));
@@ -105,15 +105,15 @@ it('waits out a device-busy 503 calmly and then shows the read', async () => {
 it('labels a sync skipped for a busy gateway as a skip, not an error', async () => {
   api.gateway = { last_sync_error: 'Device busy: firewall health poll since 10:01:00 UTC (3s)' };
   render();
-  const label = await screen.findByText('Last Sync Skipped', { selector: 'dt' });
+  const label = await screen.findByText('Last sync skipped', { selector: 'dt' });
   expect(label.nextElementSibling).toHaveTextContent('Device busy: firewall health poll');
-  expect(screen.queryByText('Last Error', { selector: 'dt' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Last error', { selector: 'dt' })).not.toBeInTheDocument();
 });
 
-it('keeps "Last Error" for a real sync failure', async () => {
+it('keeps "Last error" for a real sync failure', async () => {
   api.gateway = { last_sync_error: 'connect: ConnectTimeout' };
   render();
-  expect(await screen.findByText('Last Error', { selector: 'dt' })).toBeInTheDocument();
+  expect(await screen.findByText('Last error', { selector: 'dt' })).toBeInTheDocument();
 });
 
 it('reports a Sync that found the gateway busy without calling it a failure', async () => {
@@ -126,4 +126,44 @@ it('reports a Sync that found the gateway busy without calling it a failure', as
   expect(title).toBe('Gateway busy');
   expect(description).toBe(BUSY);
   expect(variant).toBeUndefined();
+});
+
+// The sync runs inline and a failed one still answers 200 (status "failed"); until 2026-12-08 the page toasted
+// "Sync triggered: Full sync has been started" for both, and a full rule sync is not performed yet.
+it('reads a sync that answered 200 with status "failed" as failed, with the reason', async () => {
+  api.sync.mockResolvedValue({ data: { status: 'failed', duration_ms: 812, error: 'connect: ConnectTimeout' } });
+  render();
+  await screen.findAllByText('Busy gateway');
+  fireEvent.click(screen.getByRole('button', { name: /^Sync$/ }));
+  await waitFor(() => expect(api.toast).toHaveBeenCalled());
+  const [{ title, description, variant }] = api.toast.mock.calls[0];
+  expect(title).toBe('Sync failed');
+  expect(description).toBe('connect: ConnectTimeout');
+  expect(variant).toBe('destructive');
+});
+
+it('says a finished sync read the status only, not that a full sync started', async () => {
+  api.sync.mockResolvedValue({ data: { status: 'success', duration_ms: 120, full_sync_requested: true, full_sync_performed: false } });
+  render();
+  await screen.findAllByText('Busy gateway');
+  fireEvent.click(screen.getByRole('button', { name: /^Sync$/ }));
+  await waitFor(() => expect(api.toast).toHaveBeenCalled());
+  const [{ title, description }] = api.toast.mock.calls[0];
+  expect(title).toBe('Sync finished');
+  expect(description).toBe("FreeSDN read the gateway's status. A full rule sync is not available yet.");
+});
+
+it('reads a failed sync answered 502 (9a8b19cae) as failed, with the reason', async () => {
+  api.sync.mockRejectedValue(Object.assign(new Error('Request failed'), {
+    isAxiosError: true,
+    response: { status: 502, data: { detail: 'The gateway sync failed: connect: ConnectTimeout' } },
+  }));
+  render();
+  await screen.findAllByText('Busy gateway');
+  fireEvent.click(screen.getByRole('button', { name: /^Sync$/ }));
+  await waitFor(() => expect(api.toast).toHaveBeenCalled());
+  const [{ title, description, variant }] = api.toast.mock.calls[0];
+  expect(title).toBe('Sync failed');
+  expect(description).toBe('The gateway sync failed: connect: ConnectTimeout');
+  expect(variant).toBe('destructive');
 });

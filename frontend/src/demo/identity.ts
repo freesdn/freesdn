@@ -17,7 +17,7 @@ export const demoIds = {
 
 export const demoUser = {
   id: '10000000-0000-4000-8000-000000000001',
-  email: 'demo@freesdn.local',
+  email: 'demo@example.com',
   username: 'demo-admin',
   first_name: 'Demo',
   last_name: 'Admin',

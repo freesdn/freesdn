@@ -19,7 +19,8 @@
       "updatesAvailable": "可用更新",
       "devicesNeedUpdating": "台设备需要更新",
       "criticalUpdates": "关键更新",
-      "securityUpdatesPending": "待处理的安全更新"
+      "securityUpdatesPending": "待处理的安全更新",
+      "upToDatePercent": "占受管设备的 {{percent}}%"
     },
     "banner": {
       "upgradeInProgress": "固件升级进行中",
@@ -32,7 +33,7 @@
       "schedules": "计划"
     },
     "filters": {
-      "searchPlaceholder": "搜索设备...",
+      "searchPlaceholder": "搜索设备…",
       "vendor": "厂商",
       "allVendors": "所有厂商",
       "type": "类型",
@@ -100,7 +101,7 @@
       "upgradeAll": "全部升级 ({{count}})"
     },
     "repository": {
-      "loading": "正在加载固件仓库...",
+      "loading": "正在加载固件仓库…",
       "emptyTitle": "仓库中没有固件",
       "emptyDescription": "上传固件文件即可开始。",
       "security": "安全",
@@ -110,7 +111,7 @@
       "released": "发布日期：",
       "size": "大小：",
       "installed": "已安装：",
-      "installedCount": "{{upToDate}} / {{total}} 台设备",
+      "installedCount": "{{upToDate}} / {{count}} 台设备",
       "releaseNotes": "发行说明"
     },
     "jobs": {
@@ -137,16 +138,18 @@
     },
     "schedules": {
       "create": "创建计划",
-      "loading": "正在加载计划...",
+      "loading": "正在加载计划…",
       "emptyTitle": "暂无计划",
-      "emptyDescription": "创建计划以自动执行固件更新。",
+      "emptyDescription": "没有计划。固件计划暂时无法运行。",
       "target": "目标：",
       "allTypes": "所有类型",
       "schedule": "计划：",
       "frequencyAt": "{{frequency}} {{time}}",
       "totalRuns": "运行总次数：",
       "lastRun": "上次运行：",
-      "nextRun": "下次运行：{{time}}"
+      "nextRun": "下次运行：{{time}}",
+      "unavailableTitle": "固件计划暂时无法运行",
+      "unavailableDescription": "尚未连接经过验证的部署驱动，计划的升级会在到达设备前失败。请使用设备控制器的分阶段固件流程。现有计划仍可查看、关闭和删除。"
     },
     "upgradeDialog": {
       "title": "升级固件",

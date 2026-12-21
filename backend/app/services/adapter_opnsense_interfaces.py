@@ -42,7 +42,7 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_redaction import redact_secrets
+from app.services.adapter_opnsense_firewall import search_rows
 
 # (feature, operation) → bound client method name.
 _APPLY: dict[tuple[str, str], str] = {
@@ -59,6 +59,9 @@ class GatewayOpnsenseInterfacesService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense interface config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -71,7 +74,7 @@ class GatewayOpnsenseInterfacesService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": ([redact_secrets(i) for i in items] if isinstance(items, list) else items),
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -110,7 +113,7 @@ class GatewayOpnsenseInterfacesService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": items,
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 

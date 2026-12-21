@@ -201,6 +201,7 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik security surfaces."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -359,10 +360,9 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
             controller_id, organization_id, is_superuser=is_superuser
         )
         client = await self._get_client(ctrl)
-        try:
-            return list(await client.get_snmp_trap_targets())
-        except Exception:
-            return []
+        # A router error is raised, not shown as "no trap targets" (before 27.01 any
+        # failure read as an empty list).
+        return list(await client.get_snmp_trap_targets())
 
     async def list_snmp_v3_users(
         self,
@@ -371,16 +371,16 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
         *,
         is_superuser: bool = False,
     ) -> list[dict[str, Any]]:
-        """Return the SNMPv3 user table with auth/encryption passwords
-        redacted via the central :func:`redact_secrets` strip-list."""
+        """Return the SNMPv3 users (RouterOS keeps them as communities with
+        ``security`` authorized or private) without passwords, still run through
+        the central :func:`redact_secrets` strip-list. A router error is raised:
+        before 27.01 any failure, including the missing ``/snmp/users`` menu every
+        read hit, showed as an empty table."""
         ctrl = await self._resolve_controller_or_gateway(
             controller_id, organization_id, is_superuser=is_superuser
         )
         client = await self._get_client(ctrl)
-        try:
-            rows = await client.get_snmp_users()
-        except Exception:
-            return []
+        rows = await client.get_snmp_users()
         return _redact_items(rows or [])
 
     # ── Apply path ───────────────────────────────────────────────────
@@ -445,6 +445,17 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
             # update / delete (RouterOS row id).
             if c.feature == _SNMP_V3_USER_FEATURE:
                 if c.operation == "create":
+                    p = payload or {}
+                    name = p.get("name")
+                    secret = p.get("authentication-password") or p.get("auth-password")
+                    if not isinstance(name, str) or not name.strip() or not secret:
+                        raise HTTPException(
+                            400,
+                            detail=(
+                                f"create on {c.feature!r} requires a name and an "
+                                "authentication password"
+                            ),
+                        )
                     return await method(payload, force=True)
                 if c.operation in ("update", "delete") and not target_id:
                     raise HTTPException(

@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2024-2026 FreeSDN
+"""MikroTik edits that empty a property RouterOS cannot clear: refused, with the reason.
+
+A MikroTik edit is a RouterOS PATCH of the fields that changed. Checked on RouterOS
+7.25.2 (the lab CHR, 2026-12-08) with throwaway rows, field by field:
+
+- An empty time or number is refused (400): a DHCP server's or a lease's ``lease-time``,
+  a DNS record's ``ttl``, a route's ``distance``, a hotspot user profile's
+  ``session-timeout``, a simple queue's ``max-limit`` and ``limit-at``, a bridge's
+  ``mtu`` and ``name``.
+- An empty reference to another row is taken as a name prefix that matches every name:
+  refused as ambiguous when two or more rows could match, quietly set to the only one
+  otherwise (a DHCP server's, hotspot server's or hotspot user profile's
+  ``address-pool``, a pool's ``next-pool``, a lease's ``server``, a queue's ``parent``,
+  the neighbour discovery's ``discover-interface-list``).
+- ``unset`` is no command on pools, DHCP servers, DNS records and hotspot servers, and
+  where it exists it takes none of those fields.
+- Some fields DO clear with an empty value, to RouterOS's own "none" (``CLEARABLE``): a
+  comment (gone); a hotspot server's ``idle-timeout`` (``none``) and
+  ``addresses-per-mac`` (``unlimited``); a hotspot user profile's ``rate-limit`` (no
+  limit), ``idle-timeout`` (``none``) and ``shared-users`` (``unlimited``); the
+  neighbour discovery's ``protocol`` (none: discovery off).
+
+So an edit of the features below that empties any other field is refused when it is
+staged (nothing stored) and again when it is applied (a change staged before this
+check). The pages send only the fields they changed and say the same before staging.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import HTTPException
+
+# Feature -> what the operator calls it, for the message.
+NO_CLEAR_FEATURES: dict[str, str] = {
+    "mikrotik.dhcp.server": "DHCP server",
+    "mikrotik.dhcp.lease_static": "static lease",
+    "mikrotik.dns.static": "DNS record",
+    "mikrotik.ip.pool": "address pool",
+    "mikrotik.routing.static_route": "route",
+    "mikrotik.hotspot.server": "hotspot server",
+    "mikrotik.hotspot.user_profile": "hotspot user profile",
+    "mikrotik.queues.simple": "simple queue",
+    "mikrotik.interfaces.bridge": "bridge",
+    "mikrotik.system.neighbor.settings": "router's neighbour discovery",
+}
+# The fields an empty value clears, as checked on the router. A hotspot server keeps
+# no comment at all (refused by the hotspot service whatever its value).
+_COMMENT = frozenset({"comment"})
+CLEARABLE: dict[str, frozenset[str]] = {
+    "mikrotik.hotspot.server": frozenset({"idle-timeout", "addresses-per-mac"}),
+    "mikrotik.hotspot.user_profile": _COMMENT
+    | frozenset({"rate-limit", "idle-timeout", "shared-users"}),
+    # An empty protocol list switches discovery off (RouterOS shows protocol "").
+    "mikrotik.system.neighbor.settings": frozenset({"protocol"}),
+}
+
+
+def clearable(feature: str) -> frozenset[str]:
+    """The fields of ``feature`` that an edit may empty."""
+    return CLEARABLE.get(feature, _COMMENT)
+
+
+def emptied_fields(feature: str, payload: dict[str, Any]) -> list[str]:
+    """The fields an edit empties that RouterOS cannot clear, sorted."""
+    keep = clearable(feature)
+    return sorted(k for k, v in payload.items() if k not in keep and v in (None, ""))
+
+
+def refuse_emptied_fields(
+    feature: str, operation: str, payload: dict[str, Any], *, staged: bool
+) -> None:
+    """Refuse an edit of a ``NO_CLEAR_FEATURES`` row that empties a field (400).
+
+    ``staged``: True when the change is being staged, False when a stored change is
+    being applied; only the advice differs.
+    """
+    what = NO_CLEAR_FEATURES.get(feature)
+    if what is None or operation != "update":
+        return
+    cleared = emptied_fields(feature, payload)
+    if not cleared:
+        return
+    may = ", ".join(sorted(clearable(feature)))
+    advice = (
+        "nothing was staged: set the value you want, or change it on the router itself"
+        if staged
+        else "nothing was written: discard this change and stage the value you want"
+    )
+    raise HTTPException(
+        400,
+        detail=(
+            f"FreeSDN cannot clear {', '.join(cleared)} of a MikroTik {what}: RouterOS "
+            f"takes no empty value there (only {may} can be emptied); {advice}"
+        ),
+    )

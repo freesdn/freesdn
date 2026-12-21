@@ -10,7 +10,6 @@ deployment, auth-event synchronisation, and health checking.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -21,9 +20,51 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.crypto import decrypt_credential, is_encrypted
+from app.core.url_secrets import reply_text
 from app.models.core import Controller, Site
 from app.models.radius import Dot1xAuthEvent, Dot1xPortConfig, RadiusServerProfile
 from app.services.adapter_factory import build_adapter_for_controller, get_adapter
+from app.services.radius_probe import probe_status_server, probe_timeout
+
+# Epoch numbers above this are milliseconds (a second count this large is past 5000 AD).
+_EPOCH_MS_FROM = 100_000_000_000
+# A time given as text is no longer than this (ISO with microseconds and an offset is 32).
+_TIME_TEXT_MAX = 64
+
+
+def _event_time(value: Any) -> datetime:
+    """An 802.1X event's time as a datetime in UTC.
+
+    Omada gives epoch milliseconds, and the adapter passed the number on: the column
+    takes a timezone-aware datetime, so the flush failed (OM-2, piece OM).
+    Seconds, milliseconds, ASCII digits as text, ISO text and datetimes are taken;
+    anything else, text longer than 64 characters, or a time out of range is the time
+    of the sync. It never raises: an event is kept whatever its time (OM-2).
+    """
+    try:
+        return _read_event_time(value).astimezone(UTC)
+    except (ArithmeticError, OSError, ValueError, TypeError):
+        return datetime.now(UTC)
+
+
+def _read_event_time(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or len(text) > _TIME_TEXT_MAX:
+            return datetime.now(UTC)
+        if not (text.isascii() and text.isdigit()):
+            if text[-1] in "Zz":  # only a final Z is UTC
+                text = text[:-1] + "+00:00"
+            parsed = datetime.fromisoformat(text)
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+        value = int(text)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = value / 1000 if value >= _EPOCH_MS_FROM else value
+        return datetime.fromtimestamp(seconds, UTC)
+    return datetime.now(UTC)
+
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +232,7 @@ class RadiusProfileService:
             # Read-only mode or a busy controller: nothing was sent.
             config.push_status = "failed"
             await self.db.flush()
-            return {"success": False, "error": str(exc.detail)}
+            return {"success": False, "error": reply_text(str(exc.detail))}
         except Exception:
             logger.exception(
                 "Failed to push 802.1X config %s",
@@ -315,10 +356,7 @@ class RadiusProfileService:
                     reject_reason=ev.get("reject_reason"),
                     assigned_vlan=ev.get("assigned_vlan"),
                     radius_profile_id=ev_radius_profile_id,
-                    timestamp=ev.get(
-                        "timestamp",
-                        datetime.now(UTC),
-                    ),
+                    timestamp=_event_time(ev.get("timestamp")),
                 )
                 self.db.add(event)
                 synced += 1
@@ -336,14 +374,13 @@ class RadiusProfileService:
         return {"success": True, "synced": synced}
 
     # -----------------------------------------------------------------
-    # RADIUS health check (TCP probe)
+    # RADIUS health check (Status-Server over UDP)
     # -----------------------------------------------------------------
 
     async def health_check(self, profile_id: UUID) -> dict[str, Any]:
         """
-        TCP-connect to the RADIUS server's auth port to verify
-        reachability.  Updates ``is_healthy`` and ``last_health_check``
-        on the profile.
+        Ask the RADIUS server for its status (see ``health_check_profile``).
+        Updates ``is_healthy`` and ``last_health_check`` on the profile.
         """
         result = await self.db.execute(
             select(RadiusServerProfile).where(
@@ -359,28 +396,31 @@ class RadiusProfileService:
 
     async def health_check_profile(self, profile: RadiusServerProfile) -> dict[str, Any]:
         """
-        TCP-connect to the RADIUS server's auth port to verify
-        reachability.  Accepts an already-loaded profile object to
-        avoid redundant queries (N+1).
+        Ask the RADIUS server for its status (a Status-Server request over UDP, RFC
+        5997). Accepts an already-loaded profile object to avoid redundant queries
+        (N+1).
+
+        It used to TCP-connect to the auth port, which a RADIUS server (UDP) never
+        accepts, so every profile was stored as unhealthy every two minutes (found
+        on fsdn-lab, 2026-12-11).
 
         Updates ``is_healthy`` and ``last_health_check`` on the profile.
         """
-        is_healthy = False
-        error_msg: str | None = None
-
         try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(profile.host, profile.port),
-                timeout=profile.timeout_seconds,
+            secret = _safe_decrypt(profile.shared_secret_encrypted)
+        except ValueError:
+            secret = ""
+        if secret:
+            error_msg = await probe_status_server(
+                profile.host,
+                profile.port,
+                secret,
+                timeout=probe_timeout(profile),
+                retries=profile.retry_count,
             )
-            writer.close()
-            await writer.wait_closed()
-            is_healthy = True
-        except TimeoutError:
-            error_msg = f"Connection timed out after {profile.timeout_seconds}s"
-        except OSError:
-            logger.exception("RADIUS health check connection error for profile %s", profile.id)
-            error_msg = "Connection failed"
+        else:
+            error_msg = "The stored shared secret could not be read"
+        is_healthy = error_msg is None
 
         now = datetime.now(UTC)
         profile.is_healthy = is_healthy

@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "freesdn-backend"
-version = "26.12.0"
+version = "27.01.0-beta.1"
 description = "FreeSDN - Unified Network Management Platform"
 license = "AGPL-3.0-only"
 authors = ["PyPV - Python Platform Ventures <contact@freesdn.org>"]
@@ -100,7 +100,6 @@ aiohttp-socks = ">=0.12.0"
 # parameter-smuggling fixes (GHSA-5rvq-cxj2-64vf, GHSA-vffw-93wf-4j4q, GHSA-v9pg-7xvm-68hf).
 python-multipart = ">=0.0.32"
 python-dateutil = ">=2.9.0.post0"
-orjson = ">=3.12.0"
 jinja2 = ">=3.1.6"
 pillow = ">=13.0.0"          # floor is the PATCHED version: <13 carries 41 advisories incl. 5 critical (CVE-2026-112393/112398/112403/112900, CVE-2026-96639)
 qrcode = ">=8.2"

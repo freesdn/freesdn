@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.schemas import (
     ImportSessionCreate,
@@ -23,8 +24,10 @@ from app.modules.gateway.schemas import (
     ImportSessionStep,
 )
 from app.modules.gateway.services.import_service import (
+    WIZARD_DECISIONS,
     ImportService,
     ImportSessionNotFoundError,
+    ImportWizardError,
 )
 
 router = APIRouter(prefix="/import", tags=["Gateway Import Wizard"])
@@ -161,22 +164,32 @@ async def advance_step(
         if not isinstance(roles_dict, dict):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "roles must be a dict")
         assignments = [{"gateway_id": gw_id, "role": role} for gw_id, role in roles_dict.items()]
-        session = await svc.submit_roles(session_id, assignments, org_id=org_id)
+        try:
+            session = await svc.submit_roles(session_id, assignments, org_id=org_id)
+        except ImportSessionNotFoundError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Import session not found") from None
+        except ImportWizardError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from None
     elif session.current_step == 4:
         # Submit reconciliation decisions
         decisions = body.payload.get("decisions", {})
         if not isinstance(decisions, dict):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "decisions must be a dict")
-        # SECURITY: validate decision values against allowed enum
-        _ALLOWED_DECISIONS = {"adopt", "skip", "merge", "ignore"}
+        # SECURITY: validate decision values against allowed enum (the page's own
+        # choices; the old set refused every one but "ignore")
         for resource_id, decision in decisions.items():
-            if decision not in _ALLOWED_DECISIONS:
+            if decision not in WIZARD_DECISIONS:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Invalid decision '{decision}' for resource '{resource_id}'. "
-                    f"Allowed: {', '.join(sorted(_ALLOWED_DECISIONS))}",
+                    f"Allowed: {', '.join(sorted(WIZARD_DECISIONS))}",
                 )
-        session = await svc.submit_reconciliation(session_id, decisions, org_id=org_id)
+        try:
+            session = await svc.submit_reconciliation(session_id, decisions, org_id=org_id)
+        except ImportSessionNotFoundError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Import session not found") from None
+        except ImportWizardError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from None
     else:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

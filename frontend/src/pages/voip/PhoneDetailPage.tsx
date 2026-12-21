@@ -11,8 +11,10 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { refreshPhones } from './refreshPhones';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { humanizeValue, keyLabel } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -25,6 +27,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
+import { ErrorState, InlineErrorBanner } from '@/components/ui/empty-state';
 import { CopyButton } from '@/components/ui/copy-button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -50,13 +53,20 @@ import {
   formatTimeAgo, formatUptime,
 } from './components';
 import type { VoIPPhone, PhoneConnectionTestResult } from './types';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatPercent } from '@/lib/number';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { NativeSelect } from '@/components/ui/native-select';
+import { Checkbox } from '@/components/ui/checkbox';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 function InfoRow({ label, value, mono }: { label: string; value?: string | number | null; mono?: boolean }) {
   return (
-    <div className="flex items-center justify-between py-2 border-b last:border-0">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <span className={cn('text-sm', mono && 'font-mono')}>{value ?? '-'}</span>
+    <div className="flex items-center justify-between gap-4 py-2 border-b last:border-0">
+      <span className="text-sm text-muted-foreground shrink-0">{label}</span>
+      <span className={cn('min-w-0 text-sm text-right break-words', mono && 'font-mono break-all')}>{value === '' || value == null ? '-' : value}</span>
     </div>
   );
 }
@@ -64,6 +74,8 @@ function InfoRow({ label, value, mono }: { label: string; value?: string | numbe
 const VALID_PHONE_TABS = new Set(['overview', 'config', 'provisioning', 'network', 'actions']);
 
 export default function PhoneDetailPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
@@ -93,11 +105,11 @@ export default function PhoneDetailPage() {
 
   // ── Queries ──
 
-  const { data: phoneRes, isLoading, isError: phoneError, refetch } = useQuery({
+  const { data: phoneRes, isLoading, isError: phoneError, error: phoneLoadError, refetch } = useQuery({
     queryKey: ['voip-phone', id],
     queryFn: () => voipApi.getPhoneById(id!),
     enabled: !!id,
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
 
   const phone: VoIPPhone | undefined = phoneRes?.data;
@@ -137,25 +149,25 @@ export default function PhoneDetailPage() {
 
   const invalidatePhone = () => {
     queryClient.invalidateQueries({ queryKey: ['voip-phone', id] });
-    queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+    refreshPhones(queryClient);
   };
 
   const onboardMutation = useMutation({
     mutationFn: (data: any) => voipApi.onboardPhone(id!, data),
     onSuccess: () => { invalidatePhone(); setShowOnboardDialog(false); },
-    onError: (err: any) => console.error('Onboard failed:', getApiErrorMessage(err)),
+    onError: (err: any) => toast({ title: t('PhoneDetailPage.toasts.onboardFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const decommissionMutation = useMutation({
     mutationFn: () => voipApi.decommissionPhone(id!),
     onSuccess: invalidatePhone,
-    onError: (err: any) => console.error('Decommission failed:', getApiErrorMessage(err)),
+    onError: (err: any) => toast({ title: t('PhoneDetailPage.toasts.decommissionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const maintenanceMutation = useMutation({
     mutationFn: (enabled: boolean) => voipApi.toggleMaintenance(id!, enabled),
     onSuccess: invalidatePhone,
-    onError: (err: any) => console.error('Maintenance toggle failed:', getApiErrorMessage(err)),
+    onError: (err: any) => toast({ title: t('PhoneDetailPage.toasts.maintenanceFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const { data: zeroTouchRes } = useQuery({
@@ -180,7 +192,7 @@ export default function PhoneDetailPage() {
         toast({ title: t('PhoneDetailPage.toasts.rebootRefused'), variant: 'destructive' });
       }
     },
-    onError: (err: any) => console.error('Provision failed:', getApiErrorMessage(err)),
+    onError: (err: any) => toast({ title: t('PhoneDetailPage.toasts.provisionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const connTestMutation = useMutation({
@@ -215,7 +227,7 @@ export default function PhoneDetailPage() {
 
   const pushSipDryRunMutation = useMutation({
     mutationFn: () => voipApi.pushSipConfigToPhone(id!, {
-      sip_password: pushSipPassword || 'placeholder-for-preview',
+      ...(pushSipPassword ? { sip_password: pushSipPassword } : {}),
       dry_run: true,
     }),
     onSuccess: (res) => setPushSipPreview(res.data),
@@ -227,7 +239,7 @@ export default function PhoneDetailPage() {
   });
   const pushSipMutation = useMutation({
     mutationFn: () => voipApi.pushSipConfigToPhone(id!, {
-      sip_password: pushSipPassword,
+      ...(pushSipPassword ? { sip_password: pushSipPassword } : {}),
       dry_run: false,
     }),
     onSuccess: (res) => {
@@ -300,7 +312,7 @@ export default function PhoneDetailPage() {
       setMigratePreview(null);
       invalidatePhone();
       // The phones-list query is keyed by site_id so invalidate it too
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+      refreshPhones(queryClient);
     },
     onError: (err: any) => toast({
       title: t('PhoneDetailPage.toasts.migrationFailed'),
@@ -344,11 +356,11 @@ export default function PhoneDetailPage() {
   // Cheap probe of the phone's current line state, only enabled when
   // the phone has saved admin creds, otherwise we'd 400 every 5 s.
   const hasAdminCreds = !!(phone?.settings as any)?.web_password;
-  const { data: liveStatusRes } = useQuery({
+  const { data: liveStatusRes, isError: liveStatusError, error: liveStatusLoadError, refetch: refetchLiveStatus } = useQuery({
     queryKey: ['voip-phone-live', id],
     queryFn: () => voipApi.getPhoneLiveStatus(id!),
     enabled: !!id && !!phone && hasAdminCreds,
-    refetchInterval: 5_000,
+    refetchInterval: pollUntilFinal(5_000),
     staleTime: 2_000,
     retry: false, // surface 400/timeout immediately, don't pile up
   });
@@ -362,13 +374,18 @@ export default function PhoneDetailPage() {
     );
   }
 
+  // Only a 404 means it does not exist; any other failure is a load error with a retry.
+  if (phoneError && !phone && !isNotFoundError(phoneLoadError)) {
+    return <ErrorState error={phoneLoadError} onRetry={() => void refetch()} />;
+  }
+
   if (!phone) {
     return (
       <div className="flex flex-col items-center justify-center h-64 gap-4">
         <p className="text-muted-foreground">{t('PhoneDetailPage.notFound.title')}</p>
-        <Button variant="outline" onClick={() => navigate('/voip/phones')}>
+        <Button asChild variant="outline"><Link to="/voip/phones">
           <ArrowLeft className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.notFound.back')}
-        </Button>
+        </Link></Button>
       </div>
     );
   }
@@ -381,7 +398,7 @@ export default function PhoneDetailPage() {
       <PageHeader
         icon={PhoneIcon}
         title={phone.name}
-        description={[phone.vendor, phone.model, phone.mac_address].filter(Boolean).join(' · ')}
+        description={[vendorLabel(phone.vendor), phone.model, phone.mac_address].filter(Boolean).join(' · ')}
         breadcrumbs={
           <Link to="/voip/phones" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-3.5 w-3.5" /> {t('PhoneDetailPage.notFound.back')}
@@ -403,8 +420,8 @@ export default function PhoneDetailPage() {
               </Button>
             )}
             {phone.lifecycle_state === 'managed' && (
-              <Button size="sm" onClick={() => provisionMutation.mutate()}>
-                <Settings className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.actions.provision')}
+              <Button disabled={provisionMutation.isPending} size="sm" onClick={() => provisionMutation.mutate()}>
+                {provisionMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Settings className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.actions.provision')}
               </Button>
             )}
           </>
@@ -423,7 +440,13 @@ export default function PhoneDetailPage() {
       {/* Live state strip, only when we have creds + the probe came
           back. Auto-refreshes every 5 s via the useQuery refetch
           interval set up above. */}
-      {hasAdminCreds && liveStatus && (() => {
+      {/* The probe failed: say so, instead of leaving the strip out (or showing the last answer as current). */}
+      {hasAdminCreds && liveStatusError && (
+        <InlineErrorBanner onRetry={() => void refetchLiveStatus()}>
+          {t('PhoneDetailPage.liveState.readFailed')} {getApiErrorMessage(liveStatusLoadError)}
+        </InlineErrorBanner>
+      )}
+      {hasAdminCreds && liveStatus && !liveStatusError && (() => {
         const state = String(liveStatus.phone_state || 'unknown').toLowerCase();
         const lines: any[] = liveStatus.active_lines || [];
         const isBusy = state === 'in_call' || state === 'ringing' || lines.length > 0;
@@ -439,11 +462,13 @@ export default function PhoneDetailPage() {
               <div className="flex-1 flex items-center gap-6 flex-wrap text-sm">
                 <div>
                   <span className="text-muted-foreground mr-2">{t('PhoneDetailPage.liveState.label')}</span>
-                  <span className="font-medium capitalize">{state.replace('_',' ')}</span>
+                  <span className="font-medium">{keyLabel(state)}</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground mr-2">{t('PhoneDetailPage.liveState.lines')}</span>
-                  <span className="font-mono">{t('PhoneDetailPage.liveState.linesValue', { active: lines.length, total: liveStatus.total_lines || 0 })}</span>
+                  <span className="font-mono">{liveStatus.total_lines
+                      ? t('PhoneDetailPage.liveState.linesValue', { active: lines.length, total: liveStatus.total_lines })
+                      : t('PhoneDetailPage.liveState.linesActive', { active: lines.length })}</span>
                 </div>
                 {liveStatus.lockout && liveStatus.lockout !== 'ok' && (
                   <div className="text-destructive font-medium">
@@ -482,7 +507,7 @@ export default function PhoneDetailPage() {
               <CardHeader><CardTitle className="text-base">{t('PhoneDetailPage.overview.deviceInfo')}</CardTitle></CardHeader>
               <CardContent>
                 <InfoRow label={t('PhoneDetailPage.fields.name')} value={phone.name} />
-                <InfoRow label={t('PhoneDetailPage.fields.vendor')} value={phone.vendor} />
+                <InfoRow label={t('PhoneDetailPage.fields.vendor')} value={vendorLabel(phone.vendor)} />
                 <InfoRow label={t('PhoneDetailPage.fields.model')} value={phone.model} />
                 <InfoRow label={t('PhoneDetailPage.fields.macAddress')} value={phone.mac_address} mono />
                 <InfoRow label={t('PhoneDetailPage.fields.serialNumber')} value={phone.serial_number} mono />
@@ -522,7 +547,7 @@ export default function PhoneDetailPage() {
                       <span className="text-muted-foreground flex items-center gap-1.5">
                         <Cpu className="h-3.5 w-3.5" /> {t('PhoneDetailPage.fields.cpu')}
                       </span>
-                      <span>{phone.cpu_usage.toFixed(1)}%</span>
+                      <span>{formatPercent(phone.cpu_usage, 1)}</span>
                     </div>
                     <Progress value={phone.cpu_usage} />
                   </div>
@@ -533,7 +558,7 @@ export default function PhoneDetailPage() {
                       <span className="text-muted-foreground flex items-center gap-1.5">
                         <HardDrive className="h-3.5 w-3.5" /> {t('PhoneDetailPage.fields.memory')}
                       </span>
-                      <span>{phone.memory_usage.toFixed(1)}%</span>
+                      <span>{formatPercent(phone.memory_usage, 1)}</span>
                     </div>
                     <Progress value={phone.memory_usage} />
                   </div>
@@ -567,9 +592,9 @@ export default function PhoneDetailPage() {
                   )}
                 </div>
                 <Separator />
-                <InfoRow label={t('PhoneDetailPage.fields.discoveryMethod')} value={phone.discovery_method} />
-                <InfoRow label={t('PhoneDetailPage.fields.created')} value={phone.created_at ? new Date(phone.created_at).toLocaleDateString() : null} />
-                <InfoRow label={t('PhoneDetailPage.fields.updated')} value={phone.updated_at ? new Date(phone.updated_at).toLocaleDateString() : null} />
+                <InfoRow label={t('PhoneDetailPage.fields.discoveryMethod')} value={phone.discovery_method ? t(`PhoneDetailPage.discoveryMethods.${phone.discovery_method}`, { defaultValue: humanizeValue(phone.discovery_method) }) : undefined} />
+                <InfoRow label={t('PhoneDetailPage.fields.created')} value={phone.created_at ? formatDateTime(new Date(phone.created_at), 'date') : null} />
+                <InfoRow label={t('PhoneDetailPage.fields.updated')} value={phone.updated_at ? formatDateTime(new Date(phone.updated_at), 'date') : null} />
               </CardContent>
             </Card>
           </div>
@@ -585,7 +610,7 @@ export default function PhoneDetailPage() {
                   <div className="grid gap-2">
                     <Label>{t('PhoneDetailPage.fields.configTemplate')}</Label>
                     <Select value={phone.config_template_id || ''} disabled>
-                      <SelectTrigger><SelectValue placeholder={t('PhoneDetailPage.config.noTemplateAssigned')} /></SelectTrigger>
+                      <SelectTrigger aria-label={t('PhoneDetailPage.fields.configTemplate')}><SelectValue placeholder={t('PhoneDetailPage.config.noTemplateAssigned')} /></SelectTrigger>
                       <SelectContent>
                         {templates.map((tpl: any) => (
                           <SelectItem key={tpl.id} value={tpl.id}>{tpl.name}</SelectItem>
@@ -593,18 +618,18 @@ export default function PhoneDetailPage() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <Button variant="outline" className="w-full" onClick={() => navigate('/voip/templates')}>
+                  <Button asChild variant="outline" className="w-full"><Link to="/voip/templates">
                     <FileText className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.config.manageTemplates')}
-                  </Button>
+                  </Link></Button>
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader><CardTitle className="text-base">{t('PhoneDetailPage.config.provisioningInfo')}</CardTitle></CardHeader>
                 <CardContent>
-                  <InfoRow label={t('PhoneDetailPage.fields.status')} value={phone.provision_status} />
+                  <InfoRow label={t('PhoneDetailPage.fields.status')} value={phone.provision_status ? t(`components.provision.${phone.provision_status}`, { defaultValue: phone.provision_status }) : phone.provision_status} />
                   <InfoRow label={t('PhoneDetailPage.fields.configTemplate')} value={phone.config_template_id ? t('PhoneDetailPage.values.assigned') : t('PhoneDetailPage.values.none')} />
-                  <InfoRow label={t('PhoneDetailPage.fields.vendor')} value={phone.vendor} />
+                  <InfoRow label={t('PhoneDetailPage.fields.vendor')} value={vendorLabel(phone.vendor)} />
                   <InfoRow label={t('PhoneDetailPage.fields.model')} value={phone.model} />
                 </CardContent>
               </Card>
@@ -691,7 +716,7 @@ export default function PhoneDetailPage() {
                     disabled={!zeroTouchRes || zeroTouchMutation.isPending}
                     onClick={() => zeroTouchMutation.mutate(!zeroTouchOn)}
                   >
-                    {zeroTouchOn ? t('PhoneDetailPage.provisioning.zeroTouchTurnOff') : t('PhoneDetailPage.provisioning.zeroTouchTurnOn')}
+                    {zeroTouchMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{zeroTouchOn ? t('PhoneDetailPage.provisioning.zeroTouchTurnOff') : t('PhoneDetailPage.provisioning.zeroTouchTurnOn')}
                   </Button>
                 </div>
               </CardContent>
@@ -704,12 +729,12 @@ export default function PhoneDetailPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <InfoRow label={t('PhoneDetailPage.fields.currentVersion')} value={phone.firmware_version} mono />
-                <InfoRow label={t('PhoneDetailPage.fields.vendor')} value={phone.vendor} />
+                <InfoRow label={t('PhoneDetailPage.fields.vendor')} value={vendorLabel(phone.vendor)} />
                 <InfoRow label={t('PhoneDetailPage.fields.model')} value={phone.model} />
                 <Separator />
-                <Button variant="outline" className="w-full" onClick={() => navigate('/voip/firmware')}>
+                <Button asChild variant="outline" className="w-full"><Link to="/voip/firmware">
                   <Shield className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.actions.firmwareManagement')}
-                </Button>
+                </Link></Button>
               </CardContent>
             </Card>
           </div>
@@ -757,7 +782,7 @@ export default function PhoneDetailPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="grid gap-2">
                   <Label className="text-sm">{t('PhoneDetailPage.connTest.username')}</Label>
-                  <Input
+                  <Input verbatim aria-label={t('PhoneDetailPage.connTest.username')}
                     value={connUsername}
                     onChange={(e) => setConnUsername(e.target.value)}
                     placeholder="admin"
@@ -767,14 +792,14 @@ export default function PhoneDetailPage() {
                 <div className="grid gap-2">
                   <Label className="text-sm">{t('PhoneDetailPage.connTest.password')}</Label>
                   <div className="relative">
-                    <Input
+                    <Input verbatim aria-label={t('PhoneDetailPage.connTest.password')}
                       type={showConnPassword ? 'text' : 'password'}
                       value={connPassword}
                       onChange={(e) => setConnPassword(e.target.value)}
                       placeholder="admin"
-                      autoComplete="off"
+                      autoComplete="new-password"
                     />
-                    <Button
+                    <Button aria-label={showConnPassword ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showConnPassword}
                       variant="ghost" size="icon"
                       className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7"
                       onClick={() => setShowConnPassword(!showConnPassword)}
@@ -847,23 +872,23 @@ export default function PhoneDetailPage() {
                   <Card className={cn(
                     'border',
                     connTestResult.authenticated
-                      ? 'border-emerald-500/30 bg-emerald-500/5'
+                      ? 'border-success/30 bg-success/5'
                       : connTestResult.api_accessible
-                        ? 'border-blue-500/30 bg-blue-500/5'
+                        ? 'border-info/30 bg-info/5'
                         : connTestResult.success
-                          ? 'border-amber-500/30 bg-amber-500/5'
-                          : 'border-red-500/30 bg-red-500/5'
+                          ? 'border-warning/30 bg-warning/5'
+                          : 'border-destructive/30 bg-destructive/5'
                   )}>
                     <CardContent noOffset className="py-3">
                       <div className="flex items-center gap-3 mb-3">
                         {connTestResult.authenticated ? (
-                          <CheckCircle className="h-5 w-5 text-emerald-500 shrink-0" />
+                          <CheckCircle className="h-5 w-5 text-success shrink-0" />
                         ) : connTestResult.api_accessible ? (
-                          <CheckCircle className="h-5 w-5 text-blue-500 shrink-0" />
+                          <CheckCircle className="h-5 w-5 text-info shrink-0" />
                         ) : connTestResult.success ? (
-                          <Unlock className="h-5 w-5 text-amber-500 shrink-0" />
+                          <Unlock className="h-5 w-5 text-warning shrink-0" />
                         ) : (
-                          <XCircle className="h-5 w-5 text-red-500 shrink-0" />
+                          <XCircle className="h-5 w-5 text-destructive shrink-0" />
                         )}
                         <div>
                           <p className="text-sm font-medium">
@@ -901,7 +926,7 @@ export default function PhoneDetailPage() {
                             {connTestResult.vendor && (
                               <div>
                                 <span className="text-muted-foreground">{t('PhoneDetailPage.connTest.result.vendor')}</span>{' '}
-                                <span className="capitalize">{connTestResult.vendor}</span>
+                                <span>{vendorLabel(connTestResult.vendor)}</span>
                               </div>
                             )}
                             {connTestResult.model && (
@@ -925,7 +950,7 @@ export default function PhoneDetailPage() {
                             {connTestResult.config_items != null && (
                               <div>
                                 <span className="text-muted-foreground">{t('PhoneDetailPage.connTest.result.configItems')}</span>{' '}
-                                <span>{connTestResult.config_items.toLocaleString()}</span>
+                                <span>{connTestResult.config_items.toLocaleString(formatLocale())}</span>
                               </div>
                             )}
                             {connTestResult.lockout_status && (
@@ -947,7 +972,7 @@ export default function PhoneDetailPage() {
                           <div className="grid grid-cols-2 gap-2 text-sm">
                             {Object.entries(connTestResult.network_info).map(([key, value]) => (
                               <div key={key}>
-                                <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}:</span>{' '}
+                                <span className="text-muted-foreground">{keyLabel(key)}:</span>{' '}
                                 <span className="font-mono">{value}</span>
                               </div>
                             ))}
@@ -964,7 +989,7 @@ export default function PhoneDetailPage() {
                               <PhoneIcon className="h-3.5 w-3.5 text-muted-foreground" />
                               <span className="text-muted-foreground">{t('PhoneDetailPage.connTest.result.sip')}</span>
                               {connTestResult.sip_registered ? (
-                                <Badge className="bg-emerald-500/10 text-emerald-500 text-xs">{t('PhoneDetailPage.connTest.result.registered')}</Badge>
+                                <Badge className="bg-success/10 text-success text-xs">{t('PhoneDetailPage.connTest.result.registered')}</Badge>
                               ) : (
                                 <Badge variant="secondary" className="text-xs">{t('PhoneDetailPage.connTest.result.notRegistered')}</Badge>
                               )}
@@ -982,7 +1007,7 @@ export default function PhoneDetailPage() {
                                     {t('PhoneDetailPage.connTest.result.account', { account: acct.account || i + 1 })}
                                     {acct.user_id && <span className="font-mono ml-1">{acct.user_id}</span>}
                                     {acct.server && <span className="ml-1">@ {acct.server}</span>}
-                                    {acct.active === '1' && <Badge className="ml-1 bg-emerald-500/10 text-emerald-500 text-[10px] py-0">{t('PhoneDetailPage.connTest.result.active')}</Badge>}
+                                    {acct.active === '1' && <Badge className="ml-1 bg-success/10 text-success text-[10px] py-0">{t('PhoneDetailPage.connTest.result.active')}</Badge>}
                                   </div>
                                 ))}
                               </div>
@@ -1041,19 +1066,19 @@ export default function PhoneDetailPage() {
                   </Button>
                 )}
                 {phone.lifecycle_state === 'managed' && (
-                  <Button variant="outline" className="w-full justify-start"
+                  <Button disabled={maintenanceMutation.isPending} variant="outline" className="w-full justify-start"
                     onClick={() => maintenanceMutation.mutate(true)}>
-                    <Wrench className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.lifecycle.enterMaintenance')}
+                    {maintenanceMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Wrench className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.lifecycle.enterMaintenance')}
                   </Button>
                 )}
                 {phone.lifecycle_state === 'maintenance' && (
-                  <Button variant="outline" className="w-full justify-start"
+                  <Button disabled={maintenanceMutation.isPending} variant="outline" className="w-full justify-start"
                     onClick={() => maintenanceMutation.mutate(false)}>
-                    <CheckCircle className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.lifecycle.exitMaintenance')}
+                    {maintenanceMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <CheckCircle className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.lifecycle.exitMaintenance')}
                   </Button>
                 )}
                 {phone.lifecycle_state !== 'decommissioned' && (
-                  <Button variant="destructive" className="w-full justify-start"
+                  <Button disabled={decommissionMutation.isPending} variant="destructive" className="w-full justify-start"
                     onClick={async () => {
                       const name = phone.name || phone.mac_address || phone.id;
                       const ok = await confirm({
@@ -1064,7 +1089,7 @@ export default function PhoneDetailPage() {
                       });
                       if (ok) decommissionMutation.mutate();
                     }}>
-                    <XCircle className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.lifecycle.decommissionDevice')}
+                    {decommissionMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <XCircle className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.lifecycle.decommissionDevice')}
                   </Button>
                 )}
               </CardContent>
@@ -1107,9 +1132,9 @@ export default function PhoneDetailPage() {
                   <Send className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.quickActions.pushSipConfig')}
                 </Button>
 
-                <Button variant="outline" className="w-full justify-start"
+                <Button disabled={provisionMutation.isPending} variant="outline" className="w-full justify-start"
                   onClick={() => provisionMutation.mutate()}>
-                  <Settings className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.quickActions.reprovisionConfig')}
+                  {provisionMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Settings className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.quickActions.reprovisionConfig')}
                 </Button>
 
                 {/* Power actions, destructive, guarded behind a
@@ -1140,18 +1165,18 @@ export default function PhoneDetailPage() {
                   <RotateCcw className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.quickActions.factoryReset')}
                 </Button>
 
-                <Button variant="outline" className="w-full justify-start"
-                  onClick={() => navigate('/voip/discovery')}>
+                <Button asChild variant="outline" className="w-full justify-start"
+><Link to="/voip/discovery">
                   <Activity className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.quickActions.discoveryScans')}
-                </Button>
-                <Button variant="outline" className="w-full justify-start"
-                  onClick={() => navigate('/voip/templates')}>
+                </Link></Button>
+                <Button asChild variant="outline" className="w-full justify-start"
+><Link to="/voip/templates">
                   <FileText className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.quickActions.configTemplates')}
-                </Button>
-                <Button variant="outline" className="w-full justify-start"
-                  onClick={() => navigate('/voip/firmware')}>
+                </Link></Button>
+                <Button asChild variant="outline" className="w-full justify-start"
+><Link to="/voip/firmware">
                   <Shield className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.actions.firmwareManagement')}
-                </Button>
+                </Link></Button>
               </CardContent>
             </Card>
           </div>
@@ -1161,10 +1186,11 @@ export default function PhoneDetailPage() {
       {/* ── Push SIP Config Dialog ─────────────────────────────────
            Pulls the bound extension's identity from FreePBX and pushes
            it to the phone as Account 1 P-values. The SIP password is
-           NEVER stored in FreeSDN, operator types it once per push,
-           the server forwards it straight to the phone's config_update
-           endpoint and discards it. */}
-      <Dialog open={showPushSipDialog} onOpenChange={setShowPushSipDialog}>
+           NEVER stored in FreeSDN. Left empty, the server reads FreePBX's
+           own secret for the extension for this push only (3ca79bad8);
+           typed, it goes straight to the phone. Either way the answer's
+           secret_source ("pbx" / "given") says which was used. */}
+      <Dialog open={showPushSipDialog} onOpenChange={(o) => { if (!(pushSipDryRunMutation.isPending || pushSipMutation.isPending)) setShowPushSipDialog(o); }}>
         <DialogContent className="sm:max-w-[560px]">
           <DialogHeader>
             <DialogTitle>{t('PhoneDetailPage.pushSip.title')}</DialogTitle>
@@ -1179,12 +1205,14 @@ export default function PhoneDetailPage() {
               {' '}{t('PhoneDetailPage.pushSip.descSuffix')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); pushSipMutation.mutate(); }}>
           <div className="space-y-4 py-2">
             <div>
               <Label>{t('PhoneDetailPage.pushSip.passwordLabel')}</Label>
               <div className="relative">
-                <Input
+                <Input aria-label={t('PhoneDetailPage.pushSip.passwordLabel')}
                   type="password"
+                  autoComplete="new-password"
                   value={pushSipPassword}
                   onChange={(e) => setPushSipPassword(e.target.value)}
                   placeholder={t('PhoneDetailPage.pushSip.passwordPlaceholder')}
@@ -1205,14 +1233,21 @@ export default function PhoneDetailPage() {
                 <div className="text-xs text-muted-foreground mt-2">
                   {pushSipPreview.message}
                 </div>
+                {(pushSipPreview.secret_source === 'pbx' || pushSipPreview.secret_source === 'given') && (
+                  <div className="text-xs text-muted-foreground">
+                    {pushSipPreview.secret_source === 'pbx'
+                      ? t('PhoneDetailPage.pushSip.secretFromPbx')
+                      : t('PhoneDetailPage.pushSip.secretGiven')}
+                  </div>
+                )}
               </div>
             )}
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setShowPushSipDialog(false)}>
+            <Button type="button" variant="ghost" onClick={() => setShowPushSipDialog(false)}>
               {t('PhoneDetailPage.common.cancel')}
             </Button>
-            <Button
+            <Button type="button"
               variant="outline"
               onClick={() => pushSipDryRunMutation.mutate()}
               disabled={pushSipDryRunMutation.isPending}>
@@ -1220,12 +1255,13 @@ export default function PhoneDetailPage() {
               {t('PhoneDetailPage.common.previewPlan')}
             </Button>
             <Button
-              onClick={() => pushSipMutation.mutate()}
-              disabled={!pushSipPassword || pushSipMutation.isPending}>
+              type="submit"
+              disabled={pushSipMutation.isPending}>
               {pushSipMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               <Send className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.pushSip.pushToPhone')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1234,7 +1270,7 @@ export default function PhoneDetailPage() {
            history) to a different site. Site-scoped FreePBX links
            are cleared by default, operator runs auto-link after
            migration to bind to the new site's PBX. */}
-      <Dialog open={showMigrateDialog} onOpenChange={setShowMigrateDialog}>
+      <Dialog open={showMigrateDialog} onOpenChange={(o) => { if (!(migrateDryRunMutation.isPending || migrateMutation.isPending)) setShowMigrateDialog(o); }}>
         <DialogContent className="sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle>{t('PhoneDetailPage.migrate.title')}</DialogTitle>
@@ -1245,15 +1281,15 @@ export default function PhoneDetailPage() {
           <div className="space-y-4 py-2">
             <div>
               <Label>{t('PhoneDetailPage.migrate.destinationSite')}</Label>
-              <select
+              <NativeSelect aria-label={t('PhoneDetailPage.migrate.destinationSite')}
                 value={migrateTargetSite}
                 onChange={(e) => { setMigrateTargetSite(e.target.value); setMigratePreview(null); }}
-                className="w-full px-3 py-2 border rounded-md text-sm bg-background">
+                className="w-full">
                 <option value="">{t('PhoneDetailPage.migrate.pickSite')}</option>
                 {candidateSites.map((s) => (
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
-              </select>
+              </NativeSelect>
               {candidateSites.length === 0 && (
                 <p className="text-xs text-muted-foreground mt-1">
                   {t('PhoneDetailPage.migrate.noOtherSites')}
@@ -1262,10 +1298,9 @@ export default function PhoneDetailPage() {
             </div>
 
             <label className="flex items-start gap-2 cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={migrateFollowLinks}
-                onChange={(e) => { setMigrateFollowLinks(e.target.checked); setMigratePreview(null); }}
+                onCheckedChange={(v) => { setMigrateFollowLinks(v === true); setMigratePreview(null); }}
                 className="mt-1"
               />
               <span className="text-sm">
@@ -1310,7 +1345,7 @@ export default function PhoneDetailPage() {
       </Dialog>
 
       {/* ── Reboot Confirmation ───────────────────────────────────── */}
-      <Dialog open={showRebootDialog} onOpenChange={setShowRebootDialog}>
+      <Dialog open={showRebootDialog} onOpenChange={(o) => { if (!rebootMutation.isPending) setShowRebootDialog(o); }}>
         <DialogContent className="sm:max-w-[440px]">
           <DialogHeader>
             <DialogTitle>{t('PhoneDetailPage.reboot.title')}</DialogTitle>
@@ -1333,7 +1368,7 @@ export default function PhoneDetailPage() {
       </Dialog>
 
       {/* ── Factory Reset Confirmation (destructive) ─────────────── */}
-      <Dialog open={showFactoryResetDialog} onOpenChange={setShowFactoryResetDialog}>
+      <Dialog open={showFactoryResetDialog} onOpenChange={(o) => { if (!factoryResetMutation.isPending) setShowFactoryResetDialog(o); }}>
         <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle className="text-destructive">{t('PhoneDetailPage.factoryReset.title')}</DialogTitle>
@@ -1358,7 +1393,7 @@ export default function PhoneDetailPage() {
       </Dialog>
 
       {/* Onboard Dialog */}
-      <Dialog open={showOnboardDialog} onOpenChange={setShowOnboardDialog}>
+      <Dialog open={showOnboardDialog} onOpenChange={(o) => { if (!onboardMutation.isPending) setShowOnboardDialog(o); }}>
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>{t('PhoneDetailPage.onboard.title')}</DialogTitle>
@@ -1366,17 +1401,18 @@ export default function PhoneDetailPage() {
               {t('PhoneDetailPage.onboard.description', { name: phone.name || phone.mac_address })}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); onboardMutation.mutate(onboardData); }}>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
               <Label>{t('PhoneDetailPage.onboard.deviceName')}</Label>
-              <Input value={onboardData.name}
+              <Input aria-label={t('PhoneDetailPage.onboard.deviceName')} value={onboardData.name}
                 onChange={(e) => setOnboardData({ ...onboardData, name: e.target.value })} />
             </div>
             <div className="grid gap-2">
               <Label>{t('PhoneDetailPage.fields.configTemplate')}</Label>
               <Select value={onboardData.config_template_id}
                 onValueChange={(v) => setOnboardData({ ...onboardData, config_template_id: v })}>
-                <SelectTrigger><SelectValue placeholder={t('PhoneDetailPage.onboard.selectTemplate')} /></SelectTrigger>
+                <SelectTrigger aria-label={t('PhoneDetailPage.fields.configTemplate')}><SelectValue placeholder={t('PhoneDetailPage.onboard.selectTemplate')} /></SelectTrigger>
                 <SelectContent>
                   {templates.map((tpl: any) => (
                     <SelectItem key={tpl.id} value={tpl.id}>{tpl.name}</SelectItem>
@@ -1386,16 +1422,17 @@ export default function PhoneDetailPage() {
             </div>
             <div className="grid gap-2">
               <Label>{t('PhoneDetailPage.fields.location')}</Label>
-              <Input value={onboardData.location}
+              <Input aria-label={t('PhoneDetailPage.fields.location')} value={onboardData.location}
                 onChange={(e) => setOnboardData({ ...onboardData, location: e.target.value })} />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowOnboardDialog(false)}>{t('PhoneDetailPage.common.cancel')}</Button>
-            <Button onClick={() => onboardMutation.mutate(onboardData)}>
-              <Upload className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.onboard.title')}
+            <Button type="button" variant="outline" onClick={() => setShowOnboardDialog(false)}>{t('PhoneDetailPage.common.cancel')}</Button>
+            <Button disabled={onboardMutation.isPending} type="submit">
+              {onboardMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Upload className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.onboard.title')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

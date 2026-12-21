@@ -382,3 +382,52 @@ async def test_complete_blocked_when_already_finalized(
 
     assert r.status_code == 403, f"{r.status_code} {r.text}"
     assert "finaliz" in r.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_complete_refused_before_the_admin_step(
+    async_client,
+    db_session: AsyncSession,
+) -> None:
+    """POST /setup/complete before the admin step is a 409 and writes nothing.
+
+    Found on a fresh pro install (2026-12-10) whose admin step had been
+    refused: complete answered success, marked nothing and wrote a
+    SETUP_COMPLETE audit row tagged super_admin_created with no admin.
+    """
+    from sqlalchemy import func
+
+    from app.models.security_audit import AuditLogRecord
+
+    await _purge_super_admins(db_session)
+    count = (
+        select(func.count())
+        .select_from(AuditLogRecord)
+        .where(AuditLogRecord.action == "SETUP_COMPLETE")
+    )
+    before = await db_session.scalar(count)
+
+    r = await async_client.post("/api/v1/setup/complete", json={})
+
+    assert r.status_code == 409, f"{r.status_code} {r.text}"
+    assert "admin step" in r.text
+    assert await db_session.scalar(count) == before
+
+
+@pytest.mark.asyncio
+async def test_complete_goes_through_after_the_admin_step(
+    async_client,
+    db_session: AsyncSession,
+) -> None:
+    """The admin's own complete (admin and organization there) still finalizes."""
+    await _purge_super_admins(db_session)
+    await _seed_super_admin(db_session, email="completer@admin.com")
+    _override_authenticated_super_admin()
+    try:
+        r = await async_client.post("/api/v1/setup/complete", json={})
+    finally:
+        app.dependency_overrides.pop(get_current_user_optional, None)
+
+    assert r.status_code == 200, f"{r.status_code} {r.text}"
+    assert r.json()["success"] is True
+    assert r.json()["summary"]["admin_email"] == "completer@admin.com"

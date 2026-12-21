@@ -21,9 +21,12 @@ from sqlalchemy import Integer, bindparam, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.exceptions import AdapterReadOnlyError
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.device_slot import pbx_slot_key, phone_slot_key
+from app.core.url_secrets import reply_text
 from app.modules.voip.adapter_factory import DEFAULT_FREEPBX_USERNAME, pbx_username
+from app.modules.voip.schemas import CHANNEL_PATTERN
 from app.services.device_live_read import take_device_turn
 
 logger = logging.getLogger(__name__)
@@ -34,9 +37,10 @@ def _escape_like(value: str) -> str:
     return value.replace("%", r"\%").replace("_", r"\_")
 
 
-# Regex for validating AMI/SIP inputs — prevents CRLF injection
+# Regex for validating AMI/SIP inputs — prevents CRLF injection. Checked with fullmatch:
+# with ``match``, ``$`` also matches before a trailing newline ("1001\n" passed).
 _SAFE_EXTENSION_RE = re.compile(r"^[0-9A-Za-z*#]+$")
-_SAFE_CHANNEL_RE = re.compile(r"^(SIP|PJSIP|IAX2|Local|DAHDI)/[\w@/.\-]+$")
+_SAFE_CHANNEL_RE = re.compile(CHANNEL_PATTERN)
 _ALLOWED_CONTEXTS = frozenset({"from-internal", "from-internal-additional"})
 
 
@@ -91,9 +95,43 @@ _EXTENSION_MUTABLE_FIELDS = frozenset(
         "settings",
     }
 )
+
+
+def _whole_extension_list(adapter: Any) -> bool:
+    """Whether the adapter's extension list is the PBX's whole list: FreePBX's REST or
+    GraphQL answer. Without REST it falls back to AMI's SIP peers, which are not."""
+    rest = getattr(adapter, "rest", None)
+    return bool(getattr(rest, "api_available", False))
+
+
+def _online_extension_count(states: list[Any], known: set[str]) -> int:
+    """How many of the PBX's extensions FreePBX's hints call reachable.
+
+    ``states`` are AMI ``ExtensionStatus`` events (``ExtensionStateList``). FreePBX keeps
+    each extension's hint in ``ext-local``; a registered endpoint reads Idle (0), In use,
+    Busy, Ringing or On hold (combinations of 1, 2, 8, 16); an unregistered one
+    Unavailable (4); -1 and -2 are no hint and a removed one. The dashboard said 0 online
+    whatever the PBX knew (lab, 2026-12-09: extension 7920 registered, 0 online).
+    """
+    online: set[str] = set()
+    for event in states:
+        get = getattr(event, "get", None)
+        if get is None or get("Context") != "ext-local" or get("Exten") not in known:
+            continue
+        try:
+            status = int(get("Status", "-1"))
+        except ValueError:
+            continue
+        if status >= 0 and status != 4:
+            online.add(get("Exten"))
+    return len(online)
+
+
 _PHONE_MUTABLE_FIELDS = frozenset(
     {
         "name",
+        "description",
+        "tags",
         "mac_address",
         "model",
         "firmware_version",
@@ -187,6 +225,29 @@ def _scrub_cache_entries(items: Any) -> Any:
     return items
 
 
+#: Sync labels whose read answers a dict (the others answer lists).
+_SYNC_DICT_LABELS = frozenset({"SIP settings", "Parking config"})
+
+
+async def _sync_fetch(coro: Any, label: str) -> tuple[Any, str | None]:
+    """One read of the full PBX sync: ``(data, error)``, never an exception.
+
+    A read the adapter answered with a failure is an error of the sync too. It used
+    to become an empty list with no error, so a PBX whose trunks, queues or IVRs
+    could not be read (FreePBX's API application reaches none of them) synced as
+    "0 trunks, 0 queues" and said nothing (lab FreePBX 17, 2026-12-07).
+    """
+    empty: Any = {} if label in _SYNC_DICT_LABELS else []
+    try:
+        result = await coro
+    except Exception as exc:
+        # A device's or a library's text: the sync's reply and its progress show it.
+        return empty, f"{label} sync error: {reply_text(exc)}"
+    if not result.success:
+        return empty, f"{label}: {reply_text(result.error) or 'the read failed'}"
+    return (result.data or empty), None
+
+
 def _encrypt_settings_credentials(settings: dict[str, Any]) -> dict[str, Any]:
     """Encrypt credential fields in a settings dict before DB persistence."""
     out = dict(settings)
@@ -238,14 +299,35 @@ def _sanitize_pbx_settings(settings: dict[str, Any] | None) -> dict[str, Any]:
 
 def _validate_extension_input(value: str, label: str = "extension") -> str:
     """Validate extension/destination input against CRLF and injection."""
-    if not _SAFE_EXTENSION_RE.match(value):
+    if not _SAFE_EXTENSION_RE.fullmatch(value):
         raise VoIPError(f"Invalid {label}: must contain only digits, *, #")
     return value
 
 
+async def _refuse_call_control_in_read_only(what: str) -> None:
+    """Live call control is a device action: refused in read-only mode before the PBX
+    is reached (owner, 2026-12-12; it used to pass with force=True), on the switch as
+    it is now (RO-1)."""
+    from app.adapters.apply_context import refuse_live_action_now
+
+    await refuse_live_action_now(f"FreePBX call control ({what})", adapter_id="freepbx")
+
+
+async def _voip_live_writes_blocked_now() -> bool:
+    """``_voip_live_writes_blocked`` on the switch as it is now: read again first,
+    Postgres included (RO-1), with the switch's lock held until the action's scope
+    ends (RO-2, ``refuse_live_action_now``)."""
+    from app.core.controller_reach import hold_switch_for_live_action
+    from app.core.runtime_flags import refresh_adapter_read_only
+
+    await hold_switch_for_live_action()
+    await refresh_adapter_read_only()
+    return _voip_live_writes_blocked()
+
+
 def _validate_channel_input(value: str) -> str:
     """Validate AMI channel name."""
-    if not _SAFE_CHANNEL_RE.match(value):
+    if not _SAFE_CHANNEL_RE.fullmatch(value):
         raise VoIPError("Invalid channel format")
     return value
 
@@ -266,6 +348,25 @@ class VoIPError(Exception):
     """Base VoIP error."""
 
     pass
+
+
+class PBXRefusedError(VoIPError):
+    """The PBX answered and refused the action. The message is its own reason
+    (AMI's ``Message``: "Unable to add interface: Already there"), safe to show;
+    the API answers 409 with it instead of a generic gateway error."""
+
+
+def _pbx_failed(what: str, result: Any) -> Exception:
+    """The error for a failed adapter result: the PBX's refusal as such, read-only
+    mode's as such (a 403, never a gateway error), anything else (no answer, a broken
+    connection) as a gateway error."""
+    from app.adapters.freepbx.adapter import AMI_REFUSED, READ_ONLY_REFUSED
+
+    if getattr(result, "error_code", None) == READ_ONLY_REFUSED:
+        return AdapterReadOnlyError(result.error or "Read-only mode is on", adapter_id="freepbx")
+    if getattr(result, "error_code", None) == AMI_REFUSED:
+        return PBXRefusedError(result.error or "the PBX refused it")
+    return VoIPError(f"{what}: {result.error}")
 
 
 class CrossTenantError(VoIPError):
@@ -446,13 +547,22 @@ class VoIPService:
             with contextlib.suppress(Exception):
                 await self.db.rollback()
 
-    async def _phone_action(self, phone: Any, *, action: str, perform: Any) -> Any:
+    async def _phone_action(
+        self, phone: Any, *, action: str, perform: Any, refusal: str | None = None
+    ) -> Any:
         """A phone action (reboot, factory reset), audited once the phone accepts it.
 
         ``perform`` returns ``{"success": bool}``. It runs in the phone's turn
         (``app/core/device_slot.py``), so the login and the command never land
-        on a health poll in progress.
+        on a health poll in progress. ``refusal``: refused with it when live phone
+        writes are blocked as the turn is taken (RO-1 the check before the
+        wait for the turn was the only one).
         """
+
+        async def _still_writable() -> None:
+            if refusal is not None and _voip_live_writes_blocked():
+                raise VoIPError(refusal)
+
         from app.core.device_slot import phone_slot_key
         from app.services.device_writes import audited_device_action, device_scope, request_actor_id
 
@@ -469,6 +579,7 @@ class VoIPService:
             parameters={"phone_ip": phone.ip_address},
             perform=perform,
             slot_key=phone_slot_key(phone),
+            recheck=_still_writable,
         )
 
     async def _pbx_write(
@@ -741,7 +852,9 @@ class VoIPService:
         count_result = await self.db.execute(select(func.count()).select_from(base.subquery()))
         total = count_result.scalar_one()
 
-        query = base.order_by(Phone.name).limit(limit).offset(offset)
+        # By name, then id: phones of one name keep one order, so a read in pages
+        # neither skips nor repeats one (R4).
+        query = base.order_by(Phone.name, Phone.id).limit(limit).offset(offset)
         result = await self.db.execute(query)
         return list(result.scalars().all()), total
 
@@ -1170,11 +1283,12 @@ class VoIPService:
         record's ``last_reboot`` timestamp is updated on the way out.
         """
         phone = await self.get_phone_for_write(phone_id)
-        if _voip_live_writes_blocked():
-            raise VoIPError(
-                "Refusing phone reboot: ADAPTER_READ_ONLY is set — set "
-                "ADAPTER_READ_ONLY=false to allow live phone writes."
-            )
+        refusal = (
+            "Refusing phone reboot: ADAPTER_READ_ONLY is set — set "
+            "ADAPTER_READ_ONLY=false to allow live phone writes."
+        )
+        if await _voip_live_writes_blocked_now():
+            raise VoIPError(refusal)
         client = await self._grandstream_client_for_phone(phone)
 
         async def _reboot() -> dict[str, bool]:
@@ -1183,8 +1297,10 @@ class VoIPService:
 
         try:
             # Audited once the phone accepts it (device_action:reboot).
-            ok = (await self._phone_action(phone, action="reboot", perform=_reboot))["success"]
-        except HTTPException:
+            ok = (
+                await self._phone_action(phone, action="reboot", perform=_reboot, refusal=refusal)
+            )["success"]
+        except (HTTPException, VoIPError):
             raise
         except Exception as exc:
             logger.warning(
@@ -1210,8 +1326,9 @@ class VoIPService:
             "phone_id": str(phone.id),
             "phone_ip": phone.ip_address,
             "message": (
+                # The lab GXP2170 was away for about two minutes (2026-12-09).
                 f"Reboot command sent to {phone.ip_address}; the phone "
-                "will be unavailable for ~30 seconds while it restarts."
+                "will be unavailable for about two minutes while it restarts."
                 if ok
                 else "Phone rejected the reboot command"
             ),
@@ -1224,11 +1341,12 @@ class VoIPService:
         reset the phone has no SIP creds and will need to be re-onboarded.
         """
         phone = await self.get_phone_for_write(phone_id)
-        if _voip_live_writes_blocked():
-            raise VoIPError(
-                "Refusing factory reset: ADAPTER_READ_ONLY is set — set "
-                "ADAPTER_READ_ONLY=false to allow live phone writes."
-            )
+        refusal = (
+            "Refusing factory reset: ADAPTER_READ_ONLY is set — set "
+            "ADAPTER_READ_ONLY=false to allow live phone writes."
+        )
+        if await _voip_live_writes_blocked_now():
+            raise VoIPError(refusal)
         client = await self._grandstream_client_for_phone(phone)
 
         async def _reset() -> dict[str, bool]:
@@ -1237,10 +1355,12 @@ class VoIPService:
 
         try:
             # Audited once the phone accepts it (device_action:factory_reset).
-            ok = (await self._phone_action(phone, action="factory_reset", perform=_reset))[
-                "success"
-            ]
-        except HTTPException:
+            ok = (
+                await self._phone_action(
+                    phone, action="factory_reset", perform=_reset, refusal=refusal
+                )
+            )["success"]
+        except (HTTPException, VoIPError):
             raise
         except Exception as exc:
             logger.warning(
@@ -1343,9 +1463,10 @@ class VoIPService:
         self,
         phone_id: UUID,
         *,
-        sip_password: str,
+        sip_password: str | None = None,
         account_index: int = 1,
         dry_run: bool = False,
+        extension_id: UUID | None = None,
     ) -> dict[str, Any]:
         """Push the bound extension's SIP credentials down to the phone.
 
@@ -1361,8 +1482,19 @@ class VoIPService:
         server-side-only: API → adapter → phone, never round-tripping
         through any persistent store.
 
+        Without ``sip_password`` the phone gets FreePBX's own secret for the
+        extension, read from the PBX here: FreePBX makes it when the extension
+        is created and its API cannot set one (``EXT_SECRET_NOT_SETTABLE``).
+        It is used once and never stored, logged or returned. A dry run reads it
+        too, so it shows whether the live push could.
+
         ``dry_run=True`` returns the P-value plan without writing.
+
+        Account 1 carries the phone's own extension (onboarding binds it). A second
+        line goes in account 2 to 6 with ``extension_id``: another extension on the
+        same PBX, which the phone row does not record.
         """
+        from app.adapters.grandstream.constants import MAX_SIP_ACCOUNT, sip_account_p_values
         from app.modules.voip.models import PBX, Extension
 
         phone = await self.get_phone_for_write(phone_id)
@@ -1378,41 +1510,76 @@ class VoIPService:
         # work). ``dry_run`` only previews the plan and writes nothing, so it
         # stays allowed. Same contract the adapter's write methods enforce —
         # this path talks to the GrandstreamPhoneClient directly so it gates here.
-        if not dry_run and _voip_live_writes_blocked():
+        if not dry_run and await _voip_live_writes_blocked_now():
             raise VoIPError(
                 "Refusing SIP-config push: ADAPTER_READ_ONLY is set — set "
                 "ADAPTER_READ_ONLY=false to allow live phone writes (use "
                 "dry_run=true to preview without writing)."
             )
 
-        # Look up extension + PBX. Both already org-scoped via
-        # get_phone, so the IDs are trusted.
+        if not 1 <= account_index <= MAX_SIP_ACCOUNT:
+            raise VoIPError(
+                f"account_index={account_index}: FreeSDN maps the phone's accounts 1 to "
+                f"{MAX_SIP_ACCOUNT}"
+            )
+        if account_index == 1:
+            if extension_id is not None and extension_id != phone.extension_id:
+                raise VoIPError(
+                    "Account 1 carries the phone's own extension, which onboarding binds; "
+                    "push another extension into account 2 or later"
+                )
+            wanted = phone.extension_id
+        elif extension_id is None:
+            raise VoIPError(
+                f"Name the extension for account {account_index} (extension_id); account 1 "
+                "carries the phone's own"
+            )
+        else:
+            wanted = extension_id
+
+        # Look up extension + PBX. The phone is org-scoped via get_phone; the
+        # extension must be on the phone's own PBX.
         ext = (
-            await self.db.execute(select(Extension).where(Extension.id == phone.extension_id))
+            await self.db.execute(
+                select(Extension).where(Extension.id == wanted, Extension.pbx_id == phone.pbx_id)
+            )
         ).scalar_one_or_none()
+        if ext is None and account_index != 1:
+            raise VoIPError(f"Extension {wanted} is not on this phone's PBX")
         pbx = (
             await self.db.execute(select(PBX).where(PBX.id == phone.pbx_id))
         ).scalar_one_or_none()
         if not ext or not pbx:
             raise VoIPError("Phone bound to extension/PBX that no longer exists")
 
-        # Grandstream P-value map for SIP account N (1-indexed):
-        #   Account 1: P47 (server), P35 (user), P36 (auth_id),
-        #              P34 (password), P3 (display), P271 (active),
-        #              P48 (port).
-        #   Account 2+ uses a stride of +100 (P147, P135, …) per the
-        #   GS GXP21xx admin guide. For now we only support Account 1
-        #   to keep the validated path narrow.
-        if account_index != 1:
-            raise VoIPError(
-                f"account_index={account_index} not supported yet; "
-                "only Account 1 push is implemented"
-            )
+        # The account's own P-values (sip_account_p_values): account 1 is P47 (server),
+        # P35 (user), P36 (auth id), P34 (password), P3 (display), P271 (active), and
+        # P48 its outbound proxy, not the port; account N from 2 is the block at
+        # 100 * N + 200. The old comment here said account 2 was "+100" (P147, P135),
+        # which is not what the phone uses (lab GXP2170, 2026-12-09).
+        keys = sip_account_p_values(account_index)
+
+        secret_source = "given"
+        if sip_password is None:
+            if pbx.pbx_type != "freepbx":
+                raise VoIPError(
+                    "Give the SIP secret; FreeSDN reads an extension's secret only from FreePBX"
+                )
+            extension_number = str(ext.extension_number)
+
+            async def _read_secret(adapter: Any, _pbx: Any) -> str | None:
+                secret: str | None = await adapter.read_extension_secret(extension_number)
+                return secret
+
+            sip_password = await self._with_adapter(pbx.id, "read_extension_secret", _read_secret)
+            if not sip_password:
+                raise VoIPError(f"FreePBX has no SIP secret for extension {extension_number}")
+            secret_source = "pbx"
 
         plan = {
-            "P47": str(pbx.ip_address or ""),
-            "P35": str(ext.extension_number),
-            "P36": str(ext.extension_number),
+            keys["server"]: str(pbx.ip_address or ""),
+            keys["user_id"]: str(ext.extension_number),
+            keys["auth_id"]: str(ext.extension_number),
             # ALWAYS redacted. `plan` is what goes back to the caller in the
             # HTTP response body; `write_plan` below is the only dict that ever
             # carries the real secret, and it never leaves this method.
@@ -1426,15 +1593,15 @@ class VoIPService:
             # ("NEVER returned to the caller" and "password redacted before
             # returning") both described this intended behaviour rather than
             # what the code did.
-            "P34": "********",
-            "P3": str(ext.display_name or ext.extension_number),
-            "P271": "1",
-            "P48": "5060",
+            keys["password"]: "********",
+            keys["display_name"]: str(ext.display_name or ext.extension_number),
+            keys["enable"]: "1",
         }
 
         if dry_run:
             return {
                 "status": "dry_run",
+                "secret_source": secret_source,
                 "phone_id": str(phone.id),
                 "phone_ip": phone.ip_address,
                 "extension": ext.extension_number,
@@ -1452,11 +1619,19 @@ class VoIPService:
         # so the credential-lookup logic stays in one place. The real
         # plan has the actual secret; build a new dict that's NEVER
         # returned to the caller.
-        write_plan = {**plan, "P34": str(sip_password)}
+        write_plan = {**plan, keys["password"]: str(sip_password)}
         client = await self._grandstream_client_for_phone(phone)
 
         async def _push() -> dict[str, bool]:
             async with client:
+                # This push used to write the SIP port, 5060, into P48, account 1's
+                # outbound proxy: the phone sent its REGISTER to a host named "5060" and
+                # never registered (the lab GXP2170, 2026-12-09). A port there is that
+                # old write, so it is cleared; a real proxy is left alone.
+                proxy_key = keys["outbound_proxy"]
+                proxy = (await client.get_config([proxy_key[1:]])).get(proxy_key[1:], "")
+                if proxy.strip().isdigit():
+                    write_plan[proxy_key] = ""
                 return {"success": bool(await client.set_config(write_plan))}
 
         from app.core.device_slot import phone_slot_key
@@ -1518,6 +1693,7 @@ class VoIPService:
 
         return {
             "status": "success" if ok else "failed",
+            "secret_source": secret_source,
             "phone_id": str(phone.id),
             "phone_ip": phone.ip_address,
             "extension": ext.extension_number,
@@ -2689,7 +2865,8 @@ class VoIPService:
                 else:
                     return {
                         "status": "auth_error" if "auth" in str(result.error).lower() else "failed",
-                        "message": (result.error or "Connection test failed") + blank_username_hint,
+                        "message": (reply_text(result.error) or "Connection test failed")
+                        + blank_username_hint,
                         "pbx_version": None,
                         "extensions_found": None,
                         "response_time_ms": round(elapsed, 1),
@@ -2742,7 +2919,7 @@ class VoIPService:
         except OSError as exc:
             return {
                 "status": "failed",
-                "message": f"Connection failed: {exc}",
+                "message": f"Connection failed: {reply_text(exc)}",
                 "pbx_version": None,
                 "extensions_found": None,
                 "response_time_ms": round((time.monotonic() - start) * 1000, 1),
@@ -2813,10 +2990,14 @@ class VoIPService:
             "queue_remove_member",
         }
     )
+    # Needs write access to the PBX's site. A SIP secret read (for a push to a phone)
+    # is not a change, but it needs the same access as one; it persists nothing, as no
+    # read does (S3-4).
+    _WRITE_ACCESS_OPERATIONS = _LIVE_WRITE_OPERATIONS | {"read_extension_secret"}
 
     async def _with_adapter(self, pbx_id: UUID, operation: str, fn):
         """Connect adapter, run operation, disconnect. Returns result dict."""
-        if operation in self._LIVE_WRITE_OPERATIONS:
+        if operation in self._WRITE_ACCESS_OPERATIONS:
             pbx = await self.get_pbx_for_write(pbx_id)
         else:
             pbx = await self.get_pbx(pbx_id)
@@ -2830,11 +3011,17 @@ class VoIPService:
             await adapter.connect()
             result = await fn(adapter, pbx)
 
-            # Update last_seen on successful connection
-            pbx.last_seen = datetime.now(UTC)
-            await self.db.commit()
+            # A read persists nothing: a Fabric read operation (``write=False``, such as
+            # ``voip.pbx.active_calls``) committed the PBX's last_seen, and with it
+            # anything else pending in the caller's session (S3-4).
+            # A live write records that the PBX answered.
+            if operation in self._LIVE_WRITE_OPERATIONS:
+                pbx.last_seen = datetime.now(UTC)
+                await self.db.commit()
 
             return result
+        except (PBXRefusedError, AdapterReadOnlyError):
+            raise
         except Exception as exc:
             err_msg = str(exc) or type(exc).__name__
             logger.error("PBX %s %s failed: %s", pbx.name, operation, err_msg)
@@ -2861,7 +3048,7 @@ class VoIPService:
 
             return {
                 "status": "connected" if result.success else "failed",
-                "message": result.message or str(result.error or ""),
+                "message": result.message or reply_text(str(result.error or "")),
                 "ami": data.get("ami", {}),
                 "ari": data.get("ari", {}),
                 "rest": data.get("rest", {}),
@@ -2869,7 +3056,7 @@ class VoIPService:
         except Exception as exc:
             return {
                 "status": "failed",
-                "message": str(exc),
+                "message": reply_text(exc),
                 "ami": {},
                 "ari": {},
                 "rest": {},
@@ -2883,7 +3070,7 @@ class VoIPService:
 
         async def _op(adapter, pbx):
             result = await adapter.get_system_info()
-            return result.data if result.success else {"error": result.error}
+            return result.data if result.success else {"error": reply_text(result.error)}
 
         return await self._with_adapter(pbx_id, "get_system_info", _op)
 
@@ -2905,6 +3092,19 @@ class VoIPService:
             )
         )
         total_extensions = ext_count.scalar_one()
+        known_extensions = {
+            str(number)
+            for number in (
+                await self.db.execute(
+                    select(Extension.extension_number).where(
+                        Extension.pbx_id == pbx_id,
+                        Extension.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
 
         rg_count = await self.db.execute(
             select(func.count()).select_from(
@@ -2995,6 +3195,16 @@ class VoIPService:
                 dashboard["ami_connected"] = adapter.ami.connected
                 dashboard["ari_connected"] = adapter.ari.connected
                 dashboard["rest_available"] = adapter.rest.api_available
+
+                # Online extensions, from the hints FreePBX keeps (only with AMI).
+                if adapter.ami.connected:
+                    try:
+                        states = await adapter.ami.get_extension_states()
+                        dashboard["online_extensions"] = _online_extension_count(
+                            states, known_extensions
+                        )
+                    except Exception:
+                        logger.debug("Extension states unavailable for PBX %s", pbx_id)
                 dashboard["status"] = "online"
 
                 # Active calls (only if AMI available)
@@ -3039,8 +3249,8 @@ class VoIPService:
                 except Exception:
                     pass
 
-                pbx.last_seen = datetime.now(UTC)
-                await self.db.commit()
+                # A dashboard read persists nothing (S3-4): the PBX poller keeps
+                # last_seen, and a commit here wrote the caller's pending work too.
 
             except Exception as exc:
                 err_msg = str(exc) or type(exc).__name__
@@ -3126,9 +3336,11 @@ class VoIPService:
             try:
                 ext_result = await adapter.list_extensions()
                 if ext_result.success and ext_result.data:
-                    extensions_synced = await self._upsert_extension_rows(pbx_id, ext_result.data)
+                    extensions_synced = await self._upsert_extension_rows(
+                        pbx_id, ext_result.data, prune=_whole_extension_list(adapter)
+                    )
             except Exception as exc:
-                errors.append(f"Extension sync error: {exc}")
+                errors.append(f"Extension sync error: {reply_text(exc)}")
                 logger.warning("Extension sync failed for %s: %s", pbx.name, exc)
             _emit(
                 "extensions",
@@ -3145,7 +3357,7 @@ class VoIPService:
                 if rg_result.success and rg_result.data:
                     ring_groups_synced = await self._upsert_ring_group_rows(pbx_id, rg_result.data)
             except Exception as exc:
-                errors.append(f"Ring group sync error: {exc}")
+                errors.append(f"Ring group sync error: {reply_text(exc)}")
                 logger.warning("Ring group sync failed for %s: %s", pbx.name, exc)
             _emit(
                 "ring_groups",
@@ -3160,17 +3372,6 @@ class VoIPService:
 
             # These don't touch the DB — just collect data for synced_cache.
             # Run them concurrently with asyncio.gather for ~10x speedup.
-            async def _safe_fetch(coro, label: str):
-                """Wrapper that catches errors and returns (data, error_msg)."""
-                try:
-                    result = await coro
-                    if result.success and result.data:
-                        return result.data, None
-                    return ([] if not isinstance(result.data, dict) else {}), None
-                except Exception as exc:
-                    return (
-                        [] if "settings" not in label and "parking" not in label else {}
-                    ), f"{label} sync error: {exc}"
 
             (
                 (trunks_data, e1),
@@ -3197,29 +3398,29 @@ class VoIPService:
                 (feature_codes_data, e22),
                 (modules_data, e23),
             ) = await asyncio.gather(
-                _safe_fetch(adapter.list_trunks_with_details(), "Trunk"),
-                _safe_fetch(adapter.list_queues(), "Queue"),
-                _safe_fetch(adapter.list_ivrs(), "IVR"),
-                _safe_fetch(adapter.list_dids(), "DID"),
-                _safe_fetch(adapter.list_voicemail_boxes(), "Voicemail"),
-                _safe_fetch(adapter.list_outbound_routes(), "Outbound routes"),
-                _safe_fetch(adapter.list_followme(), "Follow-Me"),
-                _safe_fetch(adapter.list_announcements(), "Announcements"),
-                _safe_fetch(adapter.list_paging_groups(), "Paging"),
-                _safe_fetch(adapter.list_daynight(), "Day/Night"),
-                _safe_fetch(adapter.list_blacklist(), "Blacklist"),
-                _safe_fetch(adapter.list_certificates(), "Certificate"),
-                _safe_fetch(adapter.list_admin_users(), "Admin users"),
-                _safe_fetch(adapter.list_time_conditions(), "Time conditions"),
-                _safe_fetch(adapter.list_contacts(), "Contacts"),
-                _safe_fetch(adapter.list_system_recordings(), "System recordings"),
-                _safe_fetch(adapter.list_music_on_hold(), "Music on hold"),
-                _safe_fetch(adapter.list_ami_managers(), "AMI managers"),
-                _safe_fetch(adapter.list_backup_jobs(), "Backup jobs"),
-                _safe_fetch(adapter.get_sip_settings(), "SIP settings"),
-                _safe_fetch(adapter.get_parking_config(), "Parking config"),
-                _safe_fetch(adapter.get_feature_codes(), "Feature codes"),
-                _safe_fetch(adapter.get_installed_modules(), "Installed modules"),
+                _sync_fetch(adapter.list_trunks_with_details(), "Trunk"),
+                _sync_fetch(adapter.list_queues(), "Queue"),
+                _sync_fetch(adapter.list_ivrs(), "IVR"),
+                _sync_fetch(adapter.list_dids(), "DID"),
+                _sync_fetch(adapter.list_voicemail_boxes(), "Voicemail"),
+                _sync_fetch(adapter.list_outbound_routes(), "Outbound routes"),
+                _sync_fetch(adapter.list_followme(), "Follow-Me"),
+                _sync_fetch(adapter.list_announcements(), "Announcements"),
+                _sync_fetch(adapter.list_paging_groups(), "Paging"),
+                _sync_fetch(adapter.list_daynight(), "Day/Night"),
+                _sync_fetch(adapter.list_blacklist(), "Blacklist"),
+                _sync_fetch(adapter.list_certificates(), "Certificate"),
+                _sync_fetch(adapter.list_admin_users(), "Admin users"),
+                _sync_fetch(adapter.list_time_conditions(), "Time conditions"),
+                _sync_fetch(adapter.list_contacts(), "Contacts"),
+                _sync_fetch(adapter.list_system_recordings(), "System recordings"),
+                _sync_fetch(adapter.list_music_on_hold(), "Music on hold"),
+                _sync_fetch(adapter.list_ami_managers(), "AMI managers"),
+                _sync_fetch(adapter.list_backup_jobs(), "Backup jobs"),
+                _sync_fetch(adapter.get_sip_settings(), "SIP settings"),
+                _sync_fetch(adapter.get_parking_config(), "Parking config"),
+                _sync_fetch(adapter.get_feature_codes(), "Feature codes"),
+                _sync_fetch(adapter.get_installed_modules(), "Installed modules"),
             )
             trunks_found = len(trunks_data) if isinstance(trunks_data, list) else 0
             # Collect any errors from parallel fetches
@@ -3378,22 +3579,23 @@ class VoIPService:
         except Exception as exc:
             err_msg = str(exc) or type(exc).__name__
             logger.error("PBX sync failed for %s: %s", pbx.name, err_msg)
+            shown = reply_text(err_msg)
             _emit(
                 "failed",
                 6,
                 6,
-                f"Sync failed: {err_msg}",
-                {"error": err_msg, "errors": errors + [err_msg]},
+                f"Sync failed: {shown}",
+                {"error": shown, "errors": errors + [shown]},
             )
             return {
                 "status": "failed",
-                "message": f"Sync failed: {err_msg}",
+                "message": f"Sync failed: {shown}",
                 "pbx_id": str(pbx.id),
                 "pbx_type": pbx.pbx_type,
                 "extensions_synced": extensions_synced,
                 "ring_groups_synced": ring_groups_synced,
                 "trunks_found": 0,
-                "errors": errors + [err_msg],
+                "errors": errors + [shown],
             }
         finally:
             with contextlib.suppress(Exception):
@@ -3467,8 +3669,17 @@ class VoIPService:
     # exactly the same way. Each returns the number of rows upserted; the
     # caller (``_with_adapter`` or ``sync_pbx``) owns the commit.
 
-    async def _upsert_extension_rows(self, pbx_id: UUID, data: list[dict[str, Any]]) -> int:
-        """Upsert a live extension list into the Extension table."""
+    async def _upsert_extension_rows(
+        self, pbx_id: UUID, data: list[dict[str, Any]], *, prune: bool = False
+    ) -> int:
+        """Upsert a live extension list into the Extension table.
+
+        ``prune`` soft-deletes the rows the list no longer has; pass it only for the PBX's
+        whole list (FreePBX's REST or GraphQL answer, never AMI's SIP peers). This only
+        ever added: an extension deleted on the PBX, through FreeSDN's own staged delete
+        too, kept its row, the dashboard counted it and a push could pick it (lab,
+        2026-12-09: FreeSDN listed 7901, 7913, 7920 and 7921; the PBX had 7920).
+        """
         from app.modules.voip.models import Extension
 
         existing_q = await self.db.execute(
@@ -3480,6 +3691,7 @@ class VoIPService:
         ext_map = {e.extension_number: e for e in existing_q.scalars().all()}
 
         count = 0
+        seen: set[str] = set()
         for ext_data in data:
             ext_num = str(
                 ext_data.get("extension")
@@ -3514,6 +3726,12 @@ class VoIPService:
                 )
                 self.db.add(ext)
             count += 1
+            seen.add(ext_num)
+        if prune and seen:
+            now = datetime.now(UTC)
+            for number, row in ext_map.items():
+                if number not in seen:
+                    row.deleted_at = now
         return count
 
     async def _upsert_ring_group_rows(self, pbx_id: UUID, data: list[dict[str, Any]]) -> int:
@@ -3594,7 +3812,9 @@ class VoIPService:
         async def _op(adapter, _pbx):
             result = await adapter.list_extensions()
             if result.success and result.data:
-                await self._upsert_extension_rows(pbx_id, result.data)
+                await self._upsert_extension_rows(
+                    pbx_id, result.data, prune=_whole_extension_list(adapter)
+                )
             return None
 
         await self._with_adapter(pbx_id, "list_extensions", _op)
@@ -3969,9 +4189,13 @@ class VoIPService:
         _validate_extension_input(extension, "extension")
         _validate_extension_input(destination, "destination")
         _validate_context(context)
-        channel = f"SIP/{extension}"
+        await _refuse_call_control_in_read_only("originate a call")
 
         async def _op(adapter, pbx):
+            # The extension's own device from its hint (PJSIP on FreePBX 17:
+            # Asterisk 21+ has no chan_sip, and a "SIP/" Originate is queued and
+            # then never rings).
+            channel = await adapter.extension_channel(extension)
             result = await adapter.originate_call(
                 channel=channel,
                 exten=destination,
@@ -3980,10 +4204,10 @@ class VoIPService:
                 force=True,
             )
             if not result.success:
-                raise VoIPError(f"Failed to originate call: {result.error}")
-            # Call control is exempt from ADAPTER_READ_ONLY (force=True above),
-            # so it is the one PBX write that still happens in monitor-only
-            # mode: leave a durable record, as the camera PTZ/audio actions do.
+                raise _pbx_failed("Failed to originate call", result)
+            # Call control changes no stored configuration (read-only mode refuses
+            # it, before this): leave a durable record of it, as the camera
+            # PTZ/audio actions do.
             await self._audit_device_mutation(
                 action="call_originate",
                 resource_id=pbx_id,
@@ -4007,11 +4231,12 @@ class VoIPService:
     async def hangup_call(self, pbx_id: UUID, channel: str) -> dict[str, Any]:
         """Hang up an active call via the PBX adapter."""
         _validate_channel_input(channel)
+        await _refuse_call_control_in_read_only("hang up a call")
 
         async def _op(adapter, pbx):
             result = await adapter.hangup_call(channel, force=True)
             if not result.success:
-                raise VoIPError(f"Failed to hang up: {result.error}")
+                raise _pbx_failed("Failed to hang up", result)
             await self._audit_device_mutation(
                 action="call_hangup",
                 resource_id=pbx_id,
@@ -4033,11 +4258,12 @@ class VoIPService:
         _validate_channel_input(channel)
         _validate_extension_input(destination, "destination")
         _validate_context(context)
+        await _refuse_call_control_in_read_only("transfer a call")
 
         async def _op(adapter, pbx):
             result = await adapter.transfer_call(channel, destination, context, force=True)
             if not result.success:
-                raise VoIPError(f"Failed to transfer: {result.error}")
+                raise _pbx_failed("Failed to transfer", result)
             await self._audit_device_mutation(
                 action="call_transfer",
                 resource_id=pbx_id,
@@ -4055,12 +4281,21 @@ class VoIPService:
 
     async def reload_pbx_config(self, pbx_id: UUID) -> dict[str, Any]:
         """Apply pending PBX configuration changes (doreload) and clear the
-        ``needs_reload`` flag so the 'Apply Config' banner goes away."""
+        ``needs_reload`` flag so the 'Apply Config' banner goes away.
+
+        Refused in read-only mode on the switch as it is now, Postgres included, in
+        every process (RO-1): the adapter's own gate reads this process's cache.
+        """
+        from app.adapters.apply_context import refuse_live_action_now
+
+        await refuse_live_action_now("a FreePBX configuration reload", adapter_id="freepbx")
 
         async def _op(adapter, pbx):
             result = await adapter.reload_pbx_config(force=True)
             if not result.success:
-                raise VoIPError(f"Failed to reload: {result.error}")
+                # Read-only mode's refusal stays one (403), never "PBX communication
+                # error" (502): ``force`` never lifts read-only mode.
+                raise _pbx_failed("Failed to reload", result)
             settings = dict(pbx.settings or {})
             if settings.get("needs_reload"):
                 settings["needs_reload"] = False
@@ -4098,15 +4333,15 @@ class VoIPService:
         member_name: str = "",
     ) -> dict[str, Any]:
         """Add a member to a call queue."""
+        await _refuse_call_control_in_read_only("change a call queue")
 
         async def _op(adapter, pbx):
-            # Live AMI write — force=False so the adapter's read-only gate
-            # (ADAPTER_READ_ONLY env) blocks it under a production lockdown.
-            # (force=True would BYPASS the env lock, which is the bug we're
-            # closing — queue-member previously mutated even in read-only.)
+            # Live AMI write: refused up front in read-only mode, and by the
+            # adapter's own gate if read-only mode is switched on meanwhile (force
+            # never lifts read-only mode).
             result = await adapter.queue_add_member(queue_name, interface, member_name)
             if not result.success:
-                raise VoIPError(f"Failed to add queue member: {result.error}")
+                raise _pbx_failed("Failed to add queue member", result)
             return {"status": "added", "queue": queue_name, "interface": interface}
 
         return await self._with_adapter(pbx_id, "queue_add_member", _op)
@@ -4118,13 +4353,14 @@ class VoIPService:
         interface: str,
     ) -> dict[str, Any]:
         """Remove a member from a call queue."""
+        await _refuse_call_control_in_read_only("change a call queue")
 
         async def _op(adapter, pbx):
-            # Live AMI write — force=False so the read-only env gate blocks it
-            # under lockdown (force=True would bypass the env lock).
+            # Live AMI write: refused in read-only mode, up front and by the
+            # adapter's own gate (force never lifts read-only mode).
             result = await adapter.queue_remove_member(queue_name, interface)
             if not result.success:
-                raise VoIPError(f"Failed to remove queue member: {result.error}")
+                raise _pbx_failed("Failed to remove queue member", result)
             return {"status": "removed", "queue": queue_name, "interface": interface}
 
         return await self._with_adapter(pbx_id, "queue_remove_member", _op)
@@ -4457,7 +4693,9 @@ class VoIPService:
 
         Does NOT commit — the caller owns the transaction. Idempotent on
         ``unique_id``: an existing ``(pbx_id, unique_id)`` row is returned
-        rather than duplicated, so repeated syncs don't pile up dupes.
+        rather than duplicated, so repeated syncs don't pile up dupes. A row
+        stored at the PBX's local clock is restamped from the record's
+        ``timestamp`` (``_restamp``).
         """
         from app.modules.voip.models import CallLog
 
@@ -4492,6 +4730,29 @@ class VoIPService:
                 return int(float(value))
             return 0
 
+        def _restamp(call: Any) -> None:
+            """A call imported before the import read FreePBX's ``timestamp`` was stored
+            at its ``calldate``, the PBX's local clock without a zone, read as UTC: five
+            hours early on an Eastern PBX. Read again, the PBX says the instant: the
+            stored time is replaced only when it is exactly that calldate read as UTC
+            and the instant differs, so a call stored since, or on a PBX whose clock is
+            UTC, is left as it is (SORT row 112)."""
+            instant = _to_dt(record.get("timestamp"))
+            local = _to_dt(record.get("calldate"))
+            stored = getattr(call, "start_time", None)
+            if not (
+                isinstance(instant, datetime)
+                and instant.tzinfo is not None
+                and isinstance(local, datetime)
+                and local.tzinfo is None
+                and isinstance(stored, datetime)
+            ):
+                return
+            if stored.tzinfo is None:
+                stored = stored.replace(tzinfo=UTC)
+            if stored == local.replace(tzinfo=UTC) and stored != instant:
+                call.start_time = instant
+
         unique_id = _first("unique_id", "uniqueid", "linkedid")
         if unique_id is not None:
             unique_id = str(unique_id)[:100]
@@ -4502,6 +4763,7 @@ class VoIPService:
                 )
             )
             if existing is not None:
+                _restamp(existing)
                 return existing
 
         # Disposition (ANSWERED / NO ANSWER / BUSY / FAILED) → our status vocab
@@ -4530,7 +4792,9 @@ class VoIPService:
             callee_name=(_first("callee_name") or None),
             direction=direction,
             status=status,
-            start_time=_to_dt(_first("start_time", "calldate", "start", "eventtime"))
+            # FreePBX's `timestamp` (epoch) before its `calldate`, which is the PBX's
+            # local time without a zone and was stored as UTC.
+            start_time=_to_dt(_first("start_time", "timestamp", "calldate", "start", "eventtime"))
             or datetime.now(UTC),
             answer_time=_to_dt(_first("answer_time", "answer")),
             end_time=_to_dt(_first("end_time", "end")),

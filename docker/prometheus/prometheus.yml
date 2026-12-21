@@ -18,6 +18,11 @@ global:
 rule_files:
   - /etc/prometheus/freesdn-alerts.yml
 
+# More scrape jobs from overlays: docker-compose.ha.yml mounts scrape.d/ha-api-2.yml
+# for its second API replica. No file here is fine (the glob matches nothing).
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:

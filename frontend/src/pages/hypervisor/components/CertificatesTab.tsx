@@ -19,6 +19,8 @@ import { Shield, Upload, RefreshCw, Trash2 } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import { CertificateOperationDialog } from './dialogs/CertificateOperationDialog';
 import type { HypervisorNode } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface CertificatesTabProps {
   controllerId: string;
@@ -39,9 +41,9 @@ interface CertInfo {
 }
 
 function formatCertDate(val: string | number | undefined): string {
-  if (!val) return '--';
+  if (!val) return '-';
   const d = typeof val === 'number' ? new Date(val * 1000) : new Date(val);
-  return Number.isFinite(d.getTime()) ? d.toLocaleDateString() : '--';
+  return Number.isFinite(d.getTime()) ? formatDateTime(d, 'date') : '-';
 }
 
 function daysUntilExpiry(val: string | number | undefined): number | null {
@@ -54,7 +56,7 @@ function expiryBadge(val: string | number | undefined, t: (key: string, options?
   const days = daysUntilExpiry(val);
   if (days === null) return <Badge variant="secondary">{t('CertificatesTab.status.unknown')}</Badge>;
   if (days < 0) return <Badge variant="destructive">{t('CertificatesTab.status.expired')}</Badge>;
-  if (days < 30) return <Badge className="bg-amber-500 text-white">{t('CertificatesTab.status.daysLeft', { days })}</Badge>;
+  if (days < 30) return <Badge className="bg-warning text-warning-foreground">{t('CertificatesTab.status.daysLeft', { days })}</Badge>;
   return <Badge variant="secondary">{t('CertificatesTab.status.daysLeft', { days })}</Badge>;
 }
 
@@ -72,7 +74,8 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
   });
 
   const isLoading = nodeQueryResults.some((q) => q.isLoading);
-  const hasError = nodeQueryResults.some((q) => q.isError);
+  const failedRead = nodeQueryResults.find((q) => q.isError);
+  const hasError = !!failedRead;
 
   // Flatten certs with node info
   const allCerts: (CertInfo & { _node: string })[] = [];
@@ -92,7 +95,7 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
   }
 
   if (hasError) {
-    return <ErrorState message={t('CertificatesTab.error.fetchFailed')} />;
+    return <ErrorState message={getApiErrorMessage(failedRead?.error, t('CertificatesTab.error.fetchFailed'))} onRetry={() => nodeQueryResults.forEach((q) => { if (q.isError) void q.refetch(); })} />;
   }
 
   return (
@@ -130,9 +133,9 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
                     <TableCell>
                       <Badge variant="outline">{c._node}</Badge>
                     </TableCell>
-                    <TableCell className="text-sm max-w-48 truncate">{c.subject || '--'}</TableCell>
-                    <TableCell className="text-sm max-w-48 truncate text-muted-foreground">{c.issuer || '--'}</TableCell>
-                    <TableCell className="font-mono text-xs max-w-32 truncate">{c.fingerprint || '--'}</TableCell>
+                    <TableCell className="text-sm max-w-48 truncate" title={c.subject || undefined}>{c.subject || '-'}</TableCell>
+                    <TableCell className="text-sm max-w-48 truncate text-muted-foreground" title={c.issuer || undefined}>{c.issuer || '-'}</TableCell>
+                    <TableCell className="font-mono text-xs max-w-32 truncate" title={c.fingerprint || undefined}>{c.fingerprint || '-'}</TableCell>
                     <TableCell className="text-sm">{formatCertDate(c.notbefore)}</TableCell>
                     <TableCell className="text-sm">{formatCertDate(c.notafter)}</TableCell>
                     <TableCell>{expiryBadge(c.notafter, t)}</TableCell>

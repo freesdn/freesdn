@@ -28,6 +28,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -40,6 +41,25 @@ from app.core.redaction import redact_secrets
 logger = logging.getLogger(__name__)
 
 _RESULT_CAP = 2000
+
+#: The automation run and action (its index) a device write is made for, set by the
+#: run driver around each action. The staging ledger row and the audit record carry
+#: it, so recovery reads the device's answer from them before it calls the action of
+#: a stopped run unknown (G03-7).
+automation_action: ContextVar[tuple[UUID, int] | None] = ContextVar(
+    "automation_action", default=None
+)
+
+
+def automation_ledger_note(run_id: UUID, index: int) -> str:
+    """The staging ledger note of a write made for action ``index`` of a run."""
+    return f"made by automation run {run_id}, action {index + 1} (force=true)"
+
+
+def automation_audit_tag(run_id: UUID, index: int) -> str:
+    """The audit tag of an operational action made for action ``index`` of a run."""
+    return f"automation-run:{run_id}:{index}"
+
 
 #: Opens the session a ledger row or audit record is written in, given the
 #: caller's session. Tests replace it (see tests/conftest.py): a test's data
@@ -98,6 +118,9 @@ async def write_through_staging[T](
     """
     from app.services.adapter_staging import AdapterStagingService
 
+    made_for = automation_action.get()
+    if notes is None and made_for is not None:
+        notes = automation_ledger_note(*made_for)
     async with ledger_session(db) as ledger:
         return await AdapterStagingService(ledger).apply_now(
             organization_id=organization_id,
@@ -131,6 +154,7 @@ async def apply_group_through_staging(
     force: bool,
     actor_id: UUID | None,
     notes: str | None = None,
+    operation_key: str | None = None,
 ) -> Any:
     """A change to several devices, as one staged change group, in this request.
 
@@ -142,7 +166,7 @@ async def apply_group_through_staging(
 
     async with ledger_session(db) as ledger:
         return await AdapterStagingService(ledger).apply_group_now(
-            members, force=force, actor_id=actor_id, notes=notes
+            members, force=force, actor_id=actor_id, notes=notes, operation_key=operation_key
         )
 
 
@@ -241,16 +265,42 @@ class FullConfigPushUnsupported(RuntimeError):
     """
 
 
-def full_config_push_refusal(adapter: Any, what: str) -> str | None:
-    """Why ``what`` cannot be applied through ``adapter``, or None when it can."""
+# Owner decision for 27.01 (2026-12-10, option a): the enterprise config templates,
+# drift (reconciliation) and bulk config push are records only. Their drift compares a
+# template with what FreeSDN recorded, not the device; a push or a remediation needs a
+# whole-config push no adapter has. The multi-firewall path that reaches real gear is the
+# gateway module's, so their refusals send the operator there.
+RECORDS_ONLY = (
+    "Config templates, drift and bulk config push are records in FreeSDN only and never "
+    "touch a device. A change across firewalls goes through Firewall > Orchestration "
+    "(VLANs and VLAN templates, distribution with rollback, drift check)."
+)
+
+
+# How a refusal names an adapter whose class name is not the product's own spelling.
+_PRODUCT_NAMES = {
+    "OpenWRT": "OpenWrt",
+    "PfSense": "pfSense",
+    "UniFiProtect": "UniFi Protect",
+}
+
+
+def full_config_push_refusal(adapter: Any, what: str, *, records_only: bool = False) -> str | None:
+    """Why ``what`` cannot be applied through ``adapter``, or None when it can.
+
+    ``records_only``: ``what`` belongs to the enterprise templates, drift and bulk
+    config push, and the refusal says so and points to the gateway pages."""
     if adapter_implements(adapter, "push_full_config"):
         return None
-    vendor = type(adapter).__name__.removesuffix("Adapter") or "device"
-    return (
+    product = type(adapter).__name__.removesuffix("Adapter")
+    vendor = _PRODUCT_NAMES.get(product, product) or "device"
+    head = (
         f"{what} is not available for this device: FreeSDN's {vendor} adapter "
-        "cannot apply a full configuration. Nothing was sent. Make the change "
-        "on the device or its controller."
+        "cannot apply a full configuration. Nothing was sent."
     )
+    if records_only:
+        return f"{head} {RECORDS_ONLY}"
+    return f"{head} Make the change on the device or its controller."
 
 
 async def within[T](adapter: Any, call: Callable[[], Awaitable[T]]) -> T:
@@ -312,6 +362,7 @@ async def device_action[T](
     action: str,
     parameters: dict[str, Any] | None,
     perform: Callable[[], Awaitable[T]],
+    recheck: Callable[[], Awaitable[None]] | None = None,
 ) -> T:
     """:func:`audited_device_action` for an action on one device row."""
     scope = await device_scope(db, device)
@@ -327,6 +378,7 @@ async def device_action[T](
         parameters={"mac": getattr(device, "mac_address", None), **(parameters or {})},
         perform=perform,
         slot_key=await device_slot_key_for(db, device, scope),
+        recheck=recheck,
     )
 
 
@@ -436,6 +488,7 @@ async def audited_device_action[T](
     parameters: dict[str, Any] | None = None,
     site_id: UUID | None = None,
     slot_key: str | None = None,
+    recheck: Callable[[], Awaitable[None]] | None = None,
 ) -> T:
     """Run an operational device action and record it once the device accepts it.
 
@@ -450,23 +503,31 @@ async def audited_device_action[T](
     tests/services/test_device_writes_name_the_device.py checks): the action waits briefly for its turn
     (``app/core/device_slot.acquire_write_turn``), like a configuration write,
     and a device that stays busy refuses it with 503 before anything is sent.
+
+    With the turn held, the read-only switch is read again (Postgres included), so
+    the vendor gates ``perform`` meets answer on the switch as it is now, not on a
+    value read before the wait; ``recheck``, the caller's own read-only refusal, runs
+    again then (RO-1). The read-only switch's lock is
+    held from before that read to the end of the action, so read-only mode turned on
+    after the check waits for it (RO-2, ``app/core/controller_reach.py``).
     """
+    from app.core.controller_reach import hold_for_write
     from app.core.device_slot import acquire_write_turn
+    from app.core.runtime_flags import refresh_adapter_read_only
 
     turn = await acquire_write_turn(slot_key, f"an action ({action})")
+    hold: Any = None
     try:
+        hold = await hold_for_write(None, getattr(db, "bind", None), db)
+        await refresh_adapter_read_only()
+        if recheck is not None:
+            await recheck()
         result = await perform()
-    finally:
-        await turn.release()
-    if not _accepted(result):
-        return result
-    try:
-        from app.services.audit import AuditService
-
-        async with ledger_session(db) as ledger:
-            await _log_action(
-                AuditService(ledger),
-                ledger,
+        # Recorded before the hold and the turn are let go: a stop while they were let
+        # go lost the answer of an action the device took (G03-7).
+        if _accepted(result):
+            await _record_action(
+                db,
                 action=action,
                 target_type=target_type,
                 target_id=target_id,
@@ -477,9 +538,29 @@ async def audited_device_action[T](
                 parameters=parameters,
                 result=result,
             )
-    except Exception:  # noqa: BLE001 - the action already happened on the device
-        logger.warning("audit record for device action %s could not be written", action)
+    finally:
+        try:
+            if hold is not None:
+                await hold.release()
+        finally:
+            await turn.release()
     return result
+
+
+async def _record_action(db: AsyncSession | None, **record: Any) -> None:
+    """The audit record of an action the device accepted; best-effort."""
+    try:
+        from app.services.audit import AuditService
+
+        async with ledger_session(db) as ledger:
+            await _log_action(AuditService(ledger), ledger, **record)
+    except Exception:  # noqa: BLE001 - the action already happened on the device
+        logger.warning("audit record for device action %s could not be written", record["action"])
+
+
+def _automation_tags() -> list[str]:
+    made_for = automation_action.get()
+    return [] if made_for is None else [automation_audit_tag(*made_for)]
 
 
 async def _log_action(
@@ -511,7 +592,7 @@ async def _log_action(
                 "parameters": redact_secrets(dict(parameters or {})),
                 "result": _summarize(result),
             },
-            tags=["device-action"],
+            tags=["device-action", *_automation_tags()],
         )
         await ledger.commit()
     except Exception:

@@ -11,6 +11,7 @@ import { Globe, Monitor, Network, Router } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { Badge } from '@/components/ui/badge';
+import { keyLabel } from '@/lib/statusText';
 import {
   Card,
   CardContent,
@@ -140,7 +141,7 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
               <div className="space-y-2 text-sm">
                 {Object.entries(dhcpConfig as Record<string, unknown>).slice(0, 10).map(([key, val]) => (
                   <div key={key} className="flex justify-between gap-4">
-                    <span className="text-muted-foreground capitalize shrink-0">{key.replace(/_/g, ' ')}</span>
+                    <span className="text-muted-foreground shrink-0">{keyLabel(key)}</span>
                     {/* String(val) printed nested lease lists as "[object Object],..." */}
                     <span className="font-medium text-right truncate" title={formatValue(val)}>
                       {formatValue(val)}

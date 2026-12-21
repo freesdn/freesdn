@@ -100,6 +100,16 @@ _ovpn_state() {
         echo down
     fi
 }
+# Why a tunnel is not up, for the api, which cannot read openvpn's log (root's,
+# 0600): the last log line that is one of these OpenVPN messages, without its
+# timestamp, at most 240 characters. Only these messages pass, never other log
+# text. Must equal OPENVPN_REASON_RE in app/services/vpn_integration.py (a test
+# compares them). openvpn --log starts a fresh log at every start.
+OVPN_REASON_RE='RESOLVE: Cannot resolve|TLS Error|TLS key negotiation failed|VERIFY ERROR|AUTH_FAILED|Options error|Exiting due to fatal error|Cannot open TUN|Connection refused|Network is unreachable|No route to host'
+_ovpn_reason() {
+    tail -c 8000 "$OVPN_LOG_DIR/$1.log" 2>/dev/null | tr -d '\r' | grep -E "$OVPN_REASON_RE" \
+        | tail -n 1 | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} //' | cut -c1-240
+}
 
 # ── WireGuard reconciler ─────────────────────────────────────────────────────
 # Same desired-state protocol over the shared /etc/wireguard + /run/wireguard
@@ -118,6 +128,55 @@ _wg_state() {
     else
         echo down
     fi
+}
+# Each peer's endpoint, allowed IPs, latest handshake (unix seconds, 0 = never) and
+# rx / tx bytes, tab-separated, for the api, which cannot run `wg show` (NET_ADMIN):
+# without them every FreeSDN WireGuard connection showed no handshake and 0 bytes.
+# Peer lines only (8 fields): the interface line holds the private key, and neither
+# it nor a peer's public and preshared keys (fields 1 and 2) are published.
+_wg_peers() {
+    wg show "$1" dump 2>/dev/null \
+        | awk -F'\t' 'NF == 8 { print $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 }'
+}
+# Why `wg-quick up` failed, as one fixed sentence for the api (output on stdin). wg
+# quotes the text it could not read ("Key is not the correct length or format:
+# `<text>'"), which can be key material, so its own words stay in this container's
+# log. Must give the same answer as wireguard_up_reason() in
+# app/services/vpn_integration.py (a test runs both over the same outputs); the api
+# accepts only these sentences. First match wins: wg ends every parse failure with
+# "Configuration parsing error", so the specific causes come first.
+WG_REFUSED='The configuration runs commands (PreUp, PostUp, PreDown or PostDown), which FreeSDN refuses'
+_wg_up_reason() {
+    _out="$(tr -d '\r')"
+    case "$_out" in
+        *"Key is not the correct length or format"*)
+            echo "A key in the configuration is not a valid WireGuard key" ;;
+        *"Name does not resolve"*|*"Name or service not known"*|*"Temporary failure in name"*)
+            echo "The peer's endpoint host name does not resolve" ;;
+        *"Unable to find port of endpoint"*)
+            echo "The peer's endpoint has no port" ;;
+        *"Line unrecognized"*|*"Unable to parse"*|*"Configuration parsing error"*)
+            echo "The configuration could not be parsed" ;;
+        *"Address in use"*|*"Address already in use"*)
+            echo "The listen port is already in use on this host" ;;
+        *"File exists"*)
+            echo "An address or route of this tunnel already exists on this host" ;;
+        *"resolvconf: "*)
+            echo "The DNS setting could not be applied on this host" ;;
+        *"Operation not supported"*|*"Protocol not supported"*|*"Operation not permitted"*)
+            echo "This host could not create the WireGuard interface" ;;
+        *)
+            echo "wg-quick could not bring the tunnel up" ;;
+    esac
+}
+# Whether to run `wg-quick up` again for $1 (config $2): after a failure (its time in
+# $1.upat) once a minute, or at once when the config changed since. Every 5 s only
+# filled this log with wg's own words (27 times in 10 min on the lab).
+_wg_retry_due() {
+    _at="$(cat "$WG_RUN_DIR/$1.upat" 2>/dev/null || true)"
+    case "$_at" in ''|*[!0-9]*) return 0 ;; esac
+    [ ! "$2" -nt "$WG_RUN_DIR/$1.upat" ] || return 0
+    [ "$(( $(date +%s) - _at ))" -ge 60 ]
 }
 
 # ── Defense-in-depth config validation (exec chokepoint) ─────────────────────
@@ -260,7 +319,12 @@ while true; do
         if [ -f "$cfg" ] && ! _ovpn_alive "$name"; then
             if _ovpn_cfg_safe "$cfg"; then
                 echo "[vpn] openvpn up: $name"
-                openvpn --config "$cfg" --cd "$OVPN_CFG_DIR" --daemon "ovpn-$name" \
+                # --explicit-exit-notify before --config (the config's own value wins):
+                # on UDP the server ends the session when we disconnect instead of
+                # waiting out its keepalive; OpenVPN ignores it for TCP. Same as the
+                # api's OPENVPN_EXIT_NOTIFY_ARGS (compared by a test).
+                openvpn --explicit-exit-notify 1 --config "$cfg" --cd "$OVPN_CFG_DIR" \
+                    --daemon "ovpn-$name" \
                     --writepid "$OVPN_RUN_DIR/$name.pid" \
                     --log "$OVPN_LOG_DIR/$name.log" || true
             else
@@ -282,11 +346,16 @@ while true; do
             rm -f "$pidf"
         fi
     done
-    # publish status for every known config so the api can read it (atomic)
+    # publish status (and, while not connected, why) for every known config so the
+    # api can read it (atomic)
     for cfg in "$OVPN_CFG_DIR"/*.conf; do
         [ -e "$cfg" ] || continue
         name="$(basename "$cfg" .conf)"
-        _publish "$OVPN_RUN_DIR/$name.status" "$(_ovpn_state "$name")"
+        state="$(_ovpn_state "$name")"
+        _publish "$OVPN_RUN_DIR/$name.status" "$state"
+        reason=""
+        [ "$state" = connected ] || reason="$(_ovpn_reason "$name")"
+        _publish "$OVPN_RUN_DIR/$name.reason" "$reason"
     done
 
     # ── WireGuard ──
@@ -295,12 +364,22 @@ while true; do
         [ -e "$marker" ] || continue
         iface="$(basename "$marker")"
         cfg="$WG_CFG_DIR/$iface.conf"
-        if [ -f "$cfg" ] && ! _wg_active "$iface"; then
+        if [ -f "$cfg" ] && ! _wg_active "$iface" && _wg_retry_due "$iface" "$cfg"; then
             if _wg_cfg_safe "$cfg"; then
                 echo "[vpn] wg-quick up: $iface"
-                wg-quick up "$iface" || true
+                # wg-quick's own output goes to this log only; the api gets a fixed
+                # sentence (.uperr, published as .reason while the tunnel is down)
+                if _wg_out="$(wg-quick up "$iface" 2>&1)"; then
+                    rm -f "$WG_RUN_DIR/$iface.uperr" "$WG_RUN_DIR/$iface.upat"
+                else
+                    _publish "$WG_RUN_DIR/$iface.uperr" "$(printf '%s\n' "$_wg_out" | _wg_up_reason)"
+                    _publish "$WG_RUN_DIR/$iface.upat" "$(date +%s)"
+                fi
+                [ -z "$_wg_out" ] || printf '%s\n' "$_wg_out" >&2
             else
                 echo "[vpn] REFUSED wireguard $iface: config carries Pre/Post Up/Down" >&2
+                _publish "$WG_RUN_DIR/$iface.uperr" "$WG_REFUSED"
+                _publish "$WG_RUN_DIR/$iface.upat" "$(date +%s)"
             fi
         fi
     done
@@ -324,14 +403,29 @@ while true; do
         [ -e "$marker" ] || continue
         iface="$(basename "$marker")"
         if [ ! -f "$WG_CFG_DIR/$iface.conf" ] && ! _wg_active "$iface"; then
-            rm -f "$marker" "$WG_RUN_DIR/$iface.status"
+            rm -f "$marker" "$WG_RUN_DIR/$iface.status" "$WG_RUN_DIR/$iface.reason" \
+                "$WG_RUN_DIR/$iface.uperr" "$WG_RUN_DIR/$iface.upat" "$WG_RUN_DIR/$iface.peers"
         fi
     done
-    # publish status for every configured interface
+    # publish status (and, while a wanted tunnel is not connected, why) for every
+    # configured interface; an unwanted one forgets its last failure
     for cfg in "$WG_CFG_DIR"/*.conf; do
         [ -e "$cfg" ] || continue
         iface="$(basename "$cfg" .conf)"
-        _publish "$WG_RUN_DIR/$iface.status" "$(_wg_state "$iface")"
+        state="$(_wg_state "$iface")"
+        _publish "$WG_RUN_DIR/$iface.status" "$state"
+        if [ "$state" = down ]; then
+            rm -f "$WG_RUN_DIR/$iface.peers"
+        else
+            _publish "$WG_RUN_DIR/$iface.peers" "$(_wg_peers "$iface")"
+        fi
+        reason=""
+        if [ ! -e "$WG_DESIRED_DIR/$iface" ]; then
+            rm -f "$WG_RUN_DIR/$iface.uperr" "$WG_RUN_DIR/$iface.upat"
+        elif [ "$state" != connected ]; then
+            reason="$(cat "$WG_RUN_DIR/$iface.uperr" 2>/dev/null || true)"
+        fi
+        _publish "$WG_RUN_DIR/$iface.reason" "$reason"
     done
 
     sleep 5

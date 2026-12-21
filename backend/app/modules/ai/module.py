@@ -39,7 +39,7 @@ class AIModule(BaseModule):
     def get_manifest(cls) -> ModuleManifest:
         return ModuleManifest(
             id="ai",
-            name="AI Assistant",
+            name="AI assistant",
             version="1.0.0",
             description="AI-powered network assistant with multi-provider LLM support",
             author="FreeSDN Team",

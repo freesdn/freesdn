@@ -28,6 +28,7 @@ import logging
 from typing import Any
 
 import aiohttp
+import httpx
 
 from app.adapters.base import (
     AdapterManifest,
@@ -39,10 +40,10 @@ from app.adapters.base import (
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import AdapterReadOnlyError as _BaseAdapterReadOnlyError
 from app.adapters.http_utils import CircuitBreaker
-from app.core.http_client import build_aiohttp_session, checked_connector, overlay_socks_proxy
+from app.core.http_client import build_async_client
 
 from .client import GrandstreamPhoneClient
-from .constants import PHONE_DEFAULT_PORT
+from .constants import MAX_SIP_ACCOUNT, sip_account_p_values
 from .exceptions import (
     GrandstreamConnectionError,
     GrandstreamError,
@@ -53,7 +54,7 @@ from .models import (
     PhoneConfig,
     SIPAccountConfig,
 )
-from .provisioner import GrandstreamProvisioner
+from .provisioner import LINE_KEY_TABLE_MODES, GrandstreamProvisioner
 from .utils import (
     normalize_mac,
 )
@@ -85,73 +86,62 @@ class GrandstreamReadOnlyError(GrandstreamError, _BaseAdapterReadOnlyError):
 # / ``provision_phone`` methods (which gate on the write-gate).
 _SAFE_P_VALUE_ALLOWLIST: frozenset[str] = frozenset(
     {
-        # Display / personalisation
-        "P270",  # Display name
-        "P14",  # Ringtone
-        "P78",  # Ring volume
-        "P79",  # Speaker volume
-        "P75",  # Handset volume
-        "P77",  # Headset volume
-        "P276",  # Default ringtone
-        "P21102",  # LCD brightness
-        "P1362",  # Language
-        "P64",  # Timezone
-        # NTP / time-of-day
-        "P30",  # NTP server
-        "P246",  # NTP update interval
-        # Syslog / diagnostics
-        "P207",  # Syslog server
-        "P208",  # Syslog level
-        # NOTE: P234 looks like a "local syslog" flag on some firmware
-        # but on account-3-enabled phones it's the SIP Auth Password.
-        # It's listed in _FORBIDDEN_P_VALUES — never expose either way.
-        # BLF / line-key labels (NOT modes — mode changes need provisioning)
-        "P325",
-        "P326",
-        "P327",
-        "P328",
-        "P329",
-        "P3251",
-        "P3252",
-        "P3253",
-        # Phonebook / contacts
-        "P330",
-        "P331",
-        "P332",
-        "P333",
-        # Display-only — NEVER write credentials, dial plans, or registration
+        # Each checked against the lab GXP2170's own name for it (firmware 1.0.11.106,
+        # config_get alias, 2026-12-09). The list used to hold P14 as "ringtone" (the
+        # phone's network.port.eth.1.mask.2), P276 as "default ringtone" (security.ssh),
+        # P78 / P79 as ring and speaker volume (network.rtp.useRandomPort,
+        # account.1.codec.payloadType.dtmf), line-key "labels" P325-P329 and P3251-P3253
+        # that are no setting at all, and the phonebook download server URL (P331).
+        "P270",  # account.1.name: the account's label on the screen
+        "P1362",  # language.gui
+        "P64",  # dateTime.timezone
+        "P30",  # dateTime.ntp.server.1
+        "P207",  # maintain.syslog.server
+        "P208",  # maintain.syslog.level
+        # account.2.name ... account.6.name (P417 ... P817): the same label for the other
+        # accounts. configure_sip_account writes it with the display name; without these
+        # a label it set on account 2 or later could not be changed or put back.
+        *(sip_account_p_values(n)["account_name"] for n in range(2, MAX_SIP_ACCOUNT + 1)),
     }
 )
 
-# ── SIP password / auth password / admin password are explicitly blocked
-# so a future helper-method can mention them by name without anyone
-# accidentally writing them via set_phone_config.
+# Never written through set_phone_config, and masked when get_phone_config reads them:
+# the passwords, and the URLs the phone fetches from. By the phone's own names (lab
+# GXP2170, 2026-12-09); the SIP password of account N > 1 is P(100N + 206).
 _FORBIDDEN_P_VALUES: frozenset[str] = frozenset(
     {
-        "P2",  # Admin password
-        "P196",  # User / XML password
-        "P34",  # SIP Auth Password (account 1)
-        "P134",  # SIP Auth Password (account 2)
-        "P234",  # SIP Auth Password (account 3) — also syslog-local
-        # Auth Passwords for accounts 4-16 (Grandstream uses stride of 100)
-        "P434",
-        "P534",
-        "P634",
-        "P734",
-        "P834",
-        "P934",
-        "P1034",
-        "P1134",
-        "P1234",
-        "P1334",
-        "P1434",
-        "P1534",
-        "P1634",
-        "P237",  # Provisioning server URL — SSRF target, only set via provision API
-        "P192",  # Firmware upgrade server URL — same reason
-        "P145",  # XML config password (separate from P196)
+        "P2",  # the admin password
+        "P196",  # the user password
+        "P34",  # account 1 SIP password
+        "P406",  # account 2 SIP password (account.2.sip.subscriber.password)
+        "P506",  # account 3
+        "P606",  # account 4
+        "P706",  # account 5
+        "P806",  # account 6
+        "P1359",  # provisioning.config.filePassword (the config file password)
+        "P237",  # provisioning.config.serverPath: only set through provisioning
+        "P192",  # provisioning.firmware.serverPath: the same
+        "P234",  # provisioning.config.filePrefix: the same
+        "P145",  # provisioning.override.dhcp.allowCommonOptions: DHCP may move the server
+        "P331",  # phonebook.download.server: a URL the phone fetches
+        "P337",  # xmlApplication.serverPath: the same
+        "P934",  # lcd.screensaver.serverPath: the same
     }
 )
+
+
+def _forbidden(p_value: str) -> bool:
+    """True for a forbidden P-value however it is spelled: the phone answers ``34``,
+    FreeSDN writes ``P34``."""
+    return "P" + str(p_value).strip().upper().removeprefix("P") in _FORBIDDEN_P_VALUES
+
+
+def _key_number(row: dict[str, Any]) -> int:
+    """A key table row's key number (``VKID``); -1 when it has none."""
+    try:
+        return int(row.get("VKID", -1))
+    except (TypeError, ValueError):
+        return -1
 
 
 class GrandstreamAdapter(BaseAdapter):
@@ -228,7 +218,7 @@ class GrandstreamAdapter(BaseAdapter):
         *,
         provision_base_url: str = "",
         provision_protocol: str = "HTTP",
-        phone_port: int = PHONE_DEFAULT_PORT,
+        phone_port: int | None = None,  # None: the scheme's own (443 or 80)
         # ``phone_use_ssl`` now defaults to True. Brownfield phones that
         # only accept HTTP must set this False AND set
         # ``acknowledge_plaintext=True`` on the Phone row.
@@ -481,8 +471,8 @@ class GrandstreamAdapter(BaseAdapter):
         return devices
 
     async def get_device_status(self, device_id: str) -> dict[str, Any]:
-        """Get phone status by MAC address."""
-        mac = normalize_mac(device_id)
+        """Get phone status by MAC address (or the key ``add_phone`` returned)."""
+        mac = self._key(device_id)
         try:
             client = await self._get_or_connect(mac)
             status = await client.get_status()
@@ -550,6 +540,12 @@ class GrandstreamAdapter(BaseAdapter):
         logger.info("Phone registered: %s at %s", mac_norm, ip)
         return mac_norm
 
+    def _key(self, device_id: str) -> str:
+        """The key a phone was added under: ``add_phone``'s own answer as given (a phone
+        added without a MAC is ``pending:<ip>``, which normalizing can mangle), else the
+        normalized MAC."""
+        return device_id if device_id in self._phones else normalize_mac(device_id)
+
     def remove_phone(self, mac: str) -> bool:
         """Remove a phone from management."""
         mac_norm = normalize_mac(mac)
@@ -578,7 +574,7 @@ class GrandstreamAdapter(BaseAdapter):
             # the exact P-codes set_phone_config already blocks on write — the
             # read path must be symmetric with the write block.
             if isinstance(config, dict):
-                config = {k: ("***" if k in _FORBIDDEN_P_VALUES else v) for k, v in config.items()}
+                config = {k: ("***" if _forbidden(k) else v) for k, v in config.items()}
             return AdapterResult.ok(data=config)
         except GrandstreamError as exc:
             return AdapterResult.fail(error=str(exc))
@@ -599,7 +595,7 @@ class GrandstreamAdapter(BaseAdapter):
         """
         try:
             self._check_write_allowed(force, "set_phone_config")
-            blocked = sorted(k for k in p_values if k in _FORBIDDEN_P_VALUES)
+            blocked = sorted(k for k in p_values if _forbidden(k))
             if blocked:
                 raise GrandstreamError(
                     "set_phone_config refuses to write protected P-values "
@@ -658,6 +654,13 @@ class GrandstreamAdapter(BaseAdapter):
                     # unreachable phone -- it must not degrade quietly to
                     # "XML only". Raise so the outer handler fails the call.
                     raise GrandstreamError(f"Phone {mac} refused the config write")
+                if config.line_keys:
+                    # Keys written as P-values are stored but never reach the keys, and
+                    # the phone drops them at the next boot (lab GXP2170, 2026-12-09):
+                    # they go through its key API.
+                    keys = await self.configure_blf_keys(mac, config.line_keys, force=force)
+                    if not keys.success:
+                        raise GrandstreamError(keys.error or f"Phone {mac} refused the keys")
                 direct_push = True
             except (
                 GrandstreamConnectionError,
@@ -687,7 +690,7 @@ class GrandstreamAdapter(BaseAdapter):
         """Reboot a phone. Write-gated."""
         try:
             self._check_write_allowed(force, "reboot_phone")
-            client = await self._get_or_connect(normalize_mac(mac))
+            client = await self._get_or_connect(self._key(mac))
             if not await client.reboot():
                 return AdapterResult.fail(error=f"Reboot of {mac} could not be confirmed")
             return AdapterResult.ok(message=f"Reboot sent to {mac}")
@@ -736,18 +739,15 @@ class GrandstreamAdapter(BaseAdapter):
             if not expected_sha256 or len(expected_sha256) != 64:
                 raise GrandstreamError("Firmware upgrade requires a 64-char hex sha256 checksum")
 
-            # Download firmware blob and verify checksum.
-            timeout = aiohttp.ClientTimeout(total=120.0)
-            # Every connection is checked; with the userspace overlay the
-            # download keeps going through its proxy, as before 26.11.3.
-            async with build_aiohttp_session(
-                timeout=timeout,
-                **({} if overlay_socks_proxy() else {"connector": checked_connector()}),
-            ) as session:
-                async with session.get(firmware_url) as resp:
-                    if resp.status != 200:
-                        raise GrandstreamError(f"Firmware download returned HTTP {resp.status}")
-                    blob = await resp.read()
+            # Download firmware blob and verify checksum. Every connection goes to
+            # a checked address; with the userspace overlay the proxy is asked for
+            # that address, not the name (N5, 27.01: it was asked for the name,
+            # unchecked). A redirect is followed on the URL's own origin only.
+            async with build_async_client(timeout=120.0, follow_redirects=True) as http:
+                resp = await http.get(firmware_url)
+                if resp.status_code != 200:
+                    raise GrandstreamError(f"Firmware download returned HTTP {resp.status_code}")
+                blob = resp.content
             actual = hashlib.sha256(blob).hexdigest().lower()
             if actual != expected_sha256.lower():
                 raise GrandstreamError(
@@ -782,7 +782,7 @@ class GrandstreamAdapter(BaseAdapter):
             return AdapterResult.fail(error=str(exc))
         except GrandstreamError as exc:
             return AdapterResult.fail(error=str(exc))
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, httpx.HTTPError) as exc:
             return AdapterResult.fail(error=f"Firmware download failed: {exc}")
 
     async def configure_sip_account(
@@ -826,7 +826,10 @@ class GrandstreamAdapter(BaseAdapter):
                     )
                 ]
             )
-            p_values = self._config_to_p_values(config)
+            # The account's own P-values only. A whole-config push here also sent the
+            # network section, whose IP mode defaults to DHCP: a phone with a static
+            # address would have lost it with every SIP account write.
+            p_values = self._provisioner._account_to_p_values(config.accounts[0])
             if not await client.set_config(p_values):
                 return AdapterResult.fail(error=f"Phone {mac} refused the SIP account write")
 
@@ -842,16 +845,88 @@ class GrandstreamAdapter(BaseAdapter):
     async def configure_blf_keys(
         self, mac: str, keys: list[LineKeyConfig], *, force: bool = False
     ) -> AdapterResult:
-        """Configure BLF/line keys on a phone. Write-gated."""
+        """Set line keys (BLF, speed dial, ...) through the phone's own key API. Write-gated.
+
+        Reads the live key table, changes the named keys, saves the whole table back
+        (``api-save_mpk``, as the phone's web app does) and reads it again: a key the
+        phone kept differently fails the call. ``data["before"]`` is the table as it was,
+        for ``restore_line_keys``. Proven on the lab GXP2170 (2026-12-09): a BLF key for
+        another extension made the PBX hold the phone's dialog subscription for it.
+        This wrote P-values with ``set_config`` before, which that phone stores without
+        changing a key, at numbers that are not its key settings.
+        """
         try:
             self._check_write_allowed(force, "configure_blf_keys")
-            client = await self._get_or_connect(normalize_mac(mac))
-            p_values: dict[str, str] = {}
+            if not keys:
+                return AdapterResult.fail(error="No line keys given")
+            wanted: dict[int, dict[str, Any]] = {}
             for key in keys:
-                p_values.update(self._provisioner._line_key_to_p_values(key))
-            if not await client.set_config(p_values):
+                code = LINE_KEY_TABLE_MODES.get(key.mode)
+                if code is None:
+                    return AdapterResult.fail(
+                        error=f"Line key mode {key.mode!s} is not one the phone offers"
+                    )
+                wanted[key.key_index] = {
+                    "TypeMode": code,
+                    "Account": key.account_index,
+                    "Description": key.label,
+                    "ValueName": key.value,
+                }
+            client = await self._get_or_connect(self._key(mac))
+            before = await client.get_line_keys()
+            table = [dict(row) for row in before]
+            by_key = {_key_number(row): row for row in table}
+            missing = sorted(set(wanted) - set(by_key))
+            if missing:
+                return AdapterResult.fail(error=f"Phone {mac} has no line key {missing}")
+            for number, fields in wanted.items():
+                by_key[number].update(fields)
+            if not await client.save_line_keys(table):
                 return AdapterResult.fail(error=f"Phone {mac} refused the line-key write")
-            return AdapterResult.ok(message=f"{len(keys)} line keys configured on {mac}")
+            after = {_key_number(row): row for row in await client.get_line_keys()}
+            differ = sorted(
+                n
+                for n, f in wanted.items()
+                if any(after.get(n, {}).get(k) != v for k, v in f.items())
+            )
+            if differ:
+                return AdapterResult(
+                    success=False,
+                    error=f"Phone {mac} kept line keys {differ} differently",
+                    data={"before": before},
+                )
+            return AdapterResult.ok(
+                data={"before": before, "keys": sorted(wanted)},
+                message=f"{len(wanted)} line keys configured on {mac}",
+            )
+        except GrandstreamReadOnlyError as exc:
+            return AdapterResult.fail(error=str(exc))
+        except GrandstreamError as exc:
+            return AdapterResult.fail(error=str(exc))
+
+    async def restore_line_keys(
+        self, mac: str, table: list[dict[str, Any]], *, force: bool = False
+    ) -> AdapterResult:
+        """Put a phone's key table back as ``configure_blf_keys`` found it (its
+        ``data["before"]``). Write-gated; the table must name the phone's own keys, and
+        the phone must answer with exactly that table afterwards."""
+        try:
+            self._check_write_allowed(force, "restore_line_keys")
+            client = await self._get_or_connect(self._key(mac))
+            current = await client.get_line_keys()
+            if sorted(map(_key_number, table)) != sorted(map(_key_number, current)):
+                return AdapterResult.fail(error=f"That key table is not phone {mac}'s")
+            if not await client.save_line_keys([dict(row) for row in table]):
+                return AdapterResult.fail(error=f"Phone {mac} refused the line-key write")
+            after = {_key_number(row): row for row in await client.get_line_keys()}
+            differ = sorted(
+                _key_number(row)
+                for row in table
+                if any(after.get(_key_number(row), {}).get(k) != v for k, v in row.items())
+            )
+            if differ:
+                return AdapterResult.fail(error=f"Phone {mac} kept line keys {differ} differently")
+            return AdapterResult.ok(message=f"Line keys restored on {mac}")
         except GrandstreamReadOnlyError as exc:
             return AdapterResult.fail(error=str(exc))
         except GrandstreamError as exc:
@@ -935,9 +1010,13 @@ class GrandstreamAdapter(BaseAdapter):
         if entry.client and entry.client.connected:
             return entry.client
 
+        # The saved login's username: without it every phone was logged in to as
+        # "admin" with the password saved for another user, a failed login each poll
+        # (the phone locks its admin after five).
         client = GrandstreamPhoneClient(
             host=entry.ip,
             password=entry.password,
+            username=self.username,
             port=self._phone_port,
             use_ssl=self._phone_use_ssl,
             acknowledge_plaintext=entry.acknowledge_plaintext,
@@ -947,17 +1026,16 @@ class GrandstreamAdapter(BaseAdapter):
         return client
 
     def _config_to_p_values(self, config: PhoneConfig) -> dict[str, str]:
-        """Convert a PhoneConfig to flat P-value dict (via provisioner)."""
-        # Re-use the provisioner's internal converters
-        p: dict[str, str] = {}
-        for account in config.accounts:
-            p.update(self._provisioner._account_to_p_values(account))
-        for key in config.line_keys:
-            p.update(self._provisioner._line_key_to_p_values(key))
-        p.update(self._provisioner._network_to_p_values(config))
-        if config.raw_p_values:
-            p.update(config.raw_p_values)
-        return p
+        """The P-values ``provision_phone`` pushes: the provisioning file's own, but its
+        line keys (they go through the key API) and the provisioning server settings.
+
+        This left out the general settings (ring volume, brightness, time zone, NTP,
+        passwords): provision_phone reported a direct push while the lab phone's
+        brightness never changed (2026-12-09).
+        """
+        return self._provisioner.generate_p_values(
+            config.model_copy(update={"line_keys": []}), include_provisioning=False
+        )
 
 
 class _PhoneEntry:

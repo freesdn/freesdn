@@ -26,6 +26,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useGatewayReadNotice, useGatewayReadPending, useGatewayTableEmpty } from './useGatewayNotSupported';
+import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { filledColumns } from '@/lib/filledColumns';
+import { formatBytes } from '@/lib/bytes';
 
 export interface GatewayInterfacesTabProps {
   interfaces: any[];
@@ -63,10 +67,15 @@ export function GatewayInterfacesTab({
   onFlushArp,
 }: GatewayInterfacesTabProps) {
   const { t } = useTranslation('firewall');
+  const readNotice = useGatewayReadNotice();
+  const tableEmpty = useGatewayTableEmpty();
+  const readPending = useGatewayReadPending();
   // Flush ARP confirmation, disrupts every L2 conversation on the LAN.
   const [showFlushArp, setShowFlushArp] = useState(false);
 
-  const interfaceColumns: DataTableColumn<any>[] = [
+  const counter = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  // Each gateway fills a different set of these fields: a column no interface fills is left out, not shown as "-".
+  const interfaceColumns = filledColumns<DataTableColumn<any>, any>(interfaces, [
     { id: 'name', header: t('GatewayInterfacesTab.columns.name'), accessorFn: (r: any) => r.name || r.description || r.descr || '-', sortable: true },
     { id: 'status', header: t('GatewayInterfacesTab.columns.status'), cell: (r: any) => {
       const up = r.status === 'up' || r.running === 'true' || r.running === true;
@@ -88,7 +97,21 @@ export function GatewayInterfacesTab({
     { id: 'type', header: t('GatewayInterfacesTab.columns.type'), accessorFn: (r: any) => r.link_type || r.media || '-' },
     { id: 'mac', header: t('GatewayInterfacesTab.columns.mac'), accessorFn: (r: any) => r.mac_address || r.mac || '-' },
     { id: 'mtu', header: t('GatewayInterfacesTab.columns.mtu'), accessorFn: (r: any) => r.mtu || '-' },
-  ];
+    { id: 'traffic', header: t('GatewayInterfacesTab.columns.traffic'), cell: (r: any) => {
+      const rx = counter(r.rx_bytes);
+      const tx = counter(r.tx_bytes);
+      if (rx === null && tx === null) return <span className="text-muted-foreground">-</span>;
+      return <span className="tabular-nums text-xs whitespace-nowrap">{rx === null ? '-' : formatBytes(rx)} / {tx === null ? '-' : formatBytes(tx)}</span>;
+    }},
+  ], {
+    vlan: (r: any) => r.vlan_id || r.vlan_tag,
+    parent: (r: any) => r.parent_interface,
+    device: (r: any) => r.device || r.identifier,
+    type: (r: any) => r.link_type || r.media,
+    mac: (r: any) => r.mac_address || r.mac,
+    mtu: (r: any) => r.mtu,
+    traffic: (r: any) => counter(r.rx_bytes) ?? counter(r.tx_bytes),
+  });
 
   return (
     <>
@@ -104,7 +127,7 @@ export function GatewayInterfacesTab({
             </Button>
           </div>
         </CardHeader>
-        <DataTable data={interfaces} columns={interfaceColumns} isLoading={interfacesLoading} searchable embedded />
+        <DataTable data={interfaces} emptyState={tableEmpty('interfaces')} columns={interfaceColumns} isLoading={interfacesLoading} searchable embedded />
       </Card>
 
       {/* VLAN Devices */}
@@ -114,14 +137,14 @@ export function GatewayInterfacesTab({
           <CardDescription>{t('GatewayInterfacesTab.vlan.description')}</CardDescription>
         </CardHeader>
         <DataTable
-          data={vlanDevicesData?.data?.vlans || []}
+          data={vlanDevicesData?.data?.vlans || []} emptyState={tableEmpty('vlan-devices')}
           isLoading={vlanDevicesLoading}
           columns={[
             { id: 'device', header: t('GatewayInterfacesTab.columns.device'), accessorKey: 'device' },
             { id: 'tag', header: t('GatewayInterfacesTab.columns.vlanTag'), cell: (r: any) => <Badge variant="outline" className="font-mono">{r.tag}</Badge> },
             { id: 'parent', header: t('GatewayInterfacesTab.columns.parent'), cell: (r: any) => <span className="font-mono text-xs">{r.parent_label || r.parent}</span> },
             { id: 'priority', header: t('GatewayInterfacesTab.columns.priority'), accessorKey: 'priority' },
-            { id: 'description', header: t('GatewayInterfacesTab.columns.description'), accessorKey: 'description' },
+            { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayInterfacesTab.columns.description'), accessorKey: 'description' },
           ] as DataTableColumn<any>[]}
           searchable
           embedded
@@ -135,7 +158,7 @@ export function GatewayInterfacesTab({
           <CardDescription>{t('GatewayInterfacesTab.lagg.description')}</CardDescription>
         </CardHeader>
         <DataTable
-          data={laggDevicesData?.data?.laggs || []}
+          data={laggDevicesData?.data?.laggs || []} emptyState={tableEmpty('lagg-devices')}
           isLoading={laggDevicesLoading}
           columns={[
             { id: 'device', header: t('GatewayInterfacesTab.columns.device'), accessorFn: (r: any) => r.device, cell: (r: any) => <span className="font-mono font-medium">{r.device}</span> },
@@ -153,16 +176,16 @@ export function GatewayInterfacesTab({
       <Card className="border-border/50">
         <CardHeader className="pb-4">
           <CardTitle>{t('GatewayInterfacesTab.virtualIps.title')}</CardTitle>
-          <CardDescription>{t('GatewayInterfacesTab.virtualIps.description', { count: (virtualIpsData?.data?.virtual_ips || []).length })}</CardDescription>
+          {!readPending('virtual-ips', 'vips') && <CardDescription>{t('GatewayInterfacesTab.virtualIps.description', { count: (virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []).length })}</CardDescription>}
         </CardHeader>
         <DataTable
-          data={virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []}
+          data={virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []} emptyState={tableEmpty('virtual-ips', 'vips')}
           isLoading={virtualIpsLoading || vipLoading}
           columns={[
             { id: 'address', header: t('GatewayInterfacesTab.columns.address'), cell: (r: any) => <span className="font-mono text-xs">{r.address}{r.subnet_bits ? `/${r.subnet_bits}` : ''}</span> },
             { id: 'interface', header: t('GatewayInterfacesTab.columns.interface'), accessorKey: 'interface' },
             { id: 'mode', header: t('GatewayInterfacesTab.columns.mode'), cell: (r: any) => <Badge variant="outline">{r.mode || '-'}</Badge> },
-            { id: 'description', header: t('GatewayInterfacesTab.columns.description'), accessorKey: 'description' },
+            { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayInterfacesTab.columns.description'), accessorKey: 'description' },
             { id: 'vhid', header: t('GatewayInterfacesTab.columns.vhid'), accessorFn: (r: any) => r.vhid || '-' },
           ] as DataTableColumn<any>[]}
           searchable
@@ -177,7 +200,7 @@ export function GatewayInterfacesTab({
           <CardDescription>{t('GatewayInterfacesTab.ndp.description')}</CardDescription>
         </CardHeader>
         <DataTable
-          data={ndpData?.data?.ndp_entries || []}
+          data={ndpData?.data?.ndp_entries || []} emptyState={tableEmpty('ndp')}
           isLoading={ndpLoading}
           columns={[
             { header: t('GatewayInterfacesTab.columns.ipv6Address'), accessorKey: 'ipv6' },
@@ -201,17 +224,17 @@ export function GatewayInterfacesTab({
         ) : (() => {
           const bridges = bridgesData?.data?.bridges || [];
           return bridges.length === 0 ? (
-            <CardContent><p className="text-muted-foreground text-sm">{t('GatewayInterfacesTab.bridges.empty')}</p></CardContent>
+            <CardContent>{readNotice('bridges') ?? <p className="text-muted-foreground text-sm">{t('GatewayInterfacesTab.bridges.empty')}</p>}</CardContent>
           ) : (
             <DataTable
-              data={bridges}
+              data={bridges} emptyState={tableEmpty('bridges')}
               isLoading={bridgesLoading}
               columns={[
+                // OPNsense sends `description`, pfSense `descr`. No adapter sends a link-local address, and pfSense's
+                // bridge id is the device name again, so neither has a column.
                 { header: t('GatewayInterfacesTab.columns.device'), accessorKey: 'device' },
-                { header: t('GatewayInterfacesTab.columns.description'), accessorKey: 'descr' },
-                { header: t('GatewayInterfacesTab.columns.members'), accessorKey: 'members' },
-                { header: t('GatewayInterfacesTab.columns.linkLocal'), accessorKey: 'linklocal' },
-                { header: t('GatewayInterfacesTab.columns.bridgeId'), accessorKey: 'bridgeid' },
+                { id: 'description', header: t('GatewayInterfacesTab.columns.description'), accessorFn: (r: any) => r.description || r.descr || '-' },
+                { id: 'members', header: t('GatewayInterfacesTab.columns.members'), accessorFn: (r: any) => (Array.isArray(r.members) ? r.members.join(', ') : r.members) || '-' },
               ] as DataTableColumn<any>[]}
               searchable
               embedded

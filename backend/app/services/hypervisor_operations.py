@@ -503,6 +503,7 @@ class HypervisorOperationService:
             status=change.status,
             upid=task.get("id") if task else None,
             provider_task=ProviderTaskResponse.model_validate(task) if task else None,
+            failure_reason=change.failure_reason if change.status == "failed" else None,
             message=(
                 "Request accepted; completion is tracked in Pending Changes."
                 if change.status == "applied"

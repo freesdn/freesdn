@@ -74,12 +74,14 @@ export function Breadcrumb({
       aria-label={t('Breadcrumb.ariaLabel')}
       className={cn('flex items-center text-sm', className)}
     >
-      <ol className="flex items-center gap-1.5">
+      <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         {showHome && (
           <>
             <li>
               <Link
                 to="/"
+                // The house icon alone gave the link no name; it leads to the dashboard.
+                aria-label={t('Breadcrumb.paths.dashboard')}
                 className="flex items-center text-muted-foreground hover:text-foreground transition-colors"
               >
                 <Home className="h-4 w-4" />
@@ -96,14 +98,15 @@ export function Breadcrumb({
 
           return (
             <React.Fragment key={index}>
-              <li>
+              {/* A crumb never breaks inside ("PBX / Systems"); the trail wraps between crumbs, and the last one truncates. */}
+              <li className={isLast ? 'min-w-0 max-w-full' : 'whitespace-nowrap'}>
                 {isLast || !item.href ? (
                   <span className={cn(
-                    'flex items-center gap-1.5',
+                    'flex min-w-0 items-center gap-1.5',
                     isLast ? 'font-medium text-foreground' : 'text-muted-foreground'
                   )}>
-                    {Icon && <Icon className="h-4 w-4" />}
-                    {item.label}
+                    {Icon && <Icon className="h-4 w-4 shrink-0" />}
+                    <span className="truncate" title={isLast ? item.label : undefined}>{item.label}</span>
                   </span>
                 ) : (
                   <Link

@@ -19,7 +19,12 @@ Supported features::
 
     mikrotik.interfaces.toggle        create  (target_id=iface id, payload {enabled: bool})
     mikrotik.interfaces.vlan          create | update | delete
+    mikrotik.interfaces.bridge        create | update | delete
     mikrotik.interfaces.bridge_vlan   create | delete
+
+None of them may cut FreeSDN off: switching off or removing the interface FreeSDN reaches
+the router through (or a VLAN it rides on), or giving that VLAN another ID or parent, is
+refused (409, nothing written).
 
 Bridge VLAN entries are immutable on RouterOS — the canonical
 "update" idiom is delete-then-recreate, so update is not exposed.
@@ -27,6 +32,10 @@ Bridge VLAN entries are immutable on RouterOS — the canonical
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
+import re
+import socket
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -34,6 +43,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_redaction import redact_secrets
 
 # (feature, operation) → bound MikroTik client method name. The
@@ -47,6 +57,11 @@ _APPLY: dict[tuple[str, str], str] = {
     ("mikrotik.interfaces.vlan", "create"): "add_vlan_interface",
     ("mikrotik.interfaces.vlan", "update"): "update_vlan_interface",
     ("mikrotik.interfaces.vlan", "delete"): "delete_vlan_interface",
+    # Bridges — the Interfaces tab's create, edit and delete (before 27.01 the tab
+    # staged them and every one was refused at apply: there was no entry here).
+    ("mikrotik.interfaces.bridge", "create"): "add_bridge_interface",
+    ("mikrotik.interfaces.bridge", "update"): "update_bridge_interface",
+    ("mikrotik.interfaces.bridge", "delete"): "delete_bridge_interface",
     # Bridge VLANs — add+delete only (RouterOS doesn't natively
     # patch bridge/vlan rows).
     ("mikrotik.interfaces.bridge_vlan", "create"): "add_bridge_vlan",
@@ -54,10 +69,149 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
+def _strict_enabled(value: Any) -> bool:
+    """The toggle's ``enabled``: a JSON boolean, or the strings "true" / "false".
+
+    It was ``bool(payload.get("enabled", False))``: the string "false" switched the
+    interface on, and a payload without the field switched it off (the router's uplink
+    included). Anything else is refused before the router is contacted.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise HTTPException(
+        400,
+        detail='interfaces.toggle needs "enabled": true or false; nothing was written',
+    )
+
+
+async def management_address(host: str) -> str | None:
+    """The address FreeSDN reaches the router at: the host itself, or what it resolves to.
+
+    None when the name does not resolve (then FreeSDN cannot reach the router either).
+    """
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", host):
+        return None
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    return str(infos[0][4][0]) if infos else None
+
+
+async def refuse_management_lockout(
+    client: Any,
+    target_id: str,
+    address: str | None,
+    *,
+    name: str | None = None,
+    change: str = "disabling it",
+) -> None:
+    """Refuse to disable, remove or move the interface FreeSDN reaches the router through.
+
+    That is the interface holding the address FreeSDN connects to, and, when that is a
+    VLAN, the interface it rides on (and so on up). Disabling one cut FreeSDN off from
+    the router with nothing to undo it but the router's own console. A bridge port is not
+    judged: a bridge may have others. ``name`` is the interface's name when the caller
+    has it (a VLAN or bridge row); otherwise it is read from the interface list.
+    """
+    if not address:
+        return
+    held = {
+        str(row.get("interface"))
+        for row in await client.get_ip_addresses()
+        if isinstance(row, dict) and str(row.get("address", "")).split("/")[0] == address
+    }
+    if not held:
+        return
+    parents = {
+        str(v.get("name")): str(v.get("interface"))
+        for v in await client.get_vlan_interfaces()
+        if isinstance(v, dict) and v.get("name") and v.get("interface")
+    }
+    path, frontier = set(held), list(held)
+    while frontier:
+        parent = parents.get(frontier.pop())
+        if parent and parent not in path:
+            path.add(parent)
+            frontier.append(parent)
+    if name is None:
+        name = str((await client.get_interface(target_id)).get("name", ""))
+    if name in path:
+        raise HTTPException(
+            409,
+            detail=(
+                f"FreeSDN reaches this router through {name}: {change} would cut "
+                "FreeSDN off from the router. Nothing was changed; make this change on "
+                "the router itself"
+            ),
+        )
+
+
+def _switches_off(payload: dict[str, Any]) -> bool:
+    value = payload.get("disabled")
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, str) and value.strip().lower() in ("true", "yes")
+
+
+async def refuse_cutting_off(
+    client: Any,
+    rows: list[dict[str, Any]],
+    target_id: str,
+    address: str | None,
+    *,
+    operation: str,
+    payload: dict[str, Any],
+    moves: tuple[str, ...] = (),
+) -> None:
+    """The lockout guard for a VLAN or bridge write: removing the interface, switching it
+    off, or (a VLAN) giving it another VLAN ID or parent. ``rows`` is that menu's table,
+    for the interface's name and current values; an edit that resends the current values
+    (the edit forms send the whole form) changes nothing and passes."""
+    if not address:
+        return
+    row = next((r for r in rows if isinstance(r, dict) and r.get(".id") == target_id), None)
+    if row is None:
+        return  # not on the router: the router refuses the write itself
+    if operation == "delete":
+        change = "removing it"
+    elif _switches_off(payload):
+        change = "disabling it"
+    elif any(k in payload and str(payload[k]) != str(row.get(k, "")) for k in moves):
+        change = "changing its VLAN ID or parent"
+    else:
+        return
+    await refuse_management_lockout(
+        client, target_id, address, name=str(row.get("name", "")), change=change
+    )
+
+
 class GatewayMikrotikInterfacesService(GatewayServiceBase):
     """Live reads + staged writes for RouterOS interface config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse an edit emptying a field RouterOS cannot clear (adapter_mikrotik_clears)."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        refuse_emptied_fields(feature, operation, payload, staged=True)
+        return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -175,6 +329,9 @@ class GatewayMikrotikInterfacesService(GatewayServiceBase):
 
     # ── Apply path ───────────────────────────────────────────────────
 
+    async def _management_address(self, client: Any) -> str | None:
+        return await management_address(str(getattr(client, "host", "") or ""))
+
     def build_applier(self, change: Any) -> Any:
         """Return an awaitable that pushes ``change`` to the controller.
 
@@ -187,6 +344,8 @@ class GatewayMikrotikInterfacesService(GatewayServiceBase):
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # A change staged before the stage-time check (adapter_mikrotik_clears).
+            refuse_emptied_fields(c.feature, c.operation, payload, staged=False)
             target_id = c.target_id
 
             # Toggle is payload-driven — pick enable vs disable up
@@ -202,13 +361,17 @@ class GatewayMikrotikInterfacesService(GatewayServiceBase):
                         400,
                         detail=("interfaces.toggle requires target_id (interface id)"),
                     )
-                enabled = bool(payload.get("enabled", False))
+                enabled = _strict_enabled(payload.get("enabled"))
                 method_name = "enable_interface" if enabled else "disable_interface"
                 method = getattr(client, method_name, None)
                 if method is None:
                     raise HTTPException(
                         501,
                         detail=(f"MikroTik adapter has no method {method_name!r}"),
+                    )
+                if not enabled:
+                    await refuse_management_lockout(
+                        client, target_id, await self._management_address(client)
                     )
                 return await method(target_id, force=True)
 
@@ -265,10 +428,40 @@ class GatewayMikrotikInterfacesService(GatewayServiceBase):
                         }
                     }
                     return await method(name, int(vlan_id), interface, force=True, **extra)
+                await refuse_cutting_off(
+                    client,
+                    await client.get_vlan_interfaces(),
+                    target_id,
+                    await self._management_address(client),
+                    operation=c.operation,
+                    payload=payload,
+                    moves=("vlan-id", "interface"),
+                )
                 if c.operation == "update":
                     return await method(target_id, payload, force=True)
                 if c.operation == "delete":
                     return await method(target_id, force=True)
+
+            # Bridges: the Interfaces tab's form (name, comment, MTU), as given.
+            if c.feature == "mikrotik.interfaces.bridge":
+                if c.operation == "create":
+                    if not str(payload.get("name") or "").strip():
+                        raise HTTPException(
+                            400,
+                            detail="bridge create requires payload {name}; nothing was written",
+                        )
+                    return await method(payload, force=True)
+                await refuse_cutting_off(
+                    client,
+                    await client.get_bridge_interfaces(),
+                    target_id,
+                    await self._management_address(client),
+                    operation=c.operation,
+                    payload=payload,
+                )
+                if c.operation == "update":
+                    return await method(target_id, payload, force=True)
+                return await method(target_id, force=True)
 
             # Bridge VLAN — add takes (bridge, vlan-ids, **kw),
             # delete takes the entry id.

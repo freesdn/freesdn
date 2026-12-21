@@ -5,14 +5,12 @@
  *
  * Browse, search, and install third-party plugins from the FreeSDN marketplace.
  */
-/* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
-  Search,
   Star,
   Download,
   CheckCircle,
@@ -30,7 +28,7 @@ import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import {
   Select,
@@ -58,6 +56,9 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { formatLocale } from '@/lib/formatLocale';
+import { formatDecimal } from '@/lib/number';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -122,7 +123,7 @@ function StarRating({ rating, count }: { rating: number; count: number }) {
   return (
     <div className="flex items-center gap-1">
       <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-400" />
-      <span className="text-xs font-medium">{rating.toFixed(1)}</span>
+      <span className="text-xs font-medium">{formatDecimal(rating, 1)}</span>
       <span className="text-xs text-muted-foreground">({count})</span>
     </div>
   );
@@ -176,7 +177,7 @@ function PluginCard({
                 {plugin.name}
               </Link>
               {plugin.is_verified && (
-                <span title={t('MarketplacePage.card.verifiedTooltip')}><ShieldCheck className="h-3.5 w-3.5 flex-shrink-0 text-blue-500" /></span>
+                <span title={t('MarketplacePage.card.verifiedTooltip')}><ShieldCheck className="h-3.5 w-3.5 flex-shrink-0 text-info" /></span>
               )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -190,7 +191,7 @@ function PluginCard({
         </p>
 
         <div className="mt-3 flex flex-wrap gap-1">
-          <Badge variant="secondary" className="text-xs">{plugin.category}</Badge>
+          <Badge variant="secondary" className="text-xs">{t(`MarketplacePage.categories.${plugin.category}`, { defaultValue: plugin.category })}</Badge>
           {plugin.tags.slice(0, 2).map((t) => (
             <Badge key={t} variant="outline" className="text-xs">{t}</Badge>
           ))}
@@ -201,13 +202,13 @@ function PluginCard({
             <StarRating rating={plugin.rating} count={plugin.rating_count} />
             <div className="flex items-center gap-1 text-xs text-muted-foreground">
               <Download className="h-3 w-3" />
-              {plugin.download_count.toLocaleString()}
+              {plugin.download_count.toLocaleString(formatLocale())}
             </div>
           </div>
 
           {isInstalled && !updateAvailable ? (
             <Button size="sm" variant="outline" disabled>
-              <CheckCircle className="mr-1.5 h-3.5 w-3.5 text-green-600" />
+              <CheckCircle className="mr-1.5 h-3.5 w-3.5 text-success" />
               {t('MarketplacePage.card.installed')}
             </Button>
           ) : !canInstall ? null : updateAvailable ? (
@@ -311,7 +312,7 @@ export default function MarketplacePage() {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
   const [sort, setSort] = useState('downloads');
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useRememberedState<number>('page', 1);
   const [installingSlug, setInstallingSlug] = useState<string | null>(null);
   const [restartNote, setRestartNote] = useState<string | null>(null);
 
@@ -418,17 +419,16 @@ export default function MarketplacePage() {
 
       {/* Search + Filters */}
       <div className="flex flex-col gap-3 sm:flex-row">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={t('MarketplacePage.filters.searchPlaceholder')}
-            className="pl-9"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-          />
-        </div>
+        <SearchBar
+          className="flex-1"
+          value={search}
+          onChange={(v) => { setSearch(v); setPage(1); }}
+          placeholder={t('MarketplacePage.filters.searchPlaceholder')}
+          resultCount={data?.total ?? 0}
+          resultsPending={isLoading}
+        />
         <Select value={category} onValueChange={(v) => { setCategory(v); setPage(1); }}>
-          <SelectTrigger className="w-full sm:w-48">
+          <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-full sm:w-48">
             <SelectValue placeholder={t('MarketplacePage.categories.all')} />
           </SelectTrigger>
           <SelectContent>
@@ -449,7 +449,7 @@ export default function MarketplacePage() {
         <Select value={sort} onValueChange={setSort}>
           {/* w-40 clipped the default label to "Most..." in EN and ES alike.
               Match the category select's width so every option fits. */}
-          <SelectTrigger className="w-full sm:w-48">
+          <SelectTrigger aria-label={t('common:filterLabels.sort')} className="w-full sm:w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

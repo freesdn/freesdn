@@ -115,6 +115,7 @@ export function TimeRangeSelector({
       )}
       {ranges.map((r) => (
         <Button
+          aria-pressed={value === r}
           key={r}
           variant={value === r ? 'secondary' : 'ghost'}
           size="sm"
@@ -130,6 +131,7 @@ export function TimeRangeSelector({
       ))}
       {ranges.includes('custom') && (
         <Button
+          aria-pressed={value === 'custom'}
           variant={value === 'custom' ? 'secondary' : 'ghost'}
           size="sm"
           disabled={disabled}

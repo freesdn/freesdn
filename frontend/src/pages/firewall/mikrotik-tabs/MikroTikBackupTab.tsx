@@ -14,8 +14,9 @@
  *     state ordering).
  *
  * Surface:
- *   - Action bar: "Create binary backup" + "Export config (.rsc)" +
- *     "Upload backup" (file picker).
+ *   - Action bar: "Create binary backup" + "Export config (.rsc)". The export lands in a file on the router (RouterOS
+ *     /export has no comment and no encryption; the backend always hides sensitive values). There is no upload action:
+ *     nothing here can restore from an uploaded file (import is deferred), so the tab does not offer one.
  *   - Backups table: filename / size / type / created / download /
  *     delete / restore. Restore is destructive, requires the operator
  *     to type the exact filename (matching the row's `name` field) AND
@@ -36,7 +37,6 @@ import {
   RefreshCw,
   RotateCcw,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,6 +72,17 @@ import {
   mikrotikApi,
   type MikroTikBackupFile,
 } from '@/lib/api';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+
+import { pollUntilFinal } from '@/lib/api/liveRead';
+/**
+ * The export's file name on the router: a bare name, no folder and no "..". RouterOS adds `.rsc`, so a typed `.rsc` is
+ * dropped rather than doubled. Empty means the backend's default (`freesdn-export-<UTC time>`).
+ */
+const BARE_FILE_NAME = /^(?!.*\.\.)[^/\\]+$/;
+function exportFileStem(value: string): string {
+  return value.trim().replace(/\.rsc$/i, '');
+}
 
 export interface MikroTikBackupTabProps {
   controllerId: string;
@@ -91,9 +102,7 @@ function formatSize(bytes: unknown): string {
   if (typeof bytes !== 'string' && typeof bytes !== 'number') return '-';
   const n = typeof bytes === 'number' ? bytes : Number.parseInt(bytes, 10);
   if (!Number.isFinite(n)) return asStr(bytes);
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return formatByteSize(n, { fixed: true });
 }
 
 function backupKind(name: string): 'binary' | 'text' | 'other' {
@@ -114,11 +123,9 @@ export function MikroTikBackupTab({
   const [createName, setCreateName] = useState('');
   const [createPassword, setCreatePassword] = useState('');
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
-  const [exportComment, setExportComment] = useState('');
-  const [exportEncrypted, setExportEncrypted] = useState(false);
-  const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
-  const [uploadName, setUploadName] = useState('');
-  const [uploadContent, setUploadContent] = useState('');
+  const [exportFile, setExportFile] = useState('');
+  const exportFileName = exportFileStem(exportFile);
+  const exportFileOk = exportFileName === '' || BARE_FILE_NAME.test(exportFileName);
 
   const [restoreTarget, setRestoreTarget] = useState<MikroTikBackupFile | null>(
     null,
@@ -133,7 +140,7 @@ export function MikroTikBackupTab({
     queryKey: BACKUPS_KEY(controllerId),
     queryFn: () => mikrotikApi.listMikrotikBackups(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   // Backend returns a bare backups array (not an {items} envelope).
@@ -158,36 +165,16 @@ export function MikroTikBackupTab({
   });
 
   const exportMut = useMutation({
-    mutationFn: (vars: { comment: string; encrypted: boolean }) =>
-      mikrotikApi.exportTextConfig(controllerId, vars.comment, vars.encrypted),
+    mutationFn: (file: string) => mikrotikApi.exportTextConfig(controllerId, file),
     onSuccess: () => {
       toast({ title: t('MikroTikBackupTab.toasts.exportSuccess') });
       setExportDialogOpen(false);
-      setExportComment('');
-      setExportEncrypted(false);
+      setExportFile('');
       queryClient.invalidateQueries({ queryKey: BACKUPS_KEY(controllerId) });
     },
     onError: (err) =>
       toast({
         title: t('MikroTikBackupTab.toasts.exportError'),
-        description: getApiErrorMessage(err),
-        variant: 'destructive',
-      }),
-  });
-
-  const uploadMut = useMutation({
-    mutationFn: (vars: { name: string; content: string }) =>
-      mikrotikApi.uploadBackupContent(controllerId, vars.name, vars.content),
-    onSuccess: () => {
-      toast({ title: t('MikroTikBackupTab.toasts.uploadSuccess') });
-      setUploadDialogOpen(false);
-      setUploadName('');
-      setUploadContent('');
-      queryClient.invalidateQueries({ queryKey: BACKUPS_KEY(controllerId) });
-    },
-    onError: (err) =>
-      toast({
-        title: t('MikroTikBackupTab.toasts.uploadError'),
         description: getApiErrorMessage(err),
         variant: 'destructive',
       }),
@@ -258,12 +245,6 @@ export function MikroTikBackupTab({
     }
   }
 
-  async function handleFilePick(file: File) {
-    const text = await file.text();
-    setUploadName(file.name);
-    setUploadContent(text);
-  }
-
   if (backupsQuery.isLoading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -291,14 +272,6 @@ export function MikroTikBackupTab({
             disabled={exportMut.isPending}
           >
             <FileCode className="h-4 w-4 mr-1" /> {t('MikroTikBackupTab.actions.exportConfig')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setUploadDialogOpen(true)}
-            disabled={uploadMut.isPending}
-          >
-            <Upload className="h-4 w-4 mr-1" /> {t('MikroTikBackupTab.actions.uploadBackup')}
           </Button>
         </div>
         <Button
@@ -433,6 +406,10 @@ export function MikroTikBackupTab({
               {t('MikroTikBackupTab.createDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMut.mutate({
+                  name: createName.trim(),
+                  password: createPassword.trim() || undefined,
+                }); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-backup-name">{t('MikroTikBackupTab.createDialog.nameLabel')}</Label>
@@ -458,19 +435,14 @@ export function MikroTikBackupTab({
             </div>
           </div>
           <DialogFooter>
-            <Button
+            <Button type="button"
               variant="outline"
               onClick={() => setCreateDialogOpen(false)}
             >
               {t('MikroTikBackupTab.common.cancel')}
             </Button>
             <Button
-              onClick={() =>
-                createMut.mutate({
-                  name: createName.trim(),
-                  password: createPassword.trim() || undefined,
-                })
-              }
+              type="submit"
               disabled={!createName.trim() || createMut.isPending}
             >
               {createMut.isPending && (
@@ -479,6 +451,7 @@ export function MikroTikBackupTab({
               {t('MikroTikBackupTab.createDialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -488,8 +461,7 @@ export function MikroTikBackupTab({
         onOpenChange={(open) => {
           if (!open) {
             setExportDialogOpen(false);
-            setExportComment('');
-            setExportEncrypted(false);
+            setExportFile('');
           }
         }}
       >
@@ -500,40 +472,38 @@ export function MikroTikBackupTab({
               {t('MikroTikBackupTab.exportDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (exportFileOk) exportMut.mutate(exportFileName); }}>
           <div className="space-y-3">
             <div className="space-y-2">
-              <Label htmlFor="mtk-export-comment">{t('MikroTikBackupTab.exportDialog.commentLabel')}</Label>
+              <Label htmlFor="mtk-export-file">{t('MikroTikBackupTab.exportDialog.fileLabel')}</Label>
               <Input
-                id="mtk-export-comment"
-                value={exportComment}
-                onChange={(e) => setExportComment(e.target.value)}
-                placeholder={t('MikroTikBackupTab.exportDialog.commentPlaceholder')}
+                id="mtk-export-file"
+                value={exportFile}
+                onChange={(e) => setExportFile(e.target.value)}
+                placeholder={t('MikroTikBackupTab.exportDialog.filePlaceholder')}
+                aria-invalid={!exportFileOk}
+                aria-describedby="mtk-export-file-hint"
               />
+              <p
+                id="mtk-export-file-hint"
+                className={exportFileOk ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}
+              >
+                {exportFileOk
+                  ? t('MikroTikBackupTab.exportDialog.fileHint')
+                  : t('MikroTikBackupTab.exportDialog.fileInvalid')}
+              </p>
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={exportEncrypted}
-                onChange={(e) => setExportEncrypted(e.target.checked)}
-              />
-              {t('MikroTikBackupTab.exportDialog.encryptedLabel')}
-            </label>
           </div>
           <DialogFooter>
-            <Button
+            <Button type="button"
               variant="outline"
               onClick={() => setExportDialogOpen(false)}
             >
               {t('MikroTikBackupTab.common.cancel')}
             </Button>
             <Button
-              onClick={() =>
-                exportMut.mutate({
-                  comment: exportComment.trim(),
-                  encrypted: exportEncrypted,
-                })
-              }
-              disabled={exportMut.isPending}
+              type="submit"
+              disabled={!exportFileOk || exportMut.isPending}
             >
               {exportMut.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -541,83 +511,7 @@ export function MikroTikBackupTab({
               {t('MikroTikBackupTab.exportDialog.submit')}
             </Button>
           </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Upload backup */}
-      <Dialog
-        open={uploadDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setUploadDialogOpen(false);
-            setUploadName('');
-            setUploadContent('');
-          }
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('MikroTikBackupTab.uploadDialog.title')}</DialogTitle>
-            <DialogDescription>
-              {t('MikroTikBackupTab.uploadDialog.description')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-2">
-              <Label htmlFor="mtk-upload-file">{t('MikroTikBackupTab.uploadDialog.chooseFileLabel')}</Label>
-              <Input
-                id="mtk-upload-file"
-                type="file"
-                accept=".rsc,.txt"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleFilePick(file);
-                }}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="mtk-upload-name">{t('MikroTikBackupTab.uploadDialog.nameLabel')}</Label>
-              <Input
-                id="mtk-upload-name"
-                value={uploadName}
-                onChange={(e) => setUploadName(e.target.value)}
-                placeholder={t('MikroTikBackupTab.uploadDialog.namePlaceholder')}
-              />
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {uploadContent
-                ? t('MikroTikBackupTab.uploadDialog.charsLoaded', {
-                    count: uploadContent.length,
-                  })
-                : t('MikroTikBackupTab.uploadDialog.noFileSelected')}
-            </p>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setUploadDialogOpen(false)}
-            >
-              {t('MikroTikBackupTab.common.cancel')}
-            </Button>
-            <Button
-              onClick={() =>
-                uploadMut.mutate({
-                  name: uploadName.trim(),
-                  content: uploadContent,
-                })
-              }
-              disabled={
-                !uploadName.trim() ||
-                !uploadContent ||
-                uploadMut.isPending
-              }
-            >
-              {uploadMut.isPending && (
-                <Loader2 className="h-4 w-4 animate-spin mr-1" />
-              )}
-              {t('MikroTikBackupTab.uploadDialog.submit')}
-            </Button>
-          </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

@@ -24,6 +24,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     org_scope_or_platform,
 )
+from app.core.url_secrets import reply_text
 from app.models.core import User
 from app.modules.registry import module_registry
 from app.modules.schemas import (
@@ -128,7 +129,7 @@ async def get_module_states(
                 name=module.name,
                 version=module.manifest.version,
                 state=module.state,
-                error=module.error,
+                error=reply_text(module.error),
             )
         )
     return states
@@ -346,10 +347,12 @@ async def disable_module(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> OrgModuleRead:
     """
-    Disable navigation/widgets and invoke the module's organization stop hook.
+    Switch a module off for an organization.
 
-    This is not an API access or global background-job kill switch. Existing
-    endpoints remain subject to their normal permissions and site boundaries.
+    Its pages leave the navigation, its routes answer 403 ``module_disabled``
+    for the organization (``app/modules/enablement.py``), and its pollers skip the
+    organization's devices (``app/modules/poll_gate.py``); the module's stop hook
+    runs. Enabling it again restores all three. Nothing on the devices changes.
     Cannot disable core modules.
     """
     _verify_org_access(current_user, organization_id, require_admin=True)

@@ -9,10 +9,14 @@
 import { useTranslation } from 'react-i18next';
 import { GitBranch, RefreshCw, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import type { Trunk } from '../types';
 
 export interface PBXTrunksTabProps {
+  /** The read's error: shown with a retry in place of the empty state, so a failed read never reads as "none". */
+  loadError?: unknown;
+  onRetryLoad?: () => void;
   trunks: Trunk[];
   trunkColumns: DataTableColumn<Trunk>[];
   trunkLoading: boolean;
@@ -23,6 +27,8 @@ export interface PBXTrunksTabProps {
 }
 
 export function PBXTrunksTab({
+  loadError,
+  onRetryLoad,
   trunks,
   trunkColumns,
   trunkLoading,
@@ -35,7 +41,7 @@ export function PBXTrunksTab({
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold">{t('PBXTrunksTab.heading')}</h3>
+          <h2 className="text-lg font-semibold">{t('PBXTrunksTab.heading')}</h2>
           <p className="text-sm text-muted-foreground">{t('PBXTrunksTab.subtitle')}</p>
         </div>
         <div className="flex gap-2">
@@ -57,6 +63,9 @@ export function PBXTrunksTab({
         itemName={t('PBXTrunksTab.itemName')}
         onRowClick={(row) => onSelectTrunk(row)}
         emptyState={
+          loadError ? (
+            <ErrorState error={loadError} onRetry={onRetryLoad} />
+          ) :
           <div className="flex flex-col items-center gap-3 py-12">
             <GitBranch className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('PBXTrunksTab.emptyState')}</p>

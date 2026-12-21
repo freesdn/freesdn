@@ -25,6 +25,12 @@ class GatewayUniFiVpnService(GatewayUniFiServiceBase):
 
     FEATURE_PREFIX = "unifi.vpn."
     APPLY_MAP = _APPLY
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
+    # Lab Network 11.1.61 stored a WireGuard VPN created with only a name and a type as a
+    # network with no purpose: not a VPN, and nothing FreeSDN reads back as one.
+    CREATE_NEEDS = {"unifi.vpn.create": ("purpose",)}
 
     async def list_vpn_networks(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

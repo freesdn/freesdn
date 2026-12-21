@@ -186,7 +186,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
               />
               {t('AgentDiscoveriesTab.showAdopted')}
             </label>
-            <Button variant="outline" size="sm" onClick={() => refetch()}>
+            <Button aria-label={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
               <RefreshCw className="h-4 w-4" />
             </Button>
           </div>
@@ -196,7 +196,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
         <div className="flex items-center gap-2">
           <div className="relative flex-1 max-w-sm">
             <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
+            <Input aria-label={t('AgentDiscoveriesTab.filterPlaceholder')}
               placeholder={t('AgentDiscoveriesTab.filterPlaceholder')}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
@@ -248,10 +248,10 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
             </TableHeader>
             <TableBody>
               {filtered.map((h) => (
-                <TableRow key={h.id} className={h.is_adopted ? 'opacity-60' : ''}>
+                <TableRow key={h.id} className={h.is_adopted ? 'text-muted-foreground' : ''}>
                   <TableCell>
                     {h.is_adopted ? null : (
-                      <Checkbox
+                      <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: h.hostname || h.ip_address })}
                         checked={selected.has(h.id)}
                         onCheckedChange={() => toggleRow(h.id)}
                       />
@@ -277,7 +277,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                       h.adopted_device_id ? (
                         <Link
                           to={`/devices/${h.adopted_device_id}`}
-                          className="flex items-center gap-1 text-emerald-600 hover:underline text-xs"
+                          className="flex items-center gap-1 text-success hover:underline text-xs"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           {t('AgentDiscoveriesTab.status.adopted')}
@@ -288,7 +288,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                         // appliance or a controller-synced device), it's
                         // not a brand-new host even if not directly adopted.
                         <span
-                          className="flex items-center gap-1 text-xs text-violet-600 dark:text-violet-400"
+                          className="flex items-center gap-1 text-xs text-info"
                           title={t('AgentDiscoveriesTab.status.knownTooltip', {
                             name: h.known_as.name,
                             detail: h.known_as.detail,
@@ -302,7 +302,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                       )
                     ) : h.known_as ? (
                       <span
-                        className="flex items-center gap-1 text-xs text-violet-600 dark:text-violet-400"
+                        className="flex items-center gap-1 text-xs text-info"
                         title={t('AgentDiscoveriesTab.status.knownTooltip', {
                           name: h.known_as.name,
                           detail: h.known_as.detail,
@@ -320,7 +320,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                       <Button
                         size="sm"
                         variant="ghost"
-                        title={t('AgentDiscoveriesTab.probeTooltip')}
+                        aria-label={t('AgentDiscoveriesTab.probeTooltip')} title={t('AgentDiscoveriesTab.probeTooltip')}
                         onClick={() => fingerprintMutation.mutate(h)}
                         disabled={
                           fingerprintMutation.isPending

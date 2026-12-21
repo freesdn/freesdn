@@ -6,11 +6,10 @@
  * Full detail view for a marketplace plugin: description, screenshots,
  * version history, reviews, and install/uninstall actions.
  */
-/* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -22,6 +21,7 @@ import {
   CheckCircle,
   Loader2,
   AlertCircle,
+  ExternalLink,
 } from 'lucide-react';
 
 import { api, getApiErrorMessage } from '@/lib/api';
@@ -37,6 +37,8 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { ErrorState } from '@/components/ui/empty-state';
+import { isNotFoundError } from '@/lib/api/errors';
 import { isUpdateAvailable } from '@/lib/plugin-version';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -56,6 +58,9 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatDecimal } from '@/lib/number';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -108,7 +113,6 @@ export default function PluginDetailPage() {
   const { t } = useTranslation('marketplace');
   const { toast } = useToast();
   const { slug } = useParams<{ slug: string }>();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   // Install hard-gates on is_superuser server-side (403 otherwise). Hide the
   // control for non-superusers; the rest of the detail view stays browsable.
@@ -117,7 +121,7 @@ export default function PluginDetailPage() {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewTitle, setReviewTitle] = useState('');
 
-  const { data: plugin, isLoading, isError } = useQuery<PluginDetail>({
+  const { data: plugin, isLoading, isError, error: pluginLoadError, refetch: refetchPlugin } = useQuery<PluginDetail>({
     queryKey: ['marketplace-plugin', slug],
     queryFn: () => api.get(`/marketplace/plugins/${slug}`).then((r) => r.data),
     enabled: !!slug,
@@ -194,6 +198,11 @@ export default function PluginDetailPage() {
     );
   }
 
+  // Only a 404 means it does not exist; any other failure is a load error with a retry.
+  if (isError && !plugin && !isNotFoundError(pluginLoadError)) {
+    return <ErrorState error={pluginLoadError} onRetry={() => void refetchPlugin()} />;
+  }
+
   if (isError || !plugin) {
     return (
       <Alert variant="destructive">
@@ -210,19 +219,18 @@ export default function PluginDetailPage() {
         title={plugin.name}
         subtitle={plugin.short_description}
         breadcrumbs={
-          <button
-            type="button"
-            onClick={() => navigate('/marketplace')}
+          <Link to="/marketplace"
+
             className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {t('PluginDetailPage.backToMarketplace')}
-          </button>
+          </Link>
         }
         actions={
           installedPlugin && !updateAvailable ? (
             <Button variant="outline" disabled>
-              <CheckCircle className="mr-2 h-4 w-4 text-green-600" />
+              <CheckCircle className="mr-2 h-4 w-4 text-success" />
               {t('PluginDetailPage.installedWithVersion', { version: installedPlugin.version })}
             </Button>
           ) : !isSuperuser ? null : updateAvailable && installedPlugin && plugin ? (
@@ -320,7 +328,7 @@ export default function PluginDetailPage() {
               {t('PluginDetailPage.verified')}
             </Badge>
           )}
-          <Badge variant="secondary">{plugin.category}</Badge>
+          <Badge variant="secondary">{t(`MarketplacePage.categories.${plugin.category}`, { defaultValue: plugin.category })}</Badge>
           {/* tags are fetched and typed but were never rendered here. The
               marketplace card shows them, so their absence on the detail page
               read as the plugin simply not having any. */}
@@ -333,8 +341,10 @@ export default function PluginDetailPage() {
         <div className="flex items-center gap-4 text-sm">
           <span>{t('PluginDetailPage.by')}{' '}
             {safeExternalUrl(plugin.author_url) ? (
-              <a href={safeExternalUrl(plugin.author_url)!} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
+              <a href={safeExternalUrl(plugin.author_url)!} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
                 {plugin.author_name}
+              <ExternalLink className="ml-0.5 inline h-3 w-3 align-baseline" aria-hidden="true" />
+                <NewTabHint />
               </a>
             ) : (
               plugin.author_name
@@ -343,11 +353,11 @@ export default function PluginDetailPage() {
           <span className="text-muted-foreground">v{plugin.latest_version}</span>
           <span className="flex items-center gap-1 text-muted-foreground">
             <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-400" />
-            {t('PluginDetailPage.ratingSummary', { rating: plugin.rating.toFixed(1), count: plugin.rating_count })}
+            {t('PluginDetailPage.ratingSummary', { rating: formatDecimal(plugin.rating, 1), count: plugin.rating_count })}
           </span>
           <span className="flex items-center gap-1 text-muted-foreground">
             <Download className="h-3.5 w-3.5" />
-            {plugin.download_count.toLocaleString()}
+            {plugin.download_count.toLocaleString(formatLocale())}
           </span>
         </div>
       </div>
@@ -409,7 +419,7 @@ export default function PluginDetailPage() {
                   <div className="flex items-center gap-3">
                     <Badge variant="outline">v{v.version}</Badge>
                     <span className="text-sm text-muted-foreground">
-                      {new Date(v.released_at).toLocaleDateString()}
+                      {formatDateTime(new Date(v.released_at), 'date')}
                     </span>
                   </div>
                 </AccordionTrigger>
@@ -443,7 +453,7 @@ export default function PluginDetailPage() {
               </div>
               {review.title && <span className="font-medium">{review.title}</span>}
               <span className="text-xs text-muted-foreground">
-                {new Date(review.created_at).toLocaleDateString()}
+                {formatDateTime(new Date(review.created_at), 'date')}
               </span>
             </div>
             {review.body && <p className="mt-2 text-sm text-muted-foreground">{review.body}</p>}
@@ -455,7 +465,7 @@ export default function PluginDetailPage() {
           <h3 className="font-medium">{t('PluginDetailPage.writeReview')}</h3>
           <div className="flex gap-1">
             {[1, 2, 3, 4, 5].map((n) => (
-              <button key={n} onClick={() => setReviewRating(n)}>
+              <button type="button" aria-label={t('common:rateStars', { count: n })} aria-pressed={n <= reviewRating} key={n} onClick={() => setReviewRating(n)}>
                 <Star
                   className={`h-5 w-5 ${n <= reviewRating ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground'} hover:fill-yellow-400 hover:text-yellow-400 transition-colors`}
                 />
@@ -463,11 +473,13 @@ export default function PluginDetailPage() {
             ))}
           </div>
           <Input
+            aria-label={t('PluginDetailPage.reviewTitle')}
             placeholder={t('PluginDetailPage.writeReview')}
             value={reviewTitle}
             onChange={(e) => setReviewTitle(e.target.value)}
           />
           <Textarea
+            aria-label={t('PluginDetailPage.reviewBody')}
             placeholder={t('PluginDetailPage.reviewPlaceholder')}
             value={reviewBody}
             onChange={(e) => setReviewBody(e.target.value)}

@@ -46,3 +46,26 @@ export function readControllerDelete(value: unknown): ControllerDeleteOutcome {
   if (body.controller_synced === false) return { kind: 'removed-unconfirmed', warning };
   return { kind: 'deleted' };
 }
+
+/**
+ * What a VLAN or WiFi create, edit or toggle did on the controller behind it: ``null`` when the controller
+ * confirmed (or there is none), otherwise the reason it did not (``''`` when none was given). FreeSDN keeps the
+ * change either way (``VlanOut`` / ``WifiNetworkOut`` with ``controller_synced: false``), so the page has to say
+ * the controller may not match.
+ */
+/** ``controller_warning_code`` of a VLAN edit or delete answer: ``not_created_by_freesdn`` means FreeSDN has no
+ * record of creating that VLAN on the controller, so the step "manage this VLAN" applies. null otherwise. */
+export function readControllerWarningCode(value: unknown): string | null {
+  if (!isDict(value)) return null;
+  const body: Dict = !('controller_synced' in value) && !('success' in value) && isDict(value.data) ? value.data : value;
+  return text(body.controller_warning_code);
+}
+
+export const NOT_CREATED_BY_FREESDN = 'not_created_by_freesdn';
+
+export function readControllerWrite(value: unknown): string | null {
+  if (!isDict(value)) return null;
+  const body: Dict = !('controller_synced' in value) && isDict(value.data) ? value.data : value;
+  if (body.controller_synced !== false) return null;
+  return text(body.controller_warning) ?? '';
+}

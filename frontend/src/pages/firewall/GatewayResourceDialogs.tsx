@@ -11,9 +11,9 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import {
   Dialog,
@@ -25,7 +25,11 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
+import { isBlank, trimFormText } from '@/lib/utils';
+import { Label, RequiredMark } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -46,21 +50,32 @@ import { Loader2, Trash2, ListChecks } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import {
   gatewayApi,
-  type GatewayRulePushRequest,
   type DNSOverrideRequest,
   type DNSDomainOverrideRequest,
   type DHCPStaticMappingRequest,
   type PortForwardRequest,
-  type SourceNATRuleRequest,
   type AliasRequest,
-  type WireGuardServerRequest,
-  type WireGuardPeerRequest,
   type OpenVPNInstanceRequest,
-  type StaticRouteRequest,
   type ShaperPipeRequest,
+  type ShaperRuleRequest,
 } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { firstOf, splitEndpoint, splitPort, withPort } from './gatewayWriteFields';
+import { Switch } from '@/components/ui/switch';
+import { emptyRuleForm, RULE_ACTIONS, RULE_PROTOCOLS, ruleEdits, ruleToForm, type RuleForm } from './gateway-tabs/gatewayRuleForm';
+import { firstOf, IDS_MATCHERS, idsMatcher, openVpnCertificateOptions, shaperOptions, splitEndpoint, splitPort, withPort, wireGuardServerOptions } from './gatewayWriteFields';
+import { flagOn } from '@/lib/vendorFlag';
+import {
+  openVpnChanges, openVpnFormFromRow, type OpenVpnForm,
+  shaperPipeChanges, shaperPipeFormFromRow, shaperQueueChanges, shaperQueueFormFromRow, shaperRuleChanges, shaperRuleFormFromRow,
+  type ShaperPipeForm, type ShaperQueueForm, type ShaperRuleForm, type ShaperDirection,
+  rowWriteId, sourceNatChanges, sourceNatFormFromRow, staticRouteChanges, staticRouteFormFromRow,
+  type SourceNatForm, type StaticRouteForm,
+  wireGuardPeerChanges, wireGuardPeerFormFromRow, wireGuardServerChanges, wireGuardServerFormFromRow,
+  type WireGuardPeerForm, type WireGuardServerForm,
+} from './gateway-tabs/gatewayRowForms';
+import { aliasEntries, OPENWRT_ALIAS_TYPES } from './gateway-tabs/aliasEntries';
+import { alreadyExisted } from './alreadyExisted';
+import { aliasTypeKey } from './gateway-tabs/aliasTypes';
 
 // ═══════════════════════════════════════════════════════════════════════
 // Shared helpers
@@ -76,6 +91,9 @@ interface EditableDialogProps<T> extends BaseDialogProps {
   item?: T | null;
 }
 
+// Every form below writes through the gateway API, which stages and applies in the same request
+// (GatewayService._gateway_write); nothing waits in Pending changes. On the OpenWrt tab these dialogs sit beside
+// rule, port-forward and DHCP forms that do stage, so each says it writes at once (2026-12-08).
 function useWriteMutation(
   gatewayId: string,
   mutationFn: () => Promise<any>,
@@ -86,16 +104,22 @@ function useWriteMutation(
   const { t } = useTranslation('firewall');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const reread = () =>
+    queryKeys.forEach((k) => queryClient.invalidateQueries({ queryKey: ['gateways', gatewayId, k] }));
   return useMutation({
     mutationFn,
-    onSuccess: () => {
-      queryKeys.forEach((k) =>
-        queryClient.invalidateQueries({ queryKey: ['gateways', gatewayId, k] }),
-      );
-      toast({ title: t('GatewayResourceDialogs.toast.successTitle'), description: successMsg });
+    onSuccess: (res) => {
+      reread();
+      toast({
+        title: t('GatewayResourceDialogs.toast.successTitle'),
+        description: alreadyExisted(res) ? t('GatewayResourceDialogs.toast.alreadyExisted') : successMsg,
+      });
       onClose();
     },
     onError: (err: any) => {
+      // A failed write may still have changed the gateway (OpenWrt: saved, but fw4 refused to load it,
+      // 4ca6cc6ca), so the lists are read again and show what the gateway now holds.
+      reread();
       toast({
         title: t('GatewayResourceDialogs.toast.errorTitle'),
         description: getApiErrorMessage(err, t('GatewayResourceDialogs.toast.operationFailed')),
@@ -133,7 +157,7 @@ export function DeleteResourceDialog({
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t('GatewayResourceDialogs.delete.title', { resource: resourceLabel })}</DialogTitle>
@@ -153,88 +177,123 @@ export function DeleteResourceDialog({
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 2. Firewall Rule · Push
+// 2. Firewall Rule · Push / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyRule: GatewayRulePushRequest = {
-  action: 'allow',
-  protocol: 'any',
-  source_address: '',
-  source_port: '',
-  dest_address: '',
-  dest_port: '',
-  description: '',
-  enabled: true,
-  log: false,
-  interface: '',
-};
-
-export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId, vendor, rule, vendorRuleId }: BaseDialogProps & {
+  vendor?: string;
+  /** The rule row to edit (in its vendor's words) and the id it is written by; both absent for a new rule. */
+  rule?: any | null;
+  vendorRuleId?: string | null;
+}) {
   const { t } = useTranslation('firewall');
-  const [form, setForm] = useState<GatewayRulePushRequest>({ ...emptyRule });
-  const set = (k: keyof GatewayRulePushRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const isEdit = !!rule && !!vendorRuleId;
+  const [form, setForm] = useState<RuleForm>({ ...emptyRuleForm });
+  const [before, setBefore] = useState(() => ({ form: { ...emptyRuleForm }, sequence: '' }));
+  const set = <K extends keyof RuleForm>(k: K, v: RuleForm[K]) => setForm((p) => ({ ...p, [k]: v }));
+  // OPNsense only: where the rule goes. Left empty, OPNsense adds it after every
+  // existing rule, where a block rule does nothing for traffic already passed.
+  const positioned = vendor === 'opnsense';
+  const [position, setPosition] = useState('');
+  const positionValue = position.trim() === '' ? null : Number(position);
+  const positionValid = positionValue === null || (Number.isInteger(positionValue) && positionValue >= 1 && positionValue <= 999999);
+  const positionHintId = useId();
+  const enabledId = useId();
+  const logId = useId();
 
-  useEffect(() => { if (open) setForm({ ...emptyRule }); }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const start = isEdit ? ruleToForm(rule) : { form: { ...emptyRuleForm }, sequence: '' };
+    setBefore(start);
+    setForm({ ...start.form });
+    setPosition(start.sequence);
+  }, [open, isEdit, rule]);
+
+  const edits = isEdit ? ruleEdits(before, form, position, positioned) : null;
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.pushRule(gatewayId, form),
+    () => isEdit
+      // D5: the rule as the list returned it, untouched, so the gateway refuses the edit if it changed since.
+      ? gatewayApi.updateFirewallRule(gatewayId, vendorRuleId!, { ...edits!, opened: rule as Record<string, unknown> })
+      : gatewayApi.pushRule(gatewayId, positioned && positionValue !== null ? { ...form, sequence: positionValue } : form),
     ['firewall-rules'],
-    t('GatewayResourceDialogs.rule.successMsg'),
+    isEdit ? t('GatewayResourceDialogs.rule.updated') : t('GatewayResourceDialogs.rule.successMsg'),
     () => onOpenChange(false),
   );
 
+  // A value the device has that the lists do not name (pfSense's ``ipv6-icmp``) stays selectable as it is.
+  const actions: string[] = (RULE_ACTIONS as readonly string[]).includes(form.action) ? [...RULE_ACTIONS] : [...RULE_ACTIONS, form.action];
+  const protocols: string[] = (RULE_PROTOCOLS as readonly string[]).includes(form.protocol) ? [...RULE_PROTOCOLS] : [...RULE_PROTOCOLS, form.protocol];
+  const protocolLabel = (p: string) => (p === 'any' ? t('GatewayResourceDialogs.options.any') : p.toUpperCase());
+  const actionLabel = (a: string) => (RULE_ACTIONS as readonly string[]).includes(a) ? t(`GatewayResourceDialogs.options.${a}`) : a;
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.rule.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.rule.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.rule.titleEdit') : t('GatewayResourceDialogs.rule.title')}</DialogTitle>
+          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.rule.descriptionEdit') : t('GatewayResourceDialogs.rule.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!isEdit || edits) mutation.mutate(); }}>
         <div className="space-y-4 py-2">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>{t('GatewayResourceDialogs.fields.action')}</Label>
-              <Select value={form.action} onValueChange={(v) => set('action', v as any)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+              <Select value={form.action} onValueChange={(v) => set('action', v)}>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.action')}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="allow">{t('GatewayResourceDialogs.options.allow')}</SelectItem>
-                  <SelectItem value="block">{t('GatewayResourceDialogs.options.block')}</SelectItem>
-                  <SelectItem value="reject">{t('GatewayResourceDialogs.options.reject')}</SelectItem>
+                  {actions.map((a) => <SelectItem key={a} value={a}>{actionLabel(a)}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
             <div>
               <Label>{t('GatewayResourceDialogs.fields.protocol')}</Label>
               <Select value={form.protocol || 'any'} onValueChange={(v) => set('protocol', v)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.protocol')}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="any">{t('GatewayResourceDialogs.options.any')}</SelectItem>
-                  <SelectItem value="tcp">TCP</SelectItem>
-                  <SelectItem value="udp">UDP</SelectItem>
-                  <SelectItem value="tcp/udp">TCP/UDP</SelectItem>
-                  <SelectItem value="icmp">ICMP</SelectItem>
+                  {protocols.map((p) => <SelectItem key={p} value={p}>{protocolLabel(p)}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_address || ''} onChange={(e) => set('source_address', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.sourcePort')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_port || ''} onChange={(e) => set('source_port', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><CheckedInput check="addressList" aria-label={t('GatewayResourceDialogs.fields.source')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_address} onChange={(e) => set('source_address', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.sourcePort')}</Label><CheckedInput check="port" aria-label={t('GatewayResourceDialogs.fields.sourcePort')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_port} onChange={(e) => set('source_port', e.target.value)} /></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.dest_address || ''} onChange={(e) => set('dest_address', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.destinationPort')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.dest_port || ''} onChange={(e) => set('dest_port', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><CheckedInput check="addressList" aria-label={t('GatewayResourceDialogs.fields.destination')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.dest_address} onChange={(e) => set('dest_address', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.destinationPort')}</Label><CheckedInput check="port" aria-label={t('GatewayResourceDialogs.fields.destinationPort')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.dest_port} onChange={(e) => set('dest_port', e.target.value)} /></div>
           </div>
-          <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.interfaceList')} value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder={t('GatewayResourceDialogs.placeholders.interfaceList')} value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
+          {positioned && (
+            <div>
+              <Label>{t('GatewayResourceDialogs.fields.sequence')}</Label>
+              <Input aria-label={t('GatewayResourceDialogs.fields.sequence')} aria-describedby={positionHintId} aria-invalid={!positionValid} type="number" inputMode="numeric" min={1} max={999999} step={1} placeholder={isEdit ? undefined : t('GatewayResourceDialogs.placeholders.positionLast')} value={position} onChange={(e) => setPosition(e.target.value)} />
+              <p id={positionHintId} className="mt-1 text-xs text-muted-foreground">{isEdit ? t('GatewayResourceDialogs.rule.moveHint') : t('GatewayResourceDialogs.rule.positionHint')}</p>
+            </div>
+          )}
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <div className="flex items-center gap-2">
+              <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+              <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch id={logId} checked={form.log} onCheckedChange={(v) => set('log', v)} />
+              <Label htmlFor={logId}>{t('GatewayResourceDialogs.fields.logMatches')}</Label>
+            </div>
+          </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.pushing')}</> : t('GatewayResourceDialogs.actions.pushRule')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || netProblem('addressList', form.source_address) || netProblem('port', form.source_port) || netProblem('addressList', form.dest_address) || netProblem('port', form.dest_port) || !positionValid || (isEdit && !edits)}>
+            {mutation.isPending
+              ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.pushing')}</>
+              : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.pushRule')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -254,39 +313,41 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
 
   useEffect(() => {
     if (item) {
-      setForm({ hostname: item.hostname || item.host || '', domain: item.domain || '', server: item.server || firstOf(item.ip) || item.value || '', description: item.description || '', enabled: item.enabled !== false });
+      setForm({ hostname: item.hostname || item.host || '', domain: item.domain || '', server: item.server || firstOf(item.ip) || item.value || '', description: item.description || '', enabled: flagOn(item.enabled, true) });
     } else if (open) { setForm({ ...emptyDns }); }
   }, [item, open]);
 
   const mutation = useWriteMutation(
     gatewayId,
     () => isEdit
-      ? gatewayApi.updateDNSOverride(gatewayId, item.uuid || item.id, form)
-      : gatewayApi.createDNSOverride(gatewayId, form),
+      ? gatewayApi.updateDNSOverride(gatewayId, item.uuid || item.id, trimFormText(form))
+      : gatewayApi.createDNSOverride(gatewayId, trimFormText(form)),
     ['dns-overrides'],
     isEdit ? t('GatewayResourceDialogs.dnsOverride.updated') : t('GatewayResourceDialogs.dnsOverride.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.dnsOverride.titleEdit') : t('GatewayResourceDialogs.dnsOverride.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.dnsOverride.description')}</DialogDescription>
+          <DialogDescription>{t('GatewayResourceDialogs.dnsOverride.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.hostname} onChange={(e) => set('hostname', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.domain')}</Label><Input placeholder="example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}</Label><Input placeholder="192.168.1.100" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.hostname')} placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.hostname} onChange={(e) => set('hostname', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.domain')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.domain')} placeholder="example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.ipAddress')} placeholder="192.168.1.100" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.hostname || !form.domain || !form.server}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || netProblem('address', form.server) || isBlank(form.hostname) || isBlank(form.domain) || isBlank(form.server)}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -305,12 +366,12 @@ export function DNSDomainOverrideFormDialog({ open, onOpenChange, gatewayId, ite
   const [form, setForm] = useState<DnsDomainForm>({ ...emptyDnsDomain });
   const set = (k: keyof DnsDomainForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
   const payload = (): DNSDomainOverrideRequest => ({
-    domain: form.domain, server: withPort(form.server, form.port), description: form.description, enabled: form.enabled,
+    domain: form.domain.trim(), server: withPort(form.server.trim(), form.port), description: form.description?.trim(), enabled: form.enabled,
   });
 
   useEffect(() => {
     if (item) {
-      setForm({ domain: item.domain || '', ...splitPort(String(item.server || '')), ...(item.port ? { port: Number(item.port) } : {}), description: item.description || '', enabled: item.enabled !== false });
+      setForm({ domain: item.domain || '', ...splitPort(String(item.server || '')), ...(item.port ? { port: Number(item.port) } : {}), description: item.description || '', enabled: flagOn(item.enabled, true) });
     } else if (open) { setForm({ ...emptyDnsDomain }); }
   }, [item, open]);
 
@@ -325,24 +386,26 @@ export function DNSDomainOverrideFormDialog({ open, onOpenChange, gatewayId, ite
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.dnsDomainOverride.titleEdit') : t('GatewayResourceDialogs.dnsDomainOverride.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.dnsDomainOverride.description')}</DialogDescription>
+          <DialogDescription>{t('GatewayResourceDialogs.dnsDomainOverride.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.domain')}</Label><Input placeholder="corp.example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.dnsServer')}</Label><Input placeholder="10.0.0.1" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.port')}</Label><Input type="number" value={form.port || 53} onChange={(e) => set('port', parseInt(e.target.value) || 53)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.domain')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.domain')} placeholder="corp.example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.dnsServer')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.dnsServer')} placeholder="10.0.0.1" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.port')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.port')} min={1} max={65535} value={form.port || 53} onValueChange={(n) => set('port', n)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.domain || !form.server}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || netProblem('address', form.server) || isBlank(form.domain) || isBlank(form.server)}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -362,40 +425,42 @@ export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, ite
 
   useEffect(() => {
     if (item) {
-      setForm({ mac_address: item.mac_address || item.mac || '', ip_address: item.ip_address || item.ipaddr || item.ip || '', hostname: item.hostname || '', description: item.description || '', interface: item.interface || 'lan' });
+      setForm({ mac_address: item.mac_address || item.mac || '', ip_address: item.ip_address || item.ipaddr || item.ip || '', hostname: item.hostname || '', description: item.description || '', interface: item.interface || item.parent_id || 'lan' });
     } else if (open) { setForm({ ...emptyDhcpStatic }); }
   }, [item, open]);
 
   const mutation = useWriteMutation(
     gatewayId,
     () => isEdit
-      ? gatewayApi.updateDHCPStaticMapping(gatewayId, item.uuid || item.id, form)
-      : gatewayApi.createDHCPStaticMapping(gatewayId, form),
+      ? gatewayApi.updateDHCPStaticMapping(gatewayId, item.uuid || item.id, trimFormText(form))
+      : gatewayApi.createDHCPStaticMapping(gatewayId, trimFormText(form)),
     ['dhcp-static'],
     isEdit ? t('GatewayResourceDialogs.dhcpStatic.updated') : t('GatewayResourceDialogs.dhcpStatic.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.dhcpStatic.titleEdit') : t('GatewayResourceDialogs.dhcpStatic.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.dhcpStatic.description')}</DialogDescription>
+          <DialogDescription>{t('GatewayResourceDialogs.dhcpStatic.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.macAddress')}</Label><Input placeholder="00:11:22:33:44:55" value={form.mac_address} onChange={(e) => set('mac_address', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}</Label><Input placeholder="192.168.1.150" value={form.ip_address} onChange={(e) => set('ip_address', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input placeholder="my-server" value={form.hostname || ''} onChange={(e) => set('hostname', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input placeholder="lan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.macAddress')}<RequiredMark /></Label><CheckedInput required check="mac" aria-label={t('GatewayResourceDialogs.fields.macAddress')} placeholder="00:11:22:33:44:55" value={form.mac_address} onChange={(e) => set('mac_address', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.ipAddress')} placeholder="192.168.1.150" value={form.ip_address} onChange={(e) => set('ip_address', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.hostname')} placeholder="my-server" value={form.hostname || ''} onChange={(e) => set('hostname', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="lan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.mac_address || !form.ip_address}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || netProblem('mac', form.mac_address) || netProblem('address', form.ip_address) || isBlank(form.mac_address) || isBlank(form.ip_address)}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -422,7 +487,7 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
         source_net: item.source_net || item.src_address || item.source || '', source_port: item.source_port || item.src_port || '',
         destination_port: item.destination_port || item.dst_port || item.port || '',
         target_ip: item.target_ip || item.target || '', target_port: item.target_port || '',
-        description: item.description || '', enabled: item.enabled !== false,
+        description: item.description || '', enabled: flagOn(item.enabled, true),
       });
     } else if (open) { setForm({ ...emptyPortFwd }); }
   }, [item, open]);
@@ -430,27 +495,28 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
   const mutation = useWriteMutation(
     gatewayId,
     () => isEdit
-      ? gatewayApi.updatePortForward(gatewayId, item.uuid || item.id, form)
-      : gatewayApi.createPortForward(gatewayId, form),
+      ? gatewayApi.updatePortForward(gatewayId, item.uuid || item.id, { ...trimFormText(form), opened: item })
+      : gatewayApi.createPortForward(gatewayId, trimFormText(form)),
     ['port-forwards'],
     isEdit ? t('GatewayResourceDialogs.portForward.updated') : t('GatewayResourceDialogs.portForward.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.portForward.titleEdit') : t('GatewayResourceDialogs.portForward.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.portForward.description')}</DialogDescription>
+          <DialogDescription>{t('GatewayResourceDialogs.portForward.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
             <div>
               <Label>{t('GatewayResourceDialogs.fields.protocol')}</Label>
               <Select value={form.protocol} onValueChange={(v) => set('protocol', v)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.protocol')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="tcp">TCP</SelectItem>
                   <SelectItem value="udp">UDP</SelectItem>
@@ -460,69 +526,85 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.extPort')}</Label><Input placeholder="8080" value={form.destination_port} onChange={(e) => set('destination_port', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.targetIp')}</Label><Input placeholder="192.168.1.150" value={form.target_ip} onChange={(e) => set('target_ip', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.extPort')}<RequiredMark /></Label><CheckedInput required check="port" aria-label={t('GatewayResourceDialogs.fields.extPort')} placeholder="8080" value={form.destination_port} onChange={(e) => set('destination_port', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.targetIp')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.targetIp')} placeholder="192.168.1.150" value={form.target_ip} onChange={(e) => set('target_ip', e.target.value)} /></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.targetPort')}</Label><Input placeholder="80" value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.targetPort')}<RequiredMark /></Label><CheckedInput required check="port" aria-label={t('GatewayResourceDialogs.fields.targetPort')} placeholder="80" value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.srcAddressOpt')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
           </div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.destination_port || !form.target_ip || !form.target_port}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || netProblem('port', form.destination_port) || netProblem('address', form.target_ip) || netProblem('port', form.target_port) || isBlank(form.destination_port) || isBlank(form.target_ip) || isBlank(form.target_port)}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 7. Source NAT Rule · Create
+// 7. Source NAT Rule · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptySNAT: SourceNATRuleRequest = {
-  interface: 'wan', protocol: '', source_net: '', destination_net: '', target: '', description: '', enabled: true,
+const emptySNAT: SourceNatForm = {
+  interface: 'wan', source_net: '', destination_net: '', target: '', description: '', enabled: true,
 };
 
-export function SourceNATFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
   const { t } = useTranslation('firewall');
-  const [form, setForm] = useState<SourceNATRuleRequest>({ ...emptySNAT });
-  const set = (k: keyof SourceNATRuleRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const isEdit = !!item;
+  const enabledId = useId();
+  const initial = useMemo(() => (item ? sourceNatFormFromRow(item) : { ...emptySNAT }), [item]);
+  const [form, setForm] = useState<SourceNatForm>(initial);
+  const set = (k: keyof SourceNatForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
-  useEffect(() => { if (open) setForm({ ...emptySNAT }); }, [open]);
+  useEffect(() => { if (open) setForm(initial); }, [open, initial]);
 
+  const changes = isEdit ? sourceNatChanges(initial, form) : null;
+  const unchanged = !!changes && Object.keys(changes).length === 0;
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createSourceNATRule(gatewayId, form),
+    () => isEdit
+      ? gatewayApi.updateSourceNATRule(gatewayId, rowWriteId(item)!, { ...sourceNatChanges(initial, form), opened: item })
+      : gatewayApi.createSourceNATRule(gatewayId, form),
     ['nat-rules'],
-    t('GatewayResourceDialogs.sourceNat.created'),
+    isEdit ? t('GatewayResourceDialogs.sourceNat.updated') : t('GatewayResourceDialogs.sourceNat.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.sourceNat.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.sourceNat.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.sourceNat.titleEdit') : t('GatewayResourceDialogs.sourceNat.title')}</DialogTitle>
+          <DialogDescription>{t('GatewayResourceDialogs.sourceNat.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.sourceNetwork')}</Label><Input placeholder="192.168.1.0/24" value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.destinationNetwork')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination_net || ''} onChange={(e) => set('destination_net', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.natTarget')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.interfaceAddress')} value={form.target || ''} onChange={(e) => set('target', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.interface')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.sourceNetwork')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.sourceNetwork')} placeholder="192.168.1.0/24" value={form.source_net} onChange={(e) => set('source_net', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.destinationNetwork')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.destinationNetwork')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination_net} onChange={(e) => set('destination_net', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.natTarget')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.natTarget')} placeholder={t('GatewayResourceDialogs.placeholders.interfaceAddress')} value={form.target} onChange={(e) => set('target', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
+          <div className="flex items-center gap-2">
+            <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+            <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+          </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.interface}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.creating')}</> : t('GatewayResourceDialogs.actions.create')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || unchanged || netProblem('address', form.source_net) || netProblem('address', form.destination_net) || netProblem('address', form.target) || !form.interface.trim()}>
+            {mutation.isPending
+              ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</>
+              : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -536,7 +618,8 @@ const ALIAS_TYPES = ['host', 'network', 'port', 'url', 'geoip', 'mac', 'external
 
 const aliasSchema = z.object({
   name: z.string().min(1, 'Name is required'),
-  type: z.enum(ALIAS_TYPES),
+  // A string, not ALIAS_TYPES: an edit keeps a type the list does not offer (an OPNsense network group, ASN ...).
+  type: z.string().min(1),
   content: z
     .array(z.object({ value: z.string().min(1, 'Required') }))
     .min(1, 'At least one entry is required'),
@@ -553,9 +636,12 @@ const emptyAliasForm: AliasFormValues = {
   enabled: true,
 };
 
-export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
+export function AliasFormDialog({ open, onOpenChange, gatewayId, item, vendor }: EditableDialogProps<any> & { vendor?: string }) {
   const { t } = useTranslation('firewall');
   const isEdit = !!item;
+  // OpenWrt aliases are fw4 address sets: the router takes hosts and networks only and refuses the other types.
+  const isOpenWrt = vendor === 'openwrt';
+  const typeOptions: readonly string[] = isOpenWrt ? OPENWRT_ALIAS_TYPES : ALIAS_TYPES;
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -564,17 +650,18 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
   const defaults: AliasFormValues = item
     ? {
         name: item.name || '',
-        type: (ALIAS_TYPES as readonly string[]).includes(item.type) ? item.type : 'host',
+        // OPNsense rows carry `alias_type` (the API's name), pfSense rows `type`.
+        // A type the list does not offer is kept (opened as "host", saving changed it).
+        type: (item.alias_type ?? item.type) || 'host',
         content: (() => {
-          const c = Array.isArray(item.content)
-            ? item.content
-            : (item.content || '').split(',').map((s: string) => s.trim()).filter(Boolean);
+          // OpenWrt sends the set's `entries`, MikroTik `members`; reading only `content` opened them empty.
+          const c = aliasEntries(item);
           return c.length > 0
             ? c.map((v: string) => ({ value: v }))
             : [{ value: '' }];
         })(),
         description: item.description || '',
-        enabled: item.enabled !== false,
+        enabled: flagOn(item.enabled, true),
       }
     : emptyAliasForm;
 
@@ -583,7 +670,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
       open={open}
       onOpenChange={onOpenChange}
       title={isEdit ? t('GatewayResourceDialogs.alias.titleEdit') : t('GatewayResourceDialogs.alias.titleNew')}
-      description={t('GatewayResourceDialogs.alias.description')}
+      description={`${isOpenWrt ? t('GatewayResourceDialogs.alias.descriptionOpenwrt') : t('GatewayResourceDialogs.alias.description')} ${t('GatewayResourceDialogs.writesNow')}`}
       schema={aliasSchema}
       defaultValues={defaults}
       submitLabel={isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
@@ -596,13 +683,24 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
           description: values.description,
           enabled: values.enabled,
         };
-        if (isEdit) {
-          await gatewayApi.updateAlias(gatewayId, item.uuid || item.id, payload);
-        } else {
-          await gatewayApi.createAlias(gatewayId, payload);
+        let res: unknown;
+        try {
+          if (isEdit) {
+            await gatewayApi.updateAlias(gatewayId, item.uuid || item.id, payload);
+          } else {
+            res = await gatewayApi.createAlias(gatewayId, payload);
+          }
+        } finally {
+          // Also after a refusal (404: the alias was deleted on the firewall), so the list shows what it now holds;
+          // the dialog still shows the reason.
+          queryClient.invalidateQueries({ queryKey: ['gateways', gatewayId, 'aliases'] });
         }
-        queryClient.invalidateQueries({ queryKey: ['gateways', gatewayId, 'aliases'] });
-        toast({ title: t('GatewayResourceDialogs.toast.successTitle'), description: isEdit ? t('GatewayResourceDialogs.alias.updated') : t('GatewayResourceDialogs.alias.created') });
+        toast({
+          title: t('GatewayResourceDialogs.toast.successTitle'),
+          description: isEdit
+            ? t('GatewayResourceDialogs.alias.updated')
+            : alreadyExisted(res) ? t('GatewayResourceDialogs.toast.alreadyExisted') : t('GatewayResourceDialogs.alias.created'),
+        });
         onOpenChange(false);
       }}
     >
@@ -615,7 +713,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
               <FormItem>
                 <FormLabel>{t('GatewayResourceDialogs.fields.name')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="my_servers" disabled={isEdit} {...field} />
+                  <Input verbatim placeholder="my_servers" disabled={isEdit} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -632,13 +730,12 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
                     <SelectTrigger><SelectValue /></SelectTrigger>
                   </FormControl>
                   <SelectContent>
-                    <SelectItem value="host">{t('GatewayResourceDialogs.aliasTypes.host')}</SelectItem>
-                    <SelectItem value="network">{t('GatewayResourceDialogs.aliasTypes.network')}</SelectItem>
-                    <SelectItem value="port">{t('GatewayResourceDialogs.aliasTypes.port')}</SelectItem>
-                    <SelectItem value="url">{t('GatewayResourceDialogs.aliasTypes.url')}</SelectItem>
-                    <SelectItem value="geoip">GeoIP</SelectItem>
-                    <SelectItem value="mac">MAC</SelectItem>
-                    <SelectItem value="external">{t('GatewayResourceDialogs.aliasTypes.external')}</SelectItem>
+                    {typeOptions.map((type) => (
+                      <SelectItem key={type} value={type}>{t(aliasTypeKey(type) ?? type)}</SelectItem>
+                    ))}
+                    {isEdit && defaults.type && !typeOptions.includes(defaults.type) && (
+                      <SelectItem value={defaults.type}>{aliasTypeKey(defaults.type) ? t(aliasTypeKey(defaults.type)!) : defaults.type}</SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
                 <FormMessage />
@@ -651,7 +748,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
             defaultItem={{ value: '' }}
             addLabel={t('GatewayResourceDialogs.alias.addEntry')}
             label={t('GatewayResourceDialogs.alias.contentLabel')}
-            description={t('GatewayResourceDialogs.alias.contentDescription')}
+            description={isOpenWrt ? t('GatewayResourceDialogs.alias.contentDescriptionOpenwrt') : t('GatewayResourceDialogs.alias.contentDescription')}
             minItems={1}
             emptyState={{
               icon: ListChecks,
@@ -680,7 +777,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
                   size="icon"
                   onClick={() => remove()}
                   disabled={removeDisabled}
-                  aria-label={t('GatewayResourceDialogs.alias.removeEntry', { index: index + 1 })}
+                  aria-label={t('GatewayResourceDialogs.alias.removeEntry', { index: index + 1 })} title={t('GatewayResourceDialogs.alias.removeEntry', { index: index + 1 })}
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -707,134 +804,227 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item }: Editabl
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 9. WireGuard Server · Create
+// 9. WireGuard Server · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyWGServer: WireGuardServerRequest = { name: '', listen_port: 51820, tunnel_address: '', enabled: true };
+const emptyWGServer: WireGuardServerForm = { name: '', listen_port: 51820, tunnel: '', enabled: true };
 
-export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
   const { t } = useTranslation('firewall');
-  const [form, setForm] = useState<WireGuardServerRequest>({ ...emptyWGServer });
-  const [tunnelStr, setTunnelStr] = useState('');
-  const set = (k: keyof WireGuardServerRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const isEdit = !!item;
+  const enabledId = useId();
+  const initial = useMemo(() => (item ? wireGuardServerFormFromRow(item) : { ...emptyWGServer }), [item]);
+  const [form, setForm] = useState<WireGuardServerForm>(initial);
+  const set = (k: keyof WireGuardServerForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
-  useEffect(() => { if (open) { setForm({ ...emptyWGServer }); setTunnelStr(''); } }, [open]);
+  useEffect(() => { if (open) setForm(initial); }, [open, initial]);
 
+  const changes = isEdit ? wireGuardServerChanges(initial, form) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createWireGuardServer(gatewayId, { ...form, tunnel_address: tunnelStr.trim() }),
+    () => isEdit
+      ? gatewayApi.updateWireGuardServer(gatewayId, rowWriteId(item)!, wireGuardServerChanges(initial, form)!)
+      : gatewayApi.createWireGuardServer(gatewayId, { name: form.name, listen_port: form.listen_port, tunnel_address: form.tunnel.trim(), enabled: form.enabled }),
     ['wireguard'],
-    t('GatewayResourceDialogs.wireGuardServer.created'),
+    isEdit ? t('GatewayResourceDialogs.wireGuardServer.updated') : t('GatewayResourceDialogs.wireGuardServer.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.wireGuardServer.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.wireGuardServer.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.wireGuardServer.titleEdit') : t('GatewayResourceDialogs.wireGuardServer.title')}</DialogTitle>
+          <DialogDescription>{t('GatewayResourceDialogs.wireGuardServer.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.name')}</Label><Input placeholder="wg0" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.listenPort')}</Label><Input type="number" value={form.listen_port} onChange={(e) => set('listen_port', parseInt(e.target.value) || 51820)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.tunnelAddresses')}</Label><Input placeholder="10.10.10.1/24" value={tunnelStr} onChange={(e) => setTunnelStr(e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.name')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.name')} placeholder="wg0" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.listenPort')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.listenPort')} min={1} max={65535} value={form.listen_port} onValueChange={(n) => set('listen_port', n)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.tunnelAddresses')}<RequiredMark /></Label><CheckedInput required check="addressList" aria-label={t('GatewayResourceDialogs.fields.tunnelAddresses')} placeholder="10.10.10.1/24" value={form.tunnel} onChange={(e) => set('tunnel', e.target.value)} /></div>
+          <div className="flex items-center gap-2">
+            <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+            <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+          </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.name || !tunnelStr.trim()}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.creating')}</> : t('GatewayResourceDialogs.actions.create')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || (isEdit && !changes) || netProblem('addressList', form.tunnel) || !form.name.trim() || !form.tunnel.trim()}>
+            {mutation.isPending
+              ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</>
+              : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 10. WireGuard Peer · Create
+// 10. WireGuard Peer · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyWGPeer: WireGuardPeerRequest = { name: '', public_key: '', tunnel_address: '', keepalive: 25, enabled: true };
+const emptyWGPeer: WireGuardPeerForm = { server: '', name: '', public_key: '', allowed: '', endpoint: '', keepalive: 25, enabled: true };
 
-export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
   const { t } = useTranslation('firewall');
-  const [form, setForm] = useState<WireGuardPeerRequest>({ ...emptyWGPeer });
-  const [allowedStr, setAllowedStr] = useState('');
-  const [endpointStr, setEndpointStr] = useState('');
-  const set = (k: keyof WireGuardPeerRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const isEdit = !!item;
+  const enabledId = useId();
 
-  useEffect(() => { if (open) { setForm({ ...emptyWGPeer }); setAllowedStr(''); setEndpointStr(''); } }, [open]);
+  // The server the peer belongs to (same query and row id as the VPN tab). With
+  // one server it is chosen for the operator; with several they must pick one.
+  const { data: wireguard } = useQuery({
+    queryKey: ['gateways', gatewayId, 'wireguard'],
+    queryFn: () => gatewayApi.getWireGuard(gatewayId),
+    enabled: open && !!gatewayId,
+  });
+  const serverRows = wireguard?.data?.servers;
+  const servers = wireGuardServerOptions(serverRows);
+  // The form resets when the dialog opens, not when the server list arrives (that wiped what was typed). An OPNsense
+  // peer's server is found in that list (the server's `peers`), so it joins `initial` once the list is there.
+  const base = useMemo(() => (item ? wireGuardPeerFormFromRow(item, undefined) : { ...emptyWGPeer }), [item]);
+  const owner = useMemo(() => (item ? wireGuardPeerFormFromRow(item, serverRows).server : ''), [item, serverRows]);
+  const initial = useMemo(() => ({ ...base, server: base.server || owner }), [base, owner]);
+  const [form, setForm] = useState<WireGuardPeerForm>(base);
+  const set = (k: keyof WireGuardPeerForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
+  useEffect(() => { if (open) setForm(base); }, [open, base]);
+
+  const server = form.server || (isEdit ? initial.server : servers.length === 1 ? servers[0].value : '');
+  const after = { ...form, server };
+  const changes = isEdit ? wireGuardPeerChanges(initial, after) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createWireGuardPeer(gatewayId, { ...form, tunnel_address: allowedStr.trim(), ...splitEndpoint(endpointStr) }),
+    () => isEdit
+      ? gatewayApi.updateWireGuardPeer(gatewayId, rowWriteId(item)!, wireGuardPeerChanges(initial, after)!)
+      : gatewayApi.createWireGuardPeer(gatewayId, {
+        name: form.name, public_key: form.public_key, server: server || null, tunnel_address: form.allowed.trim(),
+        keepalive: form.keepalive, enabled: form.enabled, ...splitEndpoint(form.endpoint),
+      }),
     ['wireguard'],
-    t('GatewayResourceDialogs.wireGuardPeer.created'),
+    isEdit ? t('GatewayResourceDialogs.wireGuardPeer.updated') : t('GatewayResourceDialogs.wireGuardPeer.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.wireGuardPeer.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.wireGuardPeer.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.wireGuardPeer.titleEdit') : t('GatewayResourceDialogs.wireGuardPeer.title')}</DialogTitle>
+          <DialogDescription>{t('GatewayResourceDialogs.wireGuardPeer.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.name')}</Label><Input placeholder="peer-laptop" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.publicKey')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.base64PublicKey')} value={form.public_key} onChange={(e) => set('public_key', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.allowedIps')}</Label><Input placeholder="10.10.10.2/32" value={allowedStr} onChange={(e) => setAllowedStr(e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.endpointOptional')}</Label><Input placeholder="vpn.example.com:51820" value={endpointStr} onChange={(e) => setEndpointStr(e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.keepalive')}</Label><Input type="number" value={form.keepalive || 25} onChange={(e) => set('keepalive', parseInt(e.target.value) || 25)} /></div>
+          <div>
+            <Label>{t('GatewayResourceDialogs.fields.wireGuardServer')}<RequiredMark /></Label>
+            <Select value={server} onValueChange={(v) => set('server', v)}>
+              <SelectTrigger aria-required="true" aria-label={t('GatewayResourceDialogs.fields.wireGuardServer')}>
+                <SelectValue placeholder={t('GatewayResourceDialogs.placeholders.chooseServer')} />
+              </SelectTrigger>
+              <SelectContent>
+                {servers.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div><Label>{t('GatewayResourceDialogs.fields.name')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.name')} placeholder="peer-laptop" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.publicKey')}{!isEdit && <RequiredMark />}</Label><Input required={!isEdit} aria-label={t('GatewayResourceDialogs.fields.publicKey')} placeholder={t('GatewayResourceDialogs.placeholders.base64PublicKey')} value={form.public_key} onChange={(e) => set('public_key', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.allowedIps')}<RequiredMark /></Label><CheckedInput required check="addressList" aria-label={t('GatewayResourceDialogs.fields.allowedIps')} placeholder="10.10.10.2/32" value={form.allowed} onChange={(e) => set('allowed', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.endpointOptional')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.endpointOptional')} placeholder="vpn.example.com:51820" value={form.endpoint} onChange={(e) => set('endpoint', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.keepalive')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.keepalive')} min={0} max={65535} value={form.keepalive} onValueChange={(n) => set('keepalive', n)} onClear={() => set('keepalive', null)} /></div>
+          <div className="flex items-center gap-2">
+            <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+            <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+          </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.name || !form.public_key || !allowedStr.trim()}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.creating')}</> : t('GatewayResourceDialogs.actions.create')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || (isEdit && !changes) || netProblem('addressList', form.allowed) || !server || !form.name.trim() || (!isEdit && !form.public_key.trim()) || !form.allowed.trim()}>
+            {mutation.isPending
+              ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</>
+              : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 11. OpenVPN Instance · Create
+// 11. OpenVPN Instance · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyOVPN: OpenVPNInstanceRequest = {
+const emptyOVPN: OpenVpnForm = {
   description: '', role: 'server', protocol: 'udp', port: 1194, enabled: true,
+  tunnel_network: '', certificate: '', remote: '',
 };
 
-export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId, vendor, item }: EditableDialogProps<any> & { vendor?: string }) {
   const { t } = useTranslation('firewall');
-  const [form, setForm] = useState<OpenVPNInstanceRequest>({ ...emptyOVPN });
-  const set = (k: keyof OpenVPNInstanceRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const isEdit = !!item;
+  const enabledId = useId();
+  const initial = useMemo(() => (item ? openVpnFormFromRow(item) : { ...emptyOVPN }), [item]);
+  const [form, setForm] = useState<OpenVpnForm>(initial);
+  const set = (k: keyof OpenVpnForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
-  useEffect(() => { if (open) setForm({ ...emptyOVPN }); }, [open]);
+  useEffect(() => { if (open) setForm(initial); }, [open, initial]);
+
+  // OPNsense (lab 26.7) and pfSense (lab 2.8.1): a server needs a tunnel network and a
+  // certificate signed by a CA on the firewall; a client needs its server's address and
+  // a certificate. Other vendors keep the plain form.
+  const pfsense = vendor === 'pfsense';
+  const certified = vendor === 'opnsense' || pfsense;
+  const { data: certs, isLoading: certsLoading, isError: certsFailed } = useQuery({
+    queryKey: ['gateways', gatewayId, 'certificates', 'certs'],
+    queryFn: () => gatewayApi.getCertificates(gatewayId),
+    enabled: open && certified && !!gatewayId,
+  });
+  const certificates = openVpnCertificateOptions(certs?.data?.certificates);
+  // An edit keeps the instance's own certificate (the list rows do not name it) unless one is picked.
+  const certificate = form.certificate || (!isEdit && certificates.length === 1 ? certificates[0].value : '');
+  const isServer = form.role !== 'client';
+  const changes = isEdit ? openVpnChanges(initial, { ...form, certificate }) : null;
+  const ready = !!form.description?.trim() && (isEdit
+    ? changes !== null
+      && !(isServer && initial.tunnel_network && !form.tunnel_network.trim())
+      && !(!isServer && initial.remote && !form.remote.trim())
+    : (!certified || (!!certificate && (isServer ? !!form.tunnel_network?.trim() : !!form.remote?.trim()))));
+  const protocols = ['udp', 'tcp', ...(['udp', 'tcp'].includes(form.protocol) ? [] : [form.protocol])];
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createOpenVPNInstance(gatewayId, form),
+    () => {
+      if (isEdit) return gatewayApi.updateOpenVPNInstance(gatewayId, rowWriteId(item)!, changes!);
+      const body: OpenVPNInstanceRequest = {
+        description: form.description.trim(), role: form.role, protocol: form.protocol, port: form.port, enabled: form.enabled,
+      };
+      if (certified) {
+        body.certificate = certificate;
+        if (isServer) body.tunnel_network = form.tunnel_network?.trim();
+        else body.remote = form.remote?.trim();
+      }
+      return gatewayApi.createOpenVPNInstance(gatewayId, body);
+    },
     ['openvpn'],
-    t('GatewayResourceDialogs.openVpn.created'),
+    isEdit ? t('GatewayResourceDialogs.openVpn.updated') : t('GatewayResourceDialogs.openVpn.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.openVpn.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.openVpn.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.openVpn.titleEdit') : t('GatewayResourceDialogs.openVpn.title')}</DialogTitle>
+          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.openVpn.descriptionEdit') : t('GatewayResourceDialogs.openVpn.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.officeVpn')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.description')} placeholder={t('GatewayResourceDialogs.placeholders.officeVpn')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
           <div>
             <Label>{t('GatewayResourceDialogs.fields.role')}</Label>
-            <Select value={form.role} onValueChange={(v) => set('role', v)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+            <Select value={form.role} onValueChange={(v) => set('role', v)} disabled={isEdit}>
+              <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.role')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="server">{t('GatewayResourceDialogs.options.server')}</SelectItem>
                 <SelectItem value="client">{t('GatewayResourceDialogs.options.client')}</SelectItem>
@@ -845,107 +1035,202 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId }: Bas
             <div>
               <Label>{t('GatewayResourceDialogs.fields.protocol')}</Label>
               <Select value={form.protocol || 'udp'} onValueChange={(v) => set('protocol', v)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.protocol')}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="udp">UDP</SelectItem>
-                  <SelectItem value="tcp">TCP</SelectItem>
+                  {protocols.map((p) => <SelectItem key={p} value={p}>{p.toUpperCase()}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
-            <div><Label>{t('GatewayResourceDialogs.fields.port')}</Label><Input type="number" value={form.port || 1194} onChange={(e) => set('port', parseInt(e.target.value) || 1194)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.port')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.port')} min={1} max={65535} value={form.port || 1194} onValueChange={(n) => set('port', n)} /></div>
           </div>
+          {(certified || isEdit) && (isServer ? (
+            <div><Label>{t('GatewayResourceDialogs.fields.tunnelNetwork')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.tunnelNetwork')} placeholder="10.8.0.0/24" value={form.tunnel_network || ''} onChange={(e) => set('tunnel_network', e.target.value)} /></div>
+          ) : (
+            <div><Label>{t('GatewayResourceDialogs.fields.remoteServer')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.remoteServer')} placeholder="vpn.example.com" value={form.remote || ''} onChange={(e) => set('remote', e.target.value)} /></div>
+          ))}
+          {/* An edit keeps the instance's certificate, so the field is there only to switch to another one. */}
+          {certified && (!isEdit || certificates.length > 0) && <div>
+            <Label>{t('GatewayResourceDialogs.fields.certificate')}</Label>
+            {certsFailed ? (
+              <p className="text-sm text-destructive">{t('GatewayResourceDialogs.openVpn.certificatesFailed')}</p>
+            ) : !certsLoading && certificates.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t(pfsense ? 'GatewayResourceDialogs.openVpn.noCertificatesPfsense' : 'GatewayResourceDialogs.openVpn.noCertificates')}</p>
+            ) : (
+              <Select value={certificate} onValueChange={(v) => set('certificate', v)}>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.certificate')}><SelectValue placeholder={isEdit ? t('GatewayResourceDialogs.openVpn.keepCertificate') : t('GatewayResourceDialogs.placeholders.chooseCertificate')} /></SelectTrigger>
+                <SelectContent>
+                  {certificates.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
+          </div>}
+          {isEdit && (
+            <div className="flex items-center gap-2">
+              <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+              <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+            </div>
+          )}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.description}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.creating')}</> : t('GatewayResourceDialogs.actions.create')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || netProblem('address', (form.tunnel_network || '')) || netProblem('address', (form.remote || '')) || !ready}>
+            {mutation.isPending
+              ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</>
+              : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 12. Static Route · Create
+// 12. Static Route · Create / Edit
 // ═══════════════════════════════════════════════════════════════════════
 
-const emptyRoute: StaticRouteRequest = { network: '', gateway: '', description: '', enabled: true };
+const emptyRoute: StaticRouteForm = { network: '', gateway: '', description: '', enabled: true };
 
-export function StaticRouteFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+/** Only the OpenWrt dialog sends an interface; elsewhere a new route's body has none. */
+function withoutInterface(form: StaticRouteForm): StaticRouteForm {
+  const rest = { ...form };
+  delete rest.interface;
+  return rest;
+}
+
+/**
+ * `interfaces`: the router's logical networks (OpenWrt only). When given, the dialog asks which one the route
+ * leaves through; a new route starts on lan, as the router would put it.
+ */
+export function StaticRouteFormDialog({ open, onOpenChange, gatewayId, item, interfaces }: EditableDialogProps<any> & { interfaces?: string[] }) {
   const { t } = useTranslation('firewall');
-  const [form, setForm] = useState<StaticRouteRequest>({ ...emptyRoute });
-  const set = (k: keyof StaticRouteRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const isEdit = !!item;
+  const enabledId = useId();
+  const ifaceKey = interfaces?.join(',');
+  const initial = useMemo(() => {
+    if (item) return staticRouteFormFromRow(item);
+    const names = ifaceKey ? ifaceKey.split(',') : [];
+    return names.length ? { ...emptyRoute, interface: names.includes('lan') ? 'lan' : names[0] } : { ...emptyRoute };
+  }, [item, ifaceKey]);
+  const ifaceOptions = interfaces ? [...new Set([initial.interface, ...interfaces].filter(Boolean) as string[])] : null;
+  const [form, setForm] = useState<StaticRouteForm>(initial);
+  const set = (k: keyof StaticRouteForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
-  useEffect(() => { if (open) setForm({ ...emptyRoute }); }, [open]);
+  useEffect(() => { if (open) setForm(initial); }, [open, initial]);
 
+  const changes = isEdit ? staticRouteChanges(initial, form) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createStaticRoute(gatewayId, form),
+    () => isEdit
+      ? gatewayApi.updateStaticRoute(gatewayId, rowWriteId(item)!, staticRouteChanges(initial, form)!)
+      : gatewayApi.createStaticRoute(gatewayId, interfaces ? form : withoutInterface(form)),
     ['static-routes', 'routing-table'],
-    t('GatewayResourceDialogs.staticRoute.created'),
+    isEdit ? t('GatewayResourceDialogs.staticRoute.updated') : t('GatewayResourceDialogs.staticRoute.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.staticRoute.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.staticRoute.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.staticRoute.titleEdit') : t('GatewayResourceDialogs.staticRoute.title')}</DialogTitle>
+          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.staticRoute.descriptionEdit') : t('GatewayResourceDialogs.staticRoute.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.destinationNetwork')}</Label><Input placeholder="10.0.0.0/8" value={form.network} onChange={(e) => set('network', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.gateway')}</Label><Input placeholder="192.168.1.1" value={form.gateway} onChange={(e) => set('gateway', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.destinationNetwork')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.destinationNetwork')} placeholder="10.0.0.0/8" value={form.network} onChange={(e) => set('network', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.gateway')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.gateway')} placeholder="192.168.1.1" value={form.gateway} onChange={(e) => set('gateway', e.target.value)} /></div>
+          {ifaceOptions && ifaceOptions.length > 0 && (
+            <div>
+              <Label>{t('GatewayResourceDialogs.fields.interface')}</Label>
+              <Select value={form.interface ?? ''} onValueChange={(v) => set('interface', v)}>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.interface')}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {ifaceOptions.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">{t('GatewayResourceDialogs.staticRoute.interfaceHint')}</p>
+            </div>
+          )}
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
+          <div className="flex items-center gap-2">
+            <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+            <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+          </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.network || !form.gateway}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.creating')}</> : t('GatewayResourceDialogs.actions.create')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || (isEdit && !changes) || netProblem('address', form.network) || netProblem('address', form.gateway) || !form.network.trim() || !form.gateway.trim()}>
+            {mutation.isPending
+              ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</>
+              : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
+/** The Enabled switch an edit dialog shows (a new pipe, queue or rule starts on). */
+function EnabledSwitch({ id, checked, onChange, label }: { id: string; checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Switch id={id} checked={checked} onCheckedChange={onChange} />
+      <Label htmlFor={id}>{label}</Label>
+    </div>
+  );
+}
+
 // ═══════════════════════════════════════════════════════════════════════
-// 13. Traffic Shaper Pipe · Create
+// 13. Traffic Shaper Pipe · Create / Edit (edit: OPNsense)
 // ═══════════════════════════════════════════════════════════════════════
 
 const emptyPipe: ShaperPipeRequest = { description: '', bandwidth: 100, bandwidth_metric: 'Mbit', enabled: true };
 
-export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId }: BaseDialogProps) {
+export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId, vendor, item }: EditableDialogProps<any> & { vendor?: string }) {
   const { t } = useTranslation('firewall');
+  const enabledId = useId();
+  const initial = useMemo<ShaperPipeForm | null>(() => (item ? shaperPipeFormFromRow(item) : null), [item]);
+  const isEdit = !!initial;
   const [form, setForm] = useState<ShaperPipeRequest>({ ...emptyPipe });
   const set = (k: keyof ShaperPipeRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  // OpenWrt shapes with SQM, one interface per pipe; an OPNsense pipe has none.
+  const sqm = vendor === 'openwrt';
 
-  useEffect(() => { if (open) setForm({ ...emptyPipe }); }, [open]);
+  useEffect(() => { if (open) setForm(initial ? { ...initial } : { ...emptyPipe }); }, [open, initial]);
 
+  const asForm = (): ShaperPipeForm => ({
+    description: (form.description ?? '').trim(), bandwidth: form.bandwidth, bandwidth_metric: form.bandwidth_metric ?? 'Kbit',
+    mask: form.mask ?? '', enabled: form.enabled ?? true,
+  });
+  const changes = initial ? shaperPipeChanges(initial, asForm()) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => gatewayApi.createShaperPipe(gatewayId, form),
+    () => initial
+      ? gatewayApi.updateShaperPipe(gatewayId, rowWriteId(item)!, changes!)
+      : gatewayApi.createShaperPipe(gatewayId, { ...trimFormText(form), interface: sqm ? (form.interface || '').trim() : null }),
     ['shaper-pipes'],
-    t('GatewayResourceDialogs.shaperPipe.created'),
+    isEdit ? t('GatewayResourceDialogs.shaperPipe.updated') : t('GatewayResourceDialogs.shaperPipe.created'),
     () => onOpenChange(false),
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('GatewayResourceDialogs.shaperPipe.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.shaperPipe.description')}</DialogDescription>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.shaperPipe.titleEdit') : t('GatewayResourceDialogs.shaperPipe.title')}</DialogTitle>
+          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.shaperPipe.descriptionEdit') : t('GatewayResourceDialogs.shaperPipe.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input placeholder={t('GatewayResourceDialogs.placeholders.uploadLimit')} value={form.description ?? ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.description')} placeholder={t('GatewayResourceDialogs.placeholders.uploadLimit')} value={form.description ?? ''} onChange={(e) => set('description', e.target.value)} /></div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.bandwidth')}</Label><Input type="number" value={form.bandwidth} onChange={(e) => set('bandwidth', parseInt(e.target.value) || 100)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.bandwidth')}<RequiredMark /></Label><IntegerInput required aria-label={t('GatewayResourceDialogs.fields.bandwidth')} min={0} value={form.bandwidth} onValueChange={(n) => set('bandwidth', n)} /></div>
             <div>
               <Label>{t('GatewayResourceDialogs.fields.unit')}</Label>
               <Select value={form.bandwidth_metric} onValueChange={(v) => set('bandwidth_metric', v)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.unit')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="Kbit">Kbit/s</SelectItem>
                   <SelectItem value="Mbit">Mbit/s</SelectItem>
@@ -954,14 +1239,205 @@ export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId }: BaseDial
               </Select>
             </div>
           </div>
-          <div><Label>{t('GatewayResourceDialogs.fields.mask')}</Label><Input placeholder="none / src-ip / dst-ip" value={form.mask || ''} onChange={(e) => set('mask', e.target.value)} /></div>
+          {sqm ? (
+            <div><Label>{t('GatewayResourceDialogs.fields.sqmInterface')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.sqmInterface')} placeholder="wan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
+          ) : (
+            <div><Label>{t('GatewayResourceDialogs.fields.mask')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.mask')} placeholder="none / src-ip / dst-ip" value={form.mask || ''} onChange={(e) => set('mask', e.target.value)} /></div>
+          )}
+          {isEdit && <EnabledSwitch id={enabledId} checked={form.enabled ?? true} onChange={(v) => set('enabled', v)} label={t('GatewayResourceDialogs.fields.ruleEnabled')} />}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !form.description || !form.bandwidth}>
-            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.creating')}</> : t('GatewayResourceDialogs.actions.create')}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || isBlank(form.description) || !form.bandwidth || (sqm && !(form.interface || '').trim()) || (isEdit && !changes)}>
+            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 13b. Traffic Shaper Queue · Create / Edit (edit: OPNsense)
+// ═══════════════════════════════════════════════════════════════════════
+
+const emptyQueue: ShaperQueueForm = { description: '', pipe: '', weight: 100, enabled: true };
+
+/** OPNsense needs a queue's pipe and description; the page's one-click "Add queue" sent neither. */
+export function ShaperQueueFormDialog({ open, onOpenChange, gatewayId, pipes, item }: EditableDialogProps<any> & { pipes: unknown }) {
+  const { t } = useTranslation('firewall');
+  const isEdit = !!item;
+  const enabledId = useId();
+  const initial = useMemo(() => (item ? shaperQueueFormFromRow(item) : { ...emptyQueue }), [item]);
+  const [form, setForm] = useState<ShaperQueueForm>(initial);
+  const set = (k: keyof ShaperQueueForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
+
+  useEffect(() => { if (open) setForm(initial); }, [open, initial]);
+
+  const pipeOptions = shaperOptions(pipes);
+  const pipe = form.pipe || (pipeOptions.length === 1 ? pipeOptions[0].value : '');
+  const changes = isEdit ? shaperQueueChanges(initial, { ...form, pipe }) : null;
+
+  const mutation = useWriteMutation(
+    gatewayId,
+    () => isEdit
+      ? gatewayApi.updateShaperQueue(gatewayId, rowWriteId(item)!, changes!)
+      : gatewayApi.createShaperQueue(gatewayId, { ...form, description: (form.description || '').trim(), pipe }),
+    ['shaper-queues'],
+    isEdit ? t('GatewayResourceDialogs.shaperQueue.updated') : t('GatewayResourceDialogs.shaperQueue.created'),
+    () => onOpenChange(false),
+  );
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.shaperQueue.titleEdit') : t('GatewayResourceDialogs.shaperQueue.title')}</DialogTitle>
+          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.shaperQueue.descriptionEdit') : t('GatewayResourceDialogs.shaperQueue.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+        </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+        <div className="space-y-3 py-2">
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div>
+            <Label>{t('GatewayResourceDialogs.fields.pipe')}<RequiredMark /></Label>
+            <Select value={pipe} onValueChange={(v) => set('pipe', v)}>
+              <SelectTrigger aria-required="true" aria-label={t('GatewayResourceDialogs.fields.pipe')}>
+                <SelectValue placeholder={t('GatewayResourceDialogs.placeholders.choosePipe')} />
+              </SelectTrigger>
+              <SelectContent>
+                {pipeOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div><Label>{t('GatewayResourceDialogs.fields.weight')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.weight')} min={1} max={100} value={form.weight ?? 100} onValueChange={(n) => set('weight', n)} /></div>
+          {isEdit && <EnabledSwitch id={enabledId} checked={form.enabled} onChange={(v) => set('enabled', v)} label={t('GatewayResourceDialogs.fields.ruleEnabled')} />}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || !(form.description || '').trim() || !pipe || (isEdit && !changes)}>
+            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
+          </Button>
+        </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 13c. Traffic Shaper Rule · Create / Edit (edit: OPNsense)
+// ═══════════════════════════════════════════════════════════════════════
+
+const emptyShaperRule: ShaperRuleRequest = {
+  description: '', sequence: 1, interface: 'wan', protocol: 'any', source: 'any', destination: 'any',
+  target_pipe: '', target_queue: '', direction: 'both', enabled: true,
+};
+
+/** OPNsense needs a rule's target (a pipe or a queue); the page's one-click "Add rule" sent none. */
+export function ShaperRuleFormDialog({ open, onOpenChange, gatewayId, pipes, queues, item }: EditableDialogProps<any> & { pipes: unknown; queues: unknown }) {
+  const { t } = useTranslation('firewall');
+  const isEdit = !!item;
+  const enabledId = useId();
+  const initial = useMemo<ShaperRuleForm | null>(() => (item ? shaperRuleFormFromRow(item) : null), [item]);
+  const [form, setForm] = useState<ShaperRuleRequest>({ ...emptyShaperRule });
+  const set = (k: keyof ShaperRuleRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+
+  useEffect(() => { if (open) setForm(initial ? { ...initial, direction: initial.direction ?? 'both' } : { ...emptyShaperRule }); }, [open, initial]);
+  const asForm = (): ShaperRuleForm => ({
+    description: form.description ?? '', sequence: form.sequence ?? 1, interface: form.interface ?? '', protocol: form.protocol ?? 'any',
+    source: form.source ?? '', destination: form.destination ?? '', target_pipe: form.target_pipe ?? '', target_queue: form.target_queue ?? '',
+    enabled: form.enabled ?? true, direction: initial?.direction === null ? null : ((form.direction || 'both') as ShaperDirection),
+  });
+  const changes = initial ? shaperRuleChanges(initial, asForm()) : null;
+  // An edit shows Direction when the row carries one (the read gives it since 2ea274694).
+  const showDirection = !isEdit || initial?.direction != null;
+
+  // One choice list: "pipe:<uuid>" or "queue:<uuid>".
+  const targets = [
+    ...shaperOptions(pipes).map((o) => ({ value: `pipe:${o.value}`, label: t('GatewayResourceDialogs.options.targetPipe', { name: o.label }) })),
+    ...shaperOptions(queues).map((o) => ({ value: `queue:${o.value}`, label: t('GatewayResourceDialogs.options.targetQueue', { name: o.label }) })),
+  ];
+  const target = form.target_queue ? `queue:${form.target_queue}` : form.target_pipe ? `pipe:${form.target_pipe}` : '';
+  const chooseTarget = (value: string) => {
+    const [kind, ...rest] = value.split(':');
+    const id = rest.join(':');
+    setForm((p) => ({ ...p, target_pipe: kind === 'pipe' ? id : '', target_queue: kind === 'queue' ? id : '' }));
+  };
+
+  const mutation = useWriteMutation(
+    gatewayId,
+    () => initial
+      ? gatewayApi.updateShaperRule(gatewayId, rowWriteId(item)!, changes!)
+      : gatewayApi.createShaperRule(gatewayId, { ...form, interface: (form.interface || '').trim() }),
+    ['shaper-rules'],
+    isEdit ? t('GatewayResourceDialogs.shaperRule.updated') : t('GatewayResourceDialogs.shaperRule.created'),
+    () => onOpenChange(false),
+  );
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
+      <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{isEdit ? t('GatewayResourceDialogs.shaperRule.titleEdit') : t('GatewayResourceDialogs.shaperRule.title')}</DialogTitle>
+          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.shaperRule.descriptionEdit') : t('GatewayResourceDialogs.shaperRule.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+        </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+        <div className="space-y-3 py-2">
+          <div>
+            <Label>{t('GatewayResourceDialogs.fields.shaperTarget')}<RequiredMark /></Label>
+            <Select value={target} onValueChange={chooseTarget}>
+              <SelectTrigger aria-required="true" aria-label={t('GatewayResourceDialogs.fields.shaperTarget')}>
+                <SelectValue placeholder={t('GatewayResourceDialogs.placeholders.chooseTarget')} />
+              </SelectTrigger>
+              <SelectContent>
+                {targets.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><Label>{t('GatewayResourceDialogs.fields.interface')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="wan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
+            <div>
+              <Label>{t('GatewayResourceDialogs.fields.protocol')}</Label>
+              <Select value={form.protocol || 'any'} onValueChange={(v) => set('protocol', v)}>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.protocol')}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">{t('GatewayResourceDialogs.options.any')}</SelectItem>
+                  <SelectItem value="tcp">TCP</SelectItem>
+                  <SelectItem value="udp">UDP</SelectItem>
+                  <SelectItem value="icmp">ICMP</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.source')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source || ''} onChange={(e) => set('source', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.destination')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination || ''} onChange={(e) => set('destination', e.target.value)} /></div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            {showDirection && <div>
+              <Label>{t('GatewayResourceDialogs.fields.direction')}</Label>
+              <Select value={form.direction || 'both'} onValueChange={(v) => set('direction', v)}>
+                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.direction')}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="both">{t('GatewayResourceDialogs.options.both')}</SelectItem>
+                  <SelectItem value="in">{t('GatewayResourceDialogs.options.in')}</SelectItem>
+                  <SelectItem value="out">{t('GatewayResourceDialogs.options.out')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>}
+            <div><Label>{t('GatewayResourceDialogs.fields.sequence')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.sequence')} min={1} value={form.sequence ?? 1} onValueChange={(n) => set('sequence', n)} /></div>
+          </div>
+          {isEdit && <EnabledSwitch id={enabledId} checked={form.enabled ?? true} onChange={(v) => set('enabled', v)} label={t('GatewayResourceDialogs.fields.ruleEnabled')} />}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || !target || !(form.interface || '').trim() || (isEdit && !changes)}>
+            {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
+          </Button>
+        </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -981,17 +1457,19 @@ export function IDSSettingsFormDialog({
   const [form, setForm] = useState({
     enabled: false,
     ips_mode: false,
-    pattern_matcher: 'aho-corasick',
+    pattern_matcher: 'default' as string,
     interfaces: '',
   });
   const set = (k: string, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  // Update writes every field, so it waits for the gateway's settings rather than writing the form's defaults.
+  const settingsKnown = !!currentSettings && typeof currentSettings === 'object' && Object.keys(currentSettings).length > 0;
 
   useEffect(() => {
     if (currentSettings && open) {
       setForm({
-        enabled: currentSettings.enabled ?? false,
+        enabled: flagOn(currentSettings.enabled),
         ips_mode: currentSettings.ips_mode ?? false,
-        pattern_matcher: currentSettings.pattern_matcher || 'aho-corasick',
+        pattern_matcher: idsMatcher(currentSettings.pattern_matcher),
         interfaces: Array.isArray(currentSettings.interfaces)
           ? currentSettings.interfaces.join(', ')
           : currentSettings.interfaces || '',
@@ -1013,34 +1491,46 @@ export function IDSSettingsFormDialog({
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!mutation.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{t('GatewayResourceDialogs.ids.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.ids.description')}</DialogDescription>
+          <DialogDescription>{t('GatewayResourceDialogs.ids.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (settingsKnown) mutation.mutate(); }}>
         <div className="space-y-3 py-2">
           <div className="flex items-center justify-between">
             <Label>{t('GatewayResourceDialogs.fields.idsEnabled')}</Label>
-            <Button variant={form.enabled ? 'default' : 'outline'} size="sm" onClick={() => set('enabled', !form.enabled)}>
+            <Button type="button" variant={form.enabled ? 'default' : 'outline'} size="sm" aria-label={t('GatewayResourceDialogs.fields.idsEnabled')} aria-pressed={!!form.enabled} onClick={() => set('enabled', !form.enabled)}>
               {form.enabled ? t('GatewayResourceDialogs.options.yes') : t('GatewayResourceDialogs.options.no')}
             </Button>
           </div>
           <div className="flex items-center justify-between">
             <Label>{t('GatewayResourceDialogs.fields.ipsMode')}</Label>
-            <Button variant={form.ips_mode ? 'destructive' : 'outline'} size="sm" onClick={() => set('ips_mode', !form.ips_mode)}>
+            <Button type="button" variant={form.ips_mode ? 'destructive' : 'outline'} size="sm" aria-label={t('GatewayResourceDialogs.fields.ipsMode')} aria-pressed={!!form.ips_mode} onClick={() => set('ips_mode', !form.ips_mode)}>
               {form.ips_mode ? t('GatewayResourceDialogs.options.active') : t('GatewayResourceDialogs.options.alertOnly')}
             </Button>
           </div>
-          <div><Label>{t('GatewayResourceDialogs.fields.patternMatcher')}</Label><Input value={form.pattern_matcher} onChange={(e) => set('pattern_matcher', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.interfacesCsv')}</Label><Input placeholder="lan, wan" value={form.interfaces} onChange={(e) => set('interfaces', e.target.value)} /></div>
+          <div>
+            <Label>{t('GatewayResourceDialogs.fields.patternMatcher')}</Label>
+            <Select value={form.pattern_matcher} onValueChange={(v) => set('pattern_matcher', v)}>
+              <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.patternMatcher')}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {IDS_MATCHERS.map((m) => (
+                  <SelectItem key={m} value={m}>{t(`GatewayResourceDialogs.options.matcher.${m}`)}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div><Label>{t('GatewayResourceDialogs.fields.interfacesCsv')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.interfacesCsv')} placeholder="lan, wan" value={form.interfaces} onChange={(e) => set('interfaces', e.target.value)} /></div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
+          <Button type="submit" disabled={mutation.isPending || !settingsKnown}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : t('GatewayResourceDialogs.actions.update')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

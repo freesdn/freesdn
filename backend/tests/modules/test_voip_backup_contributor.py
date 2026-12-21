@@ -130,7 +130,7 @@ def test_satisfies_protocol() -> None:
     c = VoipBackupContributor()
     assert isinstance(c, BackupContributor)
     assert c.contributor_id == "voip"
-    assert c.schema_version == "1.0.0"
+    assert c.schema_version == "1.1.0"
     assert c.depends_on == ("core",)  # FK ordering after core
     assert c.default_included is True
 
@@ -200,9 +200,9 @@ class TestCollect:
         payload = await VoipBackupContributor().collect(session, org, {})
 
         assert isinstance(payload, ContributorPayload)
-        assert payload.schema_version == "1.0.0"
+        assert payload.schema_version == "1.1.0"
         assert payload.counts == {
-            "pbx": 1, "extensions": 1, "ring_groups": 1, "config_templates": 1,
+            "pbx": 1, "extensions": 1, "ring_groups": 1, "config_templates": 1, "phones": 0,
         }
         assert payload.metadata["secrets_excluded"] is True
 
@@ -268,7 +268,7 @@ class TestCollect:
         payload = await VoipBackupContributor().collect(session, org, {})
 
         assert payload.counts == {
-            "pbx": 0, "extensions": 0, "ring_groups": 0, "config_templates": 0,
+            "pbx": 0, "extensions": 0, "ring_groups": 0, "config_templates": 0, "phones": 0,
         }
 
 
@@ -474,3 +474,34 @@ class TestRestore:
         # The existing row WAS mutated in place.
         assert existing.name == "NEW"
         assert existing.ip_address == "10.0.0.5"
+
+
+async def test_a_restored_pbx_does_not_bring_back_the_call_import_state() -> None:
+    """Release gate 09: a backup carries no call history, so the call import's
+    checkpoint restored with its PBX skipped the first import's backfill."""
+    site, pbx_id = uuid4(), uuid4()
+    session = FakeAsyncSession(execute_results=[[site]])
+    data = {
+        "pbx": [{"id": str(pbx_id), "site_id": str(site), "name": "HQ",
+                 "ip_address": "10.0.0.5",
+                 "settings": {"timezone": "UTC",
+                              "cdr_sync": {"status": "ok", "read_through": "2026-12-14"}}}],
+        "extensions": [], "ring_groups": [], "config_templates": [],
+    }
+    payload = ContributorPayload(schema_version="1.0.0", counts={}, data=data, metadata={})
+
+    await VoipBackupContributor().restore(session, uuid4(), payload, dry_run=False, options={})
+
+    assert [a.settings for a in session.added] == [{"timezone": "UTC"}]
+
+
+async def test_a_backup_does_not_export_the_call_import_state() -> None:
+    """Release gate 09: the call import's checkpoint describes this controller's
+    stored calls, which a backup does not carry."""
+    pbx = _pbx_row(settings={"timezone": "UTC",
+                             "cdr_sync": {"status": "ok", "read_through": "2026-12-14"}})
+    session = FakeAsyncSession(execute_results=[[pbx], [], [], []])
+
+    payload = await VoipBackupContributor().collect(session, uuid4(), {})
+
+    assert payload.data["pbx"][0]["settings"] == {"timezone": "UTC"}

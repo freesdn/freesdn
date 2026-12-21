@@ -73,6 +73,18 @@ describe('gateway configuration comparison availability', () => {
     if (changed) expect(screen.getByText('+new-owned-data')).toBeInTheDocument();
   });
 
+  it.each([true, false])('names the history entry it compared with, named=%s', (named) => {
+    // OPNsense: the entry before the running configuration (the last change).
+    show({ configDiffData: { data: {
+      ...complete,
+      compared_with: named
+        ? { filename: 'config-1.xml', timestamp: '2026-12-05T20:03:43+00:00', description: 'rule added' }
+        : null,
+    } } });
+    expect(screen.getByText(prefix + 'noChanges')).toBeInTheDocument();
+    expect(screen.queryByText(prefix + 'comparedWith') !== null).toBe(named);
+  });
+
   it('allows an explicit retry without triggering a device write', () => {
     const retry = vi.fn();
     show({ onRetryConfigDiff: retry });
@@ -81,5 +93,24 @@ describe('gateway configuration comparison availability', () => {
     expect(base.onCreateBackup).not.toHaveBeenCalled();
     expect(base.onRevertBackup).not.toHaveBeenCalled();
     expect(base.onDeleteBackup).not.toHaveBeenCalled();
+  });
+});
+
+describe('gateway backup list', () => {
+  // OPNsense sends `time_iso` and the size in bytes. The table printed both raw: "2026-12-07T03:00:00+00:00" and
+  // "48,213 B". The date is now in the reader's locale (raw value in the tooltip) and the size in KiB/MiB.
+  const row = { filename: 'config-1764990000.xml', timestamp: '2026-12-07T03:00:00+00:00', size_bytes: 48213, description: '' };
+
+  it('shows a readable date and size, keeping the exact values as tooltips', () => {
+    show({ backups: [row] });
+    expect(screen.queryByText(row.timestamp)).not.toBeInTheDocument();
+    expect(screen.getByTitle(row.timestamp).textContent).toMatch(/2026/);
+    expect(screen.queryByText(/48,213 B/)).not.toBeInTheDocument();
+    expect(screen.getByText('47.1 KB')).toBeInTheDocument();
+  });
+
+  it('shows a timestamp that is not a date as sent', () => {
+    show({ backups: [{ ...row, timestamp: 'last night' }] });
+    expect(screen.getByText('last night')).toBeInTheDocument();
   });
 });

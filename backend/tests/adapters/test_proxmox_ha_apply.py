@@ -64,6 +64,9 @@ class TestApplyTable:
             ("proxmox.ha.group", "delete"),
             ("proxmox.ha.resource", "create"),
             ("proxmox.ha.resource", "delete"),
+            ("proxmox.ha.rule", "create"),
+            ("proxmox.ha.rule", "update"),
+            ("proxmox.ha.rule", "delete"),
         ],
     )
     def test_pair_present(self, feature: str, op: str) -> None:

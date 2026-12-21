@@ -21,14 +21,22 @@ from __future__ import annotations
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from app.adapters.unifi import UniFiAdapter
 from app.api.v1.deps import CurrentUser, require_permissions
 from app.api.v1.endpoints.unifi_deps import get_adapter_for_controller
+from app.modules.enablement import module_enabled_dependency
 
-router = APIRouter(prefix="/unifi", tags=["UniFi"])
+# UniFi's firewall routes serve the firewall module alone, but share the /unifi
+# prefix with the rest of UniFi, so the prefix map in app/modules/enablement.py
+# cannot reach them: the gate sits on this router instead.
+router = APIRouter(
+    prefix="/unifi",
+    tags=["UniFi"],
+    dependencies=[Depends(module_enabled_dependency("firewall"))],
+)
 
 
 class _ListResponse(BaseModel):
@@ -53,8 +61,6 @@ async def list_firewall_rules(
 ) -> _ListResponse:
     try:
         rules = await adapter.list_firewall_rules(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return _ListResponse(site=site, items=rules, count=len(rules))
@@ -76,8 +82,6 @@ async def list_firewall_groups(
 ) -> _ListResponse:
     try:
         groups = await adapter.list_firewall_groups(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return _ListResponse(site=site, items=groups, count=len(groups))
@@ -99,8 +103,6 @@ async def list_port_forwards(
 ) -> _ListResponse:
     try:
         pfs = await adapter.list_port_forwards(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return _ListResponse(site=site, items=pfs, count=len(pfs))
@@ -122,8 +124,6 @@ async def list_radius_users(
 ) -> _ListResponse:
     try:
         users = await adapter.list_radius_users(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return _ListResponse(site=site, items=users, count=len(users))
@@ -145,8 +145,6 @@ async def list_vpn_clients(
 ) -> _ListResponse:
     try:
         sessions = await adapter.list_vpn_clients(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return _ListResponse(site=site, items=sessions, count=len(sessions))

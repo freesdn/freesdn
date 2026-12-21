@@ -29,7 +29,7 @@ describe('guest drawer power actions', () => {
 
     await user.click(screen.getByRole('button', { name: /^shutdown$/i }));
     let dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByText('Shutdown VM 104?')).toBeInTheDocument();
+    expect(within(dialog).getByText('Shut down VM 104?')).toBeInTheDocument();
     expect(within(dialog).getByText(/graceful shutdown signal to db-01 \(VM 104\) on node pve1/i)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());

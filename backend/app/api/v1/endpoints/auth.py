@@ -18,7 +18,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -154,11 +154,14 @@ def _is_auth_path(path: str | None) -> bool:
     return path.startswith("/api/v1/auth/") or path == "/api/v1/auth"
 
 
-async def check_auth_rate_limit(ip: str, path: str | None = None) -> None:
+async def check_auth_rate_limit(
+    ip: str, path: str | None = None, *, fail_closed: bool = False
+) -> None:
     """Raise 429 if login attempts exceed 5/minute for this IP.
 
     Uses Redis INCR with TTL so the counter works across all workers.
-    When Redis is unavailable on an /auth/* route, fail CLOSED (503)
+    When Redis is unavailable on an /auth/* route, or for a caller that asks
+    with fail_closed (a password check outside /auth/), fail CLOSED (503)
     rather than silently allowing the request — otherwise an attacker who
     can DoS Redis defeats both the per-IP and per-username credential
     stuffing protections.
@@ -193,7 +196,7 @@ async def check_auth_rate_limit(ip: str, path: str | None = None) -> None:
         # past the gate by DoS-ing Redis. For non-auth callers (none in
         # the current codebase, but defence in depth) we still fall back
         # to the in-memory bucket.
-        if _is_auth_path(path):
+        if fail_closed or _is_auth_path(path):
             logger.error(
                 "Redis unavailable for auth rate limiting on %s; failing closed",
                 path,
@@ -463,10 +466,73 @@ async def _lookup_login_identity(session: AsyncSession, identifier: str) -> User
     return users[0] if users else None
 
 
-async def _audit_failed_login(
-    *, identifier: str, request: Request, reason: str = "invalid_credentials"
+# What the security pages count. Nothing wrote these: both pages read the
+# security events, and only an automatic brute-force block ever created one, so
+# they showed 0 logins on an install with hundreds (lab, 2026-12-10).
+_AUTH_SECURITY_EVENTS: dict[tuple[str, str], tuple[str, str, int]] = {
+    # (audit action, status) -> (event type, severity, risk score)
+    ("login", "success"): ("login_success", "info", 0),
+    ("logout", "success"): ("logout", "info", 0),
+    ("password_change", "success"): ("password_change", "low", 10),
+    ("password_change", "failure"): ("password_change", "medium", 40),
+}
+
+
+async def _record_security_event(
+    s: AsyncSession,
+    *,
+    event_type: str,
+    severity: str,
+    risk_score: int,
+    request: Request,
+    user: User,
+    success: bool,
+    outcome: str,
+    details: dict[str, Any] | None = None,
 ) -> None:
-    """Persist a FailedLoginRecord for the security audit trail (best-effort)."""
+    """Add a security event to the caller's audit session (best-effort).
+
+    In its own savepoint, so a failure here never costs the audit log row or the
+    failed-login record written in the same session.
+    """
+    from app.services.security_audit import PersistentSecurityAuditService
+
+    try:
+        async with s.begin_nested():
+            await PersistentSecurityAuditService.create_security_event(
+                s,
+                event_type=event_type,
+                category="authentication",
+                severity=severity,
+                user_id=user.id,
+                user_email=getattr(user, "email", None),
+                ip_address=_client_ip(request),
+                user_agent=request.headers.get("user-agent"),
+                success=success,
+                outcome=outcome,
+                risk_score=risk_score,
+                details=details,
+                source="auth",
+                organization_id=getattr(user, "organization_id", None),
+            )
+    except Exception:
+        logger.debug("auth security event write skipped", exc_info=True)
+
+
+async def _audit_failed_login(
+    *,
+    identifier: str,
+    request: Request,
+    reason: str = "invalid_credentials",
+    user: User | None = None,
+    locked_now: bool = False,
+) -> None:
+    """Persist a FailedLoginRecord for the security audit trail (best-effort).
+
+    When the identifier is a real account, its organization also sees the
+    attempt as a ``login_failed`` security event, and ``account_locked`` when
+    this attempt locked the account.
+    """
     try:
         from app.db.session import audit_session_factory
         from app.services.security_audit import PersistentSecurityAuditService
@@ -479,9 +545,36 @@ async def _audit_failed_login(
                 user_agent=request.headers.get("user-agent"),
                 reason=reason,
             )
+            if user is not None:
+                await _record_security_event(
+                    s,
+                    event_type="login_failed",
+                    severity="low",
+                    risk_score=20,
+                    request=request,
+                    user=user,
+                    success=False,
+                    outcome=reason,
+                )
+                if locked_now:
+                    await _record_security_event(
+                        s,
+                        event_type="account_locked",
+                        severity="medium",
+                        risk_score=60,
+                        request=request,
+                        user=user,
+                        success=False,
+                        outcome="locked",
+                        details={"failed_attempts": user.failed_login_attempts},
+                    )
             await s.commit()
     except Exception:
         logger.debug("failed-login forensic write skipped", exc_info=True)
+
+
+#: How long an auth audit write may wait for any lock (Postgres ``lock_timeout``).
+_AUTH_AUDIT_LOCK_TIMEOUT = "10s"
 
 
 async def _audit_auth_event(
@@ -502,6 +595,11 @@ async def _audit_auth_event(
         from app.services.audit import AuditService
 
         async with audit_session_factory() as s:
+            # Bound every lock wait of this best-effort write. A caller still
+            # holding a lock it needs (the row its security event points at)
+            # would otherwise leave it waiting for good while it holds the audit
+            # chain's advisory lock, and every audited request queues behind it.
+            await s.execute(text(f"SET LOCAL lock_timeout = '{_AUTH_AUDIT_LOCK_TIMEOUT}'"))
             # Route through AuditService.log so auth events join the SAME
             # tamper-evident HMAC hash-chain that every other audit_logs row
             # uses (pg_advisory_xact_lock-serialized); a plain insert here
@@ -519,8 +617,24 @@ async def _audit_auth_event(
                 status=status_,
                 tags=["auth", method],
             )
+            mapped = _AUTH_SECURITY_EVENTS.get((action, status_))
+            if mapped is not None and user is not None:
+                event_type, severity, risk_score = mapped
+                await _record_security_event(
+                    s,
+                    event_type=event_type,
+                    severity=severity,
+                    risk_score=risk_score,
+                    request=request,
+                    user=user,
+                    success=status_ == "success",
+                    outcome=status_,
+                    details={"method": method},
+                )
             await s.commit()
-    except Exception:
+    except Exception as exc:
+        # A lost security record is worth more than a debug line.
+        logger.warning("auth-event audit write skipped (%s)", type(exc).__name__)
         logger.debug("auth-event audit write skipped", exc_info=True)
 
 
@@ -969,10 +1083,13 @@ async def login_for_access_token(
 
     if not verify_password(form_data.password, user.hashed_password):
         user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-        if user.failed_login_attempts >= 5:
+        locked_now = user.failed_login_attempts >= 5
+        if locked_now:
             user.locked_until = datetime.now(UTC) + timedelta(minutes=30)
         await session.commit()
-        await _audit_failed_login(identifier=identifier, request=request)
+        await _audit_failed_login(
+            identifier=identifier, request=request, user=user, locked_now=locked_now
+        )
         await record_auth_user_failure(identifier)
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
@@ -1141,10 +1258,13 @@ async def login(
 
     if not verify_password(login_data.password, user.hashed_password):
         user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-        if user.failed_login_attempts >= 5:
+        locked_now = user.failed_login_attempts >= 5
+        if locked_now:
             user.locked_until = datetime.now(UTC) + timedelta(minutes=30)
         await session.commit()
-        await _audit_failed_login(identifier=identifier, request=request)
+        await _audit_failed_login(
+            identifier=identifier, request=request, user=user, locked_now=locked_now
+        )
         await record_auth_user_failure(identifier)
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
@@ -1411,6 +1531,15 @@ async def change_password(
 ) -> Any:
     """Change current user's password."""
     if not verify_password(password_data.current_password, current_user.hashed_password):
+        # Give up the account's row lock (taken by _get_security_mutation_user)
+        # before auditing. The audit writes through its own connection, and its
+        # security event's foreign key to this user waits for that lock: the
+        # request waited on itself while the audit held the chain's advisory
+        # lock, and every audited request on the instance, logins included,
+        # queued behind it (fsdn-lab, 2026-12-10, one wrong current password).
+        # Detached first, so the rollback leaves the loaded fields readable.
+        session.expunge(current_user)
+        await session.rollback()
         await _audit_auth_event(
             action="password_change", request=request, user=current_user, status_="failure"
         )
@@ -1802,10 +1931,9 @@ async def request_password_reset(
     """
     Request a password-reset link.
 
-    Always returns 200 regardless of whether the email exists (prevents
-    account enumeration).  When SMTP is configured the reset link is
-    emailed; otherwise the token is returned in the response for dev/
-    self-hosted convenience.
+    Always returns 200 with the same reply, whether the email exists or not
+    (prevents account enumeration). The reset link is mailed through the
+    organization's email provider and never returned in the reply.
 
     Rate limited: 5 reset requests per IP per hour, and 3 per email per hour.
     This prevents email-bombing attacks against specific users.
@@ -1890,8 +2018,8 @@ async def request_password_reset(
         # email enumeration oracle for anyone with log read access.
         logger.info("Password reset token generated", extra={"user_id": str(user.id)})
 
-        # Build the reset URL once — used to email it, or (in DEBUG, with no
-        # email provider) to surface it directly for self-hosted recovery.
+        # The link goes to the account's mailbox only, never into the reply: a
+        # reply reaches whoever asked, who need not own the account (gate S1).
         frontend_url = getattr(settings, "FRONTEND_URL", None) or (
             settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else "http://localhost:3000"
         )
@@ -1908,7 +2036,12 @@ async def request_password_reset(
                 enabled_only=True,
             )
             if providers:
-                await notification_svc.send(
+                # A new NotificationService holds no providers, and send() uses
+                # only the ones loaded into it: without this load every reset
+                # answered "No provider configured for channel: email", nothing
+                # was mailed, and the log said it was (lab, 2026-12-10).
+                await notification_svc.load_providers_from_db(organization_id=user.organization_id)
+                delivery = await notification_svc.send(
                     channel=NotificationChannel.EMAIL,
                     recipient=user.email,
                     title="FreeSDN Password Reset",
@@ -1920,19 +2053,28 @@ async def request_password_reset(
                     ),
                     organization_id=user.organization_id,
                 )
-                email_sent = True
-                logger.info(
-                    "Password reset email sent",
-                    extra={"user_id": str(user.id)},
-                )
+                # Believe the delivery, not the attempt: send() reports a
+                # refused or failed delivery in its result, it does not raise.
+                email_sent = bool(delivery.success)
+                if email_sent:
+                    logger.info(
+                        "Password reset email sent",
+                        extra={"user_id": str(user.id)},
+                    )
+                else:
+                    logger.warning(
+                        "Password reset email not delivered: %s",
+                        delivery.error,
+                        extra={"user_id": str(user.id)},
+                    )
             else:
                 # Self-hosted installs frequently have no email provider. Make
                 # this loud server-side instead of silently swallowing the reset.
                 logger.warning(
                     "Password reset requested but NO enabled email provider is "
-                    "configured for the organization — the reset link cannot be "
-                    "delivered. Configure an email notification provider (or run "
-                    "with DEBUG to surface the link in the API response).",
+                    "configured for the organization; the reset link cannot be "
+                    "delivered. Configure an email notification provider, or have "
+                    "an administrator set a new password for the account.",
                     extra={"user_id": str(user.id)},
                 )
         except Exception:
@@ -1942,15 +2084,15 @@ async def request_password_reset(
                 exc_info=True,
             )
 
-        # Dev / self-hosted escape hatch: if the link could not be emailed and
-        # the server is explicitly in DEBUG mode, return it so the operator can
-        # still complete the reset. NEVER surfaced in production.
-        if not email_sent and getattr(settings, "DEBUG", False):
-            response["reset_url"] = reset_url
+        if not email_sent:
+            logger.info(
+                "Password reset link not delivered; an administrator can set a new "
+                "password for the account",
+                extra={"user_id": str(user.id)},
+            )
 
     # pad to the latency floor so existing vs non-existing emails
-    # return in indistinguishable time. (DEBUG reset_url is dev-only and not a
-    # production enumeration concern.)
+    # return in indistinguishable time; the reply is the same either way.
     _elapsed = time.monotonic() - _reset_floor_start
     if _elapsed < _RESET_LATENCY_FLOOR_S:
         await asyncio.sleep(_RESET_LATENCY_FLOOR_S - _elapsed)

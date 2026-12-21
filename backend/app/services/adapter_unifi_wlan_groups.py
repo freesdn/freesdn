@@ -25,6 +25,9 @@ class GatewayUniFiWlanGroupsService(GatewayUniFiServiceBase):
 
     FEATURE_PREFIX = "unifi.wlangroups."
     APPLY_MAP = _APPLY
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def list_wlan_groups(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

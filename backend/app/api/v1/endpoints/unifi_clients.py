@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.unifi import UniFiAdapter
 from app.api.v1.deps import CurrentUser, get_session, require_min_role, require_permissions
 from app.api.v1.endpoints.unifi_deps import get_adapter_for_controller
+from app.core.dependencies import removes_a_record
 from app.services.device_writes import controller_scope, write_through_staging
 
 router = APIRouter(prefix="/unifi", tags=["UniFi"])
@@ -73,8 +74,6 @@ async def list_clients(
 ) -> UniFiClientsResponse:
     try:
         clients = await adapter.list_clients(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiClientsResponse(site=site, clients=clients, count=len(clients))
@@ -97,8 +96,6 @@ async def get_client(
 ) -> UniFiClientResponse:
     try:
         client = await adapter.get_client(site, mac)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     # surface a clean 404 rather than 200 + ``client: null``.
@@ -136,10 +133,6 @@ async def block_client(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiClientWriteResponse(
@@ -179,10 +172,6 @@ async def unblock_client(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiClientWriteResponse(
@@ -197,6 +186,7 @@ async def unblock_client(
     "/{controller_id}/sites/{site}/clients/{mac}/forget",
     response_model=UniFiClientWriteResponse,
     summary="Forget a client (clears historical record, dual-gated)",
+    dependencies=[Depends(removes_a_record)],
 )
 async def forget_client(
     controller_id: UUID,
@@ -222,10 +212,6 @@ async def forget_client(
             force=body.force,
             actor_id=user.id,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiClientWriteResponse(

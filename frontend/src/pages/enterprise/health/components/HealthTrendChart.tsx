@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -15,6 +15,8 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { enterpriseApi, type HealthDailySnapshotResponse } from '@/lib/api';
+import { formatLocale } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 
 type RangeKey = '7d' | '30d' | '90d';
@@ -27,7 +29,7 @@ const RANGES: Array<{ label: RangeKey }> = [
 
 export function HealthTrendChart({ siteId }: { siteId?: string }) {
   const { t } = useTranslation('enterprise');
-  const [range, setRange] = useState<RangeKey>('7d');
+  const [range, setRange] = useRememberedState<RangeKey>('healthTrendRange', '7d');
 
   // Fetch daily snapshots from API
   const { data: dailySnapshots } = useQuery<HealthDailySnapshotResponse[]>({
@@ -41,7 +43,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
   const chartData = useMemo(() => {
     if (!dailySnapshots) return [];
     return dailySnapshots.map((snap) => ({
-      time: new Date(snap.snapshot_date).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+      time: new Date(snap.snapshot_date).toLocaleDateString(formatLocale(), { month: 'short', day: 'numeric' }),
       score: snap.avg_health_score == null ? null : Math.round(snap.avg_health_score),
     }));
   }, [dailySnapshots]);
@@ -55,6 +57,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
         <div className="flex gap-1">
           {RANGES.map((r) => (
             <Button
+              aria-pressed={range === r.label}
               key={r.label}
               variant={range === r.label ? 'default' : 'ghost'}
               size="sm"
@@ -77,9 +80,9 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
               <AreaChart data={chartData} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="healthGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#22c55e" stopOpacity={0.4} />
-                    <stop offset="50%" stopColor="#f59e0b" stopOpacity={0.2} />
-                    <stop offset="100%" stopColor="#ef4444" stopOpacity={0.1} />
+                    <stop offset="0%" stopColor="hsl(var(--success))" stopOpacity={0.4} />
+                    <stop offset="50%" stopColor="hsl(var(--warning))" stopOpacity={0.2} />
+                    <stop offset="100%" stopColor="hsl(var(--destructive))" stopOpacity={0.1} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
@@ -106,7 +109,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
                 <Area
                   type="monotone"
                   dataKey="score"
-                  stroke="#3b82f6"
+                  stroke="hsl(var(--primary))"
                   strokeWidth={2}
                   fill="url(#healthGradient)"
                   animationDuration={800}

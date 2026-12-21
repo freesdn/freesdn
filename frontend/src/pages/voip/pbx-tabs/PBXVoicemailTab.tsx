@@ -8,10 +8,14 @@
  */
 import { Voicemail } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import type { VoicemailBox } from '../types';
 
 export interface PBXVoicemailTabProps {
+  /** The read's error: shown with a retry in place of the empty state, so a failed read never reads as "none". */
+  loadError?: unknown;
+  onRetryLoad?: () => void;
   voicemailBoxes: VoicemailBox[];
   vmColumns: DataTableColumn<VoicemailBox>[];
   vmLoading: boolean;
@@ -19,6 +23,8 @@ export interface PBXVoicemailTabProps {
 }
 
 export function PBXVoicemailTab({
+  loadError,
+  onRetryLoad,
   voicemailBoxes,
   vmColumns,
   vmLoading,
@@ -28,7 +34,7 @@ export function PBXVoicemailTab({
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-lg font-semibold">{t('PBXVoicemailTab.heading')}</h3>
+        <h2 className="text-lg font-semibold">{t('PBXVoicemailTab.heading')}</h2>
         <p className="text-sm text-muted-foreground">{t('PBXVoicemailTab.description')}</p>
       </div>
       <DataTable
@@ -39,6 +45,9 @@ export function PBXVoicemailTab({
         itemName={t('PBXVoicemailTab.itemName')}
         onRowClick={(row) => onSelectVoicemail(row)}
         emptyState={
+          loadError ? (
+            <ErrorState error={loadError} onRetry={onRetryLoad} />
+          ) :
           <div className="flex flex-col items-center gap-3 py-12">
             <Voicemail className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('PBXVoicemailTab.empty')}</p>

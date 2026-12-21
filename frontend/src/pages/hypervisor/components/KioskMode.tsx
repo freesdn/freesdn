@@ -8,13 +8,16 @@ import { Button } from '@/components/ui/button';
 import { hypervisorApi } from '@/lib/api';
 import { DashboardObservation } from './DashboardObservation';
 import { useObservationFreshness } from './dashboardObservationState';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatPercent } from '@/lib/number';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 interface KioskModeProps {
   controllerId: string;
   onExit: () => void;
 }
 
-function RingChart({ value, size = 120, strokeWidth = 10, color = '#3b82f6' }: {
+function RingChart({ value, size = 120, strokeWidth = 10, color = 'var(--color-primary)' }: {
   value: number;
   size?: number;
   strokeWidth?: number;
@@ -33,7 +36,7 @@ function RingChart({ value, size = 120, strokeWidth = 10, color = '#3b82f6' }: {
         fill="none"
         stroke="currentColor"
         strokeWidth={strokeWidth}
-        className="text-gray-800"
+        className="text-muted"
       />
       <circle
         cx={size / 2}
@@ -68,7 +71,7 @@ export function KioskMode({ controllerId, onExit }: KioskModeProps) {
     queryFn: () => hypervisorApi.getDashboard(controllerId),
     enabled: !!controllerId,
     retry: false,
-    refetchInterval: 10_000,
+    refetchInterval: pollUntilFinal(10_000),
   });
   const dash = response?.data;
   const freshness = useObservationFreshness(dash);
@@ -79,9 +82,9 @@ export function KioskMode({ controllerId, onExit }: KioskModeProps) {
   return <div className="fixed inset-0 z-50 bg-background text-foreground overflow-auto">
     <div className="flex items-center justify-between px-4 sm:px-8 py-4 border-b border-border">
       <div className="flex items-center gap-4 flex-wrap"><Server className="h-6 w-6 text-primary" />
-        <span>{t('KioskMode.header.title')}</span><span className="text-2xl font-mono">{currentTime.toLocaleTimeString()}</span>
+        <span>{t('KioskMode.header.title')}</span><span className="text-2xl font-mono">{formatDateTime(currentTime, 'time')}</span>
       </div>
-      <Button variant="ghost" size="sm" onClick={onExit} aria-label={t('DashboardObservation.exitKiosk')}><X className="h-5 w-5" /></Button>
+      <Button variant="ghost" size="sm" onClick={onExit} aria-label={t('DashboardObservation.exitKiosk')} title={t('DashboardObservation.exitKiosk')}><X className="h-5 w-5" /></Button>
     </div>
     <div className="p-4 sm:p-8 space-y-6">
       {isPending && controllerId ? <p role="status">{t('DashboardObservation.loading')}</p>
@@ -98,7 +101,10 @@ export function KioskMode({ controllerId, onExit }: KioskModeProps) {
             <h2 className="mb-4 text-muted-foreground">{t(`DashboardObservation.metrics.${item.key}`)}</h2>
             {available ? <div className="relative" data-testid={`kiosk-gauge-${item.key}`}>
               <RingChart value={item.value!} size={160} color={item.value! > 85 ? 'var(--color-destructive)' : 'var(--color-primary)'} />
-              <strong className="absolute inset-0 flex items-center justify-center text-4xl">{item.value}%</strong>
+              {/* The API sends the raw ratio (41.27272727...); a whole percent fits inside the ring. */}
+              <strong className="absolute inset-0 flex items-center justify-center text-4xl tabular-nums">
+                {formatPercent(item.value, 0)}
+              </strong>
             </div> : <p className="text-3xl text-warning">{unknown}</p>}
           </div>;
         })}

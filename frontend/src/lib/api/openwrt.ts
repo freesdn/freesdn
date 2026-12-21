@@ -83,7 +83,12 @@ export interface OpenWrtDhcpLease {
   mac_address?: string;
   ip_address?: string;
   hostname?: string;
-  expires?: number;
+  /** Seconds left (luci-rpc getDHCPLeases); `false` for a lease without an end. */
+  expires?: number | false;
+  /** Seconds left; null when unlimited (bcc0a18fb). */
+  expires_in?: number | null;
+  /** ISO end time; null when unlimited or run out. */
+  expires_at?: string | null;
   status?: string;
   [k: string]: unknown;
 }

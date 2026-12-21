@@ -12,24 +12,24 @@
       "partialLoad": "Some data failed to load. Results may be incomplete."
     },
     "capability": {
-      "title": "PoE Control Not Available",
+      "title": "PoE control not available",
       "defaultReason": "This device does not support PoE control."
     },
     "stats": {
       "totalPower": {
-        "title": "Total Power",
+        "title": "Total power",
         "description": "of {{budget}}W ({{percent}}%)"
       },
       "activePorts": {
-        "title": "Active Ports",
+        "title": "Active ports",
         "description": "Delivering power"
       },
       "switches": {
-        "title": "PoE Switches",
+        "title": "PoE switches",
         "description": "{{count}} with faults"
       },
       "budgetWarnings": {
-        "title": "Budget Warnings",
+        "title": "Budget warnings",
         "description": "Near/over budget"
       }
     },
@@ -39,10 +39,10 @@
       "schedules": "Schedules"
     },
     "pdTypes": {
-      "access_point": "Access Point",
+      "access_point": "Access point",
       "camera": "Camera",
-      "ip_phone": "IP Phone",
-      "iot": "IoT Device",
+      "ip_phone": "IP phone",
+      "iot": "IoT device",
       "unknown": "Unknown"
     },
     "modes": {
@@ -57,8 +57,9 @@
         "description": "Add controllers with PoE-capable switches to see them here. PoE budgets and per-port draw will appear once devices report in."
       },
       "card": {
-        "portsSummary": "{{total}} PoE ports • {{active}} active",
-        "powerUsage": "Power Usage",
+        "portsSummary": "{{count}} PoE ports • {{active}} active",
+        "portsSummary_one": "{{count}} PoE port • {{active}} active",
+        "powerUsage": "Power usage",
         "active": "Active",
         "disabled": "Disabled",
         "idle": "Idle",
@@ -67,14 +68,15 @@
       }
     },
     "ports": {
-      "searchPlaceholder": "Search ports...",
+      "searchPlaceholder": "Search ports…",
+      "itemName": "ports",
       "allDevicesPlaceholder": "All devices",
-      "allDevices": "All Devices",
+      "allDevices": "All devices",
       "bulk": {
         "enable": "Enable ({{count}})",
         "disable": "Disable ({{count}})",
         "cancel": "Cancel",
-        "select": "Bulk Select"
+        "select": "Bulk select"
       },
       "table": {
         "port": "Port",
@@ -82,7 +84,7 @@
         "status": "Status",
         "mode": "Mode",
         "power": "Power",
-        "connectedDevice": "Connected Device",
+        "connectedDevice": "Connected device",
         "actions": "Actions"
       },
       "statuses": {
@@ -97,14 +99,14 @@
       },
       "menu": {
         "configure": "Configure",
-        "powerCycle": "Power Cycle",
+        "powerCycle": "Power cycle",
         "disablePoe": "Disable PoE",
         "enablePoe": "Enable PoE"
       },
       "notSupported": "PoE control not supported"
     },
     "schedules": {
-      "create": "Create Schedule",
+      "create": "Create schedule",
       "menu": {
         "edit": "Edit",
         "delete": "Delete"
@@ -121,6 +123,7 @@
         "days": "Days:",
         "affects": "Affects:",
         "affectsValue": "{{count}} ports",
+        "affectsValue_one": "{{count}} port",
         "nextRun": "Next run: {{time}}"
       },
       "dayNames": {
@@ -133,7 +136,7 @@
         "sun": "Sun"
       },
       "empty": {
-        "title": "No Schedules",
+        "title": "No schedules",
         "description": "Create a schedule to automatically control PoE power",
         "notSupported": "PoE scheduling not supported on this device"
       },
@@ -146,12 +149,12 @@
     "portDialog": {
       "title": "Configure {{name}}",
       "description": "Adjust PoE settings for this port",
-      "poeEnabled": "PoE Enabled",
-      "poeMode": "PoE Mode",
+      "poeEnabled": "PoE enabled",
+      "poeMode": "PoE mode",
       "modeOptions": {
-        "auto": "Auto Detect"
+        "auto": "Auto detect"
       },
-      "powerLimit": "Power Limit",
+      "powerLimit": "Power limit",
       "priority": "Priority",
       "priorityOptions": {
         "critical": "Critical",
@@ -159,12 +162,12 @@
         "low": "Low"
       },
       "priorityHelp": "Higher priority ports maintain power during budget constraints",
-      "save": "Save Changes"
+      "save": "Save changes"
     },
     "scheduleDialog": {
-      "title": "Create PoE Schedule",
+      "title": "Create PoE schedule",
       "description": "Schedule automatic PoE power control",
-      "name": "Schedule Name",
+      "name": "Schedule name",
       "namePlaceholder": "e.g., Night Power Save",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional description",
@@ -172,17 +175,17 @@
       "devicePlaceholder": "Select a switch",
       "ports": "Ports",
       "portsSelectDeviceFirst": "Select a switch to choose ports",
-      "portsLoading": "Loading ports...",
+      "portsLoading": "Loading ports…",
       "portsEmpty": "No PoE ports found on this switch",
       "portsRequired": "Select at least one port for this schedule to take effect",
       "action": "Action",
       "actionOptions": {
         "disable": "Disable PoE",
         "enable": "Enable PoE",
-        "limit": "Apply Power Limit"
+        "limit": "Apply power limit"
       },
-      "startTime": "Start Time",
-      "endTime": "End Time",
+      "startTime": "Start time",
+      "endTime": "End time",
       "days": "Days",
       "dayInitials": {
         "mon": "M",

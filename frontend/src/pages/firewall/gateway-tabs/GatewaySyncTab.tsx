@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { useGatewayReadNotice } from './useGatewayNotSupported';
 
 export interface GatewaySyncTabProps {
   syncLogs: any[];
@@ -29,6 +30,7 @@ export function GatewaySyncTab({
   isSyncing,
 }: GatewaySyncTabProps) {
   const { t } = useTranslation('firewall');
+  const readNotice = useGatewayReadNotice();
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
@@ -48,7 +50,7 @@ export function GatewaySyncTab({
           </Button>
         </div>
       </CardHeader>
-      <DataTable data={syncLogs} columns={syncLogColumns} isLoading={syncLogsLoading} embedded />
+      <DataTable data={syncLogs} emptyState={readNotice('sync-logs') ?? <p role="status" className="py-8 text-center text-sm text-muted-foreground">{t('GatewaySyncTab.empty')}</p>} columns={syncLogColumns} isLoading={syncLogsLoading} embedded />
     </Card>
   );
 }

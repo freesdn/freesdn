@@ -46,10 +46,10 @@ describe('DataTable sorting, filtering, and pagination', () => {
     const user = userEvent.setup();
     render(<DataTable data={devices} columns={columns} defaultPageSize={2} pageSizeOptions={[2, 3]} />);
     await user.click(screen.getByRole('button', { name: 'Next page' }));
-    await user.type(screen.getByPlaceholderText('Search...'), 'alpha');
+    await user.type(screen.getByPlaceholderText('Search…'), 'alpha');
     await waitFor(() => expect(names()).toEqual(['Alpha']));
     expect(screen.getByText('Page 1 of 1')).toBeInTheDocument();
-    await user.clear(screen.getByPlaceholderText('Search...'));
+    await user.clear(screen.getByPlaceholderText('Search…'));
     await waitFor(() => expect(names()).toEqual(['Beta', 'Alpha']));
   });
 

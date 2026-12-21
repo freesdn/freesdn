@@ -121,6 +121,7 @@ class GatewayMikrotikCapsmanService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik CAPsMAN config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 

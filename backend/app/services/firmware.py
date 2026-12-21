@@ -36,6 +36,25 @@ CATALOG_EXECUTION_UNAVAILABLE = (
     "driver is connected. Use the controller-specific staged firmware workflow. "
     "Catalog jobs do not provide automatic backup or rollback."
 )
+#: Whether a verified catalog-binary executor is connected. Until one is, a catalog job
+#: fails without trying a device (``run_upgrade_job``), so a schedule that would run one
+#: is refused by the schedule routes and the scheduled check runs none (SORT B44).
+CATALOG_EXECUTION_AVAILABLE: bool = False
+#: The routes' answer (422) to saving, keeping or turning on, or running a catalog
+#: firmware schedule while no executor is connected.
+CATALOG_SCHEDULE_UNAVAILABLE = (
+    "Catalog firmware schedules cannot run: no verified binary deployment driver is "
+    "connected, so a scheduled upgrade would fail without reaching a device. Use the "
+    "controller-specific staged firmware workflow. Existing schedules can still be "
+    "read, turned off and deleted."
+)
+
+
+def _live_device_clause(status_model: Any) -> Any:
+    """Firmware status rows whose device still exists (not soft-deleted)."""
+    from app.models.devices import Device
+
+    return status_model.device_id.in_(select(Device.id).where(Device.deleted_at.is_(None)))
 
 
 def _site_grant_clause(site_id_column: Any, site_ids: Any) -> Any:
@@ -313,8 +332,10 @@ class PersistentFirmwareService:
     ) -> dict[str, Any]:
         from app.models.firmware import DeviceFirmwareStatus
 
-        q = select(DeviceFirmwareStatus)
-        count_q = select(func.count(DeviceFirmwareStatus.id))
+        q = select(DeviceFirmwareStatus).where(_live_device_clause(DeviceFirmwareStatus))
+        count_q = select(func.count(DeviceFirmwareStatus.id)).where(
+            _live_device_clause(DeviceFirmwareStatus)
+        )
 
         if organization_id is not None:
             from app.models.core import Site
@@ -381,12 +402,18 @@ class PersistentFirmwareService:
         site_id: UUID | None = None,
         organization_id: UUID | None = None,
         site_ids: Any = None,
+        sync_registry: bool = True,
     ) -> dict[str, Any]:
         """
         Check firmware updates for specified devices or site.
         Updates DeviceFirmwareStatus entries.
-        Automatically syncs NVRs and VoIP phones from their respective
-        modules into the devices table so they appear in firmware tracking.
+        With ``sync_registry`` (the system callers), first syncs NVRs, VoIP phones
+        and firewalls from their modules into the devices table so they appear in
+        firmware tracking. That sync writes every organization's and site's
+        devices, so a caller's own check passes ``False``: a site-limited user
+        checking site A had it write site B's device rows too (12-17 evening
+        security review, Medium). Startup, module changes and the 15-minute
+        ``sync.sync_module_devices`` keep the registry current without it.
         """
         from app.models.devices import Device
         from app.models.firmware import DeviceFirmwareStatus, FirmwareImage
@@ -395,12 +422,15 @@ class PersistentFirmwareService:
         # unified DeviceSyncService before checking firmware status.
         from app.services.device_sync import DeviceSyncService
 
-        sync_result = await DeviceSyncService.sync_all(session)
-        if sync_result.get("total"):
-            logger.info("Device sync: %s", sync_result)
+        if sync_registry:
+            sync_result = await DeviceSyncService.sync_all(session)
+            if sync_result.get("total"):
+                logger.info("Device sync: %s", sync_result)
 
         # Get target devices
-        q = select(Device)
+        # A deleted device kept its firmware row, and every read counted it (the
+        # lab showed 14 devices for 10).
+        q = select(Device).where(Device.deleted_at.is_(None))
 
         # Scope to organization's sites
         if organization_id is not None:
@@ -464,7 +494,16 @@ class PersistentFirmwareService:
             now = datetime.now(UTC)
             current_version = getattr(device, "firmware_version", None) or ""
             latest_version = latest_fw.version if latest_fw else None
-            is_up_to_date = current_version == latest_version if latest_version else True
+            # Up to date only when both versions are known and match. With no
+            # image for the model in the library, every device read "up to date"
+            # (the lab's ten, with "-" as the latest); unknown is now neither up to
+            # date nor an update (latest_version null says why).
+            known = bool(current_version) and bool(latest_version)
+            is_up_to_date = known and current_version == latest_version
+            update_available = known and not is_up_to_date
+            # Vendor ids are lowercase, as the page's vendor filter expects: the
+            # gateway row said "mikrotik" and discovery "MikroTik" (two entries).
+            vendor = (device.manufacturer or "").strip().lower() or None
 
             if existing:
                 existing.current_version = current_version
@@ -473,15 +512,15 @@ class PersistentFirmwareService:
                     latest_fw.version if latest_fw and latest_fw.is_recommended else None
                 )
                 existing.is_up_to_date = is_up_to_date
-                existing.update_available = not is_up_to_date
+                existing.update_available = update_available
                 existing.critical_update_available = (
-                    not is_up_to_date and latest_fw is not None and latest_fw.is_critical
+                    update_available and latest_fw is not None and latest_fw.is_critical
                 )
                 existing.can_upgrade = True
                 existing.upgrade_path = latest_fw.upgrade_path if latest_fw else []
                 existing.device_name = device.name
                 existing.device_type = device.device_type
-                existing.vendor = device.manufacturer
+                existing.vendor = vendor
                 existing.model = device.model
                 existing.last_checked_at = now
             else:
@@ -494,15 +533,15 @@ class PersistentFirmwareService:
                         latest_fw.version if latest_fw and latest_fw.is_recommended else None
                     ),
                     is_up_to_date=is_up_to_date,
-                    update_available=not is_up_to_date,
+                    update_available=update_available,
                     critical_update_available=(
-                        not is_up_to_date and latest_fw is not None and latest_fw.is_critical
+                        update_available and latest_fw is not None and latest_fw.is_critical
                     ),
                     can_upgrade=True,
                     upgrade_path=latest_fw.upgrade_path if latest_fw else [],
                     device_name=device.name,
                     device_type=device.device_type,
-                    vendor=device.manufacturer,
+                    vendor=vendor,
                     model=device.model,
                     last_checked_at=now,
                 )
@@ -1094,8 +1133,9 @@ class PersistentFirmwareService:
         dev_grant = _site_grant_clause(DeviceFirmwareStatus.site_id, site_ids)
         job_grant = _site_grant_clause(FirmwareUpgradeJob.site_id, site_ids)
 
-        # Device counts
-        dev_q = select(func.count(DeviceFirmwareStatus.id))
+        # Device counts (devices that still exist)
+        live = _live_device_clause(DeviceFirmwareStatus)
+        dev_q = select(func.count(DeviceFirmwareStatus.id)).where(live)
         if site_sub is not None:
             dev_q = dev_q.where(DeviceFirmwareStatus.site_id.in_(site_sub))
         if dev_grant is not None:
@@ -1105,7 +1145,11 @@ class PersistentFirmwareService:
 
         total_devices = (await session.execute(dev_q)).scalar() or 0
 
-        up_to_date_q = dev_q.where(DeviceFirmwareStatus.is_up_to_date.is_(True))
+        # Rows checked before 27.01 say "up to date" with no latest version known.
+        up_to_date_q = dev_q.where(
+            DeviceFirmwareStatus.is_up_to_date.is_(True),
+            DeviceFirmwareStatus.latest_version.isnot(None),
+        )
         up_to_date = (await session.execute(up_to_date_q)).scalar() or 0
 
         update_q = dev_q.where(DeviceFirmwareStatus.update_available.is_(True))
@@ -1141,26 +1185,33 @@ class PersistentFirmwareService:
         scheduled_jobs = (await session.execute(scheduled_q)).scalar() or 0
 
         # Vendor breakdown
-        vendor_q = select(
-            DeviceFirmwareStatus.vendor,
-            func.count(DeviceFirmwareStatus.id),
-        ).group_by(DeviceFirmwareStatus.vendor)
+        # By lowercase id: rows checked before vendor ids were lowercased still
+        # say "MikroTik" beside "mikrotik".
+        vendor_id = func.lower(DeviceFirmwareStatus.vendor)
+        vendor_q = (
+            select(vendor_id, func.count(DeviceFirmwareStatus.id)).where(live).group_by(vendor_id)
+        )
         if site_sub is not None:
             vendor_q = vendor_q.where(DeviceFirmwareStatus.site_id.in_(site_sub))
         if dev_grant is not None:
             vendor_q = vendor_q.where(dev_grant)
+        if site_id:  # the counts above honoured it; the breakdowns were org-wide
+            vendor_q = vendor_q.where(DeviceFirmwareStatus.site_id == site_id)
         vendor_rows = (await session.execute(vendor_q)).all()
         by_vendor = {r[0] or "Unknown": r[1] for r in vendor_rows}
 
         # Device type breakdown
-        type_q = select(
-            DeviceFirmwareStatus.device_type,
-            func.count(DeviceFirmwareStatus.id),
-        ).group_by(DeviceFirmwareStatus.device_type)
+        type_q = (
+            select(DeviceFirmwareStatus.device_type, func.count(DeviceFirmwareStatus.id))
+            .where(live)
+            .group_by(DeviceFirmwareStatus.device_type)
+        )
         if site_sub is not None:
             type_q = type_q.where(DeviceFirmwareStatus.site_id.in_(site_sub))
         if dev_grant is not None:
             type_q = type_q.where(dev_grant)
+        if site_id:
+            type_q = type_q.where(DeviceFirmwareStatus.site_id == site_id)
         type_rows = (await session.execute(type_q)).all()
         by_device_type = {r[0] or "Unknown": r[1] for r in type_rows}
 

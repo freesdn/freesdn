@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import re
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -20,6 +21,12 @@ from typing import Any, ClassVar
 from app.adapters.capabilities import Capability
 
 logger = logging.getLogger(__name__)
+
+#: The ``get_*`` reads an adapter does not have that were called while a list
+#: is set here (``GatewayService``'s live reads set one per read). The stub in
+#: ``BaseAdapter.__getattr__`` still answers NOT_SUPPORTED; the reader decides
+#: what that means for its answer.
+unsupported_reads: ContextVar[list[str] | None] = ContextVar("unsupported_reads", default=None)
 
 
 class AdapterMaturity(StrEnum):
@@ -109,14 +116,22 @@ def validate_host(host: str) -> str:
     - RFC1918 private addresses (10.x, 172.16-31.x, 192.168.x) — required for on-prem NVRs
     - All public addresses
 
-    Returns the validated host string.
+    Returns exactly what was checked: the host (and port), lowercased, behind
+    the http:// or https:// it was given with, if any. A path, surrounding
+    spaces or another scheme never reach the caller, so the address a caller
+    builds a URL from is the one this function checked.
     Raises ValueError if the host is blocked.
     """
-    # Strip protocol prefix if accidentally included
+    # Some forms accept a full URL ("https://nvr.lan:8443"); keep an http(s)
+    # scheme, refuse any other, drop the path.
     clean = host.strip().lower()
+    scheme = ""
     if "://" in clean:
-        clean = clean.split("://", 1)[1]
+        scheme, clean = clean.split("://", 1)
+        if scheme not in ("http", "https"):
+            raise ValueError("Blocked host: only http:// or https:// may precede the host")
     clean = clean.split("/", 1)[0]
+    checked = f"{scheme}://{clean}" if scheme else clean
     # Only a host name or an IP address (and a port). Anything else
     # ("x@127.0.0.1", "admin:pw@10.0.0.5", a query, a backslash, spaces) is
     # read differently by the URL parser that later connects: "x@127.0.0.1"
@@ -164,7 +179,7 @@ def validate_host(host: str) -> str:
         if clean == "localhost" or any(is_ssrf_blocked_ip(ip) for ip in resolved):
             raise ValueError(f"Blocked host: {clean} resolves to an SSRF-unsafe address") from None
 
-    return host
+    return checked
 
 
 # ============================================================================
@@ -260,6 +275,40 @@ class DiscoveredDevice:
         }
 
 
+#: ``AdapterResult.error_code`` of a failed write that did not leave the device as it
+#: was: the device's answer was lost, or part of the write was made and not undone.
+#: The staging chokepoint records it as ``reconciliation_required``, never as a
+#: refusal, so nothing treats it as safe to undo elsewhere or to send again.
+OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+#: Failed-result codes after which the device changed in part (see OUTCOME_UNKNOWN).
+UNSETTLED_RESULT_CODES = frozenset(
+    {
+        OUTCOME_UNKNOWN,
+        "WIREGUARD_PUSH_PARTIAL",
+        "PARTIAL_DELETE",
+        # OpenWrt saved the configuration and could not load it: made, not running.
+        "FIREWALL_NOT_LOADED",
+    }
+)
+#: The key a staged change's ``applied_response`` keeps a failed write's answer under
+#: when its outcome is unknown: what the answer says was made (an OpenVPN instance's
+#: id, its create confirmed before its apply failed) stays with the change, apart from
+#: an answer to a write that was applied, so no reader takes it as an acknowledgement.
+OUTCOME_UNKNOWN_ANSWER = "outcome_unknown"
+#: Set (``True``) in the data of a failed write whose device answered its create with
+#: an id that cannot name what it made: what it made is there, and no id names it.
+UNUSABLE_ID = "unusable_id"
+
+
+def answer_lost(exc: BaseException) -> bool:
+    """True when ``exc`` leaves it unknown whether the device made the write: the
+    staging chokepoint's rule (``outcome_is_unknown``), for an adapter that
+    catches the error and answers a result."""
+    from app.services.adapter_staging import outcome_is_unknown
+
+    return outcome_is_unknown(exc)
+
+
 @dataclass
 class AdapterResult:
     """Standard result from adapter operations."""
@@ -305,6 +354,55 @@ class AdapterResult:
             "error_code": self.error_code,
             "timestamp": self.timestamp.isoformat(),
         }
+
+
+def already_existed(result: Any) -> bool:
+    """A create's result says the device already had what it asked for: nothing was
+    created, so undoing the create must delete nothing.
+
+    Gateway adapters say so with ``data["already_existed"] = True`` (every
+    distribution create: VLAN, DHCP scope, alias, limb VLAN); ``existing: True``,
+    OpenWrt's flag before 27.01, is read too. A message is never read here: a
+    "Created" can follow an update, and the words differ per vendor."""
+    data = getattr(result, "data", None)
+    return isinstance(data, dict) and (
+        data.get("already_existed") is True or data.get("existing") is True
+    )
+
+
+#: What a RouterOS limb VLAN create made (``data["made"]``): a bridge VLAN entry or
+#: an L3 VLAN interface. Its undo removes that kind only.
+MADE_KINDS = ("bridge_vlan", "vlan_interface")
+
+
+def made_kind(result: Any) -> str | None:
+    """The kind of thing a create's result says it made (:data:`MADE_KINDS`), or None."""
+    data = getattr(result, "data", None)
+    kind = data.get("made") if isinstance(data, dict) else None
+    return kind if kind in MADE_KINDS else None
+
+
+def address_key(value: Any) -> str:
+    """An alias or address-list entry in one form, to tell whether a firewall's alias
+    holds the same addresses as a create: a host's ``/32`` (``/128``) dropped, a network
+    in its own form; anything else (a range, a host name) as written."""
+    text = str(value).strip()
+    try:
+        net = ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return text
+    return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+
+
+def same_addresses(current: Any, wanted: Any) -> bool:
+    """Whether two alias entry lists (a list, or a string split on newlines, commas or
+    spaces) hold the same addresses, in any order."""
+
+    def keys(value: Any) -> set[str]:
+        items = re.split(r"[\s,]+", value) if isinstance(value, str) else list(value or [])
+        return {address_key(item) for item in items if str(item).strip()}
+
+    return keys(current) == keys(wanted)
 
 
 # Legacy support - keep AdapterDevice for backwards compatibility
@@ -476,6 +574,9 @@ class BaseAdapter(ABC):
         if any(name.startswith(p) for p in _STUB_PREFIXES):
 
             async def _not_supported(*args: Any, **kwargs: Any) -> "AdapterResult":
+                seen = unsupported_reads.get()
+                if seen is not None and name.startswith("get_"):
+                    seen.append(name)
                 return AdapterResult.fail(
                     f"{self.__class__.__name__} does not support '{name}'",
                     error_code="NOT_SUPPORTED",
@@ -494,8 +595,19 @@ class BaseAdapter(ABC):
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        """Async context manager exit."""
-        await self.disconnect()
+        """Async context manager exit. A disconnect that fails is logged, never raised:
+        it replaced what the block did or raised, so a tunnel push that returned the id
+        the gateway saved lost it to its client's close error, and staging never had it.
+        """
+        try:
+            await self.disconnect()
+        except Exception as exc:
+            # The type only: a client's error can carry the address or a login detail.
+            logger.warning(
+                "%s: closing the connection to the device failed (%s)",
+                type(self).__name__,
+                type(exc).__name__,
+            )
 
     # =========================================================================
     # Connection Methods (Required)
@@ -556,6 +668,14 @@ class BaseAdapter(ABC):
             dict: Device status information
         """
         pass
+
+    async def get_device_statuses(self, device_ids: list[str]) -> dict[str, dict[str, Any]] | None:
+        """The status of each of ``device_ids`` from one read, by the id it was asked by,
+        each as :meth:`get_device_status` answers it; None where the adapter reads them
+        one at a time. An adapter whose status lookup reads its whole inventory answers
+        here, so a status pass reads that inventory once, not once per device (baseline
+        review B35)."""
+        return None
 
     @abstractmethod
     async def get_device_info(self, device_id: str) -> DiscoveredDevice | None:
@@ -973,11 +1093,26 @@ class BaseAdapter(ABC):
         )
 
     async def remove_vpn_config(
-        self,
-        device_id: str,
-        tunnel_id: str,
+        self, device_id: str, tunnel_id: str, vpn_type: str | None = None
     ) -> AdapterResult:
-        """Remove VPN tunnel configuration from a gateway device."""
+        """Remove VPN tunnel configuration from a gateway device.
+
+        ``vpn_type``: the undo of a push removes, and applies, only the service that
+        push wrote (``wireguard_link.pushed_vpn_type``); None (a teardown) means every
+        service. A gateway whose push writes one service only may ignore it.
+
+        A gateway that applies its saved configuration as a step of its own, finding
+        nothing of the tunnel saved on a service, reads that service's running state
+        (an earlier removal may have deleted the side and not applied that): it
+        applies the service only when a running row is the side's own, by the name
+        its push gave it or the id its push made (a gateway whose removal takes the
+        keyword ``made``: the ids from FreeSDN's ledger, never a description anyone can
+        write), and when the running state cannot tell (a row it
+        cannot tell apart, a listing it cannot read in full or could not read at all,
+        evidence that contradicts itself) that is an error of the removal and nothing is
+        applied. Applying puts every saved change of the service into effect, someone
+        else's too, and no record of FreeSDN's says enough to do that on a guess: the
+        operator checks the gateway, and FreeSDN keeps the tunnel's record."""
         return AdapterResult.fail(
             f"{self.__class__.__name__} does not support VPN config removal",
             error_code="NOT_SUPPORTED",

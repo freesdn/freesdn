@@ -3,7 +3,6 @@
     "info": {
       "title": "Información de la organización",
       "slug": "Slug",
-      "plan": "Plan",
       "status": "Estado",
       "email": "Correo electrónico",
       "phone": "Teléfono",
@@ -62,21 +61,12 @@
   "OrganizationsPage": {
     "columns": {
       "organization": "Organización",
-      "status": "Estado",
-      "plan": "Plan"
+      "status": "Estado"
     },
-    "placeholders": {
-      "selectPlan": "Seleccionar plan"
-    },
+    "placeholders": {},
     "filters": {
-      "allPlans": "Todos los planes",
       "allStatuses": "Todos los estados",
       "clearFilters": "Limpiar filtros"
-    },
-    "planOptions": {
-      "free": "Gratis",
-      "pro": "Pro",
-      "enterprise": "Enterprise"
     },
     "statusOptions": {
       "active": "Activo",

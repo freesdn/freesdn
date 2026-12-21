@@ -51,9 +51,11 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type ConfigTemplate } from '@/lib/api';
+import { changedChoice, changedDescription } from '@/lib/changedDescription';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 const SCOPE_ICONS: Record<string, React.ElementType> = {
   organization: Building2,
@@ -71,7 +73,7 @@ export default function ConfigTemplatesPage() {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<ConfigTemplate | null>(null);
   const [viewingTemplate, setViewingTemplate] = useState<ConfigTemplate | null>(null);
-  const [filterScope, setFilterScope] = useState<string>('all');
+  const [filterScope, setFilterScope] = useRememberedState<string>('filterScope', 'all');
   const [search, setSearch] = useState('');
   const [selectedTemplates, setSelectedTemplates] = useState<ConfigTemplate[]>([]);
   const queryClient = useQueryClient();
@@ -200,7 +202,7 @@ export default function ConfigTemplatesPage() {
       cell: (row) => (
         <div>
           <span className="font-medium text-foreground">{row.name}</span>
-          {row.description && <p className="text-xs text-muted-foreground mt-0.5 truncate max-w-xs">{row.description}</p>}
+          {row.description && <p title={row.description} className="text-xs text-muted-foreground mt-0.5 truncate max-w-xs">{row.description}</p>}
         </div>
       ),
       sortable: true,
@@ -249,13 +251,13 @@ export default function ConfigTemplatesPage() {
       sortable: false,
       cell: (row) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewingTemplate(row)}>
+          <Button aria-label={t('common:viewNamed', { name: row.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewingTemplate(row)}>
             <Eye className="h-4 w-4" />
           </Button>
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(row)}>
+          <Button aria-label={t('common:editNamed', { name: row.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(row)}>
             <Pencil className="h-4 w-4" />
           </Button>
-          <Button
+          <Button aria-label={t('common:deleteNamed', { name: row.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
@@ -316,12 +318,13 @@ export default function ConfigTemplatesPage() {
       <PageToolbar>
         <SearchBar
           value={search}
+          resultCount={filtered.length}
           onChange={setSearch}
           placeholder={t('ConfigTemplatesPage.search.placeholder')}
           className="w-full sm:w-auto"
         />
         <Select value={filterScope} onValueChange={setFilterScope}>
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.scope')} className="w-full sm:w-[180px]">
             <Filter className="h-4 w-4 mr-2 text-muted-foreground" />
             <SelectValue placeholder={t('ConfigTemplatesPage.filter.scopePlaceholder')} />
           </SelectTrigger>
@@ -341,7 +344,7 @@ export default function ConfigTemplatesPage() {
       </PageToolbar>
 
       <DataTable
-        data={filtered}
+        data={filtered} searchQuery={search}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -349,13 +352,12 @@ export default function ConfigTemplatesPage() {
         searchable={false}
         paginated
         defaultPageSize={25}
-        itemName="templates"
+        itemName={t('ConfigTemplatesPage.tableItemName')}
         getRowId={(r) => r.id}
       />
 
       <BulkActionsBar
         selectedCount={selectedTemplates.length}
-        itemName="template"
         onClear={() => setSelectedTemplates([])}
         actions={[
           {
@@ -408,7 +410,9 @@ export default function ConfigTemplatesPage() {
           const config: Record<string, any> = JSON.parse(values.config); // schema-validated
           const payload = {
             name: values.name,
-            description: values.description || undefined,
+            description: editingTemplate
+              ? changedDescription(values.description, editingTemplate.description)
+              : values.description || undefined,
             scope: values.scope,
             scope_id: values.scope_id || undefined,
             device_type: values.device_type || undefined,
@@ -416,7 +420,15 @@ export default function ConfigTemplatesPage() {
             priority: values.priority,
           };
           if (editingTemplate) {
-            await updateMutation.mutateAsync({ id: editingTemplate.id, data: payload });
+            // "All device types" and an emptied scope id are sent as null; left out, the server keeps the old value.
+            await updateMutation.mutateAsync({
+              id: editingTemplate.id,
+              data: {
+                ...payload,
+                scope_id: changedChoice(values.scope_id, editingTemplate.scope_id),
+                device_type: changedChoice(values.device_type, editingTemplate.device_type),
+              },
+            });
           } else {
             await createMutation.mutateAsync(payload);
           }

@@ -92,6 +92,20 @@ def _require_permission(user: CurrentUser, perm: str) -> None:
         raise HTTPException(status_code=403, detail=f"Requires {perm} permission")
 
 
+def _varbinds_map(varbinds: Any) -> Any:
+    """A trap's varbinds as the ``{oid: value}`` map the Log Explorer reads.
+
+    The edge agent always stored that map; the built-in receiver stored a list of
+    ``{"oid", "value"}`` rows until 27.01, which the page showed as
+    ``0 = [object Object]``. Rows stored before then are mapped here.
+    """
+    if isinstance(varbinds, list) and all(
+        isinstance(v, dict) and isinstance(v.get("oid"), str) for v in varbinds
+    ):
+        return {v["oid"]: v.get("value") for v in varbinds}
+    return varbinds
+
+
 def _parse_time(value: str | None, default: datetime) -> datetime:
     """Parse ISO-8601 datetime string, return default on failure."""
     if not value:
@@ -259,7 +273,7 @@ async def search_logs(
             "message": log.message,
             "enterprise_oid": log.enterprise_oid,
             "trap_type": log.trap_type,
-            "varbinds": log.varbinds,
+            "varbinds": _varbinds_map(log.varbinds),
             "timestamp": log.timestamp.isoformat(),
         }
 
@@ -394,7 +408,7 @@ async def get_log_detail(
         "message": log.message,
         "enterprise_oid": log.enterprise_oid,
         "trap_type": log.trap_type,
-        "varbinds": log.varbinds,
+        "varbinds": _varbinds_map(log.varbinds),
         "timestamp": log.timestamp.isoformat(),
         "raw_data": log.raw_data,
     }
@@ -565,14 +579,16 @@ async def top_talkers(
         .limit(limit)
     )
 
+    # SUM() over bigint comes back from Postgres as numeric (Decimal), which the
+    # JSON reply wrote as a string: "56695" beside a plain 0 (lab, 2026-12-10).
     talkers = [
         {
             "source_ip": r[0],
-            "bytes_in": r[1] or 0,
-            "bytes_out": r[2] or 0,
-            "total_bytes": (r[1] or 0) + (r[2] or 0),
-            "packets": r[3] or 0,
-            "flow_count": r[4],
+            "bytes_in": int(r[1] or 0),
+            "bytes_out": int(r[2] or 0),
+            "total_bytes": int((r[1] or 0) + (r[2] or 0)),
+            "packets": int(r[3] or 0),
+            "flow_count": int(r[4] or 0),
         }
         for r in result.all()
     ]
@@ -620,9 +636,9 @@ async def protocol_breakdown(
         {
             "protocol": r[0],
             "protocol_name": _PROTO_NAMES.get(r[0], str(r[0])),
-            "total_bytes": r[1] or 0,
-            "total_packets": r[2] or 0,
-            "flow_count": r[3],
+            "total_bytes": int(r[1] or 0),
+            "total_packets": int(r[2] or 0),
+            "flow_count": int(r[3] or 0),
         }
         for r in result.all()
     ]
@@ -733,7 +749,45 @@ async def collector_status(
     """
     _require_permission(current_user, "collector.config")
 
+    published = await _runner_status()
+    if published is not None:
+        return published
+
     from app.modules.collector.services.manager import get_collector_manager
 
     manager = get_collector_manager()
     return {"services": manager.status(), "events": manager.event_stats()}
+
+
+async def _runner_status() -> dict[str, Any] | None:
+    """The dedicated collector process's receivers, as it last published them.
+
+    In the deployment that receives external traffic, the ``collector`` container
+    listens and the API process does not, so the API's own manager said every
+    receiver was stopped while data arrived (lab, 2026-12-10). None when nothing
+    fresh is published (no collector container, or it stopped): the API's own
+    receivers are then the only ones there are.
+    """
+    import json
+
+    from app.core.redis_client import get_async_redis
+    from app.modules.collector.run import STATUS_KEY
+
+    try:
+        valkey = get_async_redis(decode_responses=True)
+        try:
+            raw = await valkey.get(STATUS_KEY)
+        finally:
+            await valkey.aclose()
+    except Exception:
+        logger.warning("collector status: the runner's published state is unreadable")
+        return None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("services"), dict):
+        return None
+    return {"services": data["services"], "events": data.get("events") or {}}

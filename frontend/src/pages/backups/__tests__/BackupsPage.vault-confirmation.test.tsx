@@ -44,7 +44,7 @@ describe('actual vault page confirmation workflow', () => {
     const { client } = fixture.mount();
     useAuthStore.setState({ user: { ...identity('super_admin')!, mfa_enabled: true } });
     await submitCreate();
-    expect(screen.queryByRole('dialog', { name: 'Create New Backup' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Create new backup' })).not.toBeInTheDocument();
     expect(creations()).toHaveLength(0); assertNoSecretCache(client);
     await confirm('create', false, true);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Confirm vault export' })).not.toBeInTheDocument());
@@ -65,8 +65,8 @@ describe('actual vault page confirmation workflow', () => {
     fixture.state.backups = [row(true)]; const { client } = fixture.mount();
     if (surface === 'list') await openDownload();
     if (surface === 'details') {
-      const menu = await openRowMenu(); fireEvent.click(within(menu).getByRole('menuitem', { name: 'View Details' }));
-      const details = await screen.findByRole('dialog', { name: 'Backup Details' });
+      const menu = await openRowMenu(); fireEvent.click(within(menu).getByRole('menuitem', { name: 'View details' }));
+      const details = await screen.findByRole('dialog', { name: 'Backup details' });
       fireEvent.click(within(details).getByRole('button', { name: 'Download' }));
     }
     if (surface === 'history') {

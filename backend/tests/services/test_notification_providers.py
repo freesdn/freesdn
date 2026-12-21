@@ -495,9 +495,14 @@ async def test_a_hanging_smtp_server_does_not_freeze_the_worker(monkeypatch) -> 
         def __exit__(self, *a):
             return False
 
-    import smtplib
+    monkeypatch.setattr(
+        nt, "_open_smtp", lambda host, _address, port, timeout: _Hanging(host, port, timeout)
+    )
 
-    monkeypatch.setattr(smtplib, "SMTP", _Hanging)
+    async def _address(host, port):
+        return "192.0.2.25"
+
+    monkeypatch.setattr(nt, "_smtp_address", _address)
 
     provider = SMTPProvider({"host": "smtp.example.com", "from_email": "a@example.com"})
 

@@ -8,7 +8,7 @@
  * port status, network info, and management actions · all API-driven.
  */
 
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -79,14 +79,15 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { typeLabel } from '@/components/ui/type-badge';
 import { useToast } from '@/hooks/use-toast';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Separator } from '@/components/ui/separator';
@@ -104,6 +105,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { formatLocale } from '@/lib/formatLocale';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { formatPercent } from '@/lib/number';
+import { humanizeValue, keyLabel } from '@/lib/statusText';
 
 
 /* ============================================================
@@ -175,12 +181,12 @@ const TYPE_META: Record<string, { icon: typeof Server; labelKey: string; color: 
 
 // `labelKey` is a suffix under DeviceDetailPage.statuses.*, translated at the use site.
 const STATUS_META: Record<string, { icon: typeof CheckCircle; labelKey: string; dot: string; bg: string; text: string; border: string }> = {
-  online:          { icon: CheckCircle,   labelKey: 'online',          dot: 'bg-emerald-500', bg: 'bg-emerald-500/10', text: 'text-emerald-600 dark:text-emerald-400', border: 'border-emerald-500/20' },
-  offline:         { icon: XCircle,       labelKey: 'offline',         dot: 'bg-red-500',     bg: 'bg-red-500/10',     text: 'text-red-600 dark:text-red-400',         border: 'border-red-500/20' },
-  degraded:        { icon: AlertTriangle, labelKey: 'degraded',        dot: 'bg-amber-500',   bg: 'bg-amber-500/10',   text: 'text-amber-600 dark:text-amber-400',     border: 'border-amber-500/20' },
-  adopting:        { icon: RefreshCw,     labelKey: 'adopting',        dot: 'bg-blue-500',    bg: 'bg-blue-500/10',    text: 'text-blue-600 dark:text-blue-400',       border: 'border-blue-500/20' },
-  provisioning:    { icon: RefreshCw,     labelKey: 'provisioning',    dot: 'bg-blue-500',    bg: 'bg-blue-500/10',    text: 'text-blue-600 dark:text-blue-400',       border: 'border-blue-500/20' },
-  adoption_failed: { icon: XCircle,       labelKey: 'adoption_failed', dot: 'bg-red-500',     bg: 'bg-red-500/10',     text: 'text-red-600 dark:text-red-400',         border: 'border-red-500/20' },
+  online:          { icon: CheckCircle,   labelKey: 'online',          dot: 'bg-success', bg: 'bg-success/10', text: 'text-success', border: 'border-success/20' },
+  offline:         { icon: XCircle,       labelKey: 'offline',         dot: 'bg-destructive',     bg: 'bg-destructive/10',     text: 'text-destructive',         border: 'border-destructive/20' },
+  degraded:        { icon: AlertTriangle, labelKey: 'degraded',        dot: 'bg-warning',   bg: 'bg-warning/10',   text: 'text-warning',     border: 'border-warning/20' },
+  adopting:        { icon: RefreshCw,     labelKey: 'adopting',        dot: 'bg-info',    bg: 'bg-info/10',    text: 'text-info',       border: 'border-info/20' },
+  provisioning:    { icon: RefreshCw,     labelKey: 'provisioning',    dot: 'bg-info',    bg: 'bg-info/10',    text: 'text-info',       border: 'border-info/20' },
+  adoption_failed: { icon: XCircle,       labelKey: 'adoption_failed', dot: 'bg-destructive',     bg: 'bg-destructive/10',     text: 'text-destructive',         border: 'border-destructive/20' },
   unknown:         { icon: AlertCircle,   labelKey: 'unknown',         dot: 'bg-muted-foreground',   bg: 'bg-muted-foreground/10',   text: 'text-muted-foreground',     border: 'border-muted-foreground/20' },
 };
 
@@ -222,14 +228,14 @@ function GaugeRing({ value, label, size = 80 }: { value: number | null; label: s
   const r = (size - 10) / 2;
   const c = 2 * Math.PI * r;
   const offset = c - (pct / 100) * c;
-  const color = value == null ? '#94a3b8' : pct > 90 ? '#ef4444' : pct > 70 ? '#f59e0b' : '#10b981';
+  const color = value == null ? 'hsl(var(--muted-foreground))' : pct > 90 ? 'hsl(var(--destructive))' : pct > 70 ? 'hsl(var(--warning))' : 'hsl(var(--success))';
 
   return (
     <div className="flex flex-col items-center gap-1.5">
       <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
         <svg width={size} height={size} className="-rotate-90">
           <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="currentColor" strokeWidth={5}
-            className="text-slate-200 dark:text-slate-700" />
+            className="text-muted" />
           {value != null && (
             <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={5}
               strokeDasharray={c} strokeDashoffset={offset} strokeLinecap="round"
@@ -237,7 +243,7 @@ function GaugeRing({ value, label, size = 80 }: { value: number | null; label: s
           )}
         </svg>
         <span className="absolute text-lg font-bold tabular-nums">
-          {value != null ? `${pct}%` : '-'}
+          {value != null ? `${formatPercent(pct)}` : '-'}
         </span>
       </div>
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
@@ -266,10 +272,12 @@ function DetailRow({ label, value, mono, copyable }: {
         : t('DeviceDetailPage.detailRow.clickToCopy');
 
   return (
-    <div className="flex items-center justify-between py-2.5 border-b border-border last:border-0">
+    <div className="flex items-center justify-between gap-3 py-2.5 border-b border-border last:border-0">
       <dt className="text-sm text-muted-foreground shrink-0">{label}</dt>
+      {/* break-all, not truncate: a truncated UUID still widened the card past a phone screen
+          (its min-content stayed full width), and an id is only useful whole. */}
       <dd className={cn(
-        'text-sm text-right truncate max-w-[60%]',
+        'text-sm text-right min-w-0 max-w-[60%] break-all',
         mono && !isEmpty && 'font-mono',
         isEmpty && 'text-muted-foreground',
       )}>
@@ -280,15 +288,15 @@ function DetailRow({ label, value, mono, copyable }: {
                 <button
                   type="button"
                   className={cn(
-                    'inline-flex items-center gap-1.5 hover:text-primary transition-colors',
+                    'inline-flex items-center gap-1.5 text-right hover:text-primary transition-colors',
                     copyState === 'copied' && 'text-success',
                     copyState === 'failed' && 'text-destructive',
                   )}
                   data-copy-state={copyState}
                   onClick={() => void copy(display)}
                 >
-                  {display}
-                  <CopyIcon className={cn('h-3 w-3', copyState === 'idle' && 'opacity-40')} aria-hidden="true" />
+                  <span className="min-w-0 break-all">{display}</span>
+                  <CopyIcon className={cn('h-3 w-3 shrink-0', copyState === 'idle' && 'opacity-40')} aria-hidden="true" />
                 </button>
               </TooltipTrigger>
               <TooltipContent><p className="text-xs">{copyHint}</p></TooltipContent>
@@ -320,7 +328,7 @@ function formatUptime(seconds: number | null, t: TFunction): string {
 
 function formatDate(ts: string | null): string {
   if (!ts) return '-';
-  return new Date(ts).toLocaleString(undefined, {
+  return new Date(ts).toLocaleString(formatLocale(), {
     year: 'numeric', month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit',
   });
@@ -416,6 +424,7 @@ export default function DeviceDetailPage() {
     enabled: !!deviceId,
     refetchInterval: 15_000,
   });
+  useDocumentTitle(device?.name);
 
   const { toast } = useToast();
   const [credDialogOpen, setCredDialogOpen] = useState(false);
@@ -561,15 +570,15 @@ export default function DeviceDetailPage() {
   if (isError || !device) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/30 mb-4">
-          <AlertCircle className="h-8 w-8 text-red-500" />
+        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10 mb-4">
+          <AlertCircle className="h-8 w-8 text-destructive" />
         </div>
         <h2 className="text-xl font-semibold">{t('DeviceDetailPage.error.title')}</h2>
-        <p className="text-muted-foreground mt-1 max-w-sm">{(error as Error)?.message || t('DeviceDetailPage.error.notFound')}</p>
+        <p className="text-muted-foreground mt-1 max-w-sm">{getApiErrorMessage(error, t('DeviceDetailPage.error.notFound'))}</p>
         <div className="flex gap-2 mt-6">
-          <Button variant="outline" onClick={() => navigate('/devices')}>
+          <Button asChild variant="outline"><Link to="/devices">
             <ArrowLeft className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.error.backToInventory')}
-          </Button>
+          </Link></Button>
           <Button onClick={() => refetch()}>
             <RefreshCw className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.error.retry')}
           </Button>
@@ -591,19 +600,19 @@ export default function DeviceDetailPage() {
             and unreachable. */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3 min-w-0">
-            <Button
+            <Button asChild
               variant="ghost"
               size="icon"
               className="shrink-0"
-              onClick={() => navigate('/devices')}
+
               aria-label={t('DeviceDetailPage.actions.back')}
               title={t('DeviceDetailPage.actions.back')}
-            >
+            ><Link to="/devices">
               <ArrowLeft className="h-5 w-5" />
-            </Button>
+            </Link></Button>
             <div className={cn(
               'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl',
-              device.status === 'online' ? 'bg-emerald-100 dark:bg-emerald-900/30' : device.status === 'offline' ? 'bg-red-100 dark:bg-red-900/30' : 'bg-muted',
+              device.status === 'online' ? 'bg-success/10' : device.status === 'offline' ? 'bg-destructive/10' : 'bg-muted',
             )}>
               <DeviceIcon type={device.device_type} className="h-6 w-6" />
             </div>
@@ -620,7 +629,7 @@ export default function DeviceDetailPage() {
               </h1>
               <p className="text-sm text-muted-foreground break-words">
                 {t(`DeviceDetailPage.deviceTypes.${typeMeta.labelKey}`)}
-                {device.manufacturer && ` · ${device.manufacturer}`}
+                {device.manufacturer && ` · ${typeLabel(device.manufacturer)}`}
                 {device.model && ` · ${device.model}`}
                 {device.ip_address && ` · ${device.ip_address}`}
               </p>
@@ -690,10 +699,10 @@ export default function DeviceDetailPage() {
             {(() => {
               const mgmtUrl = getManagementUrl(device);
               return mgmtUrl ? (
-                <Button variant="default" size="sm" onClick={() => navigate(mgmtUrl)} className="gap-1.5">
+                <Button asChild variant="default" size="sm" className="gap-1.5"><Link to={mgmtUrl}>
                   <ExternalLink className="h-4 w-4" />
                   {getManagementLabel(device.device_type, t)}
-                </Button>
+                </Link></Button>
               ) : null;
             })()}
           </div>
@@ -701,10 +710,10 @@ export default function DeviceDetailPage() {
 
         {/* ──── Lifecycle / provenance banner ──── */}
         {device.status === 'adopting' && (
-          <div className="flex items-start gap-3 rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-sm">
-            <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-blue-500" />
+          <div className="flex items-start gap-3 rounded-lg border border-info/20 bg-info/10 p-3 text-sm">
+            <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-info" />
             <div>
-              <div className="font-medium text-blue-700 dark:text-blue-300">
+              <div className="font-medium text-info">
                 {t('DeviceDetailPage.banner.adoptionInProgress.title')}
               </div>
               <div className="text-xs text-muted-foreground">
@@ -719,10 +728,10 @@ export default function DeviceDetailPage() {
           && device.discovery_method
           && ['auto_adopt', 'agent', 'bulk_adopt'].includes(device.discovery_method)
           && device.status === 'online' && (
-          <div className="flex items-start gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+          <div className="flex items-start gap-3 rounded-lg border border-success/20 bg-success/10 p-3 text-sm">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-success" />
             <div>
-              <div className="font-medium text-emerald-700 dark:text-emerald-300">
+              <div className="font-medium text-success">
                 {t('DeviceDetailPage.banner.agentDiscovery.title')}
               </div>
               <div className="text-xs text-muted-foreground">
@@ -796,7 +805,7 @@ export default function DeviceDetailPage() {
             {device.port_count > 0 && (
               <TabsTrigger value="ports" className="gap-2">
                 <Cable className="h-4 w-4" />
-                {t('DeviceDetailPage.tabs.ports', { count: device.port_count })}
+                {t('DeviceDetailPage.tabs.ports')}<TabCount>{device.port_count}</TabCount>
               </TabsTrigger>
             )}
             <TabsTrigger value="system" className="gap-2">
@@ -818,7 +827,7 @@ export default function DeviceDetailPage() {
                   <dl>
                     <DetailRow label={t('DeviceDetailPage.identity.name')} value={device.name} />
                     <DetailRow label={t('DeviceDetailPage.identity.type')} value={t(`DeviceDetailPage.deviceTypes.${typeMeta.labelKey}`)} />
-                    <DetailRow label={t('DeviceDetailPage.identity.manufacturer')} value={device.manufacturer} />
+                    <DetailRow label={t('DeviceDetailPage.identity.manufacturer')} value={device.manufacturer ? typeLabel(device.manufacturer) : null} />
                     <DetailRow label={t('DeviceDetailPage.identity.model')} value={device.model} />
                     <DetailRow label={t('DeviceDetailPage.identity.serialNumber')} value={device.serial_number} mono copyable />
                     <DetailRow label={t('DeviceDetailPage.identity.macAddress')} value={device.mac_address} mono copyable />
@@ -860,7 +869,7 @@ export default function DeviceDetailPage() {
                   <dl>
                     <DetailRow label={t('DeviceDetailPage.networkConfig.ipAddress')} value={device.ip_address} mono copyable />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.macAddress')} value={device.mac_address} mono copyable />
-                    <DetailRow label={t('DeviceDetailPage.networkConfig.connectionType')} value={device.connection_type?.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())} />
+                    <DetailRow label={t('DeviceDetailPage.networkConfig.connectionType')} value={device.connection_type ? humanizeValue(device.connection_type) : device.connection_type} />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.vlanId')} value={device.vlan_id} mono />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.controllerId')} value={device.controller_id} mono copyable />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.siteId')} value={device.site_id} mono copyable />
@@ -880,7 +889,7 @@ export default function DeviceDetailPage() {
                         <div className="flex-1">
                           <div className="flex justify-between text-sm mb-1">
                             <span className="text-muted-foreground">{t('DeviceDetailPage.portSummary.utilization')}</span>
-                            <span className="font-mono tabular-nums font-medium">{portUsagePct}%</span>
+                            <span className="font-mono tabular-nums font-medium">{formatPercent(portUsagePct)}</span>
                           </div>
                           <Progress value={portUsagePct ?? 0} className="h-2" />
                         </div>
@@ -891,7 +900,7 @@ export default function DeviceDetailPage() {
                           <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.portSummary.total')}</p>
                         </div>
                         <div>
-                          <p className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{device.active_port_count}</p>
+                          <p className="text-2xl font-bold tabular-nums text-success">{device.active_port_count}</p>
                           <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.portSummary.active')}</p>
                         </div>
                         <div>
@@ -919,7 +928,7 @@ export default function DeviceDetailPage() {
                 <CardHeader>
                   <CardTitle>{t('DeviceDetailPage.portManagement.title')}</CardTitle>
                   <CardDescription>
-                    {t('DeviceDetailPage.portManagement.description', {
+                    {t('DeviceDetailPage.portManagement.description', { count: device.port_count,
                       active: device.active_port_count,
                       total: device.port_count,
                       pct: portUsagePct,
@@ -935,9 +944,9 @@ export default function DeviceDetailPage() {
                         return (
                           <Tooltip key={i}>
                             <TooltipTrigger asChild>
-                              <div className={cn(
+                              <div tabIndex={0} className={cn(
                                 'flex h-8 w-8 items-center justify-center rounded text-xs font-medium transition-colors',
-                                isActive ? 'bg-emerald-500 text-white' : 'bg-muted text-muted-foreground',
+                                isActive ? 'bg-success text-success-foreground' : 'bg-muted text-muted-foreground',
                               )}>
                                 {i + 1}
                               </div>
@@ -954,7 +963,7 @@ export default function DeviceDetailPage() {
                     </div>
                     <div className="flex items-center gap-4 mt-3 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1.5">
-                        <div className="h-3 w-3 rounded bg-emerald-500" /> {t('DeviceDetailPage.portManagement.active')}
+                        <div className="h-3 w-3 rounded bg-success" /> {t('DeviceDetailPage.portManagement.active')}
                       </span>
                       <span className="flex items-center gap-1.5">
                         <div className="h-3 w-3 rounded bg-muted" /> {t('DeviceDetailPage.portManagement.inactive')}
@@ -1011,11 +1020,11 @@ export default function DeviceDetailPage() {
                   {Object.keys(device.capabilities ?? {}).length > 0 && (
                     <>
                       <Separator className="my-4" />
-                      <h4 className="text-sm font-medium mb-2">{t('DeviceDetailPage.metadata.capabilities')}</h4>
+                      <h3 className="text-sm font-medium mb-2">{t('DeviceDetailPage.metadata.capabilities')}</h3>
                       <div className="flex flex-wrap gap-1.5">
                         {Object.keys(device.capabilities ?? {}).map(cap => (
                           <Badge key={cap} variant="secondary" className="text-xs">
-                            {cap.replace(/_/g, ' ')}
+                            {keyLabel(cap)}
                           </Badge>
                         ))}
                       </div>
@@ -1024,10 +1033,8 @@ export default function DeviceDetailPage() {
                   {Object.keys(device.metadata ?? {}).length > 0 && (
                     <>
                       <Separator className="my-4" />
-                      <h4 className="text-sm font-medium mb-2">{t('DeviceDetailPage.metadata.metadataHeading')}</h4>
-                      <pre className="text-xs bg-muted p-3 rounded-md overflow-auto max-h-48 font-mono">
-                        {JSON.stringify(device.metadata, null, 2)}
-                      </pre>
+                      <h3 className="text-sm font-medium mb-2">{t('DeviceDetailPage.metadata.metadataHeading')}</h3>
+                      <ObjectView value={device.metadata} />
                     </>
                   )}
                 </CardContent>
@@ -1050,7 +1057,7 @@ export default function DeviceDetailPage() {
           </DialogHeader>
           <div className="py-2">
             <Select value={selectedCredId} onValueChange={setSelectedCredId}>
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('DeviceDetailPage.credDialog.credentialLabel')}>
                 <SelectValue placeholder={t('DeviceDetailPage.credDialog.selectPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -1094,10 +1101,11 @@ export default function DeviceDetailPage() {
             <DialogTitle>{t('DeviceDetailPage.menu.editDevice')}</DialogTitle>
             <DialogDescription>{device.name}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); editMutation.mutate(); }}>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label htmlFor="edit-device-name">{t('DeviceDetailPage.identity.name')}</Label>
-              <Input
+              <Label htmlFor="edit-device-name">{t('DeviceDetailPage.identity.name')}<RequiredMark /></Label>
+              <Input required
                 id="edit-device-name"
                 value={editForm.name}
                 onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
@@ -1140,11 +1148,11 @@ export default function DeviceDetailPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setEditDialogOpen(false)}>
               {t('common:cancel')}
             </Button>
             <Button
-              onClick={() => editMutation.mutate()}
+              type="submit"
               disabled={editMutation.isPending || !editForm.name.trim()}
             >
               {editMutation.isPending ? (
@@ -1155,6 +1163,7 @@ export default function DeviceDetailPage() {
               {t('common:save')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

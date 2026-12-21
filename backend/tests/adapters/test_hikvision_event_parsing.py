@@ -8,8 +8,12 @@ and the camera taxonomy normalizes it to the canonical type the Fabric fires on.
 This is exactly where the line-crossing bug lived — Hikvision sends
 ``linedetection``, which must become ``line_cross`` and be push-worthy.
 """
+
 from __future__ import annotations
 
+import asyncio
+
+import httpx
 import pytest
 
 from app.adapters.hikvision.adapter import HikvisionAdapter, _parse_xml
@@ -62,10 +66,10 @@ def test_parse_line_crossing_extracts_native_fields() -> None:
 @pytest.mark.parametrize(
     "native,canonical,pushed",
     [
-        ("linedetection", LINE_CROSS, True),   # the headline bug
+        ("linedetection", LINE_CROSS, True),  # the headline bug
         ("fielddetection", INTRUSION, True),
         ("shelteralarm", TAMPER, True),
-        ("VMD", MOTION, False),                # motion is parsed but NOT pushed
+        ("VMD", MOTION, False),  # motion is parsed but NOT pushed
     ],
 )
 def test_parsed_event_type_normalizes_and_gates(native: str, canonical: str, pushed: bool) -> None:
@@ -88,3 +92,73 @@ def test_basic_event_has_empty_target_type() -> None:
 
 def test_malformed_xml_returns_none() -> None:
     assert _parse_xml("<EventNotificationAlert><unclosed>") is None
+
+
+# ── the stream itself (2026-12-09, both lab cameras) ───────────────────────────
+# alertStream is a multipart stream that never ends: each part carries its own
+# headers before the XML, the first part (a videoloss heartbeat in state inactive)
+# came 0.3 s after connecting and another every 10 s. The read used to wait for the
+# whole body, timed out, and returned nothing every time.
+
+
+def _part(xml: str) -> str:
+    return (
+        "--boundary\r\n"
+        'Content-Type: application/xml; charset="UTF-8"\r\n'
+        f"Content-Length: {len(xml)}\r\n\r\n{xml}\r\n"
+    )
+
+
+def _heartbeat() -> str:
+    return _alert_xml("videoloss").replace("<eventState>active", "<eventState>inactive")
+
+
+def _camera(handler) -> HikvisionAdapter:
+    cam = HikvisionAdapter(host="10.0.0.9", username="synthetic", password="synthetic", port=80)
+    cam._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cam._connected = True
+    return cam
+
+
+def test_each_complete_alert_in_the_stream_is_read() -> None:
+    cut_off = _part(_alert_xml("linedetection"))[:150]  # the window closed mid-part
+    text = _part(_heartbeat()) + _part(_alert_xml("VMD")) + _part(_alert_xml("VMD")) + cut_off
+    events = HikvisionAdapter._parse_alert_stream(text)
+    assert [(e["event_type"], e["event_state"]) for e in events] == [
+        ("videoloss", "inactive"),
+        ("VMD", "active"),
+        ("VMD", "active"),
+    ]
+
+
+async def test_the_read_keeps_what_the_stream_sent_before_its_window_closed() -> None:
+    parts = [_part(_heartbeat()), _part(_alert_xml("VMD")), _part(_alert_xml("VMD"))[:120]]
+
+    async def stream():
+        for part in parts:
+            yield part.encode()
+        await asyncio.sleep(30)  # a camera holds the stream open
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ISAPI/Event/notification/alertStream"
+        return httpx.Response(
+            200, headers={"content-type": "multipart/mixed; boundary=boundary"}, content=stream()
+        )
+
+    cam = _camera(handler)
+    try:
+        got = await asyncio.wait_for(cam.get_event_state(window=0.3), timeout=5)
+    finally:
+        await cam._client.aclose()
+    assert [(e["event_type"], e["event_state"]) for e in got["events"]] == [
+        ("videoloss", "inactive"),
+        ("VMD", "active"),
+    ]
+
+
+async def test_a_refused_stream_is_an_error_not_an_empty_feed() -> None:
+    cam = _camera(lambda _request: httpx.Response(403, text="<ResponseStatus/>"))
+    try:
+        assert await cam.get_event_state(window=0.3) == {"error": "HTTP 403"}
+    finally:
+        await cam._client.aclose()

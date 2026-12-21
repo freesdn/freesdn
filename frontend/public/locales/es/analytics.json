@@ -53,11 +53,13 @@
         "networkClientsDesc": "{{online}} en línea",
         "activeAlerts": "Alertas activas",
         "activeAlertsDesc": "{{total}} incidentes en total",
+        "activeAlertsDesc_one": "{{total}} incidente en total",
         "avgCpu": "CPU promedio",
         "avgMemory": "Memoria promedio",
         "avgTemperature": "Temperatura promedio",
         "portHealth": "Estado de puertos",
-        "portHealthDesc": "{{down}} caídos · {{errors}} errores"
+        "portHealthDesc": "{{down}} caídos · {{errors}} errores",
+        "portHealthDesc_one": "{{down}} caídos · {{errors}} error"
       },
       "healthStatus": {
         "healthy": "Saludable",
@@ -125,6 +127,7 @@
       "auditByLevel": {
         "title": "Eventos de auditoría por nivel",
         "description": "{{count}} eventos en total",
+        "description_one": "{{count}} evento en total",
         "empty": "No hay datos de auditoría"
       },
       "auditBySource": {
@@ -238,7 +241,8 @@
         "portUpload": "Subida de puerto",
         "portDownload": "Descarga de puerto",
         "poePower": "Potencia PoE",
-        "poePortsCount": "{{count}} puertos PoE"
+        "poePortsCount": "{{count}} puertos PoE",
+        "poePortsCount_one": "{{count}} puerto PoE"
       },
       "siteColumns": {
         "site": "Sitio",
@@ -250,6 +254,7 @@
       "portStatus": {
         "title": "Estado de puertos",
         "description": "{{count}} puertos en total",
+        "description_one": "{{count}} puerto en total",
         "empty": "Sin telemetría de puertos"
       },
       "trafficBreakdown": {
@@ -260,6 +265,7 @@
       "poeBudget": {
         "title": "Presupuesto de potencia PoE",
         "description": "{{count}} puertos habilitados para PoE",
+        "description_one": "{{count}} puerto habilitado para PoE",
         "wattsConsumed": "Vatios consumidos"
       },
       "portErrors": {

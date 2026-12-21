@@ -447,6 +447,8 @@ class HypervisorModule(BaseModule):
                 status_field="status",
                 status_map={"online": "online", "offline": "offline"},
                 default_status="unknown",
+                # A node row's last_seen is the cluster read that gave its status.
+                status_dated_by_last_seen=True,
                 default_manufacturer="Proxmox",
             ),
         ]

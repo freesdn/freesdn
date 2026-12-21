@@ -11,6 +11,8 @@
  */
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatDateTime } from '@/lib/formatLocale';
+import { keyLabel } from '@/lib/statusText';
 
 export interface ValueLabels {
   yes: string;
@@ -21,7 +23,11 @@ export interface ValueLabels {
   entries: (n: number) => string;
   /** "5 fields": a nested object that is not worth inlining. */
   fields: (n: number) => string;
+  /** A timestamp string ("2026-12-06T17:26:40.258Z") in the user's format; left as sent when absent. */
+  date?: (d: Date) => string;
 }
+
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
 const MAX_LIST = 5;
 const MAX_FIELDS = 3;
@@ -34,7 +40,13 @@ export function formatConfigValue(value: unknown, labels: ValueLabels, depth = 0
   if (value === null || value === undefined || value === '') return labels.none;
   if (typeof value === 'boolean') return value ? labels.yes : labels.no;
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : labels.none;
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') {
+    if (labels.date && ISO_TIMESTAMP.test(value)) {
+      const d = new Date(value);
+      if (Number.isFinite(d.getTime())) return labels.date(d);
+    }
+    return value;
+  }
   if (Array.isArray(value)) {
     if (value.length === 0) return labels.none;
     if (value.every(isScalar)) {
@@ -54,7 +66,7 @@ export function formatConfigValue(value: unknown, labels: ValueLabels, depth = 0
     }
     const shown = scalars
       .slice(0, MAX_FIELDS)
-      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${formatConfigValue(v, labels, depth + 1)}`);
+      .map(([k, v]) => `${keyLabel(k)}: ${formatConfigValue(v, labels, depth + 1)}`);
     return scalars.length > MAX_FIELDS ? `${shown.join(', ')}, +${scalars.length - MAX_FIELDS}` : shown.join(', ');
   }
   return String(value);
@@ -71,6 +83,7 @@ export function useConfigValueFormatter(): (value: unknown) => string {
         none: '-',
         entries: (n) => t('FormatValue.entries', { count: n }),
         fields: (n) => t('FormatValue.fields', { count: n }),
+        date: (d) => formatDateTime(d),
       }),
     [t],
   );

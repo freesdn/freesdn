@@ -33,6 +33,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 
@@ -64,7 +65,7 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_device_info()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "device info failed")
+            raise HTTPException(502, detail=reply_text(result.error) or "device info failed")
         return {
             "controller_id": controller_id,
             "info": redact_secrets(result.data or {}),
@@ -92,7 +93,7 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_interfaces()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "list interfaces failed")
+            raise HTTPException(502, detail=reply_text(result.error) or "list interfaces failed")
         return {
             "controller_id": controller_id,
             "items": [redact_secrets(i) for i in (result.data or [])],
@@ -120,7 +121,9 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_firewall_rules()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "list firewall rules failed")
+            raise HTTPException(
+                502, detail=reply_text(result.error) or "list firewall rules failed"
+            )
         data = result.data or {}
         rules = data.get("rules", []) if isinstance(data, dict) else data
         return {
@@ -146,7 +149,7 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_port_forwards()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "list port forwards failed")
+            raise HTTPException(502, detail=reply_text(result.error) or "list port forwards failed")
         data = result.data or {}
         forwards = data.get("port_forwards", []) if isinstance(data, dict) else data
         return {
@@ -177,7 +180,7 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_dhcp_leases()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "list DHCP leases failed")
+            raise HTTPException(502, detail=reply_text(result.error) or "list DHCP leases failed")
         data = result.data or {}
         leases = data.get("leases", []) if isinstance(data, dict) else data
         return {
@@ -203,7 +206,9 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_dhcp_static_mappings()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "list DHCP static mappings failed")
+            raise HTTPException(
+                502, detail=reply_text(result.error) or "list DHCP static mappings failed"
+            )
         data = result.data or {}
         mappings = data.get("static_mappings", []) if isinstance(data, dict) else data
         return {
@@ -229,9 +234,13 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_arp_table()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "list ARP table failed")
+            raise HTTPException(502, detail=reply_text(result.error) or "list ARP table failed")
         data = result.data or {}
-        entries = data.get("entries", []) if isinstance(data, dict) else data
+        # The adapter answers ``arp_entries``; reading ``entries`` left the list
+        # empty while the count was right.
+        entries = (
+            data.get("arp_entries", data.get("entries", [])) if isinstance(data, dict) else data
+        )
         return {
             "controller_id": controller_id,
             "items": [redact_secrets(i) for i in (entries if isinstance(entries, list) else [])],
@@ -259,7 +268,7 @@ class GatewayOpenWrtService(GatewayServiceBase):
         client = await self._get_adapter(ctrl)
         result = await client.get_device_summary()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "summary failed")
+            raise HTTPException(502, detail=reply_text(result.error) or "summary failed")
         return {
             "controller_id": controller_id,
             "summary": redact_secrets(result.data or {}),

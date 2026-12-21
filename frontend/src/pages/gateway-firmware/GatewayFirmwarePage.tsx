@@ -13,7 +13,6 @@
  * off. Default-safe in production.
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -56,20 +55,24 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayFirmwareApi } from '@/lib/api/gatewayFirmware';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from './GatewayControllerSitePicker';
+import { humanizeValue, statusText } from '@/lib/statusText';
+
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = ['available', 'schedules', 'history', 'pending'] as const;
 
 export default function GatewayFirmwarePage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
+  const { controllerId, setControllerId, siteId, setSiteId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const ready = controllerId && siteId;
 
   // Fetch controllers (for picker)
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-firmware', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined),
+    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -124,6 +127,9 @@ export default function GatewayFirmwarePage() {
         </CardHeader>
         <CardContent>
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={controllers as Array<{ id: string; name: string; site_id?: string }>}
             controllerId={controllerId}
             onControllerChange={setControllerId}
@@ -133,7 +139,7 @@ export default function GatewayFirmwarePage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={HardDrive}
           title={t('GatewayFirmwarePage.notReady.title')}
@@ -142,7 +148,7 @@ export default function GatewayFirmwarePage() {
       )}
 
       {ready && (
-        <Tabs defaultValue="available" className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList>
             <TabsTrigger value="available">
               <Package className="mr-2 h-4 w-4" /> {t('GatewayFirmwarePage.tabs.available')}
@@ -276,7 +282,7 @@ export default function GatewayFirmwarePage() {
                     {t('GatewayFirmwarePage.pending.description')}
                   </CardDescription>
                 </div>
-                <Button
+                <Button aria-label={t('common:refresh')}
                   variant="ghost"
                   size="sm"
                   onClick={() => pendingQuery.refetch()}
@@ -431,9 +437,9 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
               <TableCell>
                 <Badge
                   variant={ok ? 'default' : 'destructive'}
-                  className="capitalize"
+                 
                 >
-                  {String(it.status ?? '-')}
+                  {statusText(t, it.status == null ? null : String(it.status))}
                 </Badge>
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
@@ -467,8 +473,8 @@ function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.feature ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant="outline" className="capitalize">
-                {String(it.operation ?? '-')}
+              <Badge variant="outline">
+                {it.operation ? humanizeValue(String(it.operation)) : '-'}
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">

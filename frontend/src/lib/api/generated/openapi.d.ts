@@ -834,9 +834,8 @@ export interface paths {
         put?: never;
         /**
          * Get Camera Snapshot
-         * @description Capture a snapshot from an IP camera.
-         *
-         *     Returns the image directly as JPEG.
+         * @deprecated
+         * @description Retired: use GET /api/v1/cameras/{camera_id}/snapshot.
          */
         post: operations["get_camera_snapshot_api_v1_actions_camera_snapshot_post"];
         delete?: never;
@@ -854,7 +853,10 @@ export interface paths {
         };
         /**
          * Get Camera Rtsp Url
-         * @description Get RTSP URL for a camera stream.
+         * @deprecated
+         * @description Retired: use GET /api/v1/cameras/{camera_id}/stream?protocol=rtsp.
+         *
+         *     Unlike this route, that one needs cameras.access and its URL carries the camera's login.
          */
         get: operations["get_camera_rtsp_url_api_v1_actions_camera__device_id__rtsp_get"];
         put?: never;
@@ -876,10 +878,8 @@ export interface paths {
         put?: never;
         /**
          * Cycle Poe Port
-         * @description Cycle PoE power on a switch port.
-         *
-         *     Temporarily disables PoE on the specified port and re-enables it.
-         *     Useful for rebooting PoE-powered devices.
+         * @deprecated
+         * @description Retired: use POST /api/v1/switches/{switch_id}/ports/{port_index}/poe/cycle.
          */
         post: operations["cycle_poe_port_api_v1_actions_poe_cycle_post"];
         delete?: never;
@@ -899,7 +899,8 @@ export interface paths {
         put?: never;
         /**
          * Reboot Device
-         * @description Reboot a device (requires admin permission).
+         * @deprecated
+         * @description Retired: use POST /api/v1/devices/{device_id}/reboot?confirm=true.
          */
         post: operations["reboot_device_api_v1_actions_reboot_post"];
         delete?: never;
@@ -919,7 +920,8 @@ export interface paths {
         put?: never;
         /**
          * Toggle Ssid
-         * @description Enable or disable an SSID on a controller.
+         * @deprecated
+         * @description Retired: use POST /api/v1/network/wifi/{wifi_id}/toggle with {"enabled": true|false}.
          */
         post: operations["toggle_ssid_api_v1_actions_wifi_ssid_toggle_post"];
         delete?: never;
@@ -3471,10 +3473,9 @@ export interface paths {
          * Request Password Reset
          * @description Request a password-reset link.
          *
-         *     Always returns 200 regardless of whether the email exists (prevents
-         *     account enumeration).  When SMTP is configured the reset link is
-         *     emailed; otherwise the token is returned in the response for dev/
-         *     self-hosted convenience.
+         *     Always returns 200 with the same reply, whether the email exists or not
+         *     (prevents account enumeration). The reset link is mailed through the
+         *     organization's email provider and never returned in the reply.
          *
          *     Rate limited: 5 reset requests per IP per hour, and 3 per email per hour.
          *     This prevents email-bombing attacks against specific users.
@@ -3692,6 +3693,13 @@ export interface paths {
         /**
          * List active SSO providers for login page
          * @description Return minimal SSO provider info for rendering login-page buttons.
+         *
+         *     Without ``organization_slug`` this answers for the installation's only
+         *     organization, the appliance's normal shape: the login page sends no slug (it
+         *     cannot know the organization before sign-in), so requiring one left every
+         *     configured provider off the login page and SSO unusable from the UI. With more
+         *     than one active organization a slug is still required, so an anonymous caller
+         *     cannot list another tenant's providers.
          */
         get: operations["list_public_providers_api_v1_auth_sso_providers_public_get"];
         put?: never;
@@ -4533,6 +4541,31 @@ export interface paths {
         get: operations["download_backup_api_v1_backups__backup_id__download_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{backup_id}/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget Backup
+         * @description Remove a backup's record without deleting its file.
+         *
+         *     For a record the delete cannot remove: its destination cannot prune, or the file is
+         *     already gone and the destination answers in a way FreeSDN cannot tell apart from a
+         *     refused read. FreeSDN does not touch the destination: remove the file there
+         *     yourself if it is still present. Recorded in the audit log with the file's path.
+         */
+        post: operations["forget_backup_api_v1_backups__backup_id__forget_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6457,7 +6490,8 @@ export interface paths {
         put?: never;
         /**
          * Stop Ptz Tour
-         * @description Stop a PTZ tour.
+         * @description Stop a PTZ tour. Read-only mode lets it through: it ends a patrol started before
+         *     the switch was turned on, and changes nothing lasting.
          */
         post: operations["stop_ptz_tour_api_v1_cameras__camera_id__ptz_tours__tour_id__stop_post"];
         delete?: never;
@@ -6746,6 +6780,33 @@ export interface paths {
          * @description Set temperature threshold alerts for a thermal camera.
          */
         put: operations["set_thermal_threshold_api_v1_cameras__camera_id__thermal_threshold_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cameras/{camera_id}/time/ntp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Camera Ntp
+         * @description The camera's clock mode, time zone, clock and NTP server (Hikvision).
+         */
+        get: operations["get_camera_ntp_api_v1_cameras__camera_id__time_ntp_get"];
+        /**
+         * Set Camera Ntp
+         * @description Point the camera's clock at an NTP server and switch it to NTP (Hikvision).
+         *
+         *     A staged camera write: the camera's clock settings are captured first and put back
+         *     if the camera refuses a part; the answer is the camera's own read-back.
+         */
+        put: operations["set_camera_ntp_api_v1_cameras__camera_id__time_ntp_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -7396,7 +7457,8 @@ export interface paths {
         };
         /**
          * Get Dot1X Config
-         * @description Get the 802.1X authentication configuration.
+         * @description Get the 802.1X authentication configuration (RADIUS secrets shown as ``***``:
+         *     a viewer holds ``controller:read``).
          */
         get: operations["get_dot1x_config_api_v1_controllers__controller_id__dot1x_get"];
         /**
@@ -7440,7 +7502,8 @@ export interface paths {
         };
         /**
          * Get Radius Servers
-         * @description Get RADIUS server configuration (primary + secondary servers, ports, shared secrets).
+         * @description Get RADIUS server configuration (primary + secondary servers, ports; the shared
+         *     secrets shown as ``***``: a viewer holds ``controller:read``).
          */
         get: operations["get_radius_servers_api_v1_controllers__controller_id__dot1x_radius_get"];
         /**
@@ -7588,7 +7651,9 @@ export interface paths {
         };
         /**
          * Get Vouchers
-         * @description List all hotspot vouchers.
+         * @description List all hotspot vouchers. A voucher's code is a guest's network login: only a
+         *     caller who may create vouchers there (``controller:update`` and a write grant at the
+         *     controller's site, as the staged write asks) sees it; to anyone else it is ``***``.
          */
         get: operations["get_vouchers_api_v1_controllers__controller_id__hotspot_vouchers_get"];
         put?: never;
@@ -8791,7 +8856,7 @@ export interface paths {
         };
         /**
          * List Drivers
-         * @description List all available device drivers.
+         * @description List all available device drivers (a hidden adapter's are not offered).
          */
         get: operations["list_drivers_api_v1_discovery_drivers_get"];
         put?: never;
@@ -9307,7 +9372,10 @@ export interface paths {
          * @description Create and dispatch a bulk operation job.
          *
          *     Supports push_config, reboot, and firmware_update operations
-         *     with optional staged rollout and automatic rollback.
+         *     with optional staged rollout and automatic rollback. push_config reaches no
+         *     device: no adapter applies a whole configuration, so each device's result is the
+         *     refusal, and nothing is sent. A change across firewalls goes through the gateway
+         *     endpoints.
          *
          *     Permissions are enforced per-operation (see ``BULK_OPERATION_PERMISSIONS``),
          *     not via a coarse ``config:write`` gate. An operator who holds only
@@ -9486,7 +9554,8 @@ export interface paths {
         };
         /**
          * Get Device Config
-         * @description Get the three-state config for a device.
+         * @description Get the three-state config for a device, as FreeSDN records it (not read from
+         *     the device).
          */
         get: operations["get_device_config_api_v1_enterprise_devices__device_id__config_get"];
         put?: never;
@@ -9883,7 +9952,10 @@ export interface paths {
          * Trigger Reconciliation
          * @description Trigger on-demand config reconciliation for a scope.
          *
-         *     Dispatches Celery tasks for drift detection on the specified devices.
+         *     Dispatches Celery tasks for drift detection on the specified devices. Records only:
+         *     drift compares the desired template with what FreeSDN last recorded, not with the
+         *     device's running config, and remediation is refused (no adapter applies a whole
+         *     configuration). The gateway drift check reads the real firewalls.
          */
         post: operations["trigger_reconciliation_api_v1_enterprise_reconcile_post"];
         delete?: never;
@@ -9944,6 +10016,50 @@ export interface paths {
         patch: operations["update_site_group_api_v1_enterprise_site_groups__group_id__patch"];
         trace?: never;
     };
+    "/api/v1/enterprise/site-groups/{group_id}/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Site Group Sites
+         * @description The sites in a site group (a site-limited caller sees its granted ones).
+         */
+        get: operations["list_site_group_sites_api_v1_enterprise_site_groups__group_id__sites_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enterprise/site-groups/{group_id}/sites/{site_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add Site To Group
+         * @description Put a site in a group (moving it out of any other).
+         */
+        put: operations["add_site_to_group_api_v1_enterprise_site_groups__group_id__sites__site_id__put"];
+        post?: never;
+        /**
+         * Remove Site From Group
+         * @description Take a site out of a group (nothing to do when it is not in it).
+         */
+        delete: operations["remove_site_from_group_api_v1_enterprise_site_groups__group_id__sites__site_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/enterprise/templates": {
         parameters: {
             query?: never;
@@ -9955,6 +10071,10 @@ export interface paths {
          * List Config Templates
          * @description List config templates, with optional filters.
          *
+         *     Records only: a template is never pushed to a device, and its drift compares it
+         *     with what FreeSDN recorded, not with the device. A change across firewalls goes
+         *     through the gateway endpoints (canonical VLANs, VLAN templates, distribution).
+         *
          *     SECURITY: ``scope`` was previously a free-form
          *     string — ``?scope=garbage`` silently returned ``[]`` so callers
          *     couldn't tell whether they had no matches or a typo. Now validated
@@ -9964,7 +10084,7 @@ export interface paths {
         put?: never;
         /**
          * Create Config Template
-         * @description Create a new config template.
+         * @description Create a new config template (a record only: it is never pushed to a device).
          */
         post: operations["create_config_template_api_v1_enterprise_templates_post"];
         delete?: never;
@@ -10134,22 +10254,15 @@ export interface paths {
         };
         /**
          * List Subscriptions
-         * @description List event subscriptions for the organization.
+         * @deprecated
+         * @description Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules).
          */
         get: operations["list_subscriptions_api_v1_events_subscriptions_get"];
         put?: never;
         /**
          * Create Subscription
-         * @description Create a new event subscription.
-         *
-         *     Subscriptions can deliver events to:
-         *     - **webhook**: HTTP POST to a URL
-         *     - **email**: Email notification
-         *     - **slack**: Slack webhook
-         *
-         *     Patterns support wildcards:
-         *     - `*` matches single segment (e.g., `device.*.created`)
-         *     - `#` matches any segments (e.g., `device.#`)
+         * @deprecated
+         * @description Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules).
          */
         post: operations["create_subscription_api_v1_events_subscriptions_post"];
         delete?: never;
@@ -10170,14 +10283,16 @@ export interface paths {
         post?: never;
         /**
          * Delete Subscription
-         * @description Delete an event subscription.
+         * @deprecated
+         * @description Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules).
          */
         delete: operations["delete_subscription_api_v1_events_subscriptions__subscription_id__delete"];
         options?: never;
         head?: never;
         /**
          * Update Subscription
-         * @description Update an event subscription.
+         * @deprecated
+         * @description Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules).
          */
         patch: operations["update_subscription_api_v1_events_subscriptions__subscription_id__patch"];
         trace?: never;
@@ -10830,7 +10945,13 @@ export interface paths {
         put?: never;
         /**
          * Rollback Distribution
-         * @description Rollback (retract) a completed distribution.
+         * @description Undo a VLAN distribution: remove what its own steps created, nothing else.
+         *
+         *     Paused in 26.12.0 (the old rollback removed the VLAN by its number and name);
+         *     since 27.01 the undo is built from the distribution's step results and runs as
+         *     a new removal record, which this answers with (``DistributionService.
+         *     rollback_distribution``). Its step results say what was removed and what was
+         *     left in place, and why.
          */
         post: operations["rollback_distribution_api_v1_firewall_distribution__record_id__rollback_post"];
         delete?: never;
@@ -12045,7 +12166,10 @@ export interface paths {
         put?: never;
         /**
          * Firmware Check
-         * @description Check for available firmware updates.
+         * @description Make the gateway check for firmware updates.
+         *
+         *     The gateway contacts its update mirror, so this is an audited action that
+         *     needs firewall.manage_rules and is refused in read-only mode, not a view.
          */
         post: operations["firmware_check_api_v1_firewall_gateways__gateway_id__firmware_check_post"];
         delete?: never;
@@ -12333,7 +12457,7 @@ export interface paths {
         put?: never;
         /**
          * Toggle Ids Rule
-         * @description Toggle an IDS rule by SID.
+         * @description Enable, disable or flip an IDS rule by SID.
          */
         post: operations["toggle_ids_rule_api_v1_firewall_gateways__gateway_id__ids_rules__sid__toggle_post"];
         delete?: never;
@@ -12819,6 +12943,26 @@ export interface paths {
          * @description Get IPv6 NDP (Neighbour Discovery Protocol) table.
          */
         get: operations["get_ndp_table_api_v1_firewall_gateways__gateway_id__ndp_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/firewall/gateways/{gateway_id}/netbird": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Netbird Status
+         * @description Get NetBird settings, service state and mesh status (OPNsense's os-netbird).
+         */
+        get: operations["get_netbird_status_api_v1_firewall_gateways__gateway_id__netbird_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -14062,7 +14206,8 @@ export interface paths {
          * Distribute To Limbs
          * @description Distribute canonical VLANs (L2 only) to all limb devices.
          *
-         *     Optionally specify ``vlan_ids`` to distribute only specific VLANs.
+         *     Optionally specify ``vlan_ids`` to distribute only specific VLANs, and
+         *     ``device_ids`` to retry only the limbs a partial failure named.
          *     Set ``dry_run=true`` to preview what would be pushed.
          */
         post: operations["distribute_to_limbs_api_v1_firewall_reconciliation__site_id__distribute_post"];
@@ -14109,7 +14254,8 @@ export interface paths {
         put?: never;
         /**
          * Create Rule
-         * @description Create a new firewall rule.
+         * @deprecated
+         * @description Retired: the rule book takes no new rules (410).
          */
         post: operations["create_rule_api_v1_firewall_rules_post"];
         delete?: never;
@@ -14129,7 +14275,8 @@ export interface paths {
         put?: never;
         /**
          * Reorder Rules
-         * @description Reorder firewall rules.
+         * @deprecated
+         * @description Retired: the rule book's order is not changed any more (410).
          */
         post: operations["reorder_rules_api_v1_firewall_rules_reorder_post"];
         delete?: never;
@@ -14154,14 +14301,16 @@ export interface paths {
         post?: never;
         /**
          * Delete Rule
-         * @description Delete a firewall rule.
+         * @deprecated
+         * @description Retired: a rule book rule is not deleted through the API any more (410).
          */
         delete: operations["delete_rule_api_v1_firewall_rules__rule_id__delete"];
         options?: never;
         head?: never;
         /**
          * Update Rule
-         * @description Update a firewall rule.
+         * @deprecated
+         * @description Retired: a rule book rule is not changed any more (410).
          */
         patch: operations["update_rule_api_v1_firewall_rules__rule_id__patch"];
         trace?: never;
@@ -16661,6 +16810,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/gateway-mikrotik-routing/{controller_id}/bgp/instances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Bgp Instances
+         * @description BGP instances (newer RouterOS 7 releases; none on a release without them).
+         */
+        get: operations["list_bgp_instances_api_v1_gateway_mikrotik_routing__controller_id__bgp_instances_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/gateway-mikrotik-routing/{controller_id}/bgp/sessions": {
         parameters: {
             query?: never;
@@ -17016,13 +17185,9 @@ export interface paths {
         };
         /**
          * Download Backup
-         * @description Stream a backup / export file as bytes.
-         *
-         *     the contents are streamed via :class:`StreamingResponse`
-         *     so a large backup doesn't have to be buffered in memory before the
-         *     first byte hits the wire. Currently the RouterOS client returns
-         *     contents inline (text exports) — the streaming wrapper is in place
-         *     for when a future client method swaps to a chunked transfer.
+         * @description Stream a backup / export file as bytes: a text export from its file row, a
+         *     binary backup through RouterOS's ``/file/read``. 404 for a file the router does
+         *     not have, 400 for another kind of file, 501 for a RouterOS without ``/file/read``.
          */
         get: operations["download_backup_api_v1_gateway_mikrotik_system__controller_id__backup_download__name__get"];
         put?: never;
@@ -17063,7 +17228,8 @@ export interface paths {
         };
         /**
          * Get Backup Metadata
-         * @description Read single-file metadata.
+         * @description Read single-file metadata; 404 when the router has no such file (it answered
+         *     a made-up row with only the name before 27.01).
          */
         get: operations["get_backup_metadata_api_v1_gateway_mikrotik_system__controller_id__backup_metadata__name__get"];
         put?: never;
@@ -20706,7 +20872,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Node Disk Smart */
+        /**
+         * Get Node Disk Smart
+         * @description SMART data of one disk. ``disk`` is the device's name under ``/dev`` (``sda``,
+         *     ``nvme0n1``): a path segment cannot carry the ``/dev/sda`` the disk list shows.
+         */
         get: operations["get_node_disk_smart_api_v1_gateway_proxmox_node__controller_id__nodes__node__disks__disk__smart_get"];
         put?: never;
         post?: never;
@@ -21097,7 +21267,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Prune Backups */
+        /**
+         * List Prune Backups
+         * @description Proxmox's dry run of a prune; with keep options, what a prune with them deletes.
+         */
         get: operations["list_prune_backups_api_v1_gateway_proxmox_storage__controller_id__nodes__node__storage__storage__prune_backups_get"];
         put?: never;
         post?: never;
@@ -23506,6 +23679,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hypervisor/controllers/{controller_id}/ha/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get HA rules (Proxmox VE 9) */
+        get: operations["get_ha_rules_api_v1_hypervisor_controllers__controller_id__ha_rules_get"];
+        put?: never;
+        /** Create an HA rule (Proxmox VE 9) */
+        post: operations["create_ha_rule_api_v1_hypervisor_controllers__controller_id__ha_rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hypervisor/controllers/{controller_id}/ha/rules/{rule}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change an HA rule (Proxmox VE 9): the body is the whole rule as it should be */
+        put: operations["update_ha_rule_api_v1_hypervisor_controllers__controller_id__ha_rules__rule__put"];
+        post?: never;
+        /** Delete an HA rule (Proxmox VE 9); its resources stay HA-managed */
+        delete: operations["delete_ha_rule_api_v1_hypervisor_controllers__controller_id__ha_rules__rule__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hypervisor/controllers/{controller_id}/nextid": {
         parameters: {
             query?: never;
@@ -23947,6 +24156,8 @@ export interface paths {
         /**
          * Update CloudInit config for a QEMU VM
          * @description Update CloudInit configuration (ciuser, sshkeys, ipconfig, etc.).
+         *
+         *     A setting left out is kept; an empty value removes it from the guest.
          */
         put: operations["update_cloudinit_api_v1_hypervisor_controllers__controller_id__nodes__node__qemu__vmid__cloudinit_put"];
         post?: never;
@@ -24192,7 +24403,10 @@ export interface paths {
         };
         /**
          * Get prune preview for backup storage
-         * @description Get prune preview showing which backups would be kept/removed.
+         * @description Which backups a prune would keep and remove (Proxmox's dry run).
+         *
+         *     With keep options, a prune with those options (what a staged prune with the same
+         *     options deletes); without, the storage's own retention.
          */
         get: operations["get_prune_preview_api_v1_hypervisor_controllers__controller_id__nodes__node__storage__storage__prune_preview_get"];
         put?: never;
@@ -25382,10 +25596,12 @@ export interface paths {
         put?: never;
         /**
          * Disable a module
-         * @description Disable navigation/widgets and invoke the module's organization stop hook.
+         * @description Switch a module off for an organization.
          *
-         *     This is not an API access or global background-job kill switch. Existing
-         *     endpoints remain subject to their normal permissions and site boundaries.
+         *     Its pages leave the navigation, its routes answer 403 ``module_disabled``
+         *     for the organization (``app/modules/enablement.py``), and its pollers skip the
+         *     organization's devices (``app/modules/poll_gate.py``); the module's stop hook
+         *     runs. Enabling it again restores all three. Nothing on the devices changes.
          *     Cannot disable core modules.
          */
         post: operations["disable_module_api_v1_modules_org__organization_id__disable_post"];
@@ -26216,6 +26432,40 @@ export interface paths {
         patch: operations["update_vlan_api_v1_network_vlans__vlan_id__patch"];
         trace?: never;
     };
+    "/api/v1/network/vlans/{vlan_id}/manage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Manage Vlan
+         * @description What the step "manage this VLAN" would take over.
+         *
+         *     A record FreeSDN has no proof of creating on its controller (``vlan_records``)
+         *     changes only in FreeSDN. This lists the controller's VLANs with the record's tag,
+         *     as the controller lists them now, for someone to confirm which one it stands for.
+         */
+        get: operations["preview_manage_vlan_api_v1_network_vlans__vlan_id__manage_get"];
+        put?: never;
+        /**
+         * Manage Vlan
+         * @description Let FreeSDN change the controller's VLAN this record stands for.
+         *
+         *     ``controller_id`` is the controller the preview showed and ``controller_vlan_id`` one
+         *     of the ids it listed. The controller's list
+         *     is read again: the VLAN must still be there with the record's tag. Another record
+         *     that already changes that VLAN keeps it (409). Nothing is sent to the controller;
+         *     the record's next edit is.
+         */
+        post: operations["manage_vlan_api_v1_network_vlans__vlan_id__manage_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/network/vlans/{vlan_uuid}": {
         parameters: {
             query?: never;
@@ -26562,7 +26812,7 @@ export interface paths {
         put?: never;
         /**
          * Test Notification Provider
-         * @description Test an in-memory notification provider by channel.
+         * @description Test the caller's organization's provider for a channel.
          */
         post: operations["test_notification_provider_api_v1_notifications_providers_channel_test_post"];
         delete?: never;
@@ -26614,6 +26864,30 @@ export interface paths {
          * @description Delete a notification provider. Requires admin.
          */
         delete: operations["delete_provider_api_v1_notifications_providers__provider_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/providers/{provider_id}/confirm-owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Provider Owner
+         * @description Confirm a provider marked for an owner check as a platform provider.
+         *
+         *     A provider with no organization at the upgrade may have belonged to a deleted
+         *     organization; it keeps working until a super administrator confirms it here or
+         *     deletes it. Requires an unscoped super administrator.
+         */
+        post: operations["confirm_provider_owner_api_v1_notifications_providers__provider_id__confirm_owner_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -27656,7 +27930,7 @@ export interface paths {
         put?: never;
         /**
          * Test Radius Profile
-         * @description Run a TCP health check against a RADIUS server profile.
+         * @description Check a RADIUS server profile with a Status-Server request over UDP (RFC 5997).
          */
         post: operations["test_radius_profile_api_v1_radius_profiles__profile_id__test_post"];
         delete?: never;
@@ -30626,6 +30900,31 @@ export interface paths {
         patch: operations["update_user_api_v1_users__user_id__patch"];
         trace?: never;
     };
+    "/api/v1/users/{user_id}/mfa/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset User Mfa
+         * @description Turn off another user's MFA, for a user who lost their authenticator.
+         *
+         *     An organization administrator may reset its own users with a lower role, a super
+         *     admin anyone, nobody themself. It needs a signed-in session (not an API key) and
+         *     the administrator's own password, ends the user's sessions, and is audited and
+         *     recorded as a security event. The user can turn MFA on again after signing in.
+         */
+        post: operations["reset_user_mfa_api_v1_users__user_id__mfa_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/voip/call-logs/": {
         parameters: {
             query?: never;
@@ -32044,10 +32343,11 @@ export interface paths {
          * Push Sip Config To Phone
          * @description Push the bound FreePBX extension's SIP credentials down to the phone.
          *
-         *     The SIP password is required because FreeSDN deliberately doesn't
-         *     cache SIP secrets — the FreePBX adapter redacts them on the read
-         *     path. With ``dry_run=true`` you get back the plan (with the
-         *     password redacted) without writing anything to the phone.
+         *     FreeSDN doesn't keep SIP secrets. Without ``sip_password`` it reads
+         *     FreePBX's own secret for the extension for this push only (the answer's
+         *     ``secret_source`` says ``pbx``); never stored or returned. With
+         *     ``dry_run=true`` you get back the plan (with the password redacted)
+         *     without writing anything to the phone.
          */
         post: operations["push_sip_config_to_phone_api_v1_voip_phones__phone_id__push_sip_config_post"];
         delete?: never;
@@ -32647,6 +32947,13 @@ export interface paths {
         /**
          * Check Connectivity
          * @description Check connectivity to a VPN target.
+         *
+         *     A tailnet device is asked through Tailscale (direct or relayed). Anything else
+         *     gets a plain ping, which goes through every tunnel FreeSDN has: only Tailscale
+         *     was asked, so the far side of FreeSDN's own WireGuard connection read
+         *     unreachable while it answered pings (fsdn-lab, 2026-12-09). The ping reaches any
+         *     address the caller names, so it takes ``vpn:write`` (S3-5): a viewer or operator,
+         *     who reads VPN state only, sent the appliance's pings wherever it chose.
          */
         post: operations["check_connectivity_api_v1_vpn_connectivity_post"];
         delete?: never;
@@ -34597,17 +34904,6 @@ export interface components {
             /** Updated At */
             updated_at?: string | null;
         };
-        /** ActionResponse */
-        ActionResponse: {
-            /** Data */
-            data?: {
-                [key: string]: unknown;
-            } | null;
-            /** Message */
-            message: string;
-            /** Success */
-            success: boolean;
-        };
         /**
          * ActionSchema
          * @description Action definition.
@@ -35749,6 +36045,8 @@ export interface components {
             auto_resolve: boolean;
             /** Auto Resolve After Seconds */
             auto_resolve_after_seconds: number | null;
+            /** Auto Resolve After Seconds Own */
+            auto_resolve_after_seconds_own?: number | null;
             /** Check Interval Seconds */
             check_interval_seconds: number;
             /** Conditions */
@@ -35800,6 +36098,12 @@ export interface components {
              * Format: uuid
              */
             organization_id: string;
+            /** Paused Reason */
+            paused_reason?: string | null;
+            /** Paused Reason Code */
+            paused_reason_code?: ("author_cannot_edit" | "author_lacks_all_sites" | "author_lacks_site") | null;
+            /** Paused Site Name */
+            paused_site_name?: string | null;
             /** Rule Type */
             rule_type: string;
             /** Scope */
@@ -35854,6 +36158,13 @@ export interface components {
             description?: string | null;
             /** Device Types */
             device_types?: string[] | null;
+            /**
+             * Expected
+             * @description The stored value of each changed field as the editor opened it; a field changed since answers 409
+             */
+            expected?: {
+                [key: string]: unknown;
+            } | null;
             /** Extra Metadata */
             extra_metadata?: {
                 [key: string]: unknown;
@@ -36361,6 +36672,10 @@ export interface components {
             max_triggers_per_hour: number;
             /** Name */
             name: string;
+            /** Paused Reason */
+            paused_reason?: string | null;
+            /** Paused Reason Code */
+            paused_reason_code?: string | null;
             /** Priority */
             priority: number;
             /** Status */
@@ -36563,6 +36878,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Job Id */
             job_id: string;
             /** Message */
@@ -37266,32 +37583,6 @@ export interface components {
             /** File */
             file: string;
         };
-        /** Body_upload_to_storage_api_v1_hypervisor_controllers__controller_id__nodes__node__storage__storage__upload_post */
-        Body_upload_to_storage_api_v1_hypervisor_controllers__controller_id__nodes__node__storage__storage__upload_post: {
-            /**
-             * Confirmed
-             * @default false
-             */
-            confirmed: boolean;
-            /** Content */
-            content: string;
-            /** Expected Digest */
-            expected_digest: string;
-            /** File */
-            file: string;
-            /**
-             * Force
-             * @default false
-             */
-            force: boolean;
-            /**
-             * Request Id
-             * Format: uuid
-             */
-            request_id: string;
-            /** Size */
-            size: number;
-        };
         /** Body_validate_import_file_api_v1_data_imports_validate_post */
         Body_validate_import_file_api_v1_data_imports_validate_post: {
             /** File */
@@ -37456,6 +37747,22 @@ export interface components {
             total: number;
         };
         /**
+         * BulkDeviceResult
+         * @description One device's outcome in a bulk operation, in the order the job ran them.
+         */
+        BulkDeviceResult: {
+            /** Device Id */
+            device_id: string;
+            /** Device Name */
+            device_name?: string | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Status */
+            status: string;
+        };
+        /**
          * BulkFirmwareRequest
          * @description Bulk firmware upgrade request.
          */
@@ -37530,6 +37837,8 @@ export interface components {
              * @default 0
              */
             current_stage: number;
+            /** Device Results */
+            device_results?: components["schemas"]["BulkDeviceResult"][] | null;
             /**
              * Devices Completed
              * @default 0
@@ -37891,6 +38200,11 @@ export interface components {
             username?: string | null;
             /** Vendor */
             vendor?: string | null;
+            /**
+             * Web Port
+             * @description The camera's web API port (Hikvision ISAPI, ONVIF); `port` is its RTSP port.
+             */
+            web_port?: number | null;
         };
         /**
          * CameraEventListResponse
@@ -37957,7 +38271,7 @@ export interface components {
              */
             camera_id: string;
             /** Snapshots */
-            snapshots?: components["schemas"]["CameraHealthResponse"][];
+            snapshots?: components["schemas"]["CameraHealthSnapshotResponse"][];
         };
         /**
          * CameraHealthResponse
@@ -37988,6 +38302,32 @@ export interface components {
             resolution_width?: number | null;
         };
         /**
+         * CameraHealthSnapshotResponse
+         * @description One stored health snapshot: ``is_online`` is null when the recorder did not report
+         *     the camera's status at that poll (its stream details may still be there).
+         */
+        CameraHealthSnapshotResponse: {
+            /** Bitrate Kbps */
+            bitrate_kbps?: number | null;
+            /**
+             * Camera Id
+             * Format: uuid
+             */
+            camera_id: string;
+            /** Captured At */
+            captured_at?: string | null;
+            /** Codec */
+            codec?: string | null;
+            /** Frame Rate */
+            frame_rate?: number | null;
+            /** Is Online */
+            is_online?: boolean | null;
+            /** Resolution Height */
+            resolution_height?: number | null;
+            /** Resolution Width */
+            resolution_width?: number | null;
+        };
+        /**
          * CameraListResponse
          * @description Paginated camera list.
          */
@@ -38000,6 +38340,64 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /**
+         * CameraNtpRequest
+         * @description Point a camera's clock at an NTP server (Hikvision). The camera switches to NTP.
+         */
+        CameraNtpRequest: {
+            /**
+             * Interval Minutes
+             * @description How often the camera synchronizes, in minutes
+             * @default 60
+             */
+            interval_minutes: number;
+            /**
+             * Port
+             * @default 123
+             */
+            port: number;
+            /**
+             * Server
+             * @description NTP server: an IP address or host name
+             */
+            server: string;
+        };
+        /**
+         * CameraNtpResponse
+         * @description A camera's clock source as the camera reports it.
+         */
+        CameraNtpResponse: {
+            /**
+             * Device Time
+             * @default
+             */
+            device_time: string;
+            /**
+             * Interval Minutes
+             * @default 0
+             */
+            interval_minutes: number;
+            /**
+             * Port
+             * @default 123
+             */
+            port: number;
+            /**
+             * Server
+             * @default
+             */
+            server: string;
+            /**
+             * Time Mode
+             * @default
+             */
+            time_mode: string;
+            /**
+             * Time Zone
+             * @default
+             */
+            time_zone: string;
         };
         /** CameraReportListResponse */
         CameraReportListResponse: {
@@ -38105,6 +38503,11 @@ export interface components {
             nvr_id?: string | null;
             /** Port */
             port: number;
+            ptz_controls?: components["schemas"]["PTZControls"] | null;
+            /** Resolution Height */
+            resolution_height?: number | null;
+            /** Resolution Width */
+            resolution_width?: number | null;
             /** Rtsp Main Stream */
             rtsp_main_stream?: string | null;
             /** Rtsp Sub Stream */
@@ -38131,21 +38534,8 @@ export interface components {
             updated_at?: string | null;
             /** Vendor */
             vendor?: string | null;
-        };
-        /** CameraSnapshotRequest */
-        CameraSnapshotRequest: {
-            /**
-             * Device Id
-             * Format: uuid
-             * @description Camera device ID
-             */
-            device_id: string;
-            /**
-             * Stream
-             * @description Stream type: main or sub
-             * @default main
-             */
-            stream: string;
+            /** Web Port */
+            web_port?: number | null;
         };
         /**
          * CameraStats
@@ -38157,11 +38547,8 @@ export interface components {
              * @default 0
              */
             online: number;
-            /**
-             * Recording
-             * @default 0
-             */
-            recording: number;
+            /** Recording */
+            recording?: number | null;
             /**
              * Total
              * @default 0
@@ -38190,9 +38577,9 @@ export interface components {
             online: number;
             /**
              * Recording
-             * @default 0
+             * @description Not read from recorders yet: FreeSDN does not track whether a camera is recording, so this is null rather than a count
              */
-            recording: number;
+            recording?: number | null;
             /**
              * Total
              * @default 0
@@ -38207,6 +38594,7 @@ export interface components {
         CameraTimelineResponse: {
             /** End */
             end: string;
+            recorder_clock?: components["schemas"]["RecorderClockInfo"] | null;
             /** Segments */
             segments?: components["schemas"]["TimelineSegment"][];
             /** Start */
@@ -38249,6 +38637,11 @@ export interface components {
              * @description Hikvision stream encryption key (hex). Required when stream encryption is enabled on the camera/NVR.
              */
             stream_encryption_key?: string | null;
+            /**
+             * Web Port
+             * @description The camera's web API port (Hikvision ISAPI, ONVIF); `port` is its RTSP port.
+             */
+            web_port?: number | null;
         };
         /** CanonicalVLANCreate */
         CanonicalVLANCreate: {
@@ -38817,6 +39210,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Message */
             message: string;
             provider_task?: components["schemas"]["ProviderTaskResponse"] | null;
@@ -39116,7 +39511,10 @@ export interface components {
              */
             target: string;
         };
-        /** CloudInitConfig */
+        /**
+         * CloudInitConfig
+         * @description Cloud-init settings to change: one left out (or null) is kept, an empty one is removed.
+         */
         CloudInitConfig: {
             /**
              * Cicustom
@@ -39198,6 +39596,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Message */
             message: string;
             provider_task?: components["schemas"]["ProviderTaskResponse"] | null;
@@ -40135,6 +40535,15 @@ export interface components {
             /** Vendor */
             vendor: string;
         };
+        /** ControllerVlanRow */
+        ControllerVlanRow: {
+            /** Id */
+            id: string;
+            /** Name */
+            name?: string | null;
+            /** Vlan Id */
+            vlan_id: number;
+        };
         /** ControllerVlanStatus */
         ControllerVlanStatus: {
             /** Controller Id */
@@ -40485,6 +40894,11 @@ export interface components {
              */
             nameserver: string;
             /**
+             * Nesting
+             * @description Nesting, which systemd in current templates needs. Unset: on for an unprivileged container, as in Proxmox's own wizard. Refused for a privileged one.
+             */
+            nesting?: boolean | null;
+            /**
              * Net Bridge
              * @default vmbr0
              */
@@ -40712,6 +41126,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /**
              * Message
              * @default
@@ -41282,7 +41698,6 @@ export interface components {
             /**
              * @default {
              *       "online": 0,
-             *       "recording": 0,
              *       "total": 0
              *     }
              */
@@ -41804,7 +42219,10 @@ export interface components {
         DeviceGroupCreate: {
             /** Description */
             description?: string | null;
-            /** Match Rules */
+            /**
+             * Match Rules
+             * @description Stored only, not evaluated: a device is in the group when it is added to it (POST /enterprise/device-groups/{group_id}/devices/{device_id}).
+             */
             match_rules?: {
                 [key: string]: unknown;
             };
@@ -41860,7 +42278,10 @@ export interface components {
             description?: string | null;
             /** Is Active */
             is_active?: boolean | null;
-            /** Match Rules */
+            /**
+             * Match Rules
+             * @description Stored only, not evaluated: a device is in the group when it is added to it (POST /enterprise/device-groups/{group_id}/devices/{device_id}).
+             */
             match_rules?: {
                 [key: string]: unknown;
             } | null;
@@ -41940,15 +42361,6 @@ export interface components {
             lifecycle_error: string | null;
             /** Lifecycle State */
             lifecycle_state: string;
-        };
-        /** DeviceRebootRequest */
-        DeviceRebootRequest: {
-            /**
-             * Device Id
-             * Format: uuid
-             * @description Device ID to reboot
-             */
-            device_id: string;
         };
         /**
          * DeviceResponse
@@ -42561,6 +42973,8 @@ export interface components {
         };
         /** DistributeRequest */
         DistributeRequest: {
+            /** Device Ids */
+            device_ids?: string[] | null;
             /**
              * Dry Run
              * @default false
@@ -42581,6 +42995,13 @@ export interface components {
             errors: string[];
             /** Failed */
             failed: number;
+            /** Failed Devices */
+            failed_devices?: string[];
+            /**
+             * Partial Failure
+             * @default false
+             */
+            partial_failure: boolean;
             /** Skipped */
             skipped: number;
         };
@@ -42691,22 +43112,42 @@ export interface components {
             /** Status */
             status: string;
         };
-        /** DistributionStepResult */
+        /**
+         * DistributionStepResult
+         * @description One step of a distribution or a removal.
+         *
+         *     ``status`` is ``success``, ``failed`` or, in a rollback, ``kept`` (left in
+         *     place, ``reason`` says why). A create step says whether it made the thing
+         *     (``created``) or the device already had it (``already_existed``); a rollback's
+         *     delete names the create it undoes (``undoes``). The final ``verify_all`` step
+         *     names no device. A success step whose change the device saved but did not load
+         *     (a refused reload) lists why in ``not_loaded``; ``verify_all`` then lists them all.
+         */
         DistributionStepResult: {
             /** Action */
             action: string;
+            /** Already Existed */
+            already_existed?: boolean | null;
+            /** Created */
+            created?: boolean | null;
             /** Device Id */
-            device_id: string;
+            device_id?: string | null;
             /** Duration Ms */
             duration_ms?: number | null;
             /** Error */
             error?: string | null;
             /** External Id */
             external_id?: string | null;
+            /** Not Loaded */
+            not_loaded?: string[] | null;
+            /** Reason */
+            reason?: string | null;
             /** Status */
             status: string;
             /** Tier */
             tier: number;
+            /** Undoes */
+            undoes?: string | null;
         };
         /**
          * DistributionTriggerRequest
@@ -42990,12 +43431,16 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Read Maturity */
+            read_maturity?: string | null;
             /** Supported Models */
             supported_models?: string[];
             /** Vendor */
             vendor: string;
             /** Version */
             version?: string | null;
+            /** Write Maturity */
+            write_maturity?: string | null;
         };
         /**
          * DriverMatchSchema
@@ -43013,6 +43458,8 @@ export interface components {
             driver_id: string;
             /** Driver Name */
             driver_name: string;
+            /** Match Reasons */
+            match_reasons?: string[];
             /** Vendor */
             vendor: string;
         };
@@ -43033,10 +43480,14 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Read Maturity */
+            read_maturity?: string | null;
             /** Vendor */
             vendor: string;
             /** Version */
             version?: string | null;
+            /** Write Maturity */
+            write_maturity?: string | null;
         };
         /** ErrorDetail */
         ErrorDetail: {
@@ -43170,6 +43621,7 @@ export interface components {
             id: string;
             /** Note */
             note: string | null;
+            recorder_clock?: components["schemas"]["RecorderClockDetails"] | null;
             /** Sha256 */
             sha256: string | null;
             /**
@@ -43686,6 +44138,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Message */
             message: string;
             provider_task?: components["schemas"]["ProviderTaskResponse"] | null;
@@ -43750,55 +44204,6 @@ export interface components {
             warnings: string[];
         };
         /**
-         * FirewallRuleCreate
-         * @description Create a firewall rule.
-         */
-        FirewallRuleCreate: {
-            /** Action */
-            action: string;
-            /** Description */
-            description?: string | null;
-            /** Dest Address */
-            dest_address?: string | null;
-            /** Dest Port */
-            dest_port?: string | null;
-            /** Dest Zone */
-            dest_zone?: string | null;
-            /**
-             * Device Id
-             * Format: uuid
-             */
-            device_id: string;
-            /**
-             * Is Enabled
-             * @default true
-             */
-            is_enabled: boolean;
-            /**
-             * Log Enabled
-             * @default false
-             */
-            log_enabled: boolean;
-            /** Name */
-            name: string;
-            /**
-             * Protocol
-             * @default any
-             */
-            protocol: string;
-            /**
-             * Rule Order
-             * @default 100
-             */
-            rule_order: number;
-            /** Source Address */
-            source_address?: string | null;
-            /** Source Port */
-            source_port?: string | null;
-            /** Source Zone */
-            source_zone?: string | null;
-        };
-        /**
          * FirewallRuleListResponse
          * @description Paginated firewall rule list.
          */
@@ -43841,38 +44246,6 @@ export interface components {
              * @enum {string}
              */
             type: "in" | "out" | "group";
-        };
-        /**
-         * FirewallRuleUpdate
-         * @description Update a firewall rule (partial).
-         */
-        FirewallRuleUpdate: {
-            /** Action */
-            action?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Dest Address */
-            dest_address?: string | null;
-            /** Dest Port */
-            dest_port?: string | null;
-            /** Dest Zone */
-            dest_zone?: string | null;
-            /** Is Enabled */
-            is_enabled?: boolean | null;
-            /** Log Enabled */
-            log_enabled?: boolean | null;
-            /** Name */
-            name?: string | null;
-            /** Protocol */
-            protocol?: string | null;
-            /** Rule Order */
-            rule_order?: number | null;
-            /** Source Address */
-            source_address?: string | null;
-            /** Source Port */
-            source_port?: string | null;
-            /** Source Zone */
-            source_zone?: string | null;
         };
         /** FirewallTarget */
         FirewallTarget: {
@@ -44593,8 +44966,6 @@ export interface components {
          * @description Public representation of a gateway connection.
          */
         GatewayConnectionResponse: {
-            /** Capabilities */
-            capabilities: string[];
             /**
              * Created At
              * Format: date-time
@@ -44713,6 +45084,11 @@ export interface components {
              * Format: uuid
              */
             gateway_id: string;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
             /** Vendor */
             vendor: string;
         };
@@ -45109,6 +45485,8 @@ export interface components {
              * @default any
              */
             protocol: string;
+            /** Sequence */
+            sequence?: number | null;
             /** Source Address */
             source_address?: string | null;
             /** Source Port */
@@ -45130,6 +45508,51 @@ export interface components {
             success: boolean;
             /** Vendor Rule Id */
             vendor_rule_id?: string | null;
+        };
+        /**
+         * GatewayRuleUpdateRequest
+         * @description Edit a firewall rule on the gateway: only the fields the request names change.
+         *
+         *     The edit route used the push body, so every edit had to name an action, and the
+         *     edit dialog could not change a description or a port without restating it. Every
+         *     field is optional now. The service sends the vendor keys of the fields named here
+         *     and nothing else (``GatewayService._translate_rule_to_vendor``), so a field
+         *     left out, the action included, keeps the rule's value on the firewall. A null
+         *     source or destination address or port clears that match (any); a null anywhere
+         *     else changes nothing. An edit that names nothing is refused.
+         */
+        GatewayRuleUpdateRequest: {
+            /** Action */
+            action?: string | null;
+            /** Chain */
+            chain?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Dest Address */
+            dest_address?: string | null;
+            /** Dest Port */
+            dest_port?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Interface */
+            interface?: string | null;
+            /** Log */
+            log?: boolean | null;
+            /**
+             * Opened
+             * @description The row as the page read it from the gateway's list, sent back unchanged. The edit is then written only if the firewall still holds that row as it was: a change made on the firewall since (traffic counters aside) answers 409 and nothing is written. Left out, the edit is written as before.
+             */
+            opened?: {
+                [key: string]: unknown;
+            } | null;
+            /** Protocol */
+            protocol?: string | null;
+            /** Sequence */
+            sequence?: number | null;
+            /** Source Address */
+            source_address?: string | null;
+            /** Source Port */
+            source_port?: string | null;
         };
         /**
          * GatewaySummaryResponse
@@ -45210,6 +45633,28 @@ export interface components {
             full_sync: boolean;
         };
         /**
+         * GatewaySyncResponse
+         * @description A finished manual sync: FreeSDN read the gateway's status. A failed sync is a
+         *     502 with the reason, not this model.
+         */
+        GatewaySyncResponse: {
+            /** Duration Ms */
+            duration_ms: number;
+            /** Full Sync Performed */
+            full_sync_performed: boolean;
+            /** Full Sync Requested */
+            full_sync_requested: boolean;
+            /** Hostname */
+            hostname?: string | null;
+            /**
+             * Status
+             * @constant
+             */
+            status: "success";
+            /** Version */
+            version?: string | null;
+        };
+        /**
          * GatewayTemperatureResponse
          * @description Hardware temperature readings.
          */
@@ -45274,8 +45719,6 @@ export interface components {
          * @description Result of a connection test.
          */
         GatewayTestResponse: {
-            /** Capabilities */
-            capabilities?: string[];
             /** Hostname */
             hostname?: string | null;
             /** Latency Ms */
@@ -45808,6 +46251,137 @@ export interface components {
              */
             status: string;
         };
+        /** HARuleNodeRequest */
+        HARuleNodeRequest: {
+            /** Node */
+            node: string;
+            /**
+             * Priority
+             * @description Higher wins; null: none
+             */
+            priority?: number | null;
+        };
+        /** HARuleNodeResponse */
+        HARuleNodeResponse: {
+            /** Node */
+            node: string;
+            /**
+             * Priority
+             * @description Higher wins; null when the rule sets none
+             */
+            priority?: number | null;
+        };
+        /**
+         * HARuleRequest
+         * @description A whole Proxmox VE 9 HA rule: a new one, or an existing one as it should become
+         *     (its type cannot change). Resources must already be HA resources, nodes cluster
+         *     members; the review and apply check both against the cluster.
+         */
+        HARuleRequest: {
+            /**
+             * Affinity
+             * @description node-affinity: on the nodes (positive) or off them; resource-affinity: together (positive) or apart
+             * @default positive
+             * @enum {string}
+             */
+            affinity: "positive" | "negative";
+            /**
+             * Comment
+             * @default
+             */
+            comment: string;
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+            /**
+             * Disabled
+             * @default false
+             */
+            disabled: boolean;
+            /** Expected Digest */
+            expected_digest: string;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /**
+             * Nodes
+             * @description node-affinity only
+             */
+            nodes?: components["schemas"]["HARuleNodeRequest"][];
+            /**
+             * Request Id
+             * Format: uuid
+             * @description Stable intent ID; reuse on transport retries
+             */
+            request_id: string;
+            /**
+             * Resources
+             * @description HA resource IDs: vm:201, ct:200
+             */
+            resources: string[];
+            /** Rule */
+            rule: string;
+            /**
+             * Strict
+             * @description node-affinity only: never any other node
+             * @default false
+             */
+            strict: boolean;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "node-affinity" | "resource-affinity";
+        };
+        /**
+         * HARuleResponse
+         * @description An HA rule (Proxmox VE 9 replaced HA groups with rules).
+         */
+        HARuleResponse: {
+            /**
+             * Affinity
+             * @description resource-affinity: positive (together) or negative
+             * @default
+             */
+            affinity: string;
+            /**
+             * Comment
+             * @default
+             */
+            comment: string;
+            /**
+             * Disabled
+             * @default false
+             */
+            disabled: boolean;
+            /**
+             * Nodes
+             * @description node-affinity: where the resources run
+             */
+            nodes?: components["schemas"]["HARuleNodeResponse"][];
+            /**
+             * Resources
+             * @description HA resource IDs: vm:201, ct:200
+             */
+            resources?: string[];
+            /** Rule */
+            rule: string;
+            /**
+             * Strict
+             * @description node-affinity: never run on any other node
+             * @default false
+             */
+            strict: boolean;
+            /**
+             * Type
+             * @description node-affinity or resource-affinity
+             */
+            type: string;
+        };
         /** HLSHeartbeatResponse */
         HLSHeartbeatResponse: {
             /** Alive */
@@ -45836,6 +46410,7 @@ export interface components {
             playlist_url: string;
             /** Quality */
             quality: string;
+            recorder_clock?: components["schemas"]["RecorderClockInfo"] | null;
             /** Session Id */
             session_id: string;
         };
@@ -46500,26 +47075,40 @@ export interface components {
             saturation?: number | null;
             /** Sharpness */
             sharpness?: number | null;
+            /** Wdr Mode */
+            wdr_mode?: ("open" | "close" | "auto") | null;
         };
         /**
          * ImageSettingsResponse
-         * @description Camera image settings.
+         * @description Camera image settings as the camera reports them; null where it reports none.
          */
         ImageSettingsResponse: {
-            /** Backlight Compensation */
-            backlight_compensation?: number | null;
+            /** Backlight Mode */
+            backlight_mode?: string | null;
             /** Brightness */
             brightness?: number | null;
             /** Contrast */
             contrast?: number | null;
+            /** Exposure Mode */
+            exposure_mode?: string | null;
             /** Hue */
             hue?: number | null;
+            /** Ir Cut Filter Type */
+            ir_cut_filter_type?: string | null;
+            /** Noise Reduce Level */
+            noise_reduce_level?: number | null;
+            /** Noise Reduce Mode */
+            noise_reduce_mode?: string | null;
             /** Saturation */
             saturation?: number | null;
             /** Sharpness */
             sharpness?: number | null;
-            /** Wide Dynamic Range */
-            wide_dynamic_range?: number | null;
+            /** Wdr Enabled */
+            wdr_enabled?: boolean | null;
+            /** Wdr Level */
+            wdr_level?: number | null;
+            /** Wdr Mode */
+            wdr_mode?: ("open" | "close" | "auto") | null;
         };
         /**
          * ImportJobListResponse
@@ -47283,10 +47872,43 @@ export interface components {
             /** Status */
             status: string;
         };
+        /**
+         * InfraDatabaseInfo
+         * @description What the System page shows about the databases, read from this instance.
+         */
+        InfraDatabaseInfo: {
+            /**
+             * Logdb Configured
+             * @description Whether this installation has a LogDB (optional on lite)
+             * @default false
+             */
+            logdb_configured: boolean;
+            /**
+             * Logdb Connected
+             * @description Whether the LogDB answered just now; null when there is none
+             */
+            logdb_connected?: boolean | null;
+            /**
+             * Pool Max Overflow
+             * @description Extra connections each API process may open under load
+             */
+            pool_max_overflow?: number | null;
+            /**
+             * Pool Size
+             * @description Connections each API process keeps open
+             */
+            pool_size?: number | null;
+            /**
+             * Schema Count
+             * @description PostgreSQL schemas in the main database, system schemas excluded
+             */
+            schema_count?: number | null;
+        };
         /** InfrastructureHealthResponse */
         InfrastructureHealthResponse: {
             /** Components */
             components?: components["schemas"]["InfraComponentHealth"][];
+            database?: components["schemas"]["InfraDatabaseInfo"] | null;
             platform?: components["schemas"]["PlatformVersionInfo"] | null;
             /** Status */
             status: string;
@@ -48574,6 +49196,8 @@ export interface components {
             channel?: string | null;
             /** Installed-Version */
             "installed-version"?: string | null;
+            /** Last-Checked */
+            "last-checked"?: string | null;
             /** Latest-Version */
             "latest-version"?: string | null;
             /** Status */
@@ -48688,6 +49312,8 @@ export interface components {
         MikroTikTopologyEdge: {
             /** Id */
             id: string;
+            /** Interface */
+            interface?: string | null;
             /** Label */
             label?: string | null;
             /** Protocol */
@@ -48710,6 +49336,10 @@ export interface components {
          *     against live CHR 7.21.3.
          */
         MikroTikTopologyNode: {
+            /** Address */
+            address?: string | null;
+            /** Board */
+            board?: string | null;
             /** Degraded */
             degraded?: boolean | null;
             /** Degraded Reasons */
@@ -48720,10 +49350,14 @@ export interface components {
             interface_count?: number | null;
             /** Label */
             label: string;
+            /** Platform */
+            platform?: string | null;
             /** Type */
             type?: string | null;
             /** Vendor */
             vendor?: string | null;
+            /** Version */
+            version?: string | null;
         };
         /**
          * MikroTikTopologyResponse
@@ -48947,11 +49581,8 @@ export interface components {
             enabled: boolean;
             /** Grid Map */
             grid_map?: string | null;
-            /**
-             * Sensitivity Level
-             * @default 0
-             */
-            sensitivity_level: number;
+            /** Sensitivity Level */
+            sensitivity_level?: number | null;
         };
         /**
          * MotionDetectionUpdateRequest
@@ -48965,11 +49596,8 @@ export interface components {
              * @description Hex bitstring for 22×18 grid
              */
             grid_map?: string | null;
-            /**
-             * Sensitivity Level
-             * @default 50
-             */
-            sensitivity_level: number;
+            /** Sensitivity Level */
+            sensitivity_level?: number | null;
         };
         /**
          * MuteCategoriesRequest
@@ -49557,9 +50185,9 @@ export interface components {
             online: number;
             /**
              * Recording
-             * @default 0
+             * @description Not read from recorders yet: FreeSDN does not track whether a camera is recording, so this is null rather than a count
              */
-            recording: number;
+            recording?: number | null;
             /**
              * Total
              * @default 0
@@ -50313,6 +50941,8 @@ export interface components {
          * @description Create/update an OpenVPN instance.
          */
         OpenVPNInstanceRequest: {
+            /** Certificate */
+            certificate?: string | null;
             /**
              * Description
              * @default
@@ -50335,11 +50965,15 @@ export interface components {
              * @default udp
              */
             protocol: string;
+            /** Remote */
+            remote?: string | null;
             /**
              * Role
              * @default server
              */
             role: string;
+            /** Tunnel Network */
+            tunnel_network?: string | null;
         };
         /**
          * OpenVPNStatusResponse
@@ -50968,6 +51602,19 @@ export interface components {
             track_duration_sec: number;
         };
         /**
+         * PTZControls
+         * @description The PTZ controls a camera offers, as the camera itself answered (read by the
+         *     standalone camera poll; ``HikvisionAdapter.get_ptz_controls``).
+         */
+        PTZControls: {
+            /** Pan Tilt */
+            pan_tilt: boolean;
+            /** Presets */
+            presets: boolean;
+            /** Zoom */
+            zoom: boolean;
+        };
+        /**
          * PTZPatrolAction
          * @description A single step in a PTZ patrol (visit a preset with dwell time).
          */
@@ -51332,6 +51979,29 @@ export interface components {
             resource?: string | null;
         };
         /**
+         * PhoneBulkOperationResponse
+         * @description Response for bulk operations.
+         */
+        PhoneBulkOperationResponse: {
+            /**
+             * Errors
+             * @default []
+             */
+            errors: {
+                [key: string]: string;
+            }[];
+            /** Failed */
+            failed: number;
+            /** Operation */
+            operation: string;
+            /** Skipped */
+            skipped: number;
+            /** Succeeded */
+            succeeded: number;
+            /** Total */
+            total: number;
+        };
+        /**
          * PhoneConnectionTestRequest
          * @description Request to test connectivity and login to a phone.
          */
@@ -51559,23 +52229,13 @@ export interface components {
         };
         /**
          * PhoneUpdate
-         * @description Schema for updating a phone.
+         * @description What a phone's PATCH changes. Anything else is refused, not dropped.
          */
         PhoneUpdate: {
-            /** Config Template Id */
-            config_template_id?: string | null;
             /** Description */
             description?: string | null;
-            /** Extension Id */
-            extension_id?: string | null;
-            /** Firmware Target */
-            firmware_target?: string | null;
             /** Firmware Version */
             firmware_version?: string | null;
-            /** Ip Address */
-            ip_address?: string | null;
-            /** Lifecycle State */
-            lifecycle_state?: string | null;
             /** Location */
             location?: string | null;
             /** Mac Address */
@@ -51584,20 +52244,10 @@ export interface components {
             model?: string | null;
             /** Name */
             name?: string | null;
-            /** Pbx Id */
-            pbx_id?: string | null;
-            /** Serial Number */
-            serial_number?: string | null;
-            /** Settings */
-            settings?: {
-                [key: string]: unknown;
-            } | null;
             /** Status */
             status?: string | null;
             /** Tags */
             tags?: string[] | null;
-            /** Vendor */
-            vendor?: string | null;
         };
         /** PingIn */
         PingIn: {
@@ -51678,10 +52328,25 @@ export interface components {
         PlatformVersionInfo: {
             /** App Version */
             app_version: string;
+            /**
+             * Cache Server
+             * @description The cache server name: "valkey" or "redis" (admins only)
+             */
+            cache_server?: string | null;
+            /**
+             * Cache Version
+             * @description The cache server's own version (admins only). Valkey also reports a Redis-compatible redis_version, which is not its own
+             */
+            cache_version?: string | null;
             /** Cryptography Version */
             cryptography_version?: string | null;
             /** Fastapi Version */
             fastapi_version?: string | null;
+            /**
+             * Modules Loaded
+             * @description The modules this instance loaded, by id (admins only)
+             */
+            modules_loaded?: string[] | null;
             /** Node Version */
             node_version?: string | null;
             /** Postgres Version */
@@ -51919,26 +52584,6 @@ export interface components {
             port_ids: string[];
             /** Power Limit */
             power_limit?: number | null;
-        };
-        /** PoECycleRequest */
-        PoECycleRequest: {
-            /**
-             * Device Id
-             * Format: uuid
-             * @description Switch device ID
-             */
-            device_id: string;
-            /**
-             * Duration
-             * @description Off duration in seconds
-             * @default 5
-             */
-            duration: number;
-            /**
-             * Port
-             * @description Port number to cycle
-             */
-            port: number;
         };
         /** PoEPortStatusOut */
         PoEPortStatusOut: {
@@ -52189,6 +52834,51 @@ export interface components {
              * @default false
              */
             log: boolean;
+            /**
+             * Protocol
+             * @default tcp
+             */
+            protocol: string;
+            /** Source Net */
+            source_net?: string | null;
+            /** Source Port */
+            source_port?: string | null;
+            /** Target Ip */
+            target_ip: string;
+            /** Target Port */
+            target_port: string;
+        };
+        /**
+         * PortForwardUpdateRequest
+         * @description Update a port forward rule: the whole form, and the row as read.
+         */
+        PortForwardUpdateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Destination Port */
+            destination_port: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Interface
+             * @default wan
+             */
+            interface: string;
+            /**
+             * Log
+             * @default false
+             */
+            log: boolean;
+            /**
+             * Opened
+             * @description The row as the page read it from the gateway's list, sent back unchanged. The edit is then written only if the firewall still holds that row as it was: a change made on the firewall since (traffic counters aside) answers 409 and nothing is written. Left out, the edit is written as before.
+             */
+            opened?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Protocol
              * @default tcp
@@ -52644,6 +53334,11 @@ export interface components {
             last_verified_at?: string | null;
             /** Name */
             name: string;
+            /**
+             * Owner Check Pending
+             * @default false
+             */
+            owner_check_pending: boolean;
             /** Provider Type */
             provider_type: string;
             /** Rate Limit Per Day */
@@ -52915,6 +53610,14 @@ export interface components {
          *     Yealink accept up to ~63 chars per spec; 256 leaves headroom for
          *     operator extensions). account_index gated to common phone-account
          *     range (most desk phones have 1-6 accounts; cap at 16).
+         *
+         *     Leave ``sip_password`` out to push FreePBX's own secret for the extension
+         *     (read from the PBX for this push only): FreePBX makes it and its API
+         *     cannot set one.
+         *
+         *     Account 1 carries the phone's own extension. ``extension_id`` with
+         *     ``account_index`` 2 to 6 puts another extension of the same PBX on a second
+         *     line of the phone (the phone row keeps its own binding).
          */
         PushSipConfigRequest: {
             /**
@@ -52927,8 +53630,10 @@ export interface components {
              * @default false
              */
             dry_run: boolean;
+            /** Extension Id */
+            extension_id?: string | null;
             /** Sip Password */
-            sip_password: string;
+            sip_password?: string | null;
         };
         /**
          * PushSubscribeRequest
@@ -53219,6 +53924,64 @@ export interface components {
             errors: number;
             /** Total */
             total: number;
+        };
+        /**
+         * RecorderClockDetails
+         * @description What an export or a legal hold records about its window (times in UTC).
+         */
+        RecorderClockDetails: {
+            /** Recorder Clock Measured At */
+            recorder_clock_measured_at?: string | null;
+            /**
+             * Recorder Clock Note
+             * @default
+             */
+            recorder_clock_note: string;
+            /** Recorder Clock Offset S */
+            recorder_clock_offset_s?: number | null;
+            /**
+             * Recorder Clock Shift S
+             * @default 0
+             */
+            recorder_clock_shift_s: number;
+            /**
+             * Recorder Clock Window
+             * @description start/end on the recorder's clock
+             */
+            recorder_clock_window: string;
+            /**
+             * Requested Window
+             * @description start/end as asked for
+             */
+            requested_window: string;
+        };
+        /**
+         * RecorderClockInfo
+         * @description How far the recorder's clock was from FreeSDN's when this was asked for, and how
+         *     far the window was moved for it (a recorder labels its footage with its own clock).
+         */
+        RecorderClockInfo: {
+            /**
+             * Measured At
+             * @description When it was measured (UTC); null: never
+             */
+            measured_at?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Offset S
+             * @description Recorder clock minus FreeSDN's, seconds; null: it could not be read
+             */
+            offset_s?: number | null;
+            /**
+             * Shift S
+             * @description Seconds the window was moved to the recorder's clock
+             * @default 0
+             */
+            shift_s: number;
         };
         /**
          * RecordingItem
@@ -54591,25 +55354,6 @@ export interface components {
             enabled: boolean;
             /** Ssid Id */
             ssid_id: string;
-        };
-        /** SSIDToggleRequest */
-        SSIDToggleRequest: {
-            /**
-             * Controller Id
-             * Format: uuid
-             * @description Controller ID
-             */
-            controller_id: string;
-            /**
-             * Enabled
-             * @description Enable or disable SSID
-             */
-            enabled: boolean;
-            /**
-             * Ssid Name
-             * @description SSID name to toggle
-             */
-            ssid_name: string;
         };
         /**
          * SSOAuthorizeRequest
@@ -56299,6 +57043,8 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /** Interface */
+            interface?: string | null;
             /**
              * Mask
              * @default none
@@ -56514,6 +57260,19 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /**
+         * SiteGroupSiteResponse
+         * @description A site in a site group.
+         */
+        SiteGroupSiteResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** SiteGroupUpdate */
         SiteGroupUpdate: {
@@ -56796,6 +57555,14 @@ export interface components {
             gateway_a_device_id?: string | null;
             /** Gateway B Device Id */
             gateway_b_device_id?: string | null;
+            /**
+             * Health Check
+             * @default not_checked
+             * @enum {string}
+             */
+            health_check: "handshake" | "ping" | "not_checked";
+            /** Health Check Reason */
+            health_check_reason?: string | null;
             /**
              * Id
              * Format: uuid
@@ -57309,6 +58076,49 @@ export interface components {
              */
             target: string;
         };
+        /**
+         * SourceNATRuleUpdateRequest
+         * @description Update a source NAT rule: the fields to change, and the row as read.
+         */
+        SourceNATRuleUpdateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Destination Net */
+            destination_net?: string | null;
+            /** Destination Port */
+            destination_port?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Interface
+             * @default wan
+             */
+            interface: string;
+            /**
+             * Opened
+             * @description The row as the page read it from the gateway's list, sent back unchanged. The edit is then written only if the firewall still holds that row as it was: a change made on the firewall since (traffic counters aside) answers 409 and nothing is written. Left out, the edit is written as before.
+             */
+            opened?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Protocol
+             * @default any
+             */
+            protocol: string;
+            /** Source Net */
+            source_net?: string | null;
+            /** Source Port */
+            source_port?: string | null;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+        };
         /** SpeedDuplexIn */
         SpeedDuplexIn: {
             /**
@@ -57385,6 +58195,11 @@ export interface components {
             enabled: boolean;
             /** Gateway */
             gateway: string;
+            /**
+             * Interface
+             * @description OpenWrt: the logical interface the route uses (lan, wan, ...); lan when left out. Other gateways route by their gateway and ignore it.
+             */
+            interface?: string | null;
             /** Network */
             network: string;
         };
@@ -57660,6 +58475,8 @@ export interface components {
             change_id: string;
             /** Checksum */
             checksum?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Message */
             message: string;
             provider_task?: components["schemas"]["ProviderTaskResponse"] | null;
@@ -57937,89 +58754,6 @@ export interface components {
             protocol: string;
             /** Url */
             url: string;
-        };
-        /**
-         * SubscriptionCreate
-         * @description Create event subscription request.
-         */
-        SubscriptionCreate: {
-            /** Name */
-            name: string;
-            /** Pattern */
-            pattern: string;
-            /** Site Ids */
-            site_ids?: string[] | null;
-            /** Target Config */
-            target_config?: {
-                [key: string]: unknown;
-            };
-            /** Target Type */
-            target_type: string;
-            /** Target Url */
-            target_url?: string | null;
-        };
-        /**
-         * SubscriptionResponse
-         * @description Event subscription response.
-         */
-        SubscriptionResponse: {
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Is Active */
-            is_active: boolean;
-            /** Last Triggered */
-            last_triggered: string | null;
-            /** Name */
-            name: string;
-            /** Organization Id */
-            organization_id: string | null;
-            /** Pattern */
-            pattern: string;
-            /** Site Ids */
-            site_ids: string[] | null;
-            /** Target Config */
-            target_config: {
-                [key: string]: unknown;
-            };
-            /** Target Type */
-            target_type: string;
-            /** Target Url */
-            target_url: string | null;
-            /** Trigger Count */
-            trigger_count: number;
-            /**
-             * Updated At
-             * Format: date-time
-             */
-            updated_at: string;
-        };
-        /**
-         * SubscriptionUpdate
-         * @description Update event subscription request.
-         */
-        SubscriptionUpdate: {
-            /** Is Active */
-            is_active?: boolean | null;
-            /** Name */
-            name?: string | null;
-            /** Pattern */
-            pattern?: string | null;
-            /** Site Ids */
-            site_ids?: string[] | null;
-            /** Target Config */
-            target_config?: {
-                [key: string]: unknown;
-            } | null;
-            /** Target Url */
-            target_url?: string | null;
         };
         /**
          * SupportedStorageTypes
@@ -58644,7 +59378,7 @@ export interface components {
             advertise_routes?: string[] | null;
             /**
              * Auth Key
-             * @description Tailscale auth key (tskey-auth-...)
+             * @description Tailscale auth key (tskey-auth-...) or a Headscale pre-auth key
              */
             auth_key: string;
             /**
@@ -58652,6 +59386,11 @@ export interface components {
              * @description Override the machine hostname on the tailnet
              */
             hostname?: string | null;
+            /**
+             * Login Server
+             * @description A self-hosted control server such as Headscale (https://...); empty for Tailscale's own. A node logged in elsewhere logs in again.
+             */
+            login_server?: string | null;
             /**
              * Shields Up
              * @description Block incoming connections from other tailnet nodes
@@ -58693,6 +59432,11 @@ export interface components {
              * @description Override the machine hostname on the tailnet
              */
             hostname?: string | null;
+            /**
+             * Login Server
+             * @description A self-hosted control server such as Headscale (https://...); empty for Tailscale's own. A node logged in elsewhere logs in again.
+             */
+            login_server?: string | null;
         };
         /**
          * TailscaleLoginResponse
@@ -59102,6 +59846,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Message */
             message: string;
             /** Node */
@@ -60447,6 +61193,14 @@ export interface components {
             username: string;
         };
         /**
+         * UserMfaResetRequest
+         * @description The administrator's own password, to confirm an MFA reset.
+         */
+        UserMfaResetRequest: {
+            /** Password */
+            password: string;
+        };
+        /**
          * UserResponse
          * @description User response schema.
          */
@@ -60742,6 +61496,8 @@ export interface components {
              * Format: uuid
              */
             change_id: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /**
              * Message
              * @default
@@ -61720,6 +62476,39 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * VlanManagePreview
+         * @description What the step "manage this VLAN" would take over.
+         */
+        VlanManagePreview: {
+            /** Controller Id */
+            controller_id?: string | null;
+            /** Controller Name */
+            controller_name?: string | null;
+            /** Controller Revision */
+            controller_revision?: number | null;
+            /** Controller Vlans */
+            controller_vlans?: components["schemas"]["ControllerVlanRow"][];
+            /** Id */
+            id: string;
+            /** Managed */
+            managed: boolean;
+            /** Reason */
+            reason?: string | null;
+            /** Reason Code */
+            reason_code?: string | null;
+            /** Vlan Id */
+            vlan_id: number;
+        };
+        /** VlanManageRequest */
+        VlanManageRequest: {
+            /** Controller Id */
+            controller_id: string;
+            /** Controller Revision */
+            controller_revision: number;
+            /** Controller Vlan Id */
+            controller_vlan_id: string;
+        };
         /** VlanOut */
         VlanOut: {
             /**
@@ -61729,6 +62518,8 @@ export interface components {
             controller_synced: boolean;
             /** Controller Warning */
             controller_warning?: string | null;
+            /** Controller Warning Code */
+            controller_warning_code?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -62553,6 +63344,8 @@ export interface components {
              * @default
              */
             public_key: string;
+            /** Server */
+            server?: string | null;
             /**
              * Tunnel Address
              * @default
@@ -63902,6 +64695,10 @@ export interface components {
             sync_enabled?: boolean | null;
             /** Sync Interval Seconds */
             sync_interval_seconds?: number | null;
+            /** Token Id */
+            token_id?: string | null;
+            /** Token Secret */
+            token_secret?: string | null;
             /** Use Ssl */
             use_ssl?: boolean | null;
             /** Username */
@@ -66249,14 +67046,10 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CameraSnapshotRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names the route to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -66264,22 +67057,11 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
         };
     };
     get_camera_rtsp_url_api_v1_actions_camera__device_id__rtsp_get: {
         parameters: {
-            query?: {
-                stream?: string;
-            };
+            query?: never;
             header?: never;
             path: {
                 device_id: string;
@@ -66288,13 +67070,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names the route to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionResponse"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -66315,64 +67097,35 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PoECycleRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names the route to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": unknown;
                 };
             };
         };
     };
     reboot_device_api_v1_actions_reboot_post: {
         parameters: {
-            query?: {
-                /** @description Must be true — rebooting disrupts the device. */
-                confirm?: boolean;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DeviceRebootRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names the route to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": unknown;
                 };
             };
         };
@@ -66384,28 +67137,15 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SSIDToggleRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names the route to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": unknown;
                 };
             };
         };
@@ -74215,6 +74955,35 @@ export interface operations {
             };
         };
     };
+    forget_backup_api_v1_backups__backup_id__forget_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                backup_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_backup_manifest_api_v1_backups__backup_id__manifest_get: {
         parameters: {
             query?: never;
@@ -78565,6 +79334,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThermalThresholdResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_camera_ntp_api_v1_cameras__camera_id__time_ntp_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CameraNtpResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_camera_ntp_api_v1_cameras__camera_id__time_ntp_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CameraNtpRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CameraNtpResponse"];
                 };
             };
             /** @description Validation Error */
@@ -84387,6 +85222,99 @@ export interface operations {
             };
         };
     };
+    list_site_group_sites_api_v1_enterprise_site_groups__group_id__sites_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteGroupSiteResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_site_to_group_api_v1_enterprise_site_groups__group_id__sites__site_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+                site_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteGroupSiteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_site_from_group_api_v1_enterprise_site_groups__group_id__sites__site_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+                site_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_config_templates_api_v1_enterprise_templates_get: {
         parameters: {
             query?: {
@@ -84725,32 +85653,20 @@ export interface operations {
     };
     list_subscriptions_api_v1_events_subscriptions_get: {
         parameters: {
-            query?: {
-                /** @description Filter by active status */
-                is_active?: boolean | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names what to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SubscriptionResponse"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": unknown;
                 };
             };
         };
@@ -84762,28 +85678,15 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SubscriptionCreate"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            201: {
+            /** @description Retired in 27.01; the detail names what to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SubscriptionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": unknown;
                 };
             };
         };
@@ -84799,13 +85702,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names what to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageResponse"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -84828,19 +85731,15 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SubscriptionUpdate"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Retired in 27.01; the detail names what to use. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SubscriptionResponse"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -88136,7 +89035,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GatewayRulePushRequest"];
+                "application/json": components["schemas"]["GatewayRuleUpdateRequest"];
             };
         };
         responses: {
@@ -88768,7 +89667,10 @@ export interface operations {
     };
     toggle_ids_rule_api_v1_firewall_gateways__gateway_id__ids_rules__sid__toggle_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Target state (true enables, false disables); omitted flips the rule */
+                enabled?: boolean | null;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -89586,6 +90488,37 @@ export interface operations {
             };
         };
     };
+    get_netbird_status_api_v1_firewall_gateways__gateway_id__netbird_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_netflow_status_api_v1_firewall_gateways__gateway_id__netflow_get: {
         parameters: {
             query?: never;
@@ -89954,7 +90887,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PortForwardRequest"];
+                "application/json": components["schemas"]["PortForwardUpdateRequest"];
             };
         };
         responses: {
@@ -90857,7 +91790,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SourceNATRuleRequest"];
+                "application/json": components["schemas"]["SourceNATRuleUpdateRequest"];
             };
         };
         responses: {
@@ -90965,7 +91898,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["GatewaySyncResponse"];
                 };
             };
             /** @description Validation Error */
@@ -92142,49 +93075,10 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FirewallRuleCreate"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["app__modules__firewall__schemas__FirewallRuleResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reorder_rules_api_v1_firewall_rules_reorder_post: {
-        parameters: {
-            query: {
-                device_id: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": string[];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description The rule book is read-only */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -92192,13 +93086,24 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+        };
+    };
+    reorder_rules_api_v1_firewall_rules_reorder_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule book is read-only */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": unknown;
                 };
             };
         };
@@ -92245,12 +93150,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            204: {
+            /** @description The rule book is read-only */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
@@ -92272,19 +93179,15 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FirewallRuleUpdate"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description The rule book is read-only */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["app__modules__firewall__schemas__FirewallRuleResponse"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -97755,6 +98658,40 @@ export interface operations {
             };
         };
     };
+    list_bgp_instances_api_v1_gateway_mikrotik_routing__controller_id__bgp_instances_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                controller_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_bgp_sessions_api_v1_gateway_mikrotik_routing__controller_id__bgp_sessions_get: {
         parameters: {
             query?: {
@@ -99564,13 +100501,13 @@ export interface operations {
     open_api_sites_api_v1_gateway_openapi__controller_id__sites_get: {
         parameters: {
             query?: {
-                /** @description DEPRECATED — use the Authorization header instead. */
-                access_token?: string;
                 page?: number;
                 page_size?: number;
             };
             header?: {
-                /** @description Bearer token from /token call. Preferred over the legacy access_token query param, which leaks into access logs. */
+                /** @description The Omada Open API access token from the /token call. */
+                "X-Omada-Access-Token"?: string | null;
+                /** @description Only for callers signed in with an API key (X-API-Key): the Omada token as 'Bearer <token>'. A signed-in session's own Bearer token travels here, so use X-Omada-Access-Token. */
                 Authorization?: string | null;
             };
             path: {
@@ -106564,6 +107501,12 @@ export interface operations {
             query?: {
                 /** @description Filter by VMID */
                 vmid?: number | null;
+                keep_last?: number | null;
+                keep_hourly?: number | null;
+                keep_daily?: number | null;
+                keep_weekly?: number | null;
+                keep_monthly?: number | null;
+                keep_yearly?: number | null;
                 feature?: string | null;
             };
             header?: never;
@@ -111328,6 +112271,144 @@ export interface operations {
             };
         };
     };
+    get_ha_rules_api_v1_hypervisor_controllers__controller_id__ha_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                controller_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HARuleResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_ha_rule_api_v1_hypervisor_controllers__controller_id__ha_rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                controller_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HARuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_ha_rule_api_v1_hypervisor_controllers__controller_id__ha_rules__rule__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                controller_id: string;
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HARuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_ha_rule_api_v1_hypervisor_controllers__controller_id__ha_rules__rule__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                controller_id: string;
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClusterOperationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_next_vmid_api_v1_hypervisor_controllers__controller_id__nextid_get: {
         parameters: {
             query?: never;
@@ -112743,6 +113824,12 @@ export interface operations {
         parameters: {
             query?: {
                 vmid?: number | null;
+                keep_last?: number | null;
+                keep_hourly?: number | null;
+                keep_daily?: number | null;
+                keep_weekly?: number | null;
+                keep_monthly?: number | null;
+                keep_yearly?: number | null;
             };
             header?: never;
             path: {
@@ -112824,7 +113911,19 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upload_to_storage_api_v1_hypervisor_controllers__controller_id__nodes__node__storage__storage__upload_post"];
+                "multipart/form-data": {
+                    /** @default false */
+                    confirmed?: boolean;
+                    content: string;
+                    expected_digest: string;
+                    /** Format: binary */
+                    file: string;
+                    /** @default false */
+                    force?: boolean;
+                    /** Format: uuid */
+                    request_id: string;
+                    size: number;
+                };
             };
         };
         responses: {
@@ -116581,6 +117680,72 @@ export interface operations {
             };
         };
     };
+    preview_manage_vlan_api_v1_network_vlans__vlan_id__manage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vlan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VlanManagePreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manage_vlan_api_v1_network_vlans__vlan_id__manage_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vlan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VlanManageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VlanOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_vlan_api_v1_network_vlans__vlan_uuid__put: {
         parameters: {
             query?: never;
@@ -117388,6 +118553,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_provider_owner_api_v1_notifications_providers__provider_id__confirm_owner_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -125044,6 +126240,41 @@ export interface operations {
             };
         };
     };
+    reset_user_mfa_api_v1_users__user_id__mfa_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserMfaResetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     search_call_logs_api_v1_voip_call_logs__get: {
         parameters: {
             query?: {
@@ -125524,7 +126755,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PhoneBulkOperationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -125560,7 +126791,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PhoneBulkOperationResponse"];
                 };
             };
             /** @description Validation Error */

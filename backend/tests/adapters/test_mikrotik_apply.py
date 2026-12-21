@@ -68,10 +68,7 @@ class TestClientMethodsExist:
     )
     def test_method_exists_and_takes_force(self, method_name: str) -> None:
         method = getattr(MikroTikClient, method_name, None)
-        assert method is not None, (
-            f"MikroTikClient is missing {method_name!r} — wiring "
-            "incomplete"
-        )
+        assert method is not None, f"MikroTikClient is missing {method_name!r} — wiring incomplete"
         sig = inspect.signature(method)
         assert "force" in sig.parameters, (
             f"{method_name!r} must accept ``force=`` so the dual-gate at "
@@ -80,24 +77,21 @@ class TestClientMethodsExist:
 
     def test_apply_table_includes_identity(self) -> None:
         assert ("mikrotik.system.identity", "update") in SYSTEM_APPLY
-        assert SYSTEM_APPLY[("mikrotik.system.identity", "update")] == (
-            "set_system_identity"
-        )
+        assert SYSTEM_APPLY[("mikrotik.system.identity", "update")] == ("set_system_identity")
 
     def test_apply_table_includes_ntp(self) -> None:
         assert ("mikrotik.system.ntp", "update") in SYSTEM_APPLY
-        assert SYSTEM_APPLY[("mikrotik.system.ntp", "update")] == (
-            "set_ntp_client"
-        )
+        assert SYSTEM_APPLY[("mikrotik.system.ntp", "update")] == ("set_ntp_client")
 
     def test_apply_table_includes_filter_reorder(self) -> None:
         assert (
             "mikrotik.firewall.filter_reorder",
             "update",
         ) in FIREWALL_APPLY
-        assert FIREWALL_APPLY[
-            ("mikrotik.firewall.filter_reorder", "update")
-        ] == "move_firewall_filter_rule"
+        assert (
+            FIREWALL_APPLY[("mikrotik.firewall.filter_reorder", "update")]
+            == "move_firewall_filter_rule"
+        )
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -120,9 +114,7 @@ def _make_change(feature: str, operation: str, **kw: Any) -> SimpleNamespace:
     )
 
 
-def _make_system_service_with_mock_client() -> tuple[
-    GatewayMikrotikSystemService, MagicMock
-]:
+def _make_system_service_with_mock_client() -> tuple[GatewayMikrotikSystemService, MagicMock]:
     """Build a system service with stubbed controller-lookup + client."""
     svc = GatewayMikrotikSystemService(MagicMock())
     mock_client = MagicMock()
@@ -146,27 +138,38 @@ def _make_system_service_with_mock_client() -> tuple[
     return svc, mock_client
 
 
-def _make_firewall_service_with_mock_client() -> tuple[
-    GatewayMikrotikFirewallService, MagicMock
-]:
+def _make_firewall_service_with_mock_client() -> tuple[GatewayMikrotikFirewallService, MagicMock]:
     svc = GatewayMikrotikFirewallService(MagicMock())
     mock_client = MagicMock()
     mock_client.move_firewall_filter_rule = AsyncMock(return_value={"ok": True})
     # IDOR guard calls ``get_firewall_filter_rules``
     # to verify each target_id before dispatching update/delete/move.
     # Tests pre-populate the list with the rids they exercise.
-    mock_client.get_firewall_filter_rules = AsyncMock(return_value=[
-        {".id": "*1"}, {".id": "*2"}, {".id": "*3"},
-    ])
-    mock_client.get_firewall_nat_rules = AsyncMock(return_value=[
-        {".id": "*1"}, {".id": "*2"},
-    ])
-    mock_client.get_firewall_mangle_rules = AsyncMock(return_value=[
-        {".id": "*1"}, {".id": "*2"},
-    ])
-    mock_client.get_firewall_address_lists = AsyncMock(return_value=[
-        {".id": "*1"}, {".id": "*2"},
-    ])
+    mock_client.get_firewall_filter_rules = AsyncMock(
+        return_value=[
+            {".id": "*1"},
+            {".id": "*2"},
+            {".id": "*3"},
+        ]
+    )
+    mock_client.get_firewall_nat_rules = AsyncMock(
+        return_value=[
+            {".id": "*1"},
+            {".id": "*2"},
+        ]
+    )
+    mock_client.get_firewall_mangle_rules = AsyncMock(
+        return_value=[
+            {".id": "*1"},
+            {".id": "*2"},
+        ]
+    )
+    mock_client.get_firewall_address_lists = AsyncMock(
+        return_value=[
+            {".id": "*1"},
+            {".id": "*2"},
+        ]
+    )
 
     async def _resolve(*_args: Any, **_kw: Any) -> Any:
         return MagicMock()
@@ -192,16 +195,12 @@ class TestSystemIdentityApply:
         applier = svc.build_applier(change)
         result = await applier(change)
         assert result == {"ok": True}
-        client.set_system_identity.assert_awaited_once_with(
-            "edge-01", force=True
-        )
+        client.set_system_identity.assert_awaited_once_with("edge-01", force=True)
 
     @pytest.mark.asyncio
     async def test_rejects_missing_name(self) -> None:
         svc, _ = _make_system_service_with_mock_client()
-        change = _make_change(
-            "mikrotik.system.identity", "update", payload={}
-        )
+        change = _make_change("mikrotik.system.identity", "update", payload={})
         applier = svc.build_applier(change)
         with pytest.raises(HTTPException) as exc:
             await applier(change)
@@ -245,9 +244,7 @@ class TestSystemNtpApply:
             "secondary-ntp": "10.0.0.2",
             "enabled": "yes",
         }
-        change = _make_change(
-            "mikrotik.system.ntp", "update", payload=payload
-        )
+        change = _make_change("mikrotik.system.ntp", "update", payload=payload)
         applier = svc.build_applier(change)
         result = await applier(change)
         assert result == {"ok": True}
@@ -278,11 +275,16 @@ class TestFirewallFilterReorderApply:
             payload={"order": ["*1", "*2", "*3"]},
         )
         applier = svc.build_applier(change)
-        # Paused in 26.12.0: nothing is moved.
-        with pytest.raises(HTTPException) as exc:
-            await applier(change)
-        assert exc.value.status_code == 400
-        client.move_firewall_filter_rule.assert_not_awaited()
+        result = await applier(change)
+        assert result["moved"] == 3
+        # The first two moves carry the next rule as destination; the
+        # last move drops destination so RouterOS lands it at the end.
+        calls = client.move_firewall_filter_rule.await_args_list
+        # Last to first: each rule goes before the next one in the wanted
+        # order, which is already in place (first to last let a later move
+        # shift an earlier one).
+        assert [c.args for c in calls] == [("*3", None), ("*2", "*3"), ("*1", "*2")]
+        assert all(c.kwargs == {"force": True} for c in calls)
 
     @pytest.mark.asyncio
     async def test_rejects_empty_order_array(self) -> None:
@@ -376,14 +378,15 @@ class TestClientLevelGate:
     )
     async def test_set_system_identity_allowed_in_staged_apply(self) -> None:
         client = self._make_client()
-        mock_response = MagicMock(status_code=200, text='{"ok": true}')
-        mock_response.json.return_value = {"ok": True}
+        # RouterOS acknowledges an update with an empty list (gate 10).
+        mock_response = MagicMock(status_code=200, text="[]")
+        mock_response.json.return_value = []
         client._client = AsyncMock()
         client._client.is_closed = False
         client._client.request = AsyncMock(return_value=mock_response)
         with apply_window():
             result = await client.set_system_identity("renamed", force=True)
-        assert result == {"ok": True}
+        assert result == []
         # Verify the wire format: RouterOS REST uses POST /<path>/set
         # for singleton updates (NOT PATCH — verified against real CHR
         # 7.21.3, which returns 400 "missing or invalid resource

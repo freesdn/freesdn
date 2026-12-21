@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.schemas import (
     VLANTemplateCreate,
@@ -26,6 +27,7 @@ from app.modules.gateway.schemas import (
 )
 from app.modules.gateway.services.template_service import (
     TemplateConflictError,
+    TemplateInvalidError,
     TemplateNotFoundError,
     TemplateService,
 )
@@ -102,7 +104,7 @@ async def create_template(
         )
         return VLANTemplateResponse.model_validate(tmpl)
     except TemplateConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
 
 
 # ── Update ───────────────────────────────────────────────────────────────
@@ -128,7 +130,7 @@ async def update_template(
     except TemplateNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Template not found")
     except TemplateConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
 
 
 # ── Delete ───────────────────────────────────────────────────────────────
@@ -181,4 +183,6 @@ async def apply_template_to_site(
     except TemplateNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Template not found")
     except TemplateConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+    except TemplateInvalidError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(str(exc)))

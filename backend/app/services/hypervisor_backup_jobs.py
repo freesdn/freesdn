@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterOutcomeUnknownError
 from app.adapters.proxmox.permissions import has_privileges
+from app.adapters.proxmox.storage_config import comparable_storage_config
 from app.core.dependencies import CurrentUser
 from app.core.site_access import assert_site_access_for_request
 from app.models.core import Controller, Site
@@ -78,6 +79,34 @@ def _flag(value: Any) -> int:
     if isinstance(value, str) and value in ("0", "1"):
         return int(value)
     raise HTTPException(502, detail="Malformed backup configuration flag")
+
+
+def _fleecing_enabled(value: Any) -> bool:
+    """Whether a node's vzdump defaults turn fleecing on.
+
+    Proxmox VE 9 always lists ``fleecing`` there, as ``{"enabled": 0}`` when it is off, so
+    its mere presence refused every backup job review on a VE 9 node (lab PVE 9.3.1,
+    2026-12-08). The property string form (``1,storage=x`` or ``enabled=1,storage=x``,
+    ``enabled`` being its default key) counts the same way; a shape not understood counts
+    as on, so the review stays closed.
+    """
+    if value is None or value == "" or value == {}:
+        return False
+    if isinstance(value, dict):
+        enabled = value.get("enabled", 0)
+    elif isinstance(value, str):
+        options: dict[str, str] = {}
+        for part in filter(None, value.split(",")):
+            key, sep, val = part.partition("=")
+            options[key if sep else "enabled"] = val if sep else key
+        enabled = options.get("enabled", 0)
+    else:
+        return True
+    if type(enabled) in (int, bool) and enabled in (0, 1):
+        return bool(enabled)
+    if isinstance(enabled, str) and enabled.strip().lower() in ("0", "1", "false", "true"):
+        return enabled.strip().lower() in ("1", "true")
+    return True
 
 
 def _job(value: dict[str, Any]) -> dict[str, Any]:
@@ -217,7 +246,7 @@ async def review_state(adapter: Any, request: BackupJobReviewRequest) -> dict[st
             defaults = data.get("defaults")
             if not isinstance(defaults, dict):
                 raise HTTPException(502, detail="Node backup defaults unavailable")
-            if defaults.get("script") or defaults.get("fleecing"):
+            if defaults.get("script") or _fleecing_enabled(defaults.get("fleecing")):
                 raise HTTPException(
                     409, detail="Node backup hooks/fleecing require native management"
                 )
@@ -280,7 +309,9 @@ async def review_state(adapter: Any, request: BackupJobReviewRequest) -> dict[st
             "before_digest": _digest(before),
             "desired": desired,
             "guests": guests,
-            "storage_digest": _digest(config),
+            "storage_digest": _digest(
+                comparable_storage_config(config) if isinstance(config, dict) else config
+            ),
             "storage_retention": {
                 k: config[k] for k in ("prune-backups", "maxfiles") if k in config
             }
@@ -443,5 +474,6 @@ class HypervisorBackupJobService:
             change_id=change_id,
             status=change.status,
             provider_task=ProviderTaskResponse.model_validate(task) if task else None,
+            failure_reason=change.failure_reason if change.status == "failed" else None,
             message="Request recorded. Check Pending Changes; saving a schedule does not verify a backup.",
         )

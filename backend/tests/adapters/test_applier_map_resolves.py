@@ -48,6 +48,12 @@ READ_ONLY_STUBS = frozenset(
         # 2026-09-18: legacy SDN writes deliberately removed; native management
         # is required until reviewed lock/apply semantics are qualified.
         "app/services/adapter_proxmox_sdn.py",
+        # 2026-12-10: FreePBX's API has no mutation for IVRs, queues or trunks (its
+        # schema on the lab PBX, 69 mutations); these services refuse every change
+        # with that reason, and the empty table is what staging checks.
+        "app/services/adapter_freepbx_ivr.py",
+        "app/services/adapter_freepbx_queues.py",
+        "app/services/adapter_freepbx_trunks.py",
     }
 )
 
@@ -56,7 +62,10 @@ READ_ONLY_STUBS = frozenset(
 # what matters -- that is a module deleted or a map that stopped being found.
 # 2026-09-18: 64 -> 63 for the explicitly documented SDN write withdrawal.
 # The equality above and SDN no-dispatch regressions guard this boundary.
-GRADED_MAPS_FLOOR = 63
+# 2026-12-10: 63 -> 72 as the UniFi, Omada and FreePBX services gained the tables
+# staging checks (73 counted here: the overlay VPN's table names no vendor method,
+# see NOT_METHOD_MAPS in test_adapter_apply_signature_bind.py).
+GRADED_MAPS_FLOOR = 72
 
 
 def _apply_dict(module: ast.Module) -> ast.Dict | None:

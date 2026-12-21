@@ -545,8 +545,8 @@ export interface IntrusionDetectionConfig {
   rules: IntrusionDetectionRule[];
 }
 
+/** One block of a day (openapi ScheduleTimeBlock): it has no id. */
 export interface RecordingTimeBlock {
-  id?: string | number;
   begin_time: string;
   end_time: string;
   record_type: string;
@@ -622,9 +622,13 @@ export interface CameraHealthData {
   captured_at: string;
 }
 
+/** A stored snapshot (CameraHealthSnapshotResponse): `is_online` is null when the recorder did not report the
+ * channel (gate 08). The live `GET /cameras/{id}/health` (CameraHealthData) stays a boolean. */
+export type CameraHealthSnapshot = Omit<CameraHealthData, 'is_online'> & { is_online: boolean | null };
+
 export interface CameraHealthHistory {
   camera_id: string;
-  snapshots: CameraHealthData[];
+  snapshots: CameraHealthSnapshot[];
 }
 
 export interface FleetHealthSummary {
@@ -785,9 +789,7 @@ export interface ScanProgress {
   scan_id: string;
   status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
   progress: number;
-  hosts_scanned: number;
   devices_found: number;
-  devices_identified: number;
   current_activity?: string;
   errors?: string[];
   total_hosts?: number;
@@ -869,6 +871,9 @@ export interface Driver {
   supported_types?: string[];
   capabilities?: string[];
   documentation_url?: string;
+  /** maturity.py's read / write grade as served; absent for the generic driver. */
+  read_maturity?: string | null;
+  write_maturity?: string | null;
 }
 
 export interface DriverDetails {
@@ -1086,6 +1091,9 @@ export interface Credential {
   created_at?: string;
   updated_at?: string;
   last_used?: string;
+  is_active?: boolean;
+  /** "reachable" or "failed" after the last connection test; null if never tested. */
+  last_test_result?: string | null;
 }
 
 export interface CreateCredentialRequest {
@@ -1152,19 +1160,14 @@ export interface OrganizationMember {
 // AUTOMATION
 // =============================================================================
 
+// The shape the API stores and returns (backend `Action.to_dict()` in
+// app/services/automation.py). The id, order, retry and count fields this type
+// used to list were never sent.
 export interface AutomationAction {
-  id: string;
   action_type: string;
   params: Record<string, any>;
-  order: number;
-  on_failure: string;
-  retry_count: number;
-  retry_delay_seconds: number;
-  timeout_seconds: number;
-  condition?: Record<string, any>;
-  execution_count: number;
-  success_count: number;
-  failure_count: number;
+  delay_seconds?: number;
+  continue_on_error?: boolean;
 }
 
 export interface AutomationRule {
@@ -1197,6 +1200,10 @@ export interface AutomationRule {
   tags?: string[];
   created_at: string;
   updated_at?: string | null;
+  // Set while the worker skips the rule because its author can no longer edit automation rules; saving the rule
+  // makes the saver its author and runs it again. The code is open-ended (a string in the API).
+  paused_reason?: string | null;
+  paused_reason_code?: string | null;
   // Computed fields for UI compatibility
   enabled?: boolean;
   execution_count?: number;
@@ -1205,7 +1212,8 @@ export interface AutomationRule {
 
 export interface AutomationExecution {
   id: string;
-  rule_id: string;
+  // null when the rule was deleted after the run; rule_name then keeps the name it ran under.
+  rule_id: string | null;
   // Backend returns ``success: bool`` + ``triggered_at`` + ``error``
   // (NOT ``status`` + ``started_at`` + ``error_message``). The previous
   // type drift meant ``execution.status`` / ``started_at`` /
@@ -1216,8 +1224,8 @@ export interface AutomationExecution {
   error?: string | null;
   actions_executed: Array<Record<string, any>>;
   duration_ms?: number;
-  // Computed fields for UI compatibility
-  rule_name?: string;
+  // The rule's name when it ran (null when unknown).
+  rule_name?: string | null;
   actions_failed?: number;
 }
 
@@ -1735,11 +1743,14 @@ export interface TailscaleAuthKeyLogin {
   advertise_routes?: string[];
   advertise_exit_node?: boolean;
   shields_up?: boolean;
+  /** A self-hosted control server (Headscale); empty or absent means Tailscale's own. */
+  login_server?: string | null;
 }
 
 export interface TailscaleInteractiveLogin {
   hostname?: string;
   accept_routes?: boolean;
+  login_server?: string | null;
 }
 
 export interface TailscaleLoginResponse {
@@ -2040,6 +2051,9 @@ export interface SiteToSiteTunnel {
   provisioned_at: string | null;
   last_health_check: string | null;
   error_message: string | null;
+  // How the health task judges the tunnel; "not_checked" is never healthy and never failed, with why in the reason.
+  health_check?: 'handshake' | 'ping' | 'not_checked';
+  health_check_reason?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2353,6 +2367,10 @@ export interface NotificationProvider {
   config_summary: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+  /** True for a provider with no organization that existed at the 27.01
+   *  upgrade: it may have belonged to a deleted organization. It keeps
+   *  working until a super administrator confirms or removes it. */
+  owner_check_pending?: boolean;
 }
 
 export interface NotificationTemplate {
@@ -3432,6 +3450,36 @@ export interface Vlan {
   subnet_mask?: string;
 }
 
+/** One VLAN the controller lists with this record's tag (``GET /network/vlans/{id}/manage``). */
+export interface ControllerVlanRow {
+  id: string;
+  name?: string | null;
+  vlan_id: number;
+}
+
+/** What the step "manage this VLAN" would take over. A live controller read. */
+export interface VlanManagePreview {
+  id: string;
+  vlan_id: number;
+  /** True when edits to this record already go to the controller. */
+  managed: boolean;
+  controller_id?: string | null;
+  controller_name?: string | null;
+  /** Sent back as is: a controller whose address or login changed since answers 409. */
+  controller_revision?: number | null;
+  controller_vlans?: ControllerVlanRow[];
+  /** English, why none can be taken over (fallback for an unknown reason_code). */
+  reason?: string | null;
+  /** null when controller_vlans has rows. */
+  reason_code?: string | null;
+}
+
+export interface VlanManageRequest {
+  controller_id: string;
+  controller_revision: number;
+  controller_vlan_id: string;
+}
+
 export interface VlanCreate {
   vlan_id: number;
   name: string;
@@ -3826,6 +3874,12 @@ export interface GatewaySummary {
 type ApiRequest<T, Defaulted extends keyof T> = Omit<T, Defaulted> & Partial<Pick<T, Defaulted>>;
 
 export type GatewayRulePushRequest = ApiRequest<components['schemas']['GatewayRulePushRequest'], 'enabled' | 'log' | 'protocol'>;
+
+/**
+ * A rule edit (PUT): every field optional, and only the fields named change on the firewall. A null source or
+ * destination address or port clears that match; a null anywhere else changes nothing.
+ */
+export type GatewayRuleUpdateRequest = components['schemas']['GatewayRuleUpdateRequest'];
 
 export interface GatewayWriteResponse {
   success: boolean;
@@ -4254,6 +4308,12 @@ export interface AlertRule {
   is_system: boolean;
   created_at: string;
   updated_at: string | null;
+  /** Set while the worker no longer evaluates the rule because whoever saved it last can no longer act on it;
+   * null while it runs. An edit by someone allowed to edit it runs it again. */
+  paused_reason?: string | null;
+  paused_reason_code?: 'author_cannot_edit' | 'author_lacks_all_sites' | 'author_lacks_site' | null;
+  /** The lost site's name (several joined with ", "); only for author_lacks_site. */
+  paused_site_name?: string | null;
 }
 
 export interface AlertRuleCreate {
@@ -4297,6 +4357,9 @@ export interface AlertRuleUpdate {
   dedupe_window_seconds?: number;
   tags?: string[];
   metadata?: Record<string, any>;
+  /** Each changed field's stored value as the editor opened it: the API applies the edit
+   * only while each still holds it (409 when someone else changed it meanwhile). */
+  expected?: Record<string, unknown>;
 }
 
 export interface AlertInstance {
@@ -4551,12 +4614,27 @@ export interface DistributionRetractRequest {
 
 export interface DistributionStepResult {
   tier: number;
-  device_id: string;
+  /** None on verify_all, which runs on no single device. */
+  device_id?: string | null;
   action: string;
+  /** success | failed | kept (a row a rollback deliberately left in place; removal records only). */
   status: string;
   external_id?: string | null;
   duration_ms?: number | null;
   error?: string | null;
+  /** On create steps: whether this distribution made the thing. */
+  created?: boolean | null;
+  /** The device already had it; nothing changed. */
+  already_existed?: boolean | null;
+  /** On removal steps: the action it undoes (create_vlan). */
+  undoes?: string | null;
+  /** On kept rows: why the rollback left it, a sentence to show. */
+  reason?: string | null;
+  /**
+   * On a success step: what the device saved but did not load (a refused reload), so it is not running until the
+   * next reload. A retry carries the notes of the run it retries, each starting "from the run this retries: ".
+   */
+  not_loaded?: string[] | null;
 }
 
 export interface DistributionResponse {

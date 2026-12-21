@@ -131,7 +131,11 @@ def _entry(
     progress.scanned_hosts = 8
     progress.discovered_hosts = hosts
     results = [
-        DiscoveredHost(ip_address=f"10.9.0.{i + 10}", likely_device_types=["switch"])
+        DiscoveredHost(
+            ip_address=f"10.9.0.{i + 10}",
+            vendor="mikrotik",
+            likely_device_types=["switch"],
+        )
         for i in range(hosts)
     ]
     return {

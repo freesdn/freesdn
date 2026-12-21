@@ -36,7 +36,7 @@ const panel = (kind: Kind) => screen.getByText(definitions[kind].heading).closes
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
-  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned aggregate gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, capabilities: [], settings: {} } }));
+  const getById = vi.fn(async (id: string) => ({ data: { id, name: 'Owned aggregate gateway', vendor: 'opnsense', host: 'gateway.example.test', port: 443, is_online: true, settings: {} } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   const methods = { getById, getVPN: state.vpn, getTailscaleStatus: state.tailscale, getHAProxyStatus: state.haproxy, getProxySettings: state.proxy, getCrowdSecStatus: state.crowdsec, getMonitStatus: state.monit, getTelegrafStatus: state.telegraf, getNetFlowStatus: state.netflow };
   return { ...actual, gatewayApi: new Proxy(methods, { get: (target, name) => name in target ? target[name as keyof typeof target] : empty }), sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) } };

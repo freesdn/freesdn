@@ -27,6 +27,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 
 _APPLY: dict[tuple[str, str], str] = {
     # Simple queues
@@ -48,6 +49,22 @@ class GatewayMikrotikQueuesService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik QoS config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse an edit emptying a field RouterOS cannot clear (adapter_mikrotik_clears)."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        refuse_emptied_fields(feature, operation, payload, staged=True)
+        return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -109,6 +126,8 @@ class GatewayMikrotikQueuesService(GatewayServiceBase):
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # A change staged before the stage-time check (adapter_mikrotik_clears).
+            refuse_emptied_fields(c.feature, c.operation, payload, staged=False)
             target_id = c.target_id
 
             method_name = _APPLY.get((c.feature, c.operation))

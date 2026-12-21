@@ -1,0 +1,16 @@
+# The HA overlay's second API replica (docker-compose.ha.yml mounts this file into
+# /etc/prometheus/scrape.d/). Same token file as the freesdn-api job in
+# prometheus.yml. A job name must be unique, so it is freesdn-api-2, relabelled to
+# freesdn-api: dashboards and the API alert rules see both replicas as one job
+# (instance api:8000 and api-2:8000).
+scrape_configs:
+  - job_name: freesdn-api-2
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/metrics_auth_token
+    static_configs:
+      - targets: ["api-2:8000"]
+    relabel_configs:
+      - target_label: job
+        replacement: freesdn-api

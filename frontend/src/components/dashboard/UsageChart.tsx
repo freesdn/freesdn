@@ -20,6 +20,7 @@ import {
 } from 'recharts';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { formatLocale } from '@/lib/formatLocale';
 
 interface DataPoint {
   timestamp: string;
@@ -71,7 +72,7 @@ export function UsageChart({
   // A range selector that nothing listens to is a dead control: it moved the
   // highlight and left the data alone. Only render it when it is wired.
   const showRanges = !!onRangeChange && timeRanges.length > 0;
-  const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+  const compact = new Intl.NumberFormat(formatLocale(), { notation: 'compact', maximumFractionDigits: 1 });
 
   return (
     <div className={cn('space-y-4', className)}>

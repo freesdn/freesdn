@@ -22,9 +22,12 @@ import {
   WifiOff,
 } from "lucide-react";
 import { camerasApi } from "@/lib/api";
-import type { CameraHealthData } from "@/lib/api";
+import type { CameraHealthSnapshot } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatMeasure } from '@/lib/number';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 interface CameraHealthPanelProps {
   cameraId: string;
 }
@@ -35,7 +38,7 @@ interface CameraHealthPanelProps {
 
 let sparklineIdCounter = 0;
 
-function BitrateSparkline({ snapshots }: { snapshots: CameraHealthData[] }) {
+function BitrateSparkline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) {
   const { t } = useTranslation("common");
   const gradientId = useMemo(() => `sparkFill-${++sparklineIdCounter}`, []);
   const maxPoints = 50;
@@ -174,7 +177,7 @@ function HealthSkeleton() {
 
 function formatBitrate(kbps: number | null): string {
   if (kbps == null) return "-";
-  return `${kbps.toLocaleString()} kbps`;
+  return formatMeasure(kbps, 'kbps', 0);
 }
 
 function formatFrameRate(fps: number | null): string {
@@ -189,7 +192,7 @@ function formatResolution(w: number | null, h: number | null): string {
 
 function formatTimestamp(iso: string): string {
   try {
-    return new Date(iso).toLocaleString();
+    return formatDateTime(new Date(iso));
   } catch {
     return iso;
   }
@@ -199,7 +202,7 @@ function formatTimestamp(iso: string): string {
 // Status Timeline · shows online/offline segments over 24h
 // ---------------------------------------------------------------------------
 
-function StatusTimeline({ snapshots }: { snapshots: CameraHealthData[] }) {
+function StatusTimeline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) {
   const { t } = useTranslation("common");
   if (snapshots.length < 2) {
     return (
@@ -224,7 +227,8 @@ function StatusTimeline({ snapshots }: { snapshots: CameraHealthData[] }) {
       const t = new Date(snap.captured_at).getTime();
       const idx = Math.floor((t - startMs) / bucketMs);
       if (idx >= 0 && idx < bucketCount) {
-        buckets[idx] = snap.is_online;
+        // A reading the recorder did not give (null) does not hide one it gave in the same slot.
+        buckets[idx] = snap.is_online ?? buckets[idx];
       }
     } catch { /* skip invalid timestamps */ }
   }
@@ -235,15 +239,15 @@ function StatusTimeline({ snapshots }: { snapshots: CameraHealthData[] }) {
         {buckets.map((isOnline, i) => {
           const bucketStart = new Date(startMs + i * bucketMs);
           const bucketEnd = new Date(startMs + (i + 1) * bucketMs);
-          const timeLabel = `${bucketStart.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, ${bucketEnd.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+          const timeLabel = `${formatDateTime(bucketStart, 'timeShort')}, ${formatDateTime(bucketEnd, 'timeShort')}`;
 
           return (
             <div
               key={i}
               className={cn(
                 'flex-1 transition-colors',
-                isOnline === true && 'bg-emerald-500/60 hover:bg-emerald-500/80',
-                isOnline === false && 'bg-red-500/60 hover:bg-red-500/80',
+                isOnline === true && 'bg-success/60 hover:bg-success/80',
+                isOnline === false && 'bg-destructive/60 hover:bg-destructive/80',
                 isOnline === null && 'bg-muted/30 hover:bg-muted/50',
               )}
               title={`${timeLabel}: ${isOnline === true ? t("CameraHealthPanel.status.online") : isOnline === false ? t("CameraHealthPanel.status.offline") : t("CameraHealthPanel.status.noData")}`}
@@ -253,21 +257,21 @@ function StatusTimeline({ snapshots }: { snapshots: CameraHealthData[] }) {
       </div>
 
       {/* Time labels */}
-      <div className="flex justify-between text-[9px] text-muted-foreground/60">
-        <span>{new Date(startMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-        <span>{new Date(startMs + 6 * 60 * 60 * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-        <span>{new Date(startMs + 12 * 60 * 60 * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-        <span>{new Date(startMs + 18 * 60 * 60 * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+      <div className="flex justify-between text-[9px] text-muted-foreground">
+        <span>{formatDateTime(new Date(startMs), 'timeShort')}</span>
+        <span>{formatDateTime(new Date(startMs + 6 * 60 * 60 * 1000), 'timeShort')}</span>
+        <span>{formatDateTime(new Date(startMs + 12 * 60 * 60 * 1000), 'timeShort')}</span>
+        <span>{formatDateTime(new Date(startMs + 18 * 60 * 60 * 1000), 'timeShort')}</span>
         <span>{t("CameraHealthPanel.timeline.now")}</span>
       </div>
 
       {/* Legend */}
       <div className="flex items-center gap-4 text-[10px] text-muted-foreground">
         <span className="flex items-center gap-1">
-          <span className="h-2 w-4 rounded-sm bg-emerald-500/60" /> {t("CameraHealthPanel.status.online")}
+          <span className="h-2 w-4 rounded-sm bg-success/60" /> {t("CameraHealthPanel.status.online")}
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-4 rounded-sm bg-red-500/60" /> {t("CameraHealthPanel.status.offline")}
+          <span className="h-2 w-4 rounded-sm bg-destructive/60" /> {t("CameraHealthPanel.status.offline")}
         </span>
         <span className="flex items-center gap-1">
           <span className="h-2 w-4 rounded-sm bg-muted/30 border border-border/30" /> {t("CameraHealthPanel.status.noData")}
@@ -290,7 +294,7 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
   } = useQuery({
     queryKey: ["camera-health", cameraId],
     queryFn: () => camerasApi.getHealth(cameraId),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     enabled: !!cameraId,
   });
 
@@ -303,7 +307,7 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
     queryFn: () => camerasApi.getHealthHistory(cameraId, 24),
     enabled: !!cameraId,
     staleTime: 60_000,
-    refetchInterval: 120_000,
+    refetchInterval: pollUntilFinal(120_000),
   });
 
   if (healthLoading) return <HealthSkeleton />;
@@ -329,9 +333,9 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
           <CardContent noOffset className="flex items-center gap-3 p-4">
             <div className="rounded-md bg-muted/50 p-2">
               {health.is_online ? (
-                <Wifi className="h-4 w-4 text-emerald-500" />
+                <Wifi className="h-4 w-4 text-success" />
               ) : (
-                <WifiOff className="h-4 w-4 text-red-500" />
+                <WifiOff className="h-4 w-4 text-destructive" />
               )}
             </div>
             <div className="space-y-0.5">
@@ -341,7 +345,7 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
                 className={cn(
                   "text-xs",
                   health.is_online &&
-                    "bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 border-emerald-500/30",
+                    "bg-success/15 text-success hover:bg-success/25 border-success/30",
                 )}
               >
                 {health.is_online ? t("CameraHealthPanel.status.online") : t("CameraHealthPanel.status.offline")}

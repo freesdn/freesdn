@@ -25,6 +25,12 @@ Supported features::
 The applier passes ``force=True`` to the OPNsense client so the write
 actually reaches the controller — every write outside the applier is
 refused at the client layer by the ``ADAPTER_READ_ONLY`` gate.
+
+A NAT load is the same ``filter reload`` as a rule load and can cut FreeSDN
+off the same way: NAT writes note the configuration history entry from before
+them and NAT loads go through the firewall service's guard
+(``write_with_restore_point`` / ``OpnsenseLoadHistory``), sharing one history
+with the rule and alias writes.
 """
 
 from __future__ import annotations
@@ -35,9 +41,14 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.opnsense.client import ConfigRestorePoint, SourceNatModeError
 from app.adapters.validation import validate_id
-from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_redaction import redact_secrets
+from app.core.url_secrets import reply_text
+from app.services.adapter_opnsense_firewall import (
+    OpnsenseLoadHistory,
+    search_rows,
+    write_with_restore_point,
+)
 
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada/firewall services use.
@@ -54,11 +65,99 @@ _APPLY: dict[tuple[str, str], str] = {
     ("opnsense.nat.port_forward_apply", "create"): "apply_port_forward_changes",
 }
 
+# Fields of OPNsense 26.7's source NAT and port forward (destination NAT) models,
+# as the lab box's getRule answers them (cassettes write_source_nat_lifecycle and
+# write_port_forward_lifecycle). The API ignores any other name without an error:
+# a restriction sent under another name (``source_address``) would be lost and the
+# rule would match every source. What the box fills in itself (sort order and
+# priority group; a port forward's created, updated and associated rule) is left
+# out. To be widened only from the box's model.
+_SOURCE_NAT_FIELDS = frozenset(
+    {
+        "enabled",
+        "sequence",
+        "interface",
+        "ipprotocol",
+        "protocol",
+        "source_net",
+        "source_not",
+        "source_port",
+        "destination_net",
+        "destination_not",
+        "destination_port",
+        "target",
+        "target_port",
+        "staticnatport",
+        "nonat",
+        "nosync",
+        "log",
+        "description",
+        "categories",
+        "tag",
+        "tagged",
+    }
+)
+_PORT_FORWARD_FIELDS = frozenset(
+    {
+        "disabled",
+        "sequence",
+        "interface",
+        "ipprotocol",
+        "protocol",
+        "source",
+        "destination",
+        "target",
+        "local-port",
+        "natreflection",
+        "nordr",
+        "nosync",
+        "pass",
+        "poolopts",
+        "log",
+        "descr",
+        "category",
+        "categories",
+        "tag",
+        "tagged",
+    }
+)
+# A port forward's ``source`` and ``destination`` are objects of their own.
+_PORT_FORWARD_SIDE_FIELDS = frozenset({"address", "network", "not", "port"})
+_NAT_FIELDS: dict[str, tuple[str, frozenset[str]]] = {
+    "opnsense.nat.source_rule": ("source NAT rules", _SOURCE_NAT_FIELDS),
+    "opnsense.nat.port_forward": ("port forwards", _PORT_FORWARD_FIELDS),
+}
 
-class GatewayOpnsenseNatService(GatewayServiceBase):
+
+def refuse_unknown_nat_fields(feature: str, payload: dict[str, Any], *, staged: bool) -> None:
+    """A source NAT rule or port forward carries only fields OPNsense's model has."""
+    entry = _NAT_FIELDS.get(feature)
+    if entry is None:
+        return
+    what, allowed = entry
+    # ``confirmed`` is the staging layer's own flag, taken out before it is stored.
+    unknown = sorted(set(payload) - allowed - {"confirmed"})
+    if feature == "opnsense.nat.port_forward":
+        for side in ("source", "destination"):
+            value = payload.get(side)
+            if isinstance(value, dict):
+                extra = sorted(set(value) - _PORT_FORWARD_SIDE_FIELDS)
+                unknown += [f"{side}.{name}" for name in extra]
+    if not unknown:
+        return
+    outcome = "nothing was staged" if staged else "nothing was written"
+    raise HTTPException(
+        400, detail=f"OPNsense {what} have no field {', '.join(unknown)}; {outcome}"
+    )
+
+
+class GatewayOpnsenseNatService(OpnsenseLoadHistory):
     """Live reads + staged writes for OPNsense NAT config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -71,7 +170,7 @@ class GatewayOpnsenseNatService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": ([redact_secrets(r) for r in rules] if isinstance(rules, list) else rules),
+            "items": search_rows(rules),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -86,7 +185,7 @@ class GatewayOpnsenseNatService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": ([redact_secrets(r) for r in rules] if isinstance(rules, list) else rules),
+            "items": search_rows(rules),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -133,7 +232,10 @@ class GatewayOpnsenseNatService(GatewayServiceBase):
                     "opnsense.nat.port_forward",
                 ):
                     if c.operation == "create":
-                        return await method(payload, force=True)
+                        refuse_unknown_nat_fields(c.feature, payload, staged=False)
+                        return await write_with_restore_point(
+                            client, lambda: method(payload, force=True)
+                        )
                     if c.operation == "update":
                         if not target_id:
                             raise HTTPException(
@@ -142,7 +244,10 @@ class GatewayOpnsenseNatService(GatewayServiceBase):
                             )
                         # Defense-in-depth: re-validate at apply time.
                         validate_id(str(target_id), label="target_id")
-                        return await method(target_id, payload, force=True)
+                        refuse_unknown_nat_fields(c.feature, payload, staged=False)
+                        return await write_with_restore_point(
+                            client, lambda: method(target_id, payload, force=True)
+                        )
                     if c.operation == "delete":
                         if not target_id:
                             raise HTTPException(
@@ -150,14 +255,22 @@ class GatewayOpnsenseNatService(GatewayServiceBase):
                                 detail=(f"delete on {c.feature} requires target_id"),
                             )
                         validate_id(str(target_id), label="target_id")
-                        return await method(target_id, force=True)
+                        return await write_with_restore_point(
+                            client, lambda: method(target_id, force=True)
+                        )
                 if c.feature in (
                     "opnsense.nat.source_apply",
                     "opnsense.nat.port_forward_apply",
                 ):
-                    # No payload, no target — just commit.
-                    return await method(force=True)
+                    # No payload, no target: load, with the way back.
+                    async def _load(restore_to: ConfigRestorePoint | None) -> Any:
+                        return await method(force=True, restore_to=restore_to)
+
+                    return await self._guarded_load(c.controller_id, _load)
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
+            except SourceNatModeError as exc:
+                # Nothing was written: say why, not only the class name.
+                raise HTTPException(409, detail=reply_text(str(exc))) from exc
             finally:
                 await client.close()  # Item 14
 

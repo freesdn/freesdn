@@ -148,10 +148,10 @@ async def _fabric_originate_handler(ctx: Any) -> Any:
     "security alarm -> call the on-call extension"), so it executes immediately
     rather than staging for sign-off. It is gated by the ``voip.manage_phones``
     permission (enforced by the negotiator against the Connection author) and,
-    as a ``live_action``, by the executor's ADAPTER_READ_ONLY refusal: the
-    adapter itself lets ``force=True`` live call control through read-only
-    mode, and VoIPService.originate_call always passes force=True.
+    as a ``live_action``, by the executor's ADAPTER_READ_ONLY refusal, and by
+    VoIPService's and the adapter's own (``force`` never lifts read-only mode).
     """
+    from app.adapters.exceptions import AdapterReadOnlyError
     from app.core.fabric.execution import OperationResult
 
     if ctx.db is None:
@@ -182,6 +182,10 @@ async def _fabric_originate_handler(ctx: Any) -> Any:
             caller_id=ctx.params.get("caller_id") or None,
             context=str(ctx.params.get("context") or "from-internal"),
         )
+    except AdapterReadOnlyError:
+        return OperationResult.fail(
+            "voip.pbx.originate_call refused: read-only mode is on", "ADAPTER_READ_ONLY"
+        )
     except Exception:  # noqa: BLE001
         return OperationResult.fail("voip.pbx.originate_call failed", "ORIGINATE_ERROR")
     return OperationResult.ok(output=result if isinstance(result, dict) else {"result": result})
@@ -206,7 +210,7 @@ class VoIPModule(BaseModule):
         """Return the module manifest."""
         return ModuleManifest(
             id="voip",
-            name="VoIP & Telephony",
+            name="VoIP and telephony",
             version="1.0.0",
             description=(
                 "GDMS-style IP phone fleet management — discovery, provisioning, "

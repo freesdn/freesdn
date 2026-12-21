@@ -142,3 +142,48 @@ async def test_one_failing_section_no_longer_discards_the_others(db_session, mon
     assert await _count(db_session, ImportedFirewallRule, gw) == 1
     assert await _count(db_session, ImportedInterface, gw) == 1
     assert await _count(db_session, ImportedDHCPLease, gw) == 0
+
+
+class _AdapterWithPageLeases(_Adapter):
+    """What the OPNsense and pfSense adapters send: the page's lease names."""
+
+    async def get_dhcp_leases(self):
+        return _ok(
+            {
+                "leases": [
+                    {
+                        "ip_address": "10.251.2.100",
+                        "mac_address": "bc:24:11:00:00:01",
+                        "hostname": "lab-client-pfs",
+                        "interface": "lan",
+                        "status": "active",
+                        "starts": "2026/12/06 01:05:42",
+                        "ends": "2026/12/06 03:05:42",
+                    }
+                ],
+                "count": 1,
+            }
+        )
+
+
+async def test_a_lease_in_the_adapters_names_is_stored_with_its_address(db_session, monkeypatch):
+    """The sync read only the raw ISC names (address, mac, if, state), so the rows the
+    adapters send were stored with no address, no MAC and no interface."""
+    gw = await _gateway(db_session)
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: _AdapterWithPageLeases())
+
+    result = await SyncService(db_session).sync_gateway(gw.id)
+
+    assert result["status"] == "success"
+    lease = (
+        await db_session.execute(
+            select(ImportedDHCPLease).where(ImportedDHCPLease.device_id == gw.id)
+        )
+    ).scalar_one()
+    assert (lease.ip_address, lease.mac_address, lease.interface, lease.status) == (
+        "10.251.2.100",
+        "bc:24:11:00:00:01",
+        "lan",
+        "active",
+    )
+    assert lease.ends == datetime(2026, 12, 6, 3, 5, 42, tzinfo=UTC)

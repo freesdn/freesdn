@@ -150,12 +150,15 @@ def aggregate_payload(result: Any, kind: str, *, vendor: str) -> dict[str, Any]:
             fields = {}
         for key, count in fields.items():
             _rows(body, key, count)
-        if kind == "tailscale":
+        if kind in {"tailscale", "netbird"}:
             _booleans(body, "running")
             settings = body.get("settings")
             if not isinstance(settings, dict):
-                raise ValueError("Tailscale settings are missing")
+                raise ValueError("Mesh VPN settings are missing")
             _booleans(settings, "enabled")
+            state = body.get("tailnet" if kind == "tailscale" else "mesh")
+            if state is not None and not isinstance(state, dict):
+                raise ValueError("Mesh VPN status is invalid")
         elif kind == "proxy":
             _booleans(
                 body,

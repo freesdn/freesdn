@@ -295,7 +295,6 @@ class FirewallBackupContributor:
                 **({"credentials": _vault_decrypt_dict(g.credentials)} if include_secrets else {}),
                 "sync_enabled": g.sync_enabled,
                 "sync_interval_seconds": g.sync_interval_seconds,
-                "capabilities": g.capabilities or [],
                 "settings": _settings_for(g.settings, include_secrets),
             }
             for g in gw_rows

@@ -93,7 +93,14 @@ async def list_prune_backups(
     user: Annotated[CurrentUser, Depends(require_permissions("hypervisor:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     vmid: Annotated[int | None, Query(ge=1, description="Filter by VMID")] = None,
+    keep_last: Annotated[int | None, Query(ge=1, le=100000)] = None,
+    keep_hourly: Annotated[int | None, Query(ge=1, le=100000)] = None,
+    keep_daily: Annotated[int | None, Query(ge=1, le=100000)] = None,
+    keep_weekly: Annotated[int | None, Query(ge=1, le=100000)] = None,
+    keep_monthly: Annotated[int | None, Query(ge=1, le=100000)] = None,
+    keep_yearly: Annotated[int | None, Query(ge=1, le=100000)] = None,
 ) -> Any:
+    """Proxmox's dry run of a prune; with keep options, what a prune with them deletes."""
     svc = GatewayProxmoxStorageService(session)
     return await svc.list_prune_backups(
         controller_id,
@@ -101,6 +108,12 @@ async def list_prune_backups(
         node,
         storage,
         vmid=vmid,
+        keep_last=keep_last,
+        keep_hourly=keep_hourly,
+        keep_daily=keep_daily,
+        keep_weekly=keep_weekly,
+        keep_monthly=keep_monthly,
+        keep_yearly=keep_yearly,
     )
 
 

@@ -10,9 +10,17 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { useGatewayTableEmpty } from './useGatewayNotSupported';
+import { flagOn } from '@/lib/vendorFlag';
+import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { filledColumns } from '@/lib/filledColumns';
+import { aliasEntries, aliasFamilyLabel } from './aliasEntries';
+import { aliasTypeKey } from './aliasTypes';
+import { isAutomaticGatewayRow, isReadOnlyGatewayRow } from './gatewayRuleId';
 
 export interface GatewayAliasesTabProps {
   aliases: any[];
@@ -20,6 +28,8 @@ export interface GatewayAliasesTabProps {
   onAddAlias: () => void;
   onEditAlias: (item: any) => void;
   onDeleteAlias: (item: any, vid: string) => void;
+  /** The gateway's vendor: OpenWrt aliases are address sets, described as such. */
+  vendor?: string;
 }
 
 export function GatewayAliasesTab({
@@ -28,31 +38,53 @@ export function GatewayAliasesTab({
   onAddAlias,
   onEditAlias,
   onDeleteAlias,
+  vendor,
 }: GatewayAliasesTabProps) {
   const { t } = useTranslation('firewall');
+  const tableEmpty = useGatewayTableEmpty();
 
-  const aliasColumns: DataTableColumn<any>[] = [
+  const aliasType = (r: any) => r.alias_type || r.type;
+  const aliasColumns = filledColumns<DataTableColumn<any>, any>(aliases, [
     { id: 'name', header: t('GatewayAliasesTab.columns.name'), accessorFn: (r: any) => r.name || '-', sortable: true },
-    { id: 'type', header: t('GatewayAliasesTab.columns.type'), accessorFn: (r: any) => r.alias_type || r.type || '-' },
+    { id: 'type', header: t('GatewayAliasesTab.columns.type'), accessorFn: (r: any) => {
+      const type = aliasType(r);
+      const key = aliasTypeKey(type);
+      return key ? t(key) : type || '-';
+    } },
+    { id: 'family', header: t('GatewayAliasesTab.columns.family'), accessorFn: (r: any) => aliasFamilyLabel(r.family) ?? '-' },
     { id: 'content', header: t('GatewayAliasesTab.columns.content'), cell: (r: any) => {
-      const items = Array.isArray(r.content) ? r.content : [r.content];
+      const items = aliasEntries(r);
+      if (items.length === 0) return <span className="text-xs text-muted-foreground">-</span>;
       return <span className="text-xs font-mono">{items.slice(0, 3).join(', ')}{items.length > 3 ? ` +${items.length - 3}` : ''}</span>;
     }},
-    { id: 'description', header: t('GatewayAliasesTab.columns.description'), accessorFn: (r: any) => r.description || '-' },
+    { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayAliasesTab.columns.description'), accessorFn: (r: any) => r.description || '-' },
     { id: 'enabled', header: t('GatewayAliasesTab.columns.enabled'), cell: (r: any) => {
-      const enabled = r.enabled !== false && r.enabled !== '0';
-      return enabled ? <CheckCircle className="h-4 w-4 text-green-600" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      const enabled = flagOn(r.enabled, true);
+      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
+      // OPNsense's built-in aliases (bogons, sshlockout, __lan_network ...): it makes them itself and its API cannot
+      // change them; the backend refuses such a write (3862fbd6d).
+      if (isReadOnlyGatewayRow(r)) {
+        return (
+          <Badge variant="secondary" className="text-xs whitespace-nowrap" title={t('GatewayAliasesTab.builtInHint')}>
+            {isAutomaticGatewayRow(r) ? t('GatewayAliasesTab.builtIn') : t('GatewayRulesTab.readOnly')}
+          </Badge>
+        );
+      }
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={() => onEditAlias(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button variant="ghost" size="sm" onClick={() => onDeleteAlias(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditAlias(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteAlias(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
-  ];
+  ], {
+    type: aliasType,
+    family: (r: any) => aliasFamilyLabel(r.family),
+    description: (r: any) => r.description,
+  });
 
   return (
     <Card className="border-border/50">
@@ -60,14 +92,14 @@ export function GatewayAliasesTab({
         <div className="flex items-center justify-between">
           <div>
             <CardTitle>{t('GatewayAliasesTab.title')}</CardTitle>
-            <CardDescription>{t('GatewayAliasesTab.description')}</CardDescription>
+            <CardDescription>{vendor === 'openwrt' ? t('GatewayAliasesTab.descriptionOpenwrt') : t('GatewayAliasesTab.description')}</CardDescription>
           </div>
           <Button size="sm" onClick={onAddAlias}>
             <Plus className="h-4 w-4 mr-1" /> {t('GatewayAliasesTab.actions.addAlias')}
           </Button>
         </div>
       </CardHeader>
-      <DataTable data={aliases} columns={aliasColumns} isLoading={aliasesLoading} searchable searchPlaceholder={t('GatewayAliasesTab.searchPlaceholder')} embedded />
+      <DataTable data={aliases} emptyState={tableEmpty('aliases')} columns={aliasColumns} isLoading={aliasesLoading} searchable searchPlaceholder={t('GatewayAliasesTab.searchPlaceholder')} embedded />
     </Card>
   );
 }

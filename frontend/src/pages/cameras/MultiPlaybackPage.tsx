@@ -16,7 +16,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Camera,
@@ -55,7 +55,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Input } from '@/components/ui/input';
+import { SearchBar } from '@/components/ui/search-bar';
 import { cn } from '@/lib/utils';
 import { camerasApi } from '@/lib/api';
 import { API_URL } from '@/lib/api/client';
@@ -77,6 +77,19 @@ import {
 import { RecordingTimeline } from '@/components/cameras/RecordingTimeline';
 import { EvidenceExportPanel } from '@/components/cameras/EvidenceExportPanel';
 import { RecordedHlsPlayer } from '@/components/cameras/RecordedHlsPlayer';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { readAllCameras } from './readAllCameras';
+
+/** The backend's reason on a refused frame ({detail} or the error envelope's message), or '' when it gave none. */
+async function refusalDetail(res: Response): Promise<string> {
+  try {
+    const body = await res.json();
+    const detail = body?.detail ?? body?.error?.message;
+    return typeof detail === 'string' ? detail : '';
+  } catch {
+    return '';
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Types & constants
@@ -103,7 +116,7 @@ const MAX_CAMERAS = 4;
 // PlaybackCell · single camera playback tile
 // ---------------------------------------------------------------------------
 
-function PlaybackCell({
+export function PlaybackCell({
   camera,
   playbackTime,
   mode,
@@ -135,6 +148,10 @@ function PlaybackCell({
   const { t: tc } = useTranslation('common');
   const [frameUrl, setFrameUrl] = useState('');
   const [error, setError] = useState(false);
+  // The frame on screen (an object URL of the fetched JPEG) and why the last frame was refused, when the backend said.
+  const [frameSrc, setFrameSrc] = useState('');
+  const [clockRefusal, setClockRefusal] = useState<string | null>(null);
+  const shownRef = useRef('');
   const isOnline = camera.status === 'online' || camera.status === 'recording';
   // Smooth HLS video when the global mode is 'smooth' AND this camera hasn't degraded to frames.
   const useSmooth = mode === 'smooth' && !fellBack;
@@ -211,36 +228,41 @@ function PlaybackCell({
     return () => { cancelled = true; };
   }, [safeId, isOnline, playbackSecond, getToken, useSmooth, inGap]);
 
-  // On <img> error, re-mint the token once (covers expiry / 401-403) and retry
-  // the current frame before declaring "no recording".
-  const retriedRef = useRef(false);
-  const handleFrameError = useCallback(() => {
-    // Demo build never makes a real frame request, so an <img> error here can't
-    // be an expired token, don't re-mint/rebuild a direct /api URL; just degrade.
-    if (isDemoMode) {
-      setError(true);
-      return;
-    }
-    if (retriedRef.current) {
-      setError(true);
-      return;
-    }
-    retriedRef.current = true;
-    const iso = new Date(playbackSecond * 1000).toISOString();
-    getToken(true).then((token) => {
-      setFrameUrl(
-        `${API_URL}/api/v1/cameras/${safeId}/playback-frame?time=${encodeURIComponent(iso)}&token=${encodeURIComponent(token)}`,
-      );
-    }).catch(() => setError(true));
-  }, [getToken, playbackSecond, safeId]);
-
-  // Allow a fresh retry whenever the playhead moves to a new second
+  // The frame is fetched, not set as an <img src>: an <img> cannot read why a frame failed, and the backend refuses a
+  // time the recorder's own clock has not reached yet with a 409 that says what that clock reads. The tile showed
+  // that as "no recording". A 401/403 re-mints the token once (expiry), as the <img> retry did.
   useEffect(() => {
-    retriedRef.current = false;
-  }, [playbackSecond]);
+    if (!frameUrl) { setFrameSrc(''); return; }
+    if (isDemoMode) { setFrameSrc(frameUrl); return; }
+    const ctrl = new AbortController();
+    const load = async () => {
+      let res = await fetch(frameUrl, { signal: ctrl.signal });
+      if (res.status === 401 || res.status === 403) {
+        const url = new URL(frameUrl, window.location.href);
+        url.searchParams.set('token', await getToken(true));
+        res = await fetch(url.toString(), { signal: ctrl.signal });
+      }
+      if (res.status === 409) {
+        setClockRefusal(await refusalDetail(res));
+        setError(true);
+        return;
+      }
+      if (!res.ok) { setError(true); return; }
+      const next = URL.createObjectURL(await res.blob());
+      if (ctrl.signal.aborted) { URL.revokeObjectURL(next); return; }
+      // The previous frame stays up until this one is ready (no flash between seconds).
+      if (shownRef.current) URL.revokeObjectURL(shownRef.current);
+      shownRef.current = next;
+      setFrameSrc(next);
+      setClockRefusal(null);
+    };
+    load().catch(() => { if (!ctrl.signal.aborted) setError(true); });
+    return () => ctrl.abort();
+  }, [frameUrl, getToken]);
+  useEffect(() => () => { if (shownRef.current) URL.revokeObjectURL(shownRef.current); }, []);
 
   return (
-    <div className="relative bg-black rounded-lg overflow-hidden flex flex-col">
+    <div className="relative on-dark bg-black rounded-lg overflow-hidden flex flex-col">
       {/* Camera header */}
       <div className="absolute top-0 left-0 right-0 z-10 flex items-center justify-between px-3 py-1.5 bg-gradient-to-b from-black/70 to-transparent">
         <div className="flex items-center gap-2">
@@ -250,20 +272,20 @@ function PlaybackCell({
             variant="outline"
             className={cn(
               'text-[10px] border-white/30',
-              isOnline ? 'text-emerald-400' : 'text-red-400',
+              isOnline ? 'text-success' : 'text-destructive',
             )}
           >
             {isOnline ? t('MultiPlaybackPage.status.online') : t('MultiPlaybackPage.status.offline')}
           </Badge>
           {/* Honesty marker: badge REC when smooth HLS is active, or when a recorded frame loaded */}
-          {isOnline && !inGap && (useSmooth || (frameUrl && !error)) && (
-            <Badge variant="outline" className="text-[10px] border-white/30 text-red-400 gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-red-500 inline-block" />
+          {isOnline && !inGap && (useSmooth || (frameSrc && !error)) && (
+            <Badge variant="outline" className="text-[10px] border-white/30 text-destructive gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-destructive inline-block" />
               {tc('CameraLiveViewModal.rec')}
             </Badge>
           )}
         </div>
-        <Button
+        <Button aria-label={t('common:remove')} title={t('common:remove')}
           variant="ghost"
           size="icon"
           className="h-6 w-6 text-white/60 hover:text-white hover:bg-white/10"
@@ -276,7 +298,7 @@ function PlaybackCell({
       {/* Video area */}
       <div className="flex-1 min-h-0 flex items-center justify-center">
         {!isOnline ? (
-          <div className="text-white/30 text-sm flex flex-col items-center gap-2">
+          <div className="text-white/60 text-sm flex flex-col items-center gap-2">
             <Camera className="h-8 w-8" />
             <span>{t('MultiPlaybackPage.cell.cameraOffline')}</span>
           </div>
@@ -288,6 +310,7 @@ function PlaybackCell({
           <RecordedHlsPlayer
             key={playFromIso}
             cameraId={camera.id}
+            label={camera.name}
             startTime={playFromIso}
             quality="low"
             durationS={600}
@@ -298,22 +321,28 @@ function PlaybackCell({
           />
         ) : inGap ? (
           // No footage at this instant (timeline gap), honest, instant, no NVR hit.
-          <div className="text-white/40 text-sm flex flex-col items-center gap-2">
+          <div className="text-white/60 text-sm flex flex-col items-center gap-2">
             <Clock className="h-8 w-8" />
             <span>{t('MultiPlaybackPage.cell.noRecording')}</span>
           </div>
+        ) : error && clockRefusal !== null ? (
+          // The recorder's own clock has not reached this time: say so, with the backend's reading of that clock.
+          <div className="text-white/60 text-sm flex flex-col items-center gap-2 px-4 text-center">
+            <Clock className="h-8 w-8 text-white/40" />
+            <span className="whitespace-pre-line">{[t('RecordedHlsPlayer.recorderBehind'), clockRefusal].filter(Boolean).join('\n')}</span>
+          </div>
         ) : error ? (
           // Honest "no recording at this time", distinct from live snapshot
-          <div className="text-white/40 text-sm flex flex-col items-center gap-2">
+          <div className="text-white/60 text-sm flex flex-col items-center gap-2">
             <Clock className="h-8 w-8" />
             <span>{tc('WallCell.replay.unavailable')}</span>
           </div>
-        ) : frameUrl ? (
+        ) : frameSrc ? (
           <img
-            src={frameUrl}
+            src={frameSrc}
             alt={camera.name}
             className="w-full h-full object-contain"
-            onError={handleFrameError}
+            onError={() => setError(true)}
             draggable={false}
           />
         ) : (
@@ -324,7 +353,7 @@ function PlaybackCell({
       {/* Timestamp overlay */}
       <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-1.5">
         <span className="text-white/80 text-[11px] font-mono">
-          {playbackTime.toLocaleString()}
+          {formatDateTime(playbackTime)}
         </span>
       </div>
 
@@ -362,10 +391,10 @@ function CameraPicker({
 
   const filtered = useMemo(
     () =>
-      cameras.filter((c) =>
-        c.name.toLowerCase().includes(search.toLowerCase()) ||
-        (c.ip_address && c.ip_address.includes(search))
-      ),
+      cameras.filter((c) => {
+        const q = search.trim().toLowerCase();
+        return c.name.toLowerCase().includes(q) || !!c.ip_address?.toLowerCase().includes(q);
+      }),
     [cameras, search],
   );
 
@@ -378,11 +407,12 @@ function CameraPicker({
             {selectedIds.size}/{MAX_CAMERAS}
           </Badge>
         </div>
-        <Input
-          placeholder={t('MultiPlaybackPage.picker.searchPlaceholder')}
+        <SearchBar
+          size="sm"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="h-8 text-xs"
+          onChange={setSearch}
+          placeholder={t('MultiPlaybackPage.picker.searchPlaceholder')}
+          resultCount={filtered.length}
         />
         <ScrollArea className="h-[calc(100vh-400px)] min-h-[200px]">
           <div className="space-y-1 pr-2">
@@ -391,6 +421,7 @@ function CameraPicker({
               const isOnline = cam.status === 'online' || cam.status === 'recording';
               return (
                 <button
+                  aria-pressed={isSelected}
                   key={cam.id}
                   onClick={() => onToggle(cam.id)}
                   disabled={!isSelected && maxReached}
@@ -405,10 +436,12 @@ function CameraPicker({
                   <div
                     className={cn(
                       'h-2 w-2 rounded-full shrink-0',
-                      isOnline ? 'bg-emerald-500' : 'bg-red-500',
+                      isOnline ? 'bg-success' : 'bg-destructive',
                     )}
+                    title={t(isOnline ? 'statusValues.online' : 'statusValues.offline', { ns: 'common' })}
                   />
-                  <span className="truncate flex-1">{cam.name}</span>
+                  <span title={cam.name} className="truncate flex-1">{cam.name}</span>
+                  <span className="sr-only">{t(isOnline ? 'statusValues.online' : 'statusValues.offline', { ns: 'common' })}</span>
                   {isSelected && (
                     <Badge variant="secondary" className="text-[9px] px-1">
                       {t('MultiPlaybackPage.picker.active')}
@@ -461,13 +494,13 @@ function PlaybackControls({
         <div className="flex items-center gap-3 flex-wrap">
           {/* Transport controls, one cohesive segmented cluster */}
           <div className="flex items-center gap-0.5 rounded-lg border bg-muted/40 p-1">
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(-60)} title={t('MultiPlaybackPage.controls.back1Minute')}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(-60)} aria-label={t('MultiPlaybackPage.controls.back1Minute')} title={t('MultiPlaybackPage.controls.back1Minute')}>
               <Rewind className="h-3.5 w-3.5" />
             </Button>
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(-10)} title={t('MultiPlaybackPage.controls.back10Seconds')}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(-10)} aria-label={t('MultiPlaybackPage.controls.back10Seconds')} title={t('MultiPlaybackPage.controls.back10Seconds')}>
               <SkipBack className="h-3.5 w-3.5" />
             </Button>
-            <Button
+            <Button aria-label={isPlaying ? t('common:pause') : t('common:play')} aria-pressed={isPlaying}
               variant={isPlaying ? 'default' : 'secondary'}
               size="icon"
               className="h-9 w-9 rounded-md"
@@ -475,10 +508,10 @@ function PlaybackControls({
             >
               {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             </Button>
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(10)} title={t('MultiPlaybackPage.controls.forward10Seconds')}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(10)} aria-label={t('MultiPlaybackPage.controls.forward10Seconds')} title={t('MultiPlaybackPage.controls.forward10Seconds')}>
               <SkipForward className="h-3.5 w-3.5" />
             </Button>
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(60)} title={t('MultiPlaybackPage.controls.forward1Minute')}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onSkip(60)} aria-label={t('MultiPlaybackPage.controls.forward1Minute')} title={t('MultiPlaybackPage.controls.forward1Minute')}>
               <FastForward className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -486,7 +519,7 @@ function PlaybackControls({
           {/* Current time display */}
           <div className="flex items-center gap-1.5 px-2 py-1 bg-muted rounded text-xs font-mono">
             <Clock className="h-3 w-3 text-muted-foreground" />
-            {playbackTime.toLocaleString(undefined, {
+            {playbackTime.toLocaleString(formatLocale(), {
               year: 'numeric',
               month: '2-digit',
               day: '2-digit',
@@ -521,7 +554,7 @@ function PlaybackControls({
 
           {/* Time range selector */}
           <Select value={rangePreset} onValueChange={(v) => onRangeChange(v as TimeRangePreset)}>
-            <SelectTrigger className="h-8 w-[120px] text-xs">
+            <SelectTrigger aria-label={t('common:filterLabels.timeRange')} className="h-8 w-[120px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -588,7 +621,6 @@ function SharedTimeline({
 
 export default function MultiPlaybackPage() {
   const { t } = useTranslation('cameras');
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
@@ -737,11 +769,7 @@ export default function MultiPlaybackPage() {
   const { data: camerasData, isLoading, isError } = useQuery({
     queryKey: ['cameras', 'multi-playback', selectedSiteId],
     queryFn: async () => {
-      const { data } = await camerasApi.getAll({
-        site_id: selectedSiteId || undefined,
-        limit: 100,
-      });
-      return data;
+      return readAllCameras({ site_id: selectedSiteId || undefined });
     },
   });
 
@@ -878,10 +906,10 @@ export default function MultiPlaybackPage() {
                 {t('MultiPlaybackPage.mode.smooth')}
               </Button>
             </div>
-            <Button variant="outline" size="sm" onClick={() => navigate('/cameras')}>
+            <Button asChild variant="outline" size="sm"><Link to="/cameras">
               <ArrowLeft className="h-4 w-4 mr-1.5" />
               {t('MultiPlaybackPage.actions.backToCameras')}
-            </Button>
+            </Link></Button>
           </div>
         }
       />

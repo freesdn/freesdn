@@ -16,7 +16,9 @@ Supported features::
     mikrotik.system.backup_load           create   (payload: {name, password?})
     mikrotik.system.export_config         create   (payload: {file?})
     mikrotik.system.file_delete           delete   (target_id = file id)
-    mikrotik.system.service_toggle        update   (target_id = service name; payload {disabled})
+    mikrotik.system.service_toggle        update   (target_id = service name or .id; payload {disabled})
+                                                   (switching off or moving www-ssl/www,
+                                                   FreeSDN's own API, is refused: 409)
     mikrotik.system.switch_port           update   (target_id, payload)
     mikrotik.system.switch_vlan           create | delete
     mikrotik.system.switch_rule           create | delete
@@ -33,6 +35,7 @@ is intentional, the gate is method-driven not semantic.
 from __future__ import annotations
 
 import ipaddress
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -40,7 +43,9 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_redaction import redact_secrets
 
 # RouterOS REST API supported version range. The reboot/shutdown
@@ -124,7 +129,9 @@ def _validate_tool_fetch_payload(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         parsed = urlparse(url)
     except Exception as exc:
-        raise HTTPException(400, detail=f"tool_fetch URL is unparseable: {exc}") from exc
+        raise HTTPException(
+            400, detail=reply_text(f"tool_fetch URL is unparseable: {exc}")
+        ) from exc
 
     scheme = (parsed.scheme or "").lower()
     if scheme not in _TOOL_FETCH_ALLOWED_SCHEMES:
@@ -354,11 +361,143 @@ _NTP_ALLOWED_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# A service change that cuts FreeSDN off when made to the service it reaches the router's
+# REST API through (``www-ssl`` over HTTPS, ``www`` over HTTP).
+_SERVICE_LOCKOUT_CHANGES: dict[str, str] = {
+    "port": "moving it to another port",
+    "available-from": "changing who may reach it",
+    "address": "changing who may reach it",  # the older RouterOS name of available-from
+    "vrf": "moving it to another VRF",
+}
+
+
+async def refuse_service_lockout(client: Any, target_id: str, payload: dict[str, Any]) -> None:
+    """Refuse to switch off, move or fence in the service FreeSDN talks to.
+
+    Nothing kept a service toggle from switching off ``www-ssl`` (the REST API FreeSDN
+    uses), which leaves only the router's console or Winbox to undo it. A change that
+    resends the current value passes; every other service is left alone.
+    """
+    ours = "www-ssl" if getattr(client, "use_ssl", True) else "www"
+    row = await client.get_service(target_id)
+    if row.get("name") != ours:
+        return
+    disabled = payload.get("disabled")
+    change = None
+    if disabled is True or (
+        isinstance(disabled, str) and disabled.strip().lower() in ("true", "yes")
+    ):
+        change = "disabling it"
+    else:
+        for key, what in _SERVICE_LOCKOUT_CHANGES.items():
+            if key in payload and str(payload[key]) != str(row.get(key, "")):
+                change = what
+                break
+    if change:
+        raise HTTPException(
+            409,
+            detail=(
+                f"FreeSDN reaches this router's REST API through the {ours} service: "
+                f"{change} would cut FreeSDN off from the router. Nothing was changed; "
+                "make this change on the router itself"
+            ),
+        )
+
+
+def _export_file(feature: str, payload: dict[str, Any]) -> str:
+    """The file a text export is written to, so it is listed with the backups.
+
+    Before 27.01 an export from the Backup tab named no file: RouterOS answered with the
+    text and wrote nothing, so the tab reported success and listed nothing. The tab's
+    ``comment`` and ``encrypted`` have no RouterOS counterpart: a comment is refused
+    (name the file instead), and so is ``encrypted`` (RouterOS leaves passwords and keys
+    out of an export but cannot encrypt one; a binary backup with a password is the
+    encrypted copy).
+    """
+    encrypted = payload.get("encrypted")
+    if encrypted is True or str(encrypted).strip().lower() in ("true", "yes"):
+        raise HTTPException(
+            400,
+            detail=(
+                "RouterOS cannot encrypt a text export (it leaves passwords and keys out of "
+                "it); for an encrypted copy, create a binary backup with a password"
+            ),
+        )
+    if str(payload.get("comment") or "").strip():
+        raise HTTPException(
+            400, detail="RouterOS keeps no comment on an export: name the file instead"
+        )
+    cleaned = _validate_export_config_payload(payload)
+    return str(cleaned.get("file") or f"freesdn-export-{datetime.now(UTC):%Y%m%d-%H%M%S}")
+
+
+_UPLOAD_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def _upload_name_and_contents(feature: str, payload: dict[str, Any]) -> tuple[str, str]:
+    """The name and text of a file upload, or why it is refused.
+
+    The Backup tab sends ``content``; the applier read only ``contents``, so every upload
+    from the tab failed when applied. Both are read now. A script (``.rsc``; RouterOS runs
+    an ``.auto.rsc`` on its own, any other is one import away) or a package (``.npk``;
+    RouterOS installs it at its next reboot) is never uploaded.
+    """
+    name = payload.get("name")
+    contents = payload.get("contents", payload.get("content"))
+    if not isinstance(name, str) or not isinstance(contents, str):
+        raise HTTPException(
+            400, detail=f"{feature!r} requires payload {{name: str, contents: str}}"
+        )
+    if "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(400, detail="upload name must be a bare filename")
+    if not _UPLOAD_NAME.fullmatch(name):
+        raise HTTPException(400, detail="upload name has invalid characters")
+    if name.lower().endswith((".rsc", ".scr")):
+        raise HTTPException(400, detail="script/import filenames (.rsc) are not allowed for upload")
+    if name.lower().endswith(".npk"):
+        raise HTTPException(
+            400,
+            detail="a package (.npk) is not uploaded: RouterOS would install it at its next reboot",
+        )
+    if len(contents) > 8 * 1024 * 1024:
+        raise HTTPException(413, detail="upload contents exceed 8 MiB cap")
+    return name, contents
+
 
 class GatewayMikrotikSystemService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik operations surface."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse an export or an upload that could never apply, before it is staged.
+
+        An edit that empties a field RouterOS cannot clear is refused too
+        (``adapter_mikrotik_clears``).
+        """
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if isinstance(payload, dict):
+            try:
+                if feature == "mikrotik.system.backup.export_text":
+                    _export_file(feature, payload)
+                elif feature == "mikrotik.system.backup.upload":
+                    _upload_name_and_contents(feature, payload)
+            except HTTPException as refused:
+                raise HTTPException(
+                    refused.status_code, detail=reply_text(f"{refused.detail}; nothing was staged")
+                ) from None
+        refuse_emptied_fields(feature, operation, payload, staged=True)
+        return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -568,18 +707,36 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
         name: str,
         *,
         is_superuser: bool = False,
-    ) -> tuple[str, str]:
-        """Return ``(name, contents)`` for a backup file.
+    ) -> tuple[str, bytes]:
+        """Return ``(name, bytes)`` of a backup, export or package file on the router.
 
-        Used by the streaming download endpoint. The contents may be
-        empty when the file is too large for the inline REST path —
-        operators are expected to use FTP/SCP for large binaries.
+        Never an empty file that looks like a backup: 404 when the router has no such
+        file, 400 for another kind of file or one above the download cap, 501 when this
+        RouterOS cannot hand a binary file over its REST API (no ``/file/read``).
         """
+        from app.adapters.mikrotik.client import MikroTikAPIError
+
         ctrl = await self._resolve_controller_or_gateway(
             controller_id, organization_id, is_superuser=is_superuser
         )
         client = await self._get_client(ctrl)
-        contents = await client.download_backup_content(name)
+        try:
+            contents = await client.download_backup_file(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=reply_text(str(exc))) from exc
+        except MikroTikAPIError as exc:
+            if exc.missing_menu:
+                raise HTTPException(
+                    status_code=501,
+                    detail=(
+                        "This RouterOS cannot hand a binary file over its REST API (it "
+                        "has no /file/read); copy it off the router with Winbox (Files) "
+                        "or SFTP."
+                    ),
+                ) from exc
+            raise
+        if contents is None:
+            raise HTTPException(status_code=404, detail=f"The router has no file named {name}.")
         return name, contents
 
     async def list_neighbors(
@@ -650,6 +807,8 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # A change staged before the stage-time check (adapter_mikrotik_clears).
+            refuse_emptied_fields(c.feature, c.operation, payload, staged=False)
             target_id = c.target_id
 
             method_name = _APPLY.get((c.feature, c.operation))
@@ -786,13 +945,14 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
                 return await method(target_id, force=True)
 
             # Service toggle — patches /ip/service/{name}.
-            # target_id holds the service name (telnet, ssh, www, …).
+            # target_id holds the service name (telnet, ssh, www, …) or its .id.
             if c.feature == "mikrotik.system.service_toggle":
                 if not target_id:
                     raise HTTPException(
                         400,
                         detail=(f"{c.feature!r} requires target_id (service name)"),
                     )
+                await refuse_service_lockout(client, target_id, payload)
                 return await method(target_id, payload, force=True)
 
             # Switch chip — port / vlan / rule.
@@ -902,33 +1062,12 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
                 password = payload.get("password")
                 return await method(name, password, force=True)
             if c.feature == "mikrotik.system.backup.export_text":
-                file = payload.get("file")
-                return await method(file=file, force=True)
+                return await method(file=_export_file(c.feature, payload), force=True)
             if c.feature == "mikrotik.system.backup.upload":
-                name = payload.get("name")
-                contents = payload.get("contents")
-                if not isinstance(name, str) or not isinstance(contents, str):
-                    raise HTTPException(
-                        400,
-                        detail=(f"{c.feature!r} requires payload {{name: str, contents: str}}"),
-                    )
-                # a network:write operator must not be able to
-                # plant an auto-executing RouterOS script. Reject path traversal,
-                # script/import extensions (.rsc / .auto.rsc), and oversize bodies;
-                # allow only bare backup-style filenames.
-                import re as _re
-
-                if "/" in name or "\\" in name or ".." in name:
-                    raise HTTPException(400, detail="upload name must be a bare filename")
-                if not _re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
-                    raise HTTPException(400, detail="upload name has invalid characters")
-                if name.lower().endswith((".rsc", ".auto.rsc", ".scr")):
-                    raise HTTPException(
-                        400,
-                        detail="script/import filenames (.rsc) are not allowed for upload",
-                    )
-                if len(contents) > 8 * 1024 * 1024:
-                    raise HTTPException(413, detail="upload contents exceed 8 MiB cap")
+                # A network:write operator must not be able to plant an
+                # auto-executing RouterOS script or a package: see
+                # ``_upload_name_and_contents``.
+                name, contents = _upload_name_and_contents(c.feature, payload)
                 return await method(name, contents, force=True)
             if c.feature == "mikrotik.system.backup.delete":
                 # target_id holds the backup file name.

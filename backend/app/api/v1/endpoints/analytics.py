@@ -41,7 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import CurrentUser, require_permissions
+from app.core.dependencies import CurrentUser, changes_nothing, require_permissions
 from app.core.site_access import (
     assert_can_access_site,
     site_ids_for_request,
@@ -257,7 +257,10 @@ async def get_sites_comparison(
             func.count(case((Device.device_type == "switch", 1))).label("switches"),
             func.count(case((Device.device_type == "access_point", 1))).label("aps"),
             func.count(case((Device.device_type == "firewall", 1))).label("firewalls"),
-            func.count(case((Device.device_type == "phone", 1))).label("phones_shadow"),
+            # Phones are stored as "voip_phone": counting "phone" was always 0.
+            func.count(case((Device.device_type.in_(("voip_phone", "phone")), 1))).label(
+                "phones_shadow"
+            ),
         )
         .where(
             Device.deleted_at.is_(None),
@@ -339,17 +342,29 @@ async def get_sites_comparison(
     # column is ``is_up_to_date``; this read ``.compliant``, which does not
     # exist, so building the query raised AttributeError, the except below
     # swallowed it, and every site's firmware figure was empty.
+    # Tracked means comparable: both versions known (a library image for the
+    # model). A device with no known latest version read "up to date", so every
+    # lab site was 100% compliant with nothing compared; deleted devices kept
+    # their rows and counted too (fsdn-lab, 2026-12-10).
+    fw_known = and_(
+        DeviceFirmwareStatus.latest_version.isnot(None),
+        DeviceFirmwareStatus.current_version.isnot(None),
+        DeviceFirmwareStatus.current_version != "",
+    )
     try:
         fw_q = (
             sa_select(
                 DeviceFirmwareStatus.site_id,
-                func.count(DeviceFirmwareStatus.id).label("total"),
-                func.count(case((DeviceFirmwareStatus.is_up_to_date.is_(True), 1))).label(
-                    "compliant"
-                ),
+                func.count(case((fw_known, 1))).label("total"),
+                func.count(
+                    case((and_(fw_known, DeviceFirmwareStatus.is_up_to_date.is_(True)), 1))
+                ).label("compliant"),
             )
             .where(
                 DeviceFirmwareStatus.site_id.in_(site_ids),
+                DeviceFirmwareStatus.device_id.in_(
+                    sa_select(Device.id).where(Device.deleted_at.is_(None))
+                ),
             )
             .group_by(DeviceFirmwareStatus.site_id)
         )
@@ -553,7 +568,9 @@ async def update_metric_definition(
 # =============================================================================
 
 
-@router.post("/metrics/query", response_model=MetricQueryResponse)
+@router.post(
+    "/metrics/query", response_model=MetricQueryResponse, dependencies=[Depends(changes_nothing)]
+)
 async def query_metrics(
     request: MetricQueryRequest,
     session: AsyncSession = Depends(get_session),
@@ -716,7 +733,7 @@ async def get_device_health(
     # devices in sites they were granted, not any device in the org.
     assert_can_access_site(user, device.site_id, detail="Device not found")
 
-    data = await svc.get_device_health(session, logdb, device_id)
+    data = await svc.get_device_health(session, logdb, device_id, device=device)
     if not data:
         raise HTTPException(status_code=404, detail="Device not found")
     return data
@@ -773,7 +790,12 @@ async def get_network_overview(
         func.count().label("total"),
         func.count().filter(Device.status == DeviceStatus.ONLINE).label("online"),
         func.count().filter(Device.status == DeviceStatus.OFFLINE).label("offline"),
-    ).where(Device.site_id == site_id)
+    ).where(
+        Device.site_id == site_id,
+        # Deleted devices counted: Main Site read 11 devices, 2 offline, where
+        # it has 7 (fsdn-lab, 2026-12-10). Their clients counted too.
+        Device.deleted_at.is_(None),
+    )
     device_row = (await session.execute(device_q)).one()
 
     # Client counts from DeviceClient table (joined through Device → site)
@@ -784,7 +806,11 @@ async def get_network_overview(
             select(func.count())
             .select_from(DeviceClient)
             .join(Device, DeviceClient.device_id == Device.id)
-            .where(Device.site_id == site_id, DeviceClient.is_online.is_(True))
+            .where(
+                Device.site_id == site_id,
+                Device.deleted_at.is_(None),
+                DeviceClient.is_online.is_(True),
+            )
         )
         total_clients = (await session.execute(client_q)).scalar() or 0
         wireless_clients = total_clients  # DeviceClient tracks wireless clients
@@ -802,7 +828,11 @@ async def get_network_overview(
             )
             .select_from(DeviceClient)
             .join(Device, DeviceClient.device_id == Device.id)
-            .where(Device.site_id == site_id, DeviceClient.is_online.is_(True))
+            .where(
+                Device.site_id == site_id,
+                Device.deleted_at.is_(None),
+                DeviceClient.is_online.is_(True),
+            )
         )
         traffic_row = (await session.execute(traffic_q)).one()
         total_rx_bytes = int(traffic_row.rx)
@@ -973,6 +1003,7 @@ async def get_client_analytics(
             .join(Device, DeviceClient.device_id == Device.id)
             .where(
                 Device.site_id == site_id,
+                Device.deleted_at.is_(None),
                 DeviceClient.last_seen.is_not(None),
                 DeviceClient.last_seen >= cutoff,
             )
@@ -985,6 +1016,7 @@ async def get_client_analytics(
             .join(Device, DeviceClient.device_id == Device.id)
             .where(
                 Device.site_id == site_id,
+                Device.deleted_at.is_(None),
                 DeviceClient.is_online.is_(True),
                 DeviceClient.last_seen.is_not(None),
                 DeviceClient.last_seen >= cutoff,
@@ -1250,7 +1282,9 @@ async def get_enterprise_analytics(
 
     # Always filter by organization; narrow to site_id when provided
     org_site_sub = _org_site_filter(org)
-    org_filter = Device.site_id.in_(org_site_sub)
+    # Live devices only: the fleet, types, ports, clients and top lists counted
+    # deleted devices (lab, 2026-12-10: 14 devices, 11 online, for 9 live).
+    org_filter = and_(Device.site_id.in_(org_site_sub), Device.deleted_at.is_(None))
 
     # SITE-GRANT: a site-limited operator must never see the
     # org-wide enterprise rollup across sibling sites. When no explicit site is
@@ -1385,8 +1419,12 @@ async def get_enterprise_analytics(
             func.count().filter(Device.status == DeviceStatus.ONLINE).label("online"),
             func.count().filter(Device.status == DeviceStatus.OFFLINE).label("offline"),
         )
-        .outerjoin(Device, Device.site_id == Site.id)
-        .where(Site.organization_id == org, site_scope_filter(user, Site.id))
+        .outerjoin(Device, and_(Device.site_id == Site.id, Device.deleted_at.is_(None)))
+        .where(
+            Site.organization_id == org,
+            Site.deleted_at.is_(None),
+            site_scope_filter(user, Site.id),
+        )
         .group_by(Site.id, Site.name)
     )
     if site_id:
@@ -1416,9 +1454,10 @@ async def get_enterprise_analytics(
             Controller.sync_enabled,
             func.count(Device.id).label("device_count"),
         )
-        .outerjoin(Device, Device.controller_id == Controller.id)
+        .outerjoin(Device, and_(Device.controller_id == Controller.id, Device.deleted_at.is_(None)))
         .where(
             Controller.site_id.in_(org_site_sub),
+            Controller.deleted_at.is_(None),
             site_scope_filter(user, Controller.site_id),
         )
         .group_by(

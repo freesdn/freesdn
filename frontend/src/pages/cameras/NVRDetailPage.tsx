@@ -13,8 +13,11 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { hostPort } from '@/lib/hostUrl';
+import { distinctLabel } from '@/lib/distinctLabel';
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { asClause, statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -74,14 +77,16 @@ import { PageHeader } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { EmptyState, ErrorState, InlineErrorBanner } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, InlineErrorBanner, StaleReadBanner } from '@/components/ui/empty-state';
+import { isNotFoundError } from '@/lib/api/errors';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import {
   Dialog,
   DialogContent,
@@ -125,14 +130,26 @@ import {
 import { camerasApi, nvrApi, getApiErrorMessage } from '@/lib/api';
 import type { HolidayEntry } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
+import { relativeTimeOrNever } from '@/lib/relativeTime';
 import { useToast } from '@/hooks/use-toast';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
+import { useConfirm } from '@/hooks';
 import { RecordedHlsPlayer } from '@/components/cameras/RecordedHlsPlayer';
 import { RecordingTimeline } from '@/components/cameras/RecordingTimeline';
 import { RecordingCalendar } from '@/components/cameras/RecordingCalendar';
 import { VendorCapabilityNote } from '@/components/cameras/VendorCapabilityNote';
 import { toCsv, downloadCsv } from '@/lib/csv';
+import { formatUnit } from '@/lib/duration';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { opensPage } from '@/lib/pressable';
+import { toLocalInput } from '@/lib/localInput';
+import { clockOffset, timeModeLabel } from './recorderClock';
+import { Checkbox } from '@/components/ui/checkbox';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const VALID_NVR_TABS = new Set(['overview', 'channels', 'storage', 'network', 'playback', 'ch-status', 'holidays']);
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -177,6 +194,21 @@ interface ChannelData {
   model?: string;
   vendor?: string;
   is_recording?: boolean;
+}
+
+/** The storage bar's colour: the state tokens, at the thresholds the page always used. */
+function storageBarClass(pct: number): string {
+  if (pct > 90) return '[&>div]:bg-destructive';
+  if (pct > 75) return '[&>div]:bg-warning';
+  return '[&>div]:bg-success';
+}
+
+/**
+ * An NVR that overwrites its oldest recordings keeps its disks full: the office NVR reports 0 free on every disk.
+ * The API does not say whether overwriting is on, so the page keeps the colour and explains what a full disk means.
+ */
+function storageLooksFull(pct: number | null | undefined): boolean {
+  return typeof pct === 'number' && pct >= 99;
 }
 
 interface StorageData {
@@ -246,14 +278,22 @@ interface NetworkInterface {
   ipv6_address?: string;
 }
 
+/**
+ * One NVR recording track (GET /cameras/nvrs/{id}/recording-status, a list of dicts). Hikvision gives one per channel
+ * and stream (101 = channel 1 main). `enabled` comes from the schedule switch; `loop_enable` is null when the device
+ * does not report it; `description` is the device's raw text, kept for the row tooltip.
+ */
 interface RecordingTrack {
   id?: string;
   channel?: number;
-  track_type?: string;
-  enabled?: boolean;
-  description?: string;
-  codec?: string;
-  loop_enable?: boolean;
+  track_type?: string | null;
+  enabled?: boolean | null;
+  description?: string | null;
+  codec?: string | null;
+  loop_enable?: boolean | null;
+  stream?: 'main' | 'sub' | 'third' | null;
+  resolution?: string | null;
+  recording_mode?: string | null;
   src_url?: string;
 }
 
@@ -273,54 +313,52 @@ interface RecordingSegment {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 function fmtStorage(gb: number): string {
-  if (gb >= 1024) return `${(gb / 1024).toFixed(1)} TB`;
+  if (gb >= 1024) return `${formatDecimal((gb / 1024), 1)} TB`;
   if (gb >= 1) return `${Math.round(gb)} GB`;
   return `${Math.round(gb * 1024)} MB`;
 }
 
 function fmtStorageMB(mb: number): string {
-  if (mb >= 1024 * 1024) return `${(mb / (1024 * 1024)).toFixed(1)} TB`;
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  if (mb >= 1024 * 1024) return `${formatDecimal((mb / (1024 * 1024)), 1)} TB`;
+  if (mb >= 1024) return `${formatDecimal((mb / 1024), 1)} GB`;
   return `${Math.round(mb)} MB`;
 }
 
 function fmtPowerOnHours(hours: number): string {
-  if (hours >= 8760) {
-    const years = (hours / 8760).toFixed(1);
-    return `${years}y (${hours.toLocaleString()}h)`;
-  }
-  if (hours >= 720) {
-    const months = Math.round(hours / 720);
-    return `~${months}mo (${hours.toLocaleString()}h)`;
-  }
-  if (hours >= 24) {
-    const days = Math.round(hours / 24);
-    return `${days}d (${hours.toLocaleString()}h)`;
-  }
-  return `${hours}h`;
+  const total = formatUnit(hours, 'hour');
+  if (hours >= 8760) return `${formatUnit(hours / 8760, 'year', 1)} (${total})`;
+  if (hours >= 720) return `~${formatUnit(Math.round(hours / 720), 'month')} (${total})`;
+  if (hours >= 24) return `${formatUnit(Math.round(hours / 24), 'day')} (${total})`;
+  return total;
 }
 
 function smartStatusBadge(status?: string | null): { variant: 'outline'; className: string; kind: 'unknown' | 'healthy' | 'warning' | 'critical' } {
   if (!status) return { variant: 'outline', className: 'bg-muted/50 text-muted-foreground border-muted', kind: 'unknown' };
   const s = status.toLowerCase();
   if (['ok', 'good', 'normal', 'passed'].includes(s))
-    return { variant: 'outline', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20', kind: 'healthy' };
+    return { variant: 'outline', className: 'bg-success/10 text-success border-success/20', kind: 'healthy' };
   if (['warning', 'marginal'].includes(s))
-    return { variant: 'outline', className: 'bg-amber-500/10 text-amber-500 border-amber-500/20', kind: 'warning' };
-  return { variant: 'outline', className: 'bg-red-500/10 text-red-500 border-red-500/20', kind: 'critical' };
+    return { variant: 'outline', className: 'bg-warning/10 text-warning border-warning/20', kind: 'warning' };
+  return { variant: 'outline', className: 'bg-destructive/10 text-destructive border-destructive/20', kind: 'critical' };
+}
+
+/** ISAPI sends a disk's status in lower case ("ok"); other firmware and the demo send "OK". */
+function diskOk(status?: string | null): boolean {
+  const s = (status ?? '').trim().toLowerCase();
+  return s === 'ok' || s === 'normal';
 }
 
 function tempColor(c: number | null | undefined): string {
   if (c == null) return 'text-muted-foreground';
-  if (c <= 40) return 'text-emerald-500';
-  if (c <= 50) return 'text-amber-500';
-  return 'text-red-500';
+  if (c <= 40) return 'text-success';
+  if (c <= 50) return 'text-warning';
+  return 'text-destructive';
 }
 
 function fmtDate(iso?: string): string {
   if (!iso) return '-';
   try {
-    return new Date(iso).toLocaleString();
+    return formatDateTime(new Date(iso));
   } catch {
     return iso;
   }
@@ -335,29 +373,35 @@ function slugify(s: string): string {
     .replace(/^-+|-+$/g, '') || 'nvr';
 }
 
-function fmtTimeAgo(iso: string | undefined, t: (key: string, opts?: Record<string, unknown>) => string): string {
-  if (!iso) return t('NVRDetailPage.timeAgo.never');
-  const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return t('NVRDetailPage.timeAgo.justNow');
-  if (mins < 60) return t('NVRDetailPage.timeAgo.minutes', { n: mins });
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return t('NVRDetailPage.timeAgo.hours', { n: hrs });
-  return t('NVRDetailPage.timeAgo.days', { n: Math.floor(hrs / 24) });
-}
-
 function StatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('cameras');
   const map: Record<string, { label: string; cls: string }> = {
-    online: { label: t('NVRDetailPage.status.online'), cls: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-    offline: { label: t('NVRDetailPage.status.offline'), cls: 'bg-red-500/10 text-red-500 border-red-500/20' },
-    recording: { label: t('NVRDetailPage.status.recording'), cls: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
-    rebooting: { label: t('NVRDetailPage.status.rebooting'), cls: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
-    error: { label: t('NVRDetailPage.status.error'), cls: 'bg-red-500/10 text-red-500 border-red-500/20' },
+    online: { label: t('NVRDetailPage.status.online'), cls: 'bg-success/10 text-success border-success/20' },
+    offline: { label: t('NVRDetailPage.status.offline'), cls: 'bg-destructive/10 text-destructive border-destructive/20' },
+    recording: { label: t('NVRDetailPage.status.recording'), cls: 'bg-info/10 text-info border-info/20' },
+    rebooting: { label: t('NVRDetailPage.status.rebooting'), cls: 'bg-warning/10 text-warning border-warning/20' },
+    error: { label: t('NVRDetailPage.status.error'), cls: 'bg-destructive/10 text-destructive border-destructive/20' },
     unknown: { label: t('NVRDetailPage.status.unknown'), cls: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
   const c = map[status] ?? map.unknown;
   return <Badge variant="outline" className={cn('text-[11px]', c.cls)}>{c.label}</Badge>;
+}
+
+/** The recorder's clock against FreeSDN's; nothing when the backend could not tell. */
+function ClockOffsetRow({ offset }: { offset: unknown }) {
+  const { t } = useTranslation('cameras');
+  const shown = clockOffset(offset, t);
+  if (!shown) return null;
+  return (
+    <div className="py-2">
+      <div className="flex items-center gap-3">
+        <Timer className="h-4 w-4 text-muted-foreground shrink-0" />
+        <span className="text-sm text-muted-foreground w-36 shrink-0">{t('NVRDetailPage.time.offset.label')}</span>
+        <span className={cn('text-sm font-medium', shown.warn && 'text-warning')}>{shown.text}</span>
+      </div>
+      {shown.warn && <p className="mt-1 pl-7 text-xs text-muted-foreground">{t('NVRDetailPage.time.offset.warnHint')}</p>}
+    </div>
+  );
 }
 
 function InfoRow({ icon: Icon, label, value, mono }: {
@@ -367,7 +411,8 @@ function InfoRow({ icon: Icon, label, value, mono }: {
     <div className="flex items-center gap-3 py-2">
       <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
       <span className="text-sm text-muted-foreground w-36 shrink-0">{label}</span>
-      <span className={cn('text-sm font-medium truncate', mono && 'font-mono text-xs')}>
+      {/* min-w-0 + wrap: "Dec 7, 2026, 8:57 AM (1m ago)" ran 37 px past a 390 px screen. */}
+      <span className={cn('min-w-0 text-sm font-medium break-words', mono && 'font-mono text-xs break-all')}>
         {value || '-'}
       </span>
     </div>
@@ -420,7 +465,7 @@ function ChannelThumb({ cameraId, name, status }: { cameraId: string; name: stri
     );
   }
   return (
-    <div ref={containerRef} className="aspect-video bg-black rounded overflow-hidden relative">
+    <div ref={containerRef} className="aspect-video on-dark bg-black rounded overflow-hidden relative">
       <img ref={imgRef} alt={name} className="w-full h-full object-contain" onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} />
       {!loaded && (
         <div className="absolute inset-0 flex items-center justify-center bg-muted/50">
@@ -436,7 +481,10 @@ function ChannelThumb({ cameraId, name, status }: { cameraId: string; name: stri
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export default function NVRDetailPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('cameras');
+  const confirm = useConfirm();
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -494,11 +542,11 @@ export default function NVRDetailPage() {
 
   // ── Core Data ──
 
-  const { data: nvrRes, isLoading, isError } = useQuery({
+  const { data: nvrRes, isLoading, isError, error: nvrLoadError, refetch: refetchNvr, dataUpdatedAt: nvrUpdatedAt } = useQuery({
     queryKey: ['nvr-detail', id],
     queryFn: () => nvrApi.getById(id!),
     enabled: !!id,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const nvr: NVRData | null = nvrRes?.data ?? null;
@@ -513,14 +561,14 @@ export default function NVRDetailPage() {
     queryKey: ['nvr-channels', id],
     queryFn: () => nvrApi.getChannels(id!),
     enabled: !!id,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
   const channels: ChannelData[] = useMemo(() => channelsRes?.data?.items ?? [], [channelsRes?.data?.items]);
   // A finished fetch with zero items is a genuine empty state; an error must not
   // be masked as "No channels".
   const channelsFetched = !!channelsRes && !channelsError;
 
-  const { data: storageRes, refetch: refetchStorage, isLoading: storageLoading, isError: storageError } = useQuery({
+  const { data: storageRes, refetch: refetchStorage, isFetching: storageFetching, isError: storageError } = useQuery({
     queryKey: ['nvr-storage', id],
     queryFn: () => nvrApi.getStorage(id!),
     enabled: !!id && isOnline,
@@ -544,7 +592,7 @@ export default function NVRDetailPage() {
   });
   const netData = networkRes?.data?.data ?? null;
 
-  const { data: recStatusRes } = useQuery({
+  const { data: recStatusRes, isError: recStatusError, error: recStatusLoadError, refetch: refetchRecStatus } = useQuery({
     queryKey: ['nvr-rec-status', id],
     queryFn: () => nvrApi.getRecordingStatus(id!),
     enabled: !!id && isOnline && activeTab === 'overview',
@@ -553,11 +601,11 @@ export default function NVRDetailPage() {
   const recTracks: RecordingTrack[] = recStatusRes?.data?.data ?? [];
 
   // ── Live Channel Status (ISAPI) ──
-  const { data: chStatusRes } = useQuery({
+  const { data: chStatusRes, isError: chStatusError, error: chStatusLoadError, refetch: refetchChStatus } = useQuery({
     queryKey: ['nvr', id, 'channel-status'],
     queryFn: () => nvrApi.getChannelStatus(id!).then(r => r.data),
     enabled: !!id && isOnline,
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
   // Merge live status into DB channels. The live `ip_address` is the NVR-side
   // channel descriptor, not the camera's own IP, so it never matches a DB
@@ -582,13 +630,18 @@ export default function NVRDetailPage() {
       qc.invalidateQueries({ queryKey: ['nvr-channels', id] });
       toast({ title: t('NVRDetailPage.toasts.syncSuccess') });
     },
-    onError: () => { toast({ title: t('NVRDetailPage.toasts.syncFailed'), variant: 'destructive' as any }); },
+    onError: (err) => { toast({ title: t('NVRDetailPage.toasts.syncFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
 
   const deleteMut = useMutation({
     mutationFn: () => nvrApi.delete(id!),
-    onSuccess: () => navigate('/cameras/nvrs'),
-    onError: () => { toast({ title: t('NVRDetailPage.toasts.deleteFailed'), variant: 'destructive' as any }); },
+    onSuccess: () => {
+      // The list it returns to is cached for 5 minutes; without this it still showed the deleted NVR.
+      qc.invalidateQueries({ queryKey: ['nvrs'] });
+      qc.invalidateQueries({ queryKey: ['nvr-stats'] });
+      navigate('/cameras/nvrs');
+    },
+    onError: (err) => { toast({ title: t('NVRDetailPage.toasts.deleteFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
 
   const rebootMut = useMutation({
@@ -597,7 +650,7 @@ export default function NVRDetailPage() {
       qc.invalidateQueries({ queryKey: ['nvr-detail', id] });
       toast({ title: t('NVRDetailPage.toasts.rebootSent') });
     },
-    onError: () => { toast({ title: t('NVRDetailPage.toasts.rebootFailed'), variant: 'destructive' as any }); },
+    onError: (err) => { toast({ title: t('NVRDetailPage.toasts.rebootFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
 
   // ── Stream Encryption Key ──
@@ -612,7 +665,7 @@ export default function NVRDetailPage() {
       qc.invalidateQueries({ queryKey: ['nvr-detail', id] });
       toast({ title: t('NVRDetailPage.toasts.encKeySaved') });
     },
-    onError: () => { toast({ title: t('NVRDetailPage.toasts.encKeySaveFailed'), variant: 'destructive' as any }); },
+    onError: (err) => { toast({ title: t('NVRDetailPage.toasts.encKeySaveFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
 
   const encKeyChanged = encryptionKey !== '';
@@ -624,7 +677,6 @@ export default function NVRDetailPage() {
     total: enrichedChannels.length,
     online: enrichedChannels.filter(c => c.status === 'online').length,
     offline: enrichedChannels.filter(c => c.status === 'offline').length,
-    recording: enrichedChannels.filter(c => c.is_recording).length,
   }), [enrichedChannels]);
 
   const storagePct = nvr?.storage_total_gb && nvr.storage_total_gb > 0
@@ -681,6 +733,11 @@ export default function NVRDetailPage() {
     );
   }
 
+  // Only a 404 means it does not exist; any other failure is a load error with a retry.
+  if (isError && !nvr && !isNotFoundError(nvrLoadError)) {
+    return <ErrorState error={nvrLoadError} onRetry={() => void refetchNvr()} />;
+  }
+
   if (isError || !nvr) {
     return (
       <Card className="border-destructive">
@@ -707,7 +764,7 @@ export default function NVRDetailPage() {
       <PageHeader
         icon={Server}
         title={nvr.name}
-        description={`${nvr.vendor ?? ''} ${nvr.model ?? ''} · ${nvr.ip_address}:${nvr.port}${nvr.firmware_version ? ` · fw ${nvr.firmware_version}` : ''}`}
+        description={[vendorLabel(nvr.vendor), nvr.model, hostPort(nvr.ip_address, nvr.port), nvr.firmware_version ? `fw ${nvr.firmware_version}` : null].filter(Boolean).join(' · ')}
         breadcrumbs={
           <Link to="/cameras/nvrs" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-3.5 w-3.5" />{t('NVRDetailPage.aria.back')}
@@ -725,7 +782,7 @@ export default function NVRDetailPage() {
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label={t('NVRDetailPage.aria.moreActions')}><MoreHorizontal className="h-4 w-4" /></Button>
+                <Button variant="ghost" size="icon" aria-label={t('NVRDetailPage.aria.moreActions')} title={t('NVRDetailPage.aria.moreActions')}><MoreHorizontal className="h-4 w-4" /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => refetchStorage()}>
@@ -736,7 +793,7 @@ export default function NVRDetailPage() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  className="text-amber-500"
+                  className="text-warning"
                   onClick={() => setConfirmReboot(true)}
                 >
                   <Power className="h-4 w-4 mr-2" /> {t('NVRDetailPage.menu.rebootNvr')}
@@ -752,17 +809,19 @@ export default function NVRDetailPage() {
           </>
         }
       />
+      <StaleReadBanner show={isError} updatedAt={nvrUpdatedAt} onRetry={() => void refetchNvr()} />
 
       {/* ── QUICK STATS ── */}
       <StatsGrid
         columns={4}
         stats={[
-          { title: t('NVRDetailPage.stats.channels'), value: chStats.total, icon: Camera, variant: 'primary' },
-          { title: t('NVRDetailPage.stats.online'), value: chStats.online, icon: Wifi, variant: 'success' },
-          { title: t('NVRDetailPage.stats.offline'), value: chStats.offline, icon: WifiOff, variant: 'destructive' },
-          { title: t('NVRDetailPage.stats.recording'), value: chStats.recording, icon: Video, variant: 'info' },
-          { title: t('NVRDetailPage.stats.cpu'), value: cpuUsage != null ? `${cpuUsage}%` : '-', icon: Cpu, variant: 'primary' },
-          { title: t('NVRDetailPage.stats.storage'), value: storagePct != null ? `${storagePct}%` : '-', icon: Database, variant: 'warning' },
+          // No channel list yet (loading, or the read failed): "-", not 0 channels.
+          { title: t('NVRDetailPage.stats.channels'), value: channelsFetched ? chStats.total : '-', icon: Camera, variant: 'primary' },
+          { title: t('NVRDetailPage.stats.online'), value: channelsFetched ? chStats.online : '-', icon: Wifi, variant: 'success' },
+          { title: t('NVRDetailPage.stats.offline'), value: channelsFetched ? chStats.offline : '-', icon: WifiOff, variant: 'destructive' },
+          { title: t('NVRDetailPage.stats.recording'), value: '-', icon: Video, variant: 'info', description: t('NVRDetailPage.stats.recordingNotTracked') },
+          { title: t('NVRDetailPage.stats.cpu'), value: cpuUsage != null ? `${formatPercent(cpuUsage)}` : '-', icon: Cpu, variant: 'primary' },
+          { title: t('NVRDetailPage.stats.storage'), value: storagePct != null ? `${formatPercent(storagePct)}` : '-', icon: Database, variant: 'warning' },
         ]}
       />
 
@@ -770,7 +829,7 @@ export default function NVRDetailPage() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="overview">{t('NVRDetailPage.tabs.overview')}</TabsTrigger>
-          <TabsTrigger value="channels">{t('NVRDetailPage.tabs.channels', { n: chStats.total })}</TabsTrigger>
+          <TabsTrigger value="channels">{t('NVRDetailPage.tabs.channels')}{channelsFetched && <TabCount>{chStats.total}</TabCount>}</TabsTrigger>
           <TabsTrigger value="storage">{t('NVRDetailPage.tabs.storage')}</TabsTrigger>
           <TabsTrigger value="network">{t('NVRDetailPage.tabs.network')}</TabsTrigger>
           <TabsTrigger value="playback">{t('NVRDetailPage.tabs.playback')}</TabsTrigger>
@@ -794,9 +853,9 @@ export default function NVRDetailPage() {
               </CardHeader>
               <CardContent className="divide-y">
                 <InfoRow icon={Server} label={t('NVRDetailPage.deviceInfo.name')} value={nvr.name} />
-                <InfoRow icon={Globe} label={t('NVRDetailPage.deviceInfo.ipAddress')} value={`${nvr.ip_address}:${nvr.port}`} mono />
+                <InfoRow icon={Globe} label={t('NVRDetailPage.deviceInfo.ipAddress')} value={hostPort(nvr.ip_address, nvr.port)} mono />
                 <InfoRow icon={Cpu} label={t('NVRDetailPage.deviceInfo.model')} value={nvr.model} />
-                <InfoRow icon={Shield} label={t('NVRDetailPage.deviceInfo.vendor')} value={nvr.vendor} />
+                <InfoRow icon={Shield} label={t('NVRDetailPage.deviceInfo.vendor')} value={vendorLabel(nvr.vendor)} />
                 <InfoRow icon={Zap} label={t('NVRDetailPage.deviceInfo.firmware')} value={nvr.firmware_version} />
                 <InfoRow icon={Hash} label={t('NVRDetailPage.deviceInfo.serialNumber')} value={nvr.serial_number} mono />
                 <InfoRow icon={Layers} label={t('NVRDetailPage.deviceInfo.macAddress')} value={nvr.mac_address} mono />
@@ -815,7 +874,7 @@ export default function NVRDetailPage() {
                 <div className="divide-y">
                   <InfoRow icon={Wifi} label={t('NVRDetailPage.health.status')} value={<StatusBadge status={nvr.status} />} />
                   <InfoRow icon={Clock} label={t('NVRDetailPage.health.lastSeen')} value={
-                    <span>{fmtDate(nvr.last_seen)} <span className="text-muted-foreground text-xs">({fmtTimeAgo(nvr.last_seen, t)})</span></span>
+                    <span>{fmtDate(nvr.last_seen)} <span className="text-muted-foreground text-xs">({relativeTimeOrNever(nvr.last_seen)})</span></span>
                   } />
                   <InfoRow icon={RefreshCw} label={t('NVRDetailPage.health.lastSynced')} value={fmtDate(nvr.last_synced_at)} />
                   <InfoRow icon={Clock} label={t('NVRDetailPage.health.created')} value={fmtDate(nvr.created_at)} />
@@ -830,20 +889,20 @@ export default function NVRDetailPage() {
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-sm">
                             <span className="text-muted-foreground">{t('NVRDetailPage.health.cpu')}</span>
-                            <span className="font-medium">{cpuUsage}%</span>
+                            <span className="font-medium">{formatPercent(cpuUsage)}</span>
                           </div>
                           <Progress value={cpuUsage} className={cn('h-2',
-                            cpuUsage > 90 ? '[&>div]:bg-red-500' : cpuUsage > 70 ? '[&>div]:bg-amber-500' : '[&>div]:bg-emerald-500')} />
+                            cpuUsage > 90 ? '[&>div]:bg-destructive' : cpuUsage > 70 ? '[&>div]:bg-warning' : '[&>div]:bg-success')} />
                         </div>
                       )}
                       {memUsage != null && (
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-sm">
                             <span className="text-muted-foreground">{t('NVRDetailPage.health.memory')}</span>
-                            <span className="font-medium">{memUsage}%</span>
+                            <span className="font-medium">{formatPercent(memUsage)}</span>
                           </div>
                           <Progress value={memUsage} className={cn('h-2',
-                            memUsage > 90 ? '[&>div]:bg-red-500' : memUsage > 70 ? '[&>div]:bg-amber-500' : '[&>div]:bg-emerald-500')} />
+                            memUsage > 90 ? '[&>div]:bg-destructive' : memUsage > 70 ? '[&>div]:bg-warning' : '[&>div]:bg-success')} />
                         </div>
                       )}
                     </div>
@@ -860,11 +919,11 @@ export default function NVRDetailPage() {
                         <span>{t('NVRDetailPage.storage.usedValue', { value: fmtStorage(nvr.storage_used_gb ?? 0) })}</span>
                         <span className="text-muted-foreground">{t('NVRDetailPage.storage.freeValue', { value: fmtStorage((nvr.storage_total_gb ?? 0) - (nvr.storage_used_gb ?? 0)) })}</span>
                       </div>
-                      <Progress value={storagePct} className={cn('h-2.5',
-                        storagePct > 90 ? '[&>div]:bg-red-500' : storagePct > 75 ? '[&>div]:bg-amber-500' : '[&>div]:bg-emerald-500')} />
+                      <Progress value={storagePct} className={cn('h-2.5', storageBarClass(storagePct))} />
                       <p className="text-[11px] text-muted-foreground text-center">
                         {t('NVRDetailPage.storage.pctOfTotal', { pct: storagePct, total: fmtStorage(nvr.storage_total_gb ?? 0) })}
                       </p>
+                      {storageLooksFull(storagePct) && <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.fullIsNormal')}</p>}
                     </div>
                   ) : (
                     <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.notAvailable')}</p>
@@ -877,7 +936,8 @@ export default function NVRDetailPage() {
                     <Separator />
                     <div className="space-y-1">
                       <InfoRow icon={Clock} label={t('NVRDetailPage.time.nvrClock')} value={fmtDate(sysInfo.time.device_time)} />
-                      <InfoRow icon={Timer} label={t('NVRDetailPage.time.timeMode')} value={sysInfo.time.time_mode || t('NVRDetailPage.time.manual')} />
+                      <ClockOffsetRow offset={sysInfo.time.clock_offset_s} />
+                      <InfoRow icon={Timer} label={t('NVRDetailPage.time.timeMode')} value={timeModeLabel(sysInfo.time.time_mode, t)} />
                       {sysInfo.time.ntp_server && <InfoRow icon={Globe} label={t('NVRDetailPage.time.ntpServer')} value={sysInfo.time.ntp_server} mono />}
                     </div>
                   </>
@@ -898,7 +958,12 @@ export default function NVRDetailPage() {
             </Card>
           </div>
 
-          {/* Recording Tracks Summary */}
+          {/* Recording Tracks Summary (a failed read says so, instead of leaving the card out) */}
+          {recStatusError && (
+            <InlineErrorBanner onRetry={() => void refetchRecStatus()}>
+              {t('NVRDetailPage.readFailed.tracks')} {getApiErrorMessage(recStatusLoadError)}
+            </InlineErrorBanner>
+          )}
           {recTracks.length > 0 && (
             <Card>
               <CardHeader className="pb-2">
@@ -911,27 +976,31 @@ export default function NVRDetailPage() {
                   <TableRow>
                     <TableHead>{t('NVRDetailPage.tracks.trackId')}</TableHead>
                     <TableHead>{t('NVRDetailPage.tracks.channel')}</TableHead>
-                    <TableHead>{t('NVRDetailPage.tracks.type')}</TableHead>
-                    <TableHead>{t('NVRDetailPage.tracks.enabled')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.stream')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.codec')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.resolution')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.mode')}</TableHead>
+                    <TableHead title={t('NVRDetailPage.tracks.enabledHint')}>{t('NVRDetailPage.tracks.enabled')}</TableHead>
                     <TableHead>{t('NVRDetailPage.tracks.loop')}</TableHead>
-                    <TableHead>{t('NVRDetailPage.tracks.description')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {(showAllTracks ? recTracks : recTracks.slice(0, 20)).map((tr, i) => (
-                    <TableRow key={tr.id ?? i}>
+                    <TableRow key={tr.id ?? i} title={tr.description ?? undefined}>
                       <TableCell className="font-mono text-xs">{tr.id ?? '-'}</TableCell>
                       <TableCell>{tr.channel ?? '-'}</TableCell>
-                      <TableCell className="text-muted-foreground text-xs">{tr.track_type ?? '-'}</TableCell>
+                      <TableCell className="text-xs">{tr.stream ? t(`NVRDetailPage.tracks.streams.${tr.stream}`, tr.stream) : '-'}</TableCell>
+                      <TableCell className="font-mono text-xs">{tr.codec ?? '-'}</TableCell>
+                      <TableCell className="font-mono text-xs">{tr.resolution ?? '-'}</TableCell>
+                      <TableCell className="text-xs">{tr.recording_mode ? t(`NVRDetailPage.tracks.modes.${tr.recording_mode}`, tr.recording_mode) : '-'}</TableCell>
                       <TableCell>
-                        {tr.enabled ? (
-                          <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-500 border-emerald-500/20">{t('NVRDetailPage.common.yes')}</Badge>
+                        {tr.enabled == null ? <span className="text-xs text-muted-foreground">-</span> : tr.enabled ? (
+                          <Badge variant="outline" className="text-[10px] bg-success/10 text-success border-success/20">{t('NVRDetailPage.common.yes')}</Badge>
                         ) : (
                           <Badge variant="outline" className="text-[10px] bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20">{t('NVRDetailPage.common.no')}</Badge>
                         )}
                       </TableCell>
-                      <TableCell className="text-xs">{tr.loop_enable ? t('NVRDetailPage.common.yes') : t('NVRDetailPage.common.no')}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground truncate max-w-[200px]">{tr.description ?? '-'}</TableCell>
+                      <TableCell className="text-xs">{tr.loop_enable == null ? '-' : tr.loop_enable ? t('NVRDetailPage.common.yes') : t('NVRDetailPage.common.no')}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -957,7 +1026,7 @@ export default function NVRDetailPage() {
                   <CardTitle className="text-base flex items-center gap-2">
                     <Shield className="h-4 w-4" /> {t('NVRDetailPage.encryption.title')}
                     {encKeyConfigured && (
-                      <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-500 border-emerald-500/20 ml-2">{t('NVRDetailPage.encryption.configured')}</Badge>
+                      <Badge variant="outline" className="text-[10px] bg-success/10 text-success border-success/20 ml-2">{t('NVRDetailPage.encryption.configured')}</Badge>
                     )}
                   </CardTitle>
                 </div>
@@ -969,14 +1038,14 @@ export default function NVRDetailPage() {
                 <form onSubmit={e => e.preventDefault()}>
                   <div className="flex gap-2">
                     <div className="relative flex-1">
-                      <Input
+                      <Input aria-label={t('NVRDetailPage.encryption.title')}
                         type={showEncKey ? 'text' : 'password'}
                         value={encryptionKey}
                         onChange={e => setEncryptionKey(e.target.value)}
                         placeholder={t('NVRDetailPage.encryption.placeholder')}
                         className="pr-10 font-mono text-sm"
                         maxLength={64}
-                        autoComplete="off"
+                        autoComplete="new-password"
                       />
                       <Button
                         type="button"
@@ -1003,9 +1072,19 @@ export default function NVRDetailPage() {
                         size="sm"
                         variant="outline"
                         disabled={encKeyMut.isPending}
-                        onClick={() => { setEncryptionKey(''); encKeyMut.mutate(''); }}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: t('NVRDetailPage.encryption.removeConfirm.title'),
+                            description: t('NVRDetailPage.encryption.removeConfirm.description'),
+                            confirmLabel: t('NVRDetailPage.encryption.removeConfirm.action'),
+                            destructive: true,
+                          });
+                          if (!ok) return;
+                          setEncryptionKey('');
+                          encKeyMut.mutate('');
+                        }}
                       >
-                        {t('NVRDetailPage.encryption.remove')}
+                        {encKeyMut.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('NVRDetailPage.encryption.remove')}
                       </Button>
                     )}
                   </div>
@@ -1018,6 +1097,12 @@ export default function NVRDetailPage() {
           ) : null}
         </TabsContent>
         <TabsContent value="channels" className="space-y-4 mt-4">
+          {/* Live status failed: the cards show the last synced status, and say so. */}
+          {!channelsLoading && !channelsError && chStatusError && (
+            <InlineErrorBanner onRetry={() => void refetchChStatus()}>
+              {t('NVRDetailPage.readFailed.channelStatus')} {getApiErrorMessage(chStatusLoadError)}
+            </InlineErrorBanner>
+          )}
           {channelsLoading ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
               {Array.from({ length: 8 }).map((_, i) => (
@@ -1083,11 +1168,8 @@ export default function NVRDetailPage() {
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                 {enrichedChannels.map(ch => (
                   <Card key={ch.id} className="cursor-pointer hover:border-primary/40 transition-colors overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    role="button"
-                    tabIndex={0}
                     aria-label={t('NVRDetailPage.aria.openChannel', { name: ch.name })}
-                    onClick={() => navigate(`/cameras/${ch.id}`)}
-                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(`/cameras/${ch.id}`); } }}>
+                    {...opensPage(`/cameras/${ch.id}`, navigate)}>
                     <ChannelThumb cameraId={ch.id} name={ch.name} status={ch.status} />
                     <CardContent noOffset className="p-2.5">
                       <div className="flex items-center justify-between gap-2 mb-1 min-w-0">
@@ -1101,8 +1183,8 @@ export default function NVRDetailPage() {
                         {ch.has_ptz && <Badge variant="secondary" className="text-[9px] px-1 py-0">PTZ</Badge>}
                         {ch.has_audio && <Badge variant="secondary" className="text-[9px] px-1 py-0">{t('NVRDetailPage.channels.audio')}</Badge>}
                         {ch.is_recording && (
-                          <Badge variant="outline" className="text-[9px] px-1 py-0 bg-red-500/10 text-red-500 border-red-500/20 gap-0.5">
-                            <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" /> {t('NVRDetailPage.channels.rec')}
+                          <Badge variant="outline" className="text-[9px] px-1 py-0 bg-destructive/10 text-destructive border-destructive/20 gap-0.5">
+                            <span className="h-1.5 w-1.5 rounded-full bg-destructive animate-pulse" /> {t('NVRDetailPage.channels.rec')}
                           </Badge>
                         )}
                       </div>
@@ -1123,16 +1205,14 @@ export default function NVRDetailPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-10">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 rounded border-input accent-primary align-middle"
+                        <Checkbox
+                          className="align-middle"
                           aria-label={t('NVRDetailPage.channels.selectAllAria')}
-                          checked={enrichedChannels.length > 0 && selectedChannelIds.size === enrichedChannels.length}
-                          ref={el => { if (el) el.indeterminate = selectedChannelIds.size > 0 && selectedChannelIds.size < enrichedChannels.length; }}
-                          onChange={e => {
-                            e.stopPropagation();
-                            setSelectedChannelIds(e.target.checked ? new Set(enrichedChannels.map(c => c.id)) : new Set());
-                          }}
+                          checked={enrichedChannels.length > 0 && selectedChannelIds.size === enrichedChannels.length
+                            ? true
+                            : selectedChannelIds.size > 0 ? 'indeterminate' : false}
+                          onClick={e => e.stopPropagation()}
+                          onCheckedChange={v => setSelectedChannelIds(v === true ? new Set(enrichedChannels.map(c => c.id)) : new Set())}
                         />
                       </TableHead>
                       <TableHead className="w-16">{t('NVRDetailPage.channels.chHeader')}</TableHead>
@@ -1149,17 +1229,13 @@ export default function NVRDetailPage() {
                     {enrichedChannels.map(ch => (
                       <TableRow key={ch.id} className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                         role="button"
-                        tabIndex={0}
                         aria-label={t('NVRDetailPage.aria.openChannel', { name: ch.name })}
-                        onClick={() => navigate(`/cameras/${ch.id}`)}
-                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(`/cameras/${ch.id}`); } }}>
+                        {...opensPage(`/cameras/${ch.id}`, navigate)}>
                         <TableCell onClick={e => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            className="h-4 w-4 rounded border-input accent-primary align-middle"
+                          <Checkbox
                             aria-label={t('NVRDetailPage.channels.selectRowAria', { name: ch.name })}
                             checked={selectedChannelIds.has(ch.id)}
-                            onChange={() => toggleChannelSelection(ch.id)}
+                            onCheckedChange={() => toggleChannelSelection(ch.id)}
                           />
                         </TableCell>
                         <TableCell className="font-mono text-sm">{ch.channel_id ?? '-'}</TableCell>
@@ -1176,10 +1252,10 @@ export default function NVRDetailPage() {
                         </TableCell>
                         <TableCell>
                           {ch.is_recording ? (
-                            <Badge variant="outline" className="text-[10px] bg-red-500/10 text-red-500 border-red-500/20 gap-1">
-                              <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" /> {t('NVRDetailPage.channels.rec')}
+                            <Badge variant="outline" className="text-[10px] bg-destructive/10 text-destructive border-destructive/20 gap-1">
+                              <span className="h-1.5 w-1.5 rounded-full bg-destructive animate-pulse" /> {t('NVRDetailPage.channels.rec')}
                             </Badge>
-                          ) : <span className="text-xs text-muted-foreground">-</span>}
+                          ) : <span className="text-xs text-muted-foreground">{t('NVRDetailPage.stats.recordingNotTracked')}</span>}
                         </TableCell>
                         <TableCell className="text-right" onClick={e => e.stopPropagation()}>
                           <DropdownMenu>
@@ -1188,7 +1264,7 @@ export default function NVRDetailPage() {
                                 variant="ghost"
                                 size="icon"
                                 className="h-7 w-7"
-                                aria-label={t('NVRDetailPage.channels.rowActionsAria', { name: ch.name })}
+                                aria-label={t('NVRDetailPage.channels.rowActionsAria', { name: ch.name })} title={t('NVRDetailPage.channels.rowActionsAria', { name: ch.name })}
                                 onClick={e => e.stopPropagation()}
                               >
                                 <MoreHorizontal className="h-4 w-4" />
@@ -1224,20 +1300,20 @@ export default function NVRDetailPage() {
         <TabsContent value="storage" className="space-y-4 mt-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-semibold">{t('NVRDetailPage.storage.realtimeTitle')}</h3>
+              <h2 className="text-base font-semibold">{t('NVRDetailPage.storage.realtimeTitle')}</h2>
               {storage && (
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {t('NVRDetailPage.storage.disksDetected', { n: storage.disk_count || storage.disks?.length || 0 })}
+                  {t('NVRDetailPage.storage.disksDetected', { count: storage.disk_count || storage.disks?.length || 0 })}
                   {storage.unhealthy_count > 0 && (
-                    <span className="text-red-500 font-medium ml-2">
-                      {t('NVRDetailPage.storage.disksNeedAttention', { n: storage.unhealthy_count })}
+                    <span className="text-destructive font-medium ml-2">
+                      {t('NVRDetailPage.storage.disksNeedAttention', { count: storage.unhealthy_count })}
                     </span>
                   )}
                 </p>
               )}
             </div>
-            <Button variant="outline" size="sm" onClick={() => refetchStorage()} disabled={storageLoading}>
-              <RefreshCw className={cn('h-4 w-4 mr-2', storageLoading && 'animate-spin')} /> {t('NVRDetailPage.storage.refresh')}
+            <Button variant="outline" size="sm" onClick={() => refetchStorage()} disabled={storageFetching}>
+              <RefreshCw className={cn('h-4 w-4 mr-2', storageFetching && 'animate-spin')} /> {t('NVRDetailPage.storage.refresh')}
             </Button>
           </div>
 
@@ -1280,7 +1356,7 @@ export default function NVRDetailPage() {
                     <span className="text-xs font-medium uppercase tracking-wide">{t('NVRDetailPage.storage.free')}</span>
                   </div>
                   <p className="text-2xl font-bold">{fmtStorage(storage.free_gb)}</p>
-                  <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.pctAvailable', { pct: (100 - storage.percent_used).toFixed(1) })}</p>
+                  <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.pctAvailable', { pct: formatDecimal((100 - storage.percent_used), 1) })}</p>
                 </CardContent>
               </Card>
               {/* Health */}
@@ -1292,13 +1368,13 @@ export default function NVRDetailPage() {
                   </div>
                   {storage.unhealthy_count > 0 ? (
                     <>
-                      <p className="text-2xl font-bold text-red-500">{t('NVRDetailPage.storage.issues', { n: storage.unhealthy_count })}</p>
-                      <p className="text-xs text-red-400">{t('NVRDetailPage.storage.attentionRequired')}</p>
+                      <p className="text-2xl font-bold text-destructive">{t('NVRDetailPage.storage.issues', { count: storage.unhealthy_count })}</p>
+                      <p className="text-xs text-destructive">{t('NVRDetailPage.storage.attentionRequired')}</p>
                     </>
                   ) : (
                     <>
-                      <p className="text-2xl font-bold text-emerald-500">{t('NVRDetailPage.storage.allGood')}</p>
-                      <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.disksHealthy', { n: storage.healthy_count || storage.disks?.length || 0 })}</p>
+                      <p className="text-2xl font-bold text-success">{t('NVRDetailPage.storage.allGood')}</p>
+                      <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.disksHealthy', { count: storage.healthy_count || storage.disks?.length || 0 })}</p>
                     </>
                   )}
                 </CardContent>
@@ -1315,11 +1391,11 @@ export default function NVRDetailPage() {
                     <span className="font-medium">{t('NVRDetailPage.storage.usedValue', { value: fmtStorage(storage.used_gb) })}</span>
                     <span className="text-muted-foreground">{t('NVRDetailPage.storage.freeOfTotal', { free: fmtStorage(storage.free_gb), total: fmtStorage(storage.total_gb) })}</span>
                   </div>
-                  <Progress value={storage.percent_used} className={cn('h-4',
-                    storage.percent_used > 90 ? '[&>div]:bg-red-500' : storage.percent_used > 75 ? '[&>div]:bg-amber-500' : '[&>div]:bg-emerald-500')} />
+                  <Progress value={storage.percent_used} className={cn('h-4', storageBarClass(storage.percent_used))} />
                   <p className="text-sm text-muted-foreground text-center">
                     {t('NVRDetailPage.storage.utilisationRemaining', { pct: storage.percent_used, remaining: fmtStorage(storage.free_gb) })}
                   </p>
+                  {storageLooksFull(storage.percent_used) && <p className="text-xs text-muted-foreground text-center">{t('NVRDetailPage.storage.fullIsNormal')}</p>}
                 </div>
               ) : storagePct != null ? (
                 <div className="space-y-3">
@@ -1345,13 +1421,17 @@ export default function NVRDetailPage() {
               <CardContent noOffset className="p-6">
                 <div className="flex items-center gap-2 mb-1">
                   <Activity className="h-4 w-4 text-muted-foreground" />
-                  <h4 className="text-sm font-semibold">{t('NVRDetailPage.forecast.title')}</h4>
+                  <h3 className="text-sm font-semibold">{t('NVRDetailPage.forecast.title')}</h3>
                   <Badge variant="outline" className="text-[10px] bg-muted/50 text-muted-foreground border-muted ml-1">
                     {t('NVRDetailPage.forecast.estimateBadge')}
                   </Badge>
                 </div>
-                <p className="text-[11px] text-muted-foreground mb-3">{t('NVRDetailPage.forecast.estimateDisclaimer')}</p>
-                {(() => {
+                {!storageLooksFull(storage.percent_used) && <p className="text-[11px] text-muted-foreground mb-3">{t('NVRDetailPage.forecast.estimateDisclaimer')}</p>}
+                {storageLooksFull(storage.percent_used) ? (
+                  // A full NVR is usually overwriting: a days-left estimate from one snapshot reads "~0 days, critically
+                  // low" there, which says the opposite of what is happening.
+                  <p className="text-xs text-muted-foreground">{t('NVRDetailPage.forecast.fullNoEstimate')}</p>
+                ) : (() => {
                   const freeGb = storage.free_gb;
                   const usedGb = storage.used_gb;
                   const totalGb = storage.total_gb;
@@ -1378,33 +1458,33 @@ export default function NVRDetailPage() {
                       <div className="grid grid-cols-2 gap-4">
                         <div>
                           <p className="text-xs text-muted-foreground">{t('NVRDetailPage.forecast.dailyRateLabel')}</p>
-                          <p className="text-lg font-bold">{t('NVRDetailPage.forecast.dailyRateValue', { value: dailyRateGb.toFixed(1) })}</p>
+                          <p className="text-lg font-bold">{t('NVRDetailPage.forecast.dailyRateValue', { value: formatDecimal(dailyRateGb, 1) })}</p>
                         </div>
                         <div>
                           <p className="text-xs text-muted-foreground">{t('NVRDetailPage.forecast.daysRemainingLabel')}</p>
                           <p className={cn(
                             'text-lg font-bold',
-                            isCritical && 'text-red-500',
-                            !isCritical && isWatch && 'text-amber-500',
-                            !isCritical && !isWatch && 'text-emerald-500',
+                            isCritical && 'text-destructive',
+                            !isCritical && isWatch && 'text-warning',
+                            !isCritical && !isWatch && 'text-success',
                           )}>
-                            {daysRemaining === Infinity ? '-' : t('NVRDetailPage.forecast.daysRemainingValueEstimate', { n: daysRemaining })}
+                            {daysRemaining === Infinity ? '-' : t('NVRDetailPage.forecast.daysRemainingValueEstimate', { count: daysRemaining, n: daysRemaining })}
                           </p>
                         </div>
                       </div>
                       {isCritical && (
-                        <div className="flex items-start gap-2 rounded-md bg-red-500/10 border border-red-500/20 px-3 py-2">
-                          <AlertTriangle className="h-4 w-4 text-red-500 mt-0.5 flex-shrink-0" />
+                        <div className="flex items-start gap-2 rounded-md bg-destructive/10 border border-destructive/20 px-3 py-2">
+                          <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 flex-shrink-0" />
                           <div className="text-xs">
-                            <p className="font-medium text-red-500">{t('NVRDetailPage.forecast.criticalTitle')}</p>
+                            <p className="font-medium text-destructive">{t('NVRDetailPage.forecast.criticalTitle')}</p>
                             <p className="text-muted-foreground">{t('NVRDetailPage.forecast.criticalBody', { pct: storage.percent_used })}</p>
                           </div>
                         </div>
                       )}
                       {!isCritical && isWatch && (
-                        <div className="flex items-start gap-2 rounded-md bg-amber-500/10 border border-amber-500/20 px-3 py-2">
-                          <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
-                          <p className="text-xs text-amber-500">{t('NVRDetailPage.forecast.watchBody')}</p>
+                        <div className="flex items-start gap-2 rounded-md bg-warning/10 border border-warning/20 px-3 py-2">
+                          <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
+                          <p className="text-xs text-warning">{t('NVRDetailPage.forecast.watchBody')}</p>
                         </div>
                       )}
                     </div>
@@ -1417,9 +1497,9 @@ export default function NVRDetailPage() {
           {/* Per-disk detail cards */}
           {storage && storage.disks?.length > 0 && (
             <div className="space-y-4">
-              <h4 className="text-sm font-semibold flex items-center gap-2">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
                 <HardDrive className="h-4 w-4" /> {t('NVRDetailPage.disks.title', { n: storage.disks.length })}
-              </h4>
+              </h3>
 
               {storage.disks.map((disk, i) => {
                 const totalMB = disk.capacity_mb ?? 0;
@@ -1437,16 +1517,16 @@ export default function NVRDetailPage() {
                       <div className="flex items-start justify-between">
                         <div className="flex items-center gap-3">
                           <div className={cn('p-2 rounded-lg',
-                            disk.status === 'ok' || disk.status === 'normal'
-                              ? 'bg-emerald-500/10' : 'bg-amber-500/10')}>
+                            diskOk(disk.status)
+                              ? 'bg-success/10' : 'bg-warning/10')}>
                             <HardDrive className={cn('h-5 w-5',
-                              disk.status === 'ok' || disk.status === 'normal'
-                                ? 'text-emerald-500' : 'text-amber-500')} />
+                              diskOk(disk.status)
+                                ? 'text-success' : 'text-warning')} />
                           </div>
                           <div>
                             <CardTitle className="text-base">
                               {disk.name || t('NVRDetailPage.disks.diskN', { n: (disk.id ?? i) + 1 })}
-                              {disk.model && <span className="text-sm font-normal text-muted-foreground ml-2">({disk.model})</span>}
+                              {distinctLabel(disk.name, disk.model) && <span className="text-sm font-normal text-muted-foreground ml-2">({disk.model})</span>}
                             </CardTitle>
                             <CardDescription className="text-xs mt-0.5">
                               {[
@@ -1460,9 +1540,9 @@ export default function NVRDetailPage() {
                         <div className="flex items-center gap-2">
                           {/* HDD status badge */}
                           <Badge variant="outline" className={cn('text-[10px]',
-                            disk.status === 'ok' || disk.status === 'normal'
-                              ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
-                              : 'bg-amber-500/10 text-amber-500 border-amber-500/20'
+                            diskOk(disk.status)
+                              ? 'bg-success/10 text-success border-success/20'
+                              : 'bg-warning/10 text-warning border-warning/20'
                           )}>{disk.status ?? t('NVRDetailPage.disks.statusUnknown')}</Badge>
                           {/* SMART badge */}
                           {hasSmart && (
@@ -1488,7 +1568,7 @@ export default function NVRDetailPage() {
                             <span className="text-muted-foreground">{t('NVRDetailPage.storage.freeOfTotal', { free: fmtStorageMB(freeMB), total: fmtStorageMB(totalMB) })}</span>
                           </div>
                           <Progress value={pct} className={cn('h-3',
-                            pct > 90 ? '[&>div]:bg-red-500' : pct > 75 ? '[&>div]:bg-amber-500' : '[&>div]:bg-emerald-500')} />
+                            pct > 90 ? '[&>div]:bg-destructive' : pct > 75 ? '[&>div]:bg-warning' : '[&>div]:bg-success')} />
                           <p className="text-xs text-muted-foreground text-center">{t('NVRDetailPage.storage.pctUtilised', { pct })}</p>
                         </div>
                       )}
@@ -1503,7 +1583,7 @@ export default function NVRDetailPage() {
                               <div>
                                 <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{t('NVRDetailPage.disks.temperature')}</p>
                                 <p className={cn('text-sm font-semibold', tempColor(disk.temperature_c))}>
-                                  {disk.temperature_c}°C
+                                  {formatMeasure(disk.temperature_c, '°C')}
                                 </p>
                               </div>
                             </div>
@@ -1578,10 +1658,10 @@ export default function NVRDetailPage() {
                           {/* SMART self-test progress */}
                           {disk.smart_self_test_percent != null && disk.smart_self_test_percent > 0 && disk.smart_self_test_percent < 100 && (
                             <div className="flex items-center gap-2 rounded-md border p-2.5">
-                              <Activity className="h-4 w-4 text-blue-500" />
+                              <Activity className="h-4 w-4 text-info" />
                               <div>
                                 <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{t('NVRDetailPage.disks.smartTest')}</p>
-                                <p className="text-sm font-semibold text-blue-500">{t('NVRDetailPage.disks.smartTestProgress', { pct: disk.smart_self_test_percent })}</p>
+                                <p className="text-sm font-semibold text-info">{t('NVRDetailPage.disks.smartTestProgress', { pct: disk.smart_self_test_percent })}</p>
                               </div>
                             </div>
                           )}
@@ -1616,10 +1696,10 @@ export default function NVRDetailPage() {
                                 {disk.smart_attributes.map((attr, ai) => {
                                   const failing = attr.threshold > 0 && attr.current > 0 && attr.current <= attr.threshold;
                                   return (
-                                    <TableRow key={attr.id || ai} className={cn(failing && 'bg-red-500/5')}>
+                                    <TableRow key={attr.id || ai} className={cn(failing && 'bg-destructive/5')}>
                                       <TableCell className="font-mono text-[10px] py-1">{attr.id || '-'}</TableCell>
                                       <TableCell className="text-[11px] py-1 font-medium">{attr.name || '-'}</TableCell>
-                                      <TableCell className={cn('font-mono text-[10px] py-1 text-right', failing && 'text-red-500 font-bold')}>
+                                      <TableCell className={cn('font-mono text-[10px] py-1 text-right', failing && 'text-destructive font-bold')}>
                                         {attr.current || '-'}
                                       </TableCell>
                                       <TableCell className="font-mono text-[10px] py-1 text-right">{attr.worst || '-'}</TableCell>
@@ -1632,9 +1712,9 @@ export default function NVRDetailPage() {
                                           // they render neutral unless the value actually breaches threshold.
                                           <Badge variant="outline" className={cn('text-[9px] px-1 py-0',
                                             failing
-                                              ? 'bg-red-500/10 text-red-500 border-red-500/20'
+                                              ? 'bg-destructive/10 text-destructive border-destructive/20'
                                               : 'bg-muted text-muted-foreground border-muted'
-                                          )}>{attr.status}</Badge>
+                                          )}>{statusText(t, attr.status)}</Badge>
                                         ) : '-'}
                                       </TableCell>
                                     </TableRow>
@@ -1690,7 +1770,8 @@ export default function NVRDetailPage() {
                   </CardHeader>
                   <CardContent className="divide-y">
                     <InfoRow icon={Clock} label={t('NVRDetailPage.network.deviceTime')} value={fmtDate(netData.time.device_time)} />
-                    <InfoRow icon={Timer} label={t('NVRDetailPage.network.timeMode')} value={netData.time.time_mode || t('NVRDetailPage.time.manual')} />
+                    <ClockOffsetRow offset={netData.time.clock_offset_s} />
+                    <InfoRow icon={Timer} label={t('NVRDetailPage.network.timeMode')} value={timeModeLabel(netData.time.time_mode, t)} />
                     <InfoRow icon={Globe} label={t('NVRDetailPage.network.timeZone')} value={netData.time.time_zone} />
                     {netData.time.ntp_server && <InfoRow icon={Globe} label={t('NVRDetailPage.network.ntpServer')} value={netData.time.ntp_server} mono />}
                     {netData.time.ntp_port && <InfoRow icon={Hash} label={t('NVRDetailPage.network.ntpPort')} value={netData.time.ntp_port} />}
@@ -1773,7 +1854,7 @@ export default function NVRDetailPage() {
       <SettingsDialog open={showSettings} onOpenChange={setShowSettings} nvr={nvr} nvrId={id!} />
 
       {/* Reboot confirmation */}
-      <AlertDialog open={confirmReboot} onOpenChange={setConfirmReboot}>
+      <AlertDialog open={confirmReboot} onOpenChange={(o) => { if (!rebootMut.isPending) setConfirmReboot(o); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('NVRDetailPage.confirmReboot.title')}</AlertDialogTitle>
@@ -1784,7 +1865,7 @@ export default function NVRDetailPage() {
           <AlertDialogFooter>
             <AlertDialogCancel>{t('NVRDetailPage.confirmReboot.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-amber-500 text-white hover:bg-amber-500/90"
+              className="bg-warning text-warning-foreground hover:bg-warning/90"
               onClick={() => rebootMut.mutate()}
             >
               {t('NVRDetailPage.confirmReboot.confirm')}
@@ -1794,7 +1875,7 @@ export default function NVRDetailPage() {
       </AlertDialog>
 
       {/* Delete confirmation */}
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      <AlertDialog open={confirmDelete} onOpenChange={(o) => { if (!deleteMut.isPending) setConfirmDelete(o); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('NVRDetailPage.confirmDelete.title')}</AlertDialogTitle>
@@ -1848,9 +1929,9 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
   const [selectedChannel, setSelectedChannel] = useState<string>('');
   const [selectedChannelNum, setSelectedChannelNum] = useState<number>(1);
   const [startDate, setStartDate] = useState(() => {
-    const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString().slice(0, 16);
+    const d = new Date(); d.setHours(0, 0, 0, 0); return toLocalInput(d);
   });
-  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 16));
+  const [endDate, setEndDate] = useState(() => toLocalInput(Date.now()));
   const [hasSearched, setHasSearched] = useState(false);
   // Inline recorded player: the camera UUID + the ISO instant to play from.
   const [playerStartIso, setPlayerStartIso] = useState<string | null>(null);
@@ -1888,8 +1969,14 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
       max_results: 200,
     }),
     onSuccess: () => setHasSearched(true),
-    onError: () => { toast({ title: t('NVRDetailPage.toasts.searchFailed'), variant: 'destructive' as any }); },
+    onError: (err) => { toast({ title: t('NVRDetailPage.toasts.searchFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
+
+  // A cleared field or an end at or before the start is not sent (an empty field threw on toISOString()).
+  const startMs = startDate ? new Date(startDate).getTime() : NaN;
+  const endMs = endDate ? new Date(endDate).getTime() : NaN;
+  const rangeOrderBad = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs <= startMs;
+  const rangeBad = !Number.isFinite(startMs) || !Number.isFinite(endMs) || rangeOrderBad;
 
   const recordings: RecordingSegment[] = searchMut.data?.data?.data?.recordings ?? [];
   const playbackUrl: string = searchMut.data?.data?.data?.playback_url ?? '';
@@ -1985,7 +2072,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
             <Select value={selectedChannel} onValueChange={handleChannelChange}>
-              <SelectTrigger className="h-8 w-56 text-xs">
+              <SelectTrigger aria-label={t('NVRDetailPage.playback.selectChannel')} className="h-8 w-56 text-xs">
                 <SelectValue placeholder={t('NVRDetailPage.playback.selectChannel')} />
               </SelectTrigger>
               <SelectContent>
@@ -2005,11 +2092,12 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
           </div>
 
           {/* Video */}
-          <div className="relative bg-black">
+          <div className="relative on-dark bg-black">
             {selectedChannel ? (
               <RecordedHlsPlayer
                 key={`${selectedChannel}-${playerStartIso ?? 'init'}`}
                 cameraId={selectedChannel}
+                label={channels.find((c) => c.id === selectedChannel)?.name}
                 startTime={playerStartIso ?? playhead.toISOString()}
                 quality="low"
                 durationS={600}
@@ -2019,13 +2107,13 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
                 onPlayheadTime={onPlayheadTime}
               />
             ) : (
-              <div className="flex aspect-video items-center justify-center text-sm text-white/40">
+              <div className="flex aspect-video items-center justify-center text-sm text-white/60">
                 {t('NVRDetailPage.playback.selectChannelPrompt')}
               </div>
             )}
             {playerUnavailable && (
               <div className="absolute inset-x-0 bottom-0 bg-black/70 px-3 py-1.5 text-center text-xs text-white/70">
-                {t('NVRDetailPage.playback.inlinePlayerUnavailable', { reason: playerUnavailable })}
+                {t('NVRDetailPage.playback.inlinePlayerUnavailable', { reason: asClause(playerUnavailable) })}
               </div>
             )}
           </div>
@@ -2040,14 +2128,14 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
           {/* Transport, cohesive segmented cluster + live time readout */}
           <div className="flex flex-wrap items-center gap-2 border-t p-3">
             <div className="flex items-center gap-0.5 rounded-lg border bg-muted/40 p-1">
-              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(-60)} title={t('NVRDetailPage.playback.back1m')}><Rewind className="h-3.5 w-3.5" /></Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(-10)} title={t('NVRDetailPage.playback.back10s')}><SkipBack className="h-3.5 w-3.5" /></Button>
-              <Button variant={isPlaying ? 'default' : 'secondary'} size="icon" className="h-9 w-9 rounded-md" disabled={!selectedChannel} onClick={togglePlay}>{isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(10)} title={t('NVRDetailPage.playback.fwd10s')}><SkipForward className="h-3.5 w-3.5" /></Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(60)} title={t('NVRDetailPage.playback.fwd1m')}><FastForward className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(-60)} aria-label={t('NVRDetailPage.playback.back1m')} title={t('NVRDetailPage.playback.back1m')}><Rewind className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(-10)} aria-label={t('NVRDetailPage.playback.back10s')} title={t('NVRDetailPage.playback.back10s')}><SkipBack className="h-3.5 w-3.5" /></Button>
+              <Button aria-label={isPlaying ? t('common:pause') : t('common:play')} aria-pressed={isPlaying} variant={isPlaying ? 'default' : 'secondary'} size="icon" className="h-9 w-9 rounded-md" disabled={!selectedChannel} onClick={togglePlay}>{isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(10)} aria-label={t('NVRDetailPage.playback.fwd10s')} title={t('NVRDetailPage.playback.fwd10s')}><SkipForward className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(60)} aria-label={t('NVRDetailPage.playback.fwd1m')} title={t('NVRDetailPage.playback.fwd1m')}><FastForward className="h-3.5 w-3.5" /></Button>
             </div>
             <div className="flex items-center gap-1.5 rounded bg-muted px-2 py-1 font-mono text-xs">
-              <Clock className="h-3 w-3 text-muted-foreground" />{playhead.toLocaleString()}
+              <Clock className="h-3 w-3 text-muted-foreground" />{playhead.toLocaleString(formatLocale())}
             </div>
           </div>
         </CardContent>
@@ -2055,6 +2143,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
 
       {/* Advanced: recording search · segments · RTSP */}
       <button
+        aria-expanded={showAdvanced}
         type="button"
         onClick={() => setShowAdvanced((s) => !s)}
         className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted/50"
@@ -2075,7 +2164,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
             <div className="space-y-2">
               <Label className="text-xs">{t('NVRDetailPage.playback.channel')}</Label>
               <Select value={selectedChannel} onValueChange={handleChannelChange}>
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('NVRDetailPage.playback.channel')}>
                   <SelectValue placeholder={t('NVRDetailPage.playback.selectChannel')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -2089,13 +2178,13 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
             </div>
             <div className="space-y-2">
               <Label className="text-xs">{t('NVRDetailPage.playback.start')}</Label>
-              <Input type="datetime-local" value={startDate} onChange={e => setStartDate(e.target.value)} />
+              <Input aria-label={t('NVRDetailPage.playback.start')} type="datetime-local" value={startDate} onChange={e => setStartDate(e.target.value)} />
             </div>
             <div className="space-y-2">
               <Label className="text-xs">{t('NVRDetailPage.playback.end')}</Label>
-              <Input type="datetime-local" value={endDate} onChange={e => setEndDate(e.target.value)} />
+              <Input aria-label={t('NVRDetailPage.playback.end')} type="datetime-local" value={endDate} onChange={e => setEndDate(e.target.value)} aria-invalid={rangeOrderBad || undefined} />
             </div>
-            <Button onClick={() => searchMut.mutate()} disabled={searchMut.isPending || !selectedChannel}>
+            <Button onClick={() => searchMut.mutate()} disabled={searchMut.isPending || !selectedChannel || rangeBad}>
               {searchMut.isPending ? (
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t('NVRDetailPage.playback.searching')}</>
               ) : (
@@ -2103,13 +2192,17 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
               )}
             </Button>
           </div>
+          {rangeOrderBad && (
+            <p role="alert" className="mt-2 text-xs text-destructive">{t('CameraDetailPage.recordings.errors.endAfterStart')}</p>
+          )}
           {/* Inline-player quick start: play recorded video from the chosen start time. */}
           {selectedChannel && (
             <div className="mt-3 flex items-center gap-2">
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => playFrom(new Date(startDate).toISOString())}
+                disabled={!Number.isFinite(startMs)}
+                onClick={() => playFrom(new Date(startMs).toISOString())}
               >
                 <Play className="h-4 w-4 mr-2" /> {t('NVRDetailPage.playback.playFromStart')}
               </Button>
@@ -2191,8 +2284,8 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
                   return (
                     <TableRow key={idx}>
                       <TableCell className="text-muted-foreground">{idx + 1}</TableCell>
-                      <TableCell className="text-xs font-mono">{start ? start.toLocaleString() : '-'}</TableCell>
-                      <TableCell className="text-xs font-mono">{end ? end.toLocaleString() : '-'}</TableCell>
+                      <TableCell className="text-xs font-mono">{start ? start.toLocaleString(formatLocale()) : '-'}</TableCell>
+                      <TableCell className="text-xs font-mono">{end ? end.toLocaleString(formatLocale()) : '-'}</TableCell>
                       <TableCell className="text-sm">
                         {durationMs > 0 ? t('NVRDetailPage.playback.durationValue', { m: durationMin, s: durationSec }) : '-'}
                       </TableCell>
@@ -2248,7 +2341,7 @@ function ChannelStatusPanel({ nvrId }: { nvrId: string }) {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['nvr', nvrId, 'channel-status'],
     queryFn: () => nvrApi.getChannelStatus(nvrId).then(r => r.data),
-    refetchInterval: 15_000,
+    refetchInterval: pollUntilFinal(15_000),
   });
 
   if (isLoading) {
@@ -2276,24 +2369,24 @@ function ChannelStatusPanel({ nvrId }: { nvrId: string }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium">{t('NVRDetailPage.channelStatus.title', { n: channels.length })}</h3>
+        <h2 className="text-sm font-medium">{t('NVRDetailPage.channelStatus.title', { count: channels.length, n: channels.length })}</h2>
         <div className="flex items-center gap-4 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1.5"><div className="h-2 w-2 rounded-full bg-emerald-500" /> {t('NVRDetailPage.channelStatus.online')}</span>
-          <span className="flex items-center gap-1.5"><div className="h-2 w-2 rounded-full bg-red-500" /> {t('NVRDetailPage.channelStatus.offline')}</span>
+          <span className="flex items-center gap-1.5"><div className="h-2 w-2 rounded-full bg-success" /> {t('NVRDetailPage.channelStatus.online')}</span>
+          <span className="flex items-center gap-1.5"><div className="h-2 w-2 rounded-full bg-destructive" /> {t('NVRDetailPage.channelStatus.offline')}</span>
         </div>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
         {channels.map((ch) => (
           <Card key={ch.id} className={cn(
             "transition-colors",
-            ch.online ? "border-emerald-500/30 bg-emerald-500/5" : "border-red-500/30 bg-red-500/5 opacity-70"
+            ch.online ? "border-success/30 bg-success/5" : "border-dashed border-destructive/30 bg-destructive/5"
           )}>
             <CardContent noOffset className="p-3">
               <div className="flex items-center justify-between mb-1">
                 <span className="text-xs font-mono font-medium">{t('NVRDetailPage.channels.chShort', { n: ch.id })}</span>
-                <div className={cn("h-2 w-2 rounded-full", ch.online ? "bg-emerald-500" : "bg-red-500")} />
+                <div className={cn("h-2 w-2 rounded-full", ch.online ? "bg-success" : "bg-destructive")} />
               </div>
-              <p className="text-[11px] text-muted-foreground truncate">{ch.name || t('NVRDetailPage.channelStatus.channelN', { n: ch.id })}</p>
+              <p className="text-[11px] text-muted-foreground truncate" title={ch.name || t('NVRDetailPage.channelStatus.channelN', { n: ch.id })}>{ch.name || t('NVRDetailPage.channelStatus.channelN', { n: ch.id })}</p>
               {ch.ip_address && <p className="text-[10px] text-muted-foreground font-mono">{ch.ip_address}</p>}
             </CardContent>
           </Card>
@@ -2410,9 +2503,6 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
     );
   }
 
-  // Clamp a month/day input to a sane range for the given field.
-  const clampMonth = (v: number) => Math.min(12, Math.max(1, v || 1));
-  const clampDay = (v: number) => Math.min(31, Math.max(1, v || 1));
 
   return (
     <Card>
@@ -2483,7 +2573,7 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                 </TableCell>
                 <TableCell>
                   <Select value={h.mode || 'date'} onValueChange={v => patchHoliday(h.id, { mode: v })}>
-                    <SelectTrigger className="h-8">
+                    <SelectTrigger aria-label={t('NVRDetailPage.holidays.colMode')} className="h-8">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2495,18 +2585,16 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1.5">
-                    <Input
-                      type="number" min={1} max={12}
+                    <IntegerInput min={1} max={12}
                       value={h.start_month ?? 1}
-                      onChange={e => patchHoliday(h.id, { start_month: clampMonth(Number(e.target.value)) })}
+                      onValueChange={(n) => patchHoliday(h.id, { start_month: n })}
                       className="h-8 w-16"
                       aria-label={t('NVRDetailPage.holidays.startMonthAria', { n: h.id })}
                     />
                     <span className="text-muted-foreground text-xs">/</span>
-                    <Input
-                      type="number" min={1} max={31}
+                    <IntegerInput min={1} max={31}
                       value={h.start_day ?? 1}
-                      onChange={e => patchHoliday(h.id, { start_day: clampDay(Number(e.target.value)) })}
+                      onValueChange={(n) => patchHoliday(h.id, { start_day: n })}
                       className="h-8 w-16"
                       aria-label={t('NVRDetailPage.holidays.startDayAria', { n: h.id })}
                     />
@@ -2514,18 +2602,16 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1.5">
-                    <Input
-                      type="number" min={1} max={12}
+                    <IntegerInput min={1} max={12}
                       value={h.end_month ?? 1}
-                      onChange={e => patchHoliday(h.id, { end_month: clampMonth(Number(e.target.value)) })}
+                      onValueChange={(n) => patchHoliday(h.id, { end_month: n })}
                       className="h-8 w-16"
                       aria-label={t('NVRDetailPage.holidays.endMonthAria', { n: h.id })}
                     />
                     <span className="text-muted-foreground text-xs">/</span>
-                    <Input
-                      type="number" min={1} max={31}
+                    <IntegerInput min={1} max={31}
                       value={h.end_day ?? 1}
-                      onChange={e => patchHoliday(h.id, { end_day: clampDay(Number(e.target.value)) })}
+                      onValueChange={(n) => patchHoliday(h.id, { end_day: n })}
                       className="h-8 w-16"
                       aria-label={t('NVRDetailPage.holidays.endDayAria', { n: h.id })}
                     />
@@ -2533,11 +2619,9 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                 </TableCell>
                 <TableCell>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 rounded border-input accent-primary"
+                    <Checkbox
                       checked={!!h.enabled}
-                      onChange={() => toggleEnabled(h.id)}
+                      onCheckedChange={() => toggleEnabled(h.id)}
                       aria-label={t('NVRDetailPage.holidays.toggleAria', { name: h.name || String(h.id) })}
                     />
                     <span className="text-xs text-muted-foreground">
@@ -2551,7 +2635,7 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                     size="icon"
                     className="h-8 w-8 text-destructive hover:text-destructive"
                     onClick={() => deleteHoliday(h.id)}
-                    aria-label={t('NVRDetailPage.holidays.deleteAria', { name: h.name || String(h.id) })}
+                    aria-label={t('NVRDetailPage.holidays.deleteAria', { name: h.name || String(h.id) })} title={t('NVRDetailPage.holidays.deleteAria', { name: h.name || String(h.id) })}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -2563,7 +2647,7 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
       )}
       {dirty && (
         <CardContent className="pt-3">
-          <p className="text-[11px] text-amber-500">{t('NVRDetailPage.holidays.unsavedNote')}</p>
+          <p className="text-[11px] text-warning">{t('NVRDetailPage.holidays.unsavedNote')}</p>
         </CardContent>
       )}
     </Card>
@@ -2598,54 +2682,61 @@ function SettingsDialog({ open, onOpenChange, nvr, nvrId }: {
       if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
         return Promise.reject(new Error('Port must be 1-65535'));
       }
-      return nvrApi.update(nvrId, { name, port: portNum, description: description || undefined });
+      // An emptied description is sent empty, which the server stores as cleared; leaving it out kept the old one.
+      return nvrApi.update(nvrId, { name, port: portNum, description: description.trim() });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['nvr-detail', nvrId] });
+      // The NVR list is cached for 5 minutes; without this it kept the old name on the way back.
+      qc.invalidateQueries({ queryKey: ['nvrs'] });
       onOpenChange(false);
     },
-    onError: () => {
-      toast({ title: t('NVRDetailPage.toasts.saveSettingsFailed'), variant: 'destructive' as any });
+    onError: (err) => {
+      toast({ title: t('NVRDetailPage.toasts.saveSettingsFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any });
     },
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!saveMut.isPending) onOpenChange(o); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{t('NVRDetailPage.settings.title')}</DialogTitle>
           <DialogDescription>{t('NVRDetailPage.settings.description')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); saveMut.mutate(); }}>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
             <Label>{t('NVRDetailPage.settings.name')}</Label>
-            <Input value={name} onChange={e => setName(e.target.value)} />
+            <Input aria-label={t('NVRDetailPage.settings.name')} value={name} onChange={e => setName(e.target.value)} />
           </div>
           <div className="space-y-2">
             <Label>{t('NVRDetailPage.settings.descriptionLabel')}</Label>
-            <Input value={description} onChange={e => setDescription(e.target.value)} placeholder={t('NVRDetailPage.settings.descriptionPlaceholder')} />
+            <Input aria-label={t('NVRDetailPage.settings.descriptionLabel')} value={description} onChange={e => setDescription(e.target.value)} placeholder={t('NVRDetailPage.settings.descriptionPlaceholder')} />
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label>{t('NVRDetailPage.settings.port')}</Label>
-              <Input type="number" min={1} max={65535} value={port} onChange={e => setPort(e.target.value)} />
+              <IntegerInput aria-label={t('NVRDetailPage.settings.port')} min={1} max={65535} value={Number(port)} onValueChange={(n) => setPort(String(n))} />
+              {/* The recorder's web (ISAPI) port, the one Add device connected on; streams use RTSP 554. */}
+              <p className="text-xs text-muted-foreground">{t('NVRDetailPage.settings.portHint')}</p>
             </div>
             <div className="space-y-2">
               <Label>{t('NVRDetailPage.settings.ipAddress')}</Label>
-              <Input value={nvr.ip_address} disabled className="text-muted-foreground" />
+              <Input aria-label={t('NVRDetailPage.settings.ipAddress')} value={nvr.ip_address} disabled className="text-muted-foreground" />
             </div>
           </div>
           <div className="space-y-2">
             <Label>{t('NVRDetailPage.settings.serialNumber')}</Label>
-            <Input value={nvr.serial_number ?? '-'} disabled className="text-muted-foreground font-mono text-xs" />
+            <Input aria-label={t('NVRDetailPage.settings.serialNumber')} value={nvr.serial_number ?? '-'} disabled className="text-muted-foreground font-mono text-xs" />
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('NVRDetailPage.settings.cancel')}</Button>
-          <Button onClick={() => saveMut.mutate()} disabled={!name.trim() || saveMut.isPending}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('NVRDetailPage.settings.cancel')}</Button>
+          <Button type="submit" disabled={!name.trim() || saveMut.isPending}>
             {saveMut.isPending ? t('NVRDetailPage.settings.saving') : t('NVRDetailPage.settings.save')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

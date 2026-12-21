@@ -281,10 +281,49 @@ def test_routes_and_events_run_on_different_instances():
     from app.plugins.loader import PluginLoader
 
     routes = inspect.getsource(PluginLoader.register_plugin_routes)
-    start = inspect.getsource(PluginLoader.start_for_org)
     assert "self._loaded.get(plugin_id)" in routes, "routes no longer come from the template"
-    assert "plugin_cls()" in start, "start_for_org no longer builds a per-org instance"
-    assert "bind_event_subscriptions" in start
+
+
+async def test_a_start_builds_its_own_instance_and_binds_its_events_there():
+    """The other half of the premise, by a start rather than by the loader's text (which
+    passed whatever the start did with the instance: 12-18, Low)."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.plugins.loader import PluginLoader
+
+    built: list[object] = []
+
+    class _Runtime:
+        def __init__(self) -> None:
+            self.bound = False
+            built.append(self)
+
+        def _init_context(self, _org: object, _db: object) -> None:
+            pass
+
+        async def on_start(self, _org: object, _db: object) -> None:
+            pass
+
+        def bind_event_subscriptions(self) -> None:
+            self.bound = True
+
+        def unbind_event_subscriptions(self) -> None:
+            self.bound = False
+
+        async def on_stop(self, _org: object, _db: object) -> None:
+            pass
+
+    loader = PluginLoader()
+    template = SimpleNamespace(_plugin_dir="/data/plugins/demo", _plugin_manifest_data={})
+    loader._loaded["demo"] = template  # type: ignore[assignment]
+    loader._plugin_classes["demo"] = _Runtime  # type: ignore[assignment]
+
+    runtime = await loader.start_for_org("demo", uuid4(), None)  # type: ignore[arg-type]
+
+    assert runtime is not template
+    assert built == [runtime], "start_for_org no longer builds a per-org instance"
+    assert runtime.bound, "the per-org instance's events are not bound"
 
 
 def test_the_runtime_accessor_exists_and_falls_back_to_self():

@@ -166,7 +166,7 @@ def test_no_write_site_still_derives_success_from_the_status_code_alone() -> Non
     #
     # Read paths are deliberately exempt: for a GET, a 200 IS the answer. Six
     # sites rely on that legitimately (test_connection, get_snapshot,
-    # get_channels, _get_device_utc_offset, download_video_clip, _probe).
+    # get_channels, recorder_clock, download_video_clip, _probe).
     import ast
 
     from app.adapters.hikvision import adapter as hik
@@ -236,5 +236,6 @@ def test_every_config_write_routes_through_the_helper() -> None:
         "set_patrol",
         "set_image_settings",
         "set_thermal_threshold",
+        "set_ntp_settings",
     ):
         assert f'context="{fn}"' in src, f"{fn} does not check the ISAPI response body"

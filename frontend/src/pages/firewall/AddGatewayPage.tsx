@@ -7,9 +7,11 @@
  * Steps: 1) Select vendor  2) Enter credentials  3) Test connection  4) Configure & save
  */
 
+import { hostPort } from '@/lib/hostUrl';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { gatewayHostValid } from './gatewayAddress';
+import { useNavigate, Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Server,
@@ -29,6 +31,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
@@ -42,8 +45,18 @@ import {
   type GatewayTestResponse,
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { typeAccent } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { GatewayAuthModePicker } from './GatewayAuthModePicker';
+import {
+  defaultGatewayAuthMode,
+  gatewayAuthModes,
+  gatewayCredentialPayload,
+  gatewayCredentialsComplete,
+  type GatewayAuthMode,
+} from './gatewayCredentials';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 
 // ─── Types ─────────────────────────────────────────────────────────────
 
@@ -55,9 +68,6 @@ interface VendorInfo {
   name: string;
   /** Translation key suffix for the vendor description (translated at the use site) */
   descriptionKey: string;
-  /** Tailwind text color class for the vendor's brand dot (e.g. 'text-blue-500') */
-  color: string;
-  authType: 'api_key' | 'basic';
   defaultPort: number;
   /** Translation key suffix for the vendor docs hint (translated at the use site) */
   docsKey: string;
@@ -68,8 +78,6 @@ const vendors: VendorInfo[] = [
     id: 'opnsense',
     name: 'OPNsense',
     descriptionKey: 'vendors.opnsense.description',
-    color: 'text-orange-500',
-    authType: 'api_key',
     defaultPort: 443,
     docsKey: 'vendors.opnsense.docs',
   },
@@ -77,8 +85,6 @@ const vendors: VendorInfo[] = [
     id: 'pfsense',
     name: 'pfSense',
     descriptionKey: 'vendors.pfsense.description',
-    color: 'text-blue-500',
-    authType: 'api_key',
     defaultPort: 443,
     docsKey: 'vendors.pfsense.docs',
   },
@@ -86,17 +92,13 @@ const vendors: VendorInfo[] = [
     id: 'mikrotik',
     name: 'MikroTik',
     descriptionKey: 'vendors.mikrotik.description',
-    color: 'text-sky-500',
-    authType: 'basic',
     defaultPort: 443,
     docsKey: 'vendors.mikrotik.docs',
   },
   {
     id: 'openwrt',
-    name: 'OpenWRT',
+    name: 'OpenWrt',
     descriptionKey: 'vendors.openwrt.description',
-    color: 'text-green-500',
-    authType: 'basic',
     defaultPort: 443,
     docsKey: 'vendors.openwrt.docs',
   },
@@ -127,6 +129,7 @@ export default function AddGatewayPage() {
   const [apiSecret, setApiSecret] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [authMode, setAuthMode] = useState<GatewayAuthMode | null>(null);
   const [showSecret, setShowSecret] = useState(false);
   const [syncEnabled, setSyncEnabled] = useState(true);
   const [syncInterval, setSyncInterval] = useState(300);
@@ -165,6 +168,7 @@ export default function AddGatewayPage() {
 
   // ─── Helpers ────────────────────────────────────────────────────────
 
+  const credentialFields = { apiKey, apiSecret, username, password };
   const stepIndex = STEPS.indexOf(step);
 
   function goNext() {
@@ -179,6 +183,7 @@ export default function AddGatewayPage() {
 
   function handleVendorSelect(vendor: VendorInfo) {
     setSelectedVendor(vendor);
+    setAuthMode(defaultGatewayAuthMode(vendor.id));
     setPort(vendor.defaultPort);
     setStep('credentials');
   }
@@ -191,14 +196,8 @@ export default function AddGatewayPage() {
       host,
       port,
       verify_ssl: verifySsl,
+      ...gatewayCredentialPayload(authMode, credentialFields),
     };
-    if (selectedVendor.authType === 'api_key') {
-      data.api_key = apiKey;
-      data.api_secret = apiSecret;
-    } else {
-      data.username = username;
-      data.password = password;
-    }
     testMutation.mutate(data);
   }
 
@@ -214,23 +213,15 @@ export default function AddGatewayPage() {
       sync_enabled: syncEnabled,
       sync_interval_seconds: syncInterval,
       site_id: selectedSiteId || undefined,
+      ...gatewayCredentialPayload(authMode, credentialFields),
     };
-    if (selectedVendor.authType === 'api_key') {
-      data.api_key = apiKey;
-      data.api_secret = apiSecret;
-    } else {
-      data.username = username;
-      data.password = password;
-    }
     createMutation.mutate(data);
   }
 
   // ─── Validation ──────────────────────────────────────────────────────
-  const hostValid = /^[a-zA-Z0-9._-]+$/.test(host);
+  const hostValid = gatewayHostValid(host);
   const portValid = port >= 1 && port <= 65535;
-  const credsValid = selectedVendor?.authType === 'api_key'
-    ? Boolean(apiKey?.trim() && apiSecret?.trim())
-    : Boolean(username?.trim() && password);
+  const credsValid = gatewayCredentialsComplete(authMode, credentialFields);
   const credentialsValid = host && hostValid && portValid && credsValid;
 
   function getHostError() {
@@ -243,9 +234,15 @@ export default function AddGatewayPage() {
     return t('AddGatewayPage.credentials.portError');
   }
 
+  function vendorAuthLabel(vendor: Vendor) {
+    const modes = gatewayAuthModes(vendor);
+    if (modes.length > 1) return t('AddGatewayPage.vendors.auth.apiKeyOrBasic');
+    return modes[0] === 'basic' ? t('AddGatewayPage.vendors.auth.basic') : t('AddGatewayPage.vendors.auth.apiKey');
+  }
+
   // ─── Step indicators ────────────────────────────────────────────────
 
-  function StepIndicator() {
+  function renderStepIndicator() {
     const labels = [
       t('AddGatewayPage.steps.platform'),
       t('AddGatewayPage.steps.credentials'),
@@ -289,13 +286,13 @@ export default function AddGatewayPage() {
         title={t('AddGatewayPage.header.title')}
         subtitle={t('AddGatewayPage.header.subtitle')}
         actions={
-          <Button variant="outline" onClick={() => navigate('/firewall/gateways')}>
+          <Button asChild variant="outline"><Link to="/firewall/gateways">
             <ArrowLeft className="h-4 w-4 mr-2" /> {t('AddGatewayPage.header.backToGateways')}
-          </Button>
+          </Link></Button>
         }
       />
 
-      <StepIndicator />
+      {renderStepIndicator()}
 
       {/* Step 1: Vendor Selection */}
       {step === 'vendor' && (
@@ -303,20 +300,20 @@ export default function AddGatewayPage() {
           {vendors.map((v) => (
             <Card
               key={v.id}
-              className={cn(
+              className={cn(PRESSABLE_FOCUS, 
                 'cursor-pointer transition-all hover:border-primary/50 hover:shadow-md',
                 selectedVendor?.id === v.id && 'border-primary ring-2 ring-primary/20',
               )}
-              onClick={() => handleVendorSelect(v)}
+              onClick={() => handleVendorSelect(v)} {...pressable(() => handleVendorSelect(v))}
             >
               <CardContent noOffset className="p-6 text-center space-y-3">
                 <div className="flex justify-center">
-                  <Circle className={cn('h-9 w-9 fill-current', v.color)} aria-hidden="true" />
+                  <Circle className={cn('h-9 w-9 fill-current', typeAccent(v.id))} aria-hidden="true" />
                 </div>
                 <CardTitle className="text-lg">{v.name}</CardTitle>
                 <p className="text-sm text-muted-foreground">{t(`AddGatewayPage.${v.descriptionKey}`)}</p>
                 <Badge variant="outline" className="text-xs">
-                  {v.authType === 'api_key' ? t('AddGatewayPage.vendors.auth.apiKey') : t('AddGatewayPage.vendors.auth.basic')}
+                  {vendorAuthLabel(v.id)}
                 </Badge>
               </CardContent>
             </Card>
@@ -329,7 +326,7 @@ export default function AddGatewayPage() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Circle className={cn('h-4 w-4 fill-current', selectedVendor.color)} aria-hidden="true" />
+              <Circle className={cn('h-4 w-4 fill-current', typeAccent(selectedVendor.id))} aria-hidden="true" />
               {t('AddGatewayPage.credentials.connectionTitle', { vendor: selectedVendor.name })}
             </CardTitle>
             <CardDescription>{t(`AddGatewayPage.${selectedVendor.docsKey}`)}</CardDescription>
@@ -343,26 +340,56 @@ export default function AddGatewayPage() {
                   placeholder={t('AddGatewayPage.credentials.hostPlaceholder')}
                   value={host}
                   onChange={(e) => setHost(e.target.value.trim())}
-                  className={cn(host && !hostValid && 'border-red-500')}
+                  className={cn(host && !hostValid && 'border-destructive')}
                 />
-                {getHostError() && <p className="text-xs text-red-500">{getHostError()}</p>}
+                {getHostError() && <p className="text-xs text-destructive">{getHostError()}</p>}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="port">{t('AddGatewayPage.credentials.portLabel')}</Label>
-                <Input
+                <IntegerInput
                   id="port"
-                  type="number"
                   min={1}
                   max={65535}
                   value={port}
-                  onChange={(e) => setPort(parseInt(e.target.value) || 443)}
-                  className={cn(!portValid && 'border-red-500')}
+                  onValueChange={(n) => setPort(n)}
+                  className={cn(!portValid && 'border-destructive')}
                 />
-                {getPortError() && <p className="text-xs text-red-500">{getPortError()}</p>}
+                {getPortError() && <p className="text-xs text-destructive">{getPortError()}</p>}
               </div>
             </div>
 
-            {selectedVendor.authType === 'api_key' ? (
+            <GatewayAuthModePicker
+              vendor={selectedVendor.id}
+              modes={gatewayAuthModes(selectedVendor.id)}
+              value={authMode}
+              onChange={setAuthMode}
+            />
+
+            {authMode === 'api_key' ? (
+              <div className="space-y-2">
+                <Label htmlFor="apiKey">{t('AddGatewayPage.credentials.apiKeyLabel')}</Label>
+                <div className="relative">
+                  <Input
+                    id="apiKey"
+                    type={showSecret ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    placeholder={t('AddGatewayPage.credentials.apiKeyPlaceholder')}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    className="font-mono text-sm pr-10"
+                  />
+                  <Button aria-label={showSecret ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showSecret}
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="absolute right-0 top-0 h-full px-3"
+                    onClick={() => setShowSecret(!showSecret)}
+                  >
+                    {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </Button>
+                </div>
+              </div>
+            ) : authMode === 'api_key_secret' ? (
               <>
                 <div className="space-y-2">
                   <Label htmlFor="apiKey">{t('AddGatewayPage.credentials.apiKeyLabel')}</Label>
@@ -380,12 +407,13 @@ export default function AddGatewayPage() {
                     <Input
                       id="apiSecret"
                       type={showSecret ? 'text' : 'password'}
+                      autoComplete="new-password"
                       placeholder={t('AddGatewayPage.credentials.apiSecretPlaceholder')}
                       value={apiSecret}
                       onChange={(e) => setApiSecret(e.target.value)}
                       className="font-mono text-sm pr-10"
                     />
-                    <Button
+                    <Button aria-label={showSecret ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showSecret}
                       type="button"
                       variant="ghost"
                       size="icon"
@@ -401,7 +429,7 @@ export default function AddGatewayPage() {
               <>
                 <div className="space-y-2">
                   <Label htmlFor="username">{t('AddGatewayPage.credentials.usernameLabel')}</Label>
-                  <Input
+                  <Input verbatim
                     id="username"
                     placeholder="admin"
                     value={username}
@@ -414,12 +442,13 @@ export default function AddGatewayPage() {
                     <Input
                       id="password"
                       type={showSecret ? 'text' : 'password'}
+                      autoComplete="new-password"
                       placeholder={t('AddGatewayPage.credentials.passwordPlaceholder')}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className="pr-10"
                     />
-                    <Button
+                    <Button aria-label={showSecret ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showSecret}
                       type="button"
                       variant="ghost"
                       size="icon"
@@ -480,13 +509,13 @@ export default function AddGatewayPage() {
             {testResult && (
               <div className={cn(
                 'rounded-lg border p-6 space-y-4',
-                testResult.success ? 'border-green-500/30 bg-green-50 dark:bg-green-950/20' : 'border-red-500/30 bg-red-50 dark:bg-red-950/20',
+                testResult.success ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5',
               )}>
                 <div className="flex items-center gap-3">
                   {testResult.success ? (
-                    <CheckCircle className="h-8 w-8 text-green-600" />
+                    <CheckCircle className="h-8 w-8 text-success" />
                   ) : (
-                    <XCircle className="h-8 w-8 text-red-600" />
+                    <XCircle className="h-8 w-8 text-destructive" />
                   )}
                   <div>
                     <h3 className="font-semibold text-lg">
@@ -525,16 +554,6 @@ export default function AddGatewayPage() {
                   </div>
                 )}
 
-                {testResult.capabilities && testResult.capabilities.length > 0 && (
-                  <div className="pt-2">
-                    <p className="text-xs text-muted-foreground mb-2">{t('AddGatewayPage.test.detectedCapabilities')}</p>
-                    <div className="flex flex-wrap gap-1">
-                      {testResult.capabilities.map((cap) => (
-                        <Badge key={cap} variant="secondary" className="text-xs">{cap}</Badge>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
                 <div className="flex justify-end gap-2 pt-2">
                   <Button variant="outline" size="sm" onClick={handleTest} disabled={testMutation.isPending}>
@@ -602,13 +621,12 @@ export default function AddGatewayPage() {
               {syncEnabled && (
                 <div className="space-y-2">
                   <Label htmlFor="sync-interval">{t('AddGatewayPage.configure.sync.intervalLabel')}</Label>
-                  <Input
+                  <IntegerInput
                     id="sync-interval"
-                    type="number"
                     min={60}
                     max={86400}
                     value={syncInterval}
-                    onChange={(e) => setSyncInterval(parseInt(e.target.value) || 300)}
+                    onValueChange={(n) => setSyncInterval(n)}
                   />
                   <p className="text-xs text-muted-foreground">
                     {t('AddGatewayPage.configure.sync.intervalHelper')}
@@ -624,7 +642,7 @@ export default function AddGatewayPage() {
                 <span className="text-muted-foreground">{t('AddGatewayPage.configure.summary.platform')}</span>
                 <span>{selectedVendor.name}</span>
                 <span className="text-muted-foreground">{t('AddGatewayPage.configure.summary.host')}</span>
-                <span>{host}:{port}</span>
+                <span>{hostPort(host, port)}</span>
                 {testResult?.hostname && (
                   <>
                     <span className="text-muted-foreground">{t('AddGatewayPage.configure.summary.detectedHostname')}</span>

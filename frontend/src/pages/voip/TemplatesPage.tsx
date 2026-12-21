@@ -16,6 +16,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   FileText, Plus, Pencil, Trash2, Copy, Settings, AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -38,9 +39,11 @@ import {
 import { voipApi } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import { useToast } from '@/hooks/use-toast';
+import { useConfirm } from '@/hooks';
 import { VendorLabel, formatTimeAgo } from './components';
 import type { ConfigTemplate } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 interface TemplateForm {
   name: string;
@@ -67,7 +70,10 @@ function tryParseJSON(val: string): object | null {
 }
 
 export default function TemplatesPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -137,11 +143,14 @@ export default function TemplatesPage() {
   }
 
   function handleSave() {
+    // On an edit an emptied description or model pattern is sent empty, which the server stores as cleared; leaving
+    // it out kept the old value while the dialog closed as saved.
+    const optional = (v: string) => (editingId ? v.trim() : v.trim() || undefined);
     const payload = {
       name: form.name,
-      description: form.description || undefined,
+      description: optional(form.description),
       vendor: form.vendor,
-      model_pattern: form.model_pattern || undefined,
+      model_pattern: optional(form.model_pattern),
       is_default: form.is_default,
       sip_settings: tryParseJSON(form.sip_settings) || {},
       network_settings: tryParseJSON(form.network_settings) || {},
@@ -166,7 +175,7 @@ export default function TemplatesPage() {
             {row.is_default && <Badge variant="secondary" className="text-xs">{t('VoipTemplatesPage.badges.default')}</Badge>}
           </div>
           {row.description && (
-            <span className="text-xs text-muted-foreground truncate max-w-[300px]">{row.description}</span>
+            <span title={row.description} className="text-xs text-muted-foreground truncate max-w-[300px]">{row.description}</span>
           )}
         </div>
       ),
@@ -198,7 +207,7 @@ export default function TemplatesPage() {
       cell: (row) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8">
+            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
               <Settings className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -221,7 +230,15 @@ export default function TemplatesPage() {
               <Copy className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.duplicate')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => deleteMutation.mutate(row.id)} className="text-red-500">
+            <DropdownMenuItem disabled={deleteMutation.isPending} onClick={async () => {
+              const ok = await confirm({
+                title: t('VoipTemplatesPage.confirmDelete.title', { name: row.name }),
+                description: t('VoipTemplatesPage.confirmDelete.description'),
+                confirmLabel: t('VoipTemplatesPage.confirmDelete.action'),
+                destructive: true,
+              });
+              if (ok) deleteMutation.mutate(row.id);
+            }} className="text-destructive">
               <Trash2 className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.delete')}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -274,7 +291,7 @@ export default function TemplatesPage() {
       />
 
       {/* Create/Edit Dialog */}
-      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+      <Dialog open={showDialog} onOpenChange={(o) => { if (!(createMutation.isPending || updateMutation.isPending)) setShowDialog(o); }}>
         <DialogContent className="sm:max-w-[700px] max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingId ? t('VoipTemplatesPage.dialog.editTitle') : t('VoipTemplatesPage.dialog.createTitle')}</DialogTitle>
@@ -282,19 +299,20 @@ export default function TemplatesPage() {
               {editingId ? t('VoipTemplatesPage.dialog.editDescription') : t('VoipTemplatesPage.dialog.createDescription')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSave(); }}>
 
           <div className="grid gap-4 py-4">
             {/* Basic Info */}
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('VoipTemplatesPage.form.nameLabel')}</Label>
-                <Input placeholder={t('VoipTemplatesPage.form.namePlaceholder')} value={form.name}
+                <Input aria-required="true" aria-label={t('VoipTemplatesPage.form.nameLabel')} placeholder={t('VoipTemplatesPage.form.namePlaceholder')} value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('VoipTemplatesPage.form.vendorLabel')}</Label>
                 <Select value={form.vendor} onValueChange={(v) => setForm({ ...form, vendor: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('VoipTemplatesPage.form.vendorLabel')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="grandstream">Grandstream</SelectItem>
                     <SelectItem value="yealink">Yealink</SelectItem>
@@ -310,13 +328,13 @@ export default function TemplatesPage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('VoipTemplatesPage.form.modelPatternLabel')}</Label>
-                <Input placeholder="GRP26*" value={form.model_pattern}
+                <Input aria-label={t('VoipTemplatesPage.form.modelPatternLabel')} placeholder="GRP26*" value={form.model_pattern}
                   onChange={(e) => setForm({ ...form, model_pattern: e.target.value })} />
                 <p className="text-xs text-muted-foreground">{t('VoipTemplatesPage.form.modelPatternHelp')}</p>
               </div>
               <div className="grid gap-2">
                 <Label>{t('VoipTemplatesPage.form.descriptionLabel')}</Label>
-                <Input placeholder={t('VoipTemplatesPage.form.descriptionPlaceholder')} value={form.description}
+                <Input aria-label={t('VoipTemplatesPage.form.descriptionLabel')} placeholder={t('VoipTemplatesPage.form.descriptionPlaceholder')} value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
             </div>
@@ -327,7 +345,7 @@ export default function TemplatesPage() {
                 <Label>{t('VoipTemplatesPage.form.sipSettingsLabel')}</Label>
                 {!sipValid && <Badge variant="destructive" className="text-xs">{t('VoipTemplatesPage.form.invalidJson')}</Badge>}
               </div>
-              <Textarea
+              <Textarea spellCheck={false} aria-label={t('VoipTemplatesPage.form.sipSettingsLabel')}
                 rows={6}
                 className="font-mono text-xs"
                 placeholder='{"sip_server": "pbx.example.com", "sip_port": 5060, "transport": "udp"}'
@@ -342,7 +360,7 @@ export default function TemplatesPage() {
                 <Label>{t('VoipTemplatesPage.form.networkSettingsLabel')}</Label>
                 {!netValid && <Badge variant="destructive" className="text-xs">{t('VoipTemplatesPage.form.invalidJson')}</Badge>}
               </div>
-              <Textarea
+              <Textarea spellCheck={false} aria-label={t('VoipTemplatesPage.form.networkSettingsLabel')}
                 rows={4}
                 className="font-mono text-xs"
                 placeholder='{"vlan_id": 100, "dhcp": true, "ntp_server": "pool.ntp.org"}'
@@ -354,15 +372,16 @@ export default function TemplatesPage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={closeDialog}>{t('VoipTemplatesPage.actions.cancel')}</Button>
-            <Button onClick={handleSave} disabled={!formValid || createMutation.isPending || updateMutation.isPending}>
-              {editingId ? (
+            <Button type="button" variant="outline" onClick={closeDialog}>{t('VoipTemplatesPage.actions.cancel')}</Button>
+            <Button type="submit" disabled={!formValid || createMutation.isPending || updateMutation.isPending}>
+              {createMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{editingId ? (
                 <><Pencil className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.update')}</>
               ) : (
                 <><Plus className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.create')}</>
               )}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

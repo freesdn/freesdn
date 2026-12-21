@@ -18,6 +18,7 @@
 
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSiteStore } from '@/stores/siteStore';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import {
@@ -65,12 +66,15 @@ import {
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
+import { vendorLabel } from '@/components/ui/type-badge';
 import {
   gatewayOrchApi,
-  sitesApiV2,
+  sitePickerQuery,
   type ImportSessionResponse,
   type Site,
 } from '@/lib/api';
+import { useToast } from '@/hooks/use-toast';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 // =============================================================================
 // Constants
@@ -93,8 +97,8 @@ interface DiscoveredDevice {
   vendor: string;
   host: string;
   is_online: boolean;
-  capabilities: string[];
-  detected_version: string;
+  /** Null until the gateway has answered a version read. */
+  detected_version: string | null;
 }
 
 // =============================================================================
@@ -103,11 +107,13 @@ interface DiscoveredDevice {
 
 export default function ImportWizardPage() {
   const { t } = useTranslation('gateway');
+  const { toast } = useToast();
   const { sessionId } = useParams<{ sessionId?: string }>();
   const navigate = useNavigate();
 
   // Selected site for starting a new import
-  const [selectedSiteId, setSelectedSiteId] = useState('');
+  // Starts on the site picked in the header (All Sites leaves it to the user).
+  const [selectedSiteId, setSelectedSiteId] = useState(() => useSiteStore.getState().selectedSiteId ?? '');
   // Role assignments (step 2 user input)
   const [roles, setRoles] = useState<RoleAssignment>({});
   // Reconcile decisions (step 4 user input)
@@ -118,13 +124,9 @@ export default function ImportWizardPage() {
   const [showCancelDialog, setShowCancelDialog] = useState(false);
 
   // ── Sites ────────────────────────────────────────────────────────────
-  const { data: sitesData } = useQuery({
-    queryKey: ['sites'],
-    queryFn: async () => {
-      const response = await sitesApiV2.list();
-      return response.data;
-    },
-  });
+  // The shared site-list query: one key, one fetch, one page size (the bare ['sites'] key was
+  // fetched at 20 here and at 100 on the VPN page, so the first page to load decided for all).
+  const { data: sitesData } = useQuery(sitePickerQuery);
   const sites: Site[] = sitesData?.items ?? [];
 
   // ── Session ──────────────────────────────────────────────────────────
@@ -216,8 +218,10 @@ export default function ImportWizardPage() {
       refetchSession();
       setIsProcessing(false);
     },
-    onError: () => {
+    onError: (err) => {
       setIsProcessing(false);
+      // The step did not advance: say why instead of leaving the wizard where it was without a word.
+      toast({ title: t('common:Toast.errorTitle'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -275,7 +279,7 @@ export default function ImportWizardPage() {
                   className={cn(
                     'w-10 h-10 rounded-full flex items-center justify-center border-2 transition-colors',
                     isDone
-                      ? 'bg-green-500/20 border-green-500 text-green-500'
+                      ? 'bg-success/10 border-success text-success'
                       : isActive
                         ? 'bg-primary/10 border-primary text-primary'
                         : 'border-muted-foreground/30 text-muted-foreground/50',
@@ -290,7 +294,7 @@ export default function ImportWizardPage() {
                 <span
                   className={cn(
                     'text-xs mt-1.5 font-medium text-center',
-                    isActive ? 'text-primary' : isDone ? 'text-green-500' : 'text-muted-foreground/50',
+                    isActive ? 'text-primary' : isDone ? 'text-success' : 'text-muted-foreground',
                   )}
                 >
                   {t(`ImportWizardPage.steps.${step.labelKey}.label`)}
@@ -301,7 +305,7 @@ export default function ImportWizardPage() {
                 <div
                   className={cn(
                     'flex-1 h-0.5 mx-2 mt-[-16px]',
-                    currentStep > step.num ? 'bg-green-500' : 'bg-muted-foreground/20',
+                    currentStep > step.num ? 'bg-success' : 'bg-muted-foreground/20',
                   )}
                 />
               )}
@@ -329,7 +333,7 @@ export default function ImportWizardPage() {
           <div className="space-y-2">
             <Label>{t('ImportWizardPage.siteSelection.selectSite')}</Label>
             <Select value={selectedSiteId} onValueChange={setSelectedSiteId}>
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('ImportWizardPage.siteSelection.selectSite')}>
                 <SelectValue placeholder={t('ImportWizardPage.siteSelection.sitePlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -381,7 +385,7 @@ export default function ImportWizardPage() {
       return (
         <Card>
           <CardContent noOffset className="py-12 text-center">
-            <AlertTriangle className="h-10 w-10 mx-auto text-yellow-500 mb-3" />
+            <AlertTriangle className="h-10 w-10 mx-auto text-warning mb-3" />
             <p className="text-lg font-medium">{t('ImportWizardPage.assignRoles.noDevicesTitle')}</p>
             <p className="text-sm text-muted-foreground mt-1">
               {t('ImportWizardPage.assignRoles.noDevicesDescription')}
@@ -438,19 +442,14 @@ export default function ImportWizardPage() {
                     <div>
                       <p className="font-medium">{dev.name}</p>
                       <p className="text-xs text-muted-foreground">
-                        {dev.vendor} · {dev.host} · v{dev.detected_version}
+                        {[vendorLabel(dev.vendor), dev.host, dev.detected_version].filter(Boolean).join(' · ')}
                       </p>
                       <div className="flex items-center gap-2 mt-1">
                         <Badge variant="outline" className={cn(
-                          dev.is_online ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500',
+                          dev.is_online ? 'bg-success/10 text-success' : 'bg-destructive/10 text-destructive',
                         )}>
                           {dev.is_online ? t('ImportWizardPage.assignRoles.online') : t('ImportWizardPage.assignRoles.offline')}
                         </Badge>
-                        {dev.capabilities?.map((cap) => (
-                          <Badge key={cap} variant="secondary" className="text-xs">
-                            {cap}
-                          </Badge>
-                        ))}
                       </div>
                     </div>
                   </div>
@@ -459,7 +458,7 @@ export default function ImportWizardPage() {
                     value={role}
                     onValueChange={(v) => setRoles({ ...roles, [gwId]: v as 'brain' | 'limb' })}
                   >
-                    <SelectTrigger className="w-32">
+                    <SelectTrigger aria-label={t('common:filterLabels.role')} className="w-32">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -474,7 +473,7 @@ export default function ImportWizardPage() {
         </Card>
 
         {!hasBrain && (
-          <div className="flex items-center gap-2 text-sm text-yellow-500">
+          <div className="flex items-center gap-2 text-sm text-warning">
             <AlertTriangle className="h-4 w-4" />
             {t('ImportWizardPage.assignRoles.brainRequired')}
           </div>
@@ -549,9 +548,9 @@ export default function ImportWizardPage() {
       <div className="space-y-4">
         {/* Conflicts */}
         {conflicts.length > 0 && (
-          <Card className="border-yellow-500/30">
+          <Card className="border-warning/30">
             <CardHeader>
-              <CardTitle className="text-yellow-500 flex items-center gap-2">
+              <CardTitle className="text-warning flex items-center gap-2">
                 <AlertTriangle className="h-5 w-5" />
                 {t('ImportWizardPage.reconcile.conflictsTitle', { count: conflicts.length })}
               </CardTitle>
@@ -564,9 +563,9 @@ export default function ImportWizardPage() {
                 {conflicts.map((c, idx) => (
                   <div
                     key={idx}
-                    className="flex items-start gap-3 p-3 rounded-lg bg-yellow-500/5 border border-yellow-500/20"
+                    className="flex items-start gap-3 p-3 rounded-lg bg-warning/5 border border-warning/20"
                   >
-                    <AlertTriangle className="h-4 w-4 text-yellow-500 mt-0.5 flex-shrink-0" />
+                    <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
                     <div>
                       <p className="text-sm font-medium">
                         {t('ImportWizardPage.reconcile.conflictItem', { type: c.type, tag: c.vlan_tag })}
@@ -605,7 +604,7 @@ export default function ImportWizardPage() {
                     key={vlan.tag}
                     className={cn(
                       'flex items-center justify-between p-3 rounded-lg border',
-                      hasConflict ? 'border-yellow-500/30 bg-yellow-500/5' : 'border-border',
+                      hasConflict ? 'border-warning/30 bg-warning/5' : 'border-border',
                     )}
                   >
                     <div className="flex items-center gap-3">
@@ -619,7 +618,7 @@ export default function ImportWizardPage() {
                         </p>
                       </div>
                       {hasConflict && (
-                        <Badge variant="outline" className="bg-yellow-500/10 text-yellow-500 text-xs">
+                        <Badge variant="outline" className="bg-warning/10 text-warning text-xs">
                           {t('ImportWizardPage.reconcile.conflictBadge')}
                         </Badge>
                       )}
@@ -629,7 +628,7 @@ export default function ImportWizardPage() {
                       value={decision}
                       onValueChange={(v) => setDecisions({ ...decisions, [key]: v as ReconcileDecision[string] })}
                     >
-                      <SelectTrigger className="w-40">
+                      <SelectTrigger aria-label={t('common:decision')} className="w-40">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -709,21 +708,21 @@ export default function ImportWizardPage() {
       <div className="space-y-4 max-w-2xl mx-auto">
         <Card className={cn(
           'border-2',
-          verified ? 'border-green-500/30' : 'border-yellow-500/30',
+          verified ? 'border-success/30' : 'border-warning/30',
         )}>
           <CardContent noOffset className="py-8 text-center">
             {verified ? (
               <>
-                <CheckCircle2 className="h-14 w-14 mx-auto text-green-500 mb-4" />
-                <p className="text-xl font-bold text-green-500">{t('ImportWizardPage.complete.verifiedTitle')}</p>
+                <CheckCircle2 className="h-14 w-14 mx-auto text-success mb-4" />
+                <p className="text-xl font-bold text-success">{t('ImportWizardPage.complete.verifiedTitle')}</p>
                 <p className="text-sm text-muted-foreground mt-1">
                   {t('ImportWizardPage.complete.verifiedDescription')}
                 </p>
               </>
             ) : (
               <>
-                <AlertTriangle className="h-14 w-14 mx-auto text-yellow-500 mb-4" />
-                <p className="text-xl font-bold text-yellow-500">{t('ImportWizardPage.complete.mismatchTitle')}</p>
+                <AlertTriangle className="h-14 w-14 mx-auto text-warning mb-4" />
+                <p className="text-xl font-bold text-warning">{t('ImportWizardPage.complete.mismatchTitle')}</p>
                 <p className="text-sm text-muted-foreground mt-1">
                   {t('ImportWizardPage.complete.mismatchDescription')}
                 </p>
@@ -735,15 +734,15 @@ export default function ImportWizardPage() {
         {mismatches.length > 0 && (
           <Card>
             <CardHeader>
-              <CardTitle className="text-yellow-500">{t('ImportWizardPage.complete.mismatchesTitle', { count: mismatches.length })}</CardTitle>
+              <CardTitle className="text-warning">{t('ImportWizardPage.complete.mismatchesTitle', { count: mismatches.length })}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2">
               {mismatches.map((m, idx) => (
                 <div
                   key={idx}
-                  className="flex items-start gap-3 p-3 rounded-lg bg-yellow-500/5 border border-yellow-500/20"
+                  className="flex items-start gap-3 p-3 rounded-lg bg-warning/5 border border-warning/20"
                 >
-                  <AlertTriangle className="h-4 w-4 text-yellow-500 mt-0.5 flex-shrink-0" />
+                  <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
                   <div>
                     <p className="text-sm font-medium">{t('ImportWizardPage.reconcile.vlanLabel', { tag: m.vlan_tag })}</p>
                     <p className="text-xs text-muted-foreground">{m.issue}</p>
@@ -795,10 +794,10 @@ export default function ImportWizardPage() {
 
   function renderFailed() {
     return (
-      <Card className="max-w-md mx-auto border-red-500/30">
+      <Card className="max-w-md mx-auto border-destructive/30">
         <CardContent noOffset className="py-12 text-center">
-          <XCircle className="h-14 w-14 mx-auto text-red-500 mb-4" />
-          <p className="text-xl font-bold text-red-500">
+          <XCircle className="h-14 w-14 mx-auto text-destructive mb-4" />
+          <p className="text-xl font-bold text-destructive">
             {isCancelled ? t('ImportWizardPage.failed.cancelledTitle') : t('ImportWizardPage.failed.failedTitle')}
           </p>
           <p className="text-sm text-muted-foreground mt-2">
@@ -890,7 +889,7 @@ export default function ImportWizardPage() {
       {!sessionId ? renderSiteSelection() : renderStepContent()}
 
       {/* Cancel Dialog */}
-      <Dialog open={showCancelDialog} onOpenChange={setShowCancelDialog}>
+      <Dialog open={showCancelDialog} onOpenChange={(o) => { if (!cancelMutation.isPending) setShowCancelDialog(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('ImportWizardPage.cancelDialog.title')}</DialogTitle>

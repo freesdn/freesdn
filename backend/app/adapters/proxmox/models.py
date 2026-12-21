@@ -332,6 +332,33 @@ class ProxmoxHAGroup:
 
 
 @dataclass
+class ProxmoxHARuleNode:
+    """A node an HA node-affinity rule names, with its priority (higher wins)."""
+
+    node: str
+    priority: int | None = None
+
+
+@dataclass
+class ProxmoxHARule:
+    """HA rule (Proxmox VE 9, which replaced HA groups with rules).
+
+    ``node-affinity``: where the resources run (``nodes`` with priorities; ``strict``
+    keeps them off every other node). ``resource-affinity``: resources kept together
+    (``affinity`` positive) or apart (negative).
+    """
+
+    rule: str
+    type: str
+    resources: list[str] = field(default_factory=list)
+    nodes: list[ProxmoxHARuleNode] = field(default_factory=list)
+    affinity: str = ""
+    strict: bool = False
+    disabled: bool = False
+    comment: str = ""
+
+
+@dataclass
 class ProxmoxResourcePool:
     """Resource pool."""
 

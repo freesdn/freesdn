@@ -15,17 +15,17 @@
     "itemNamePlural": "integrations",
     "actions": {
       "export": "Export",
-      "addIntegration": "Add Integration",
-      "sendTestEvent": "Send Test Event",
-      "deliveryHistory": "Delivery History",
+      "addIntegration": "Add integration",
+      "sendTestEvent": "Send test event",
+      "deliveryHistory": "Delivery history",
       "delete": "Delete",
       "replay": "Replay",
-      "replayAll": "Replay All",
+      "replayAll": "Replay all",
       "menuFor": "Actions for {{name}}"
     },
     "stats": {
       "total": {
-        "title": "Total Integrations",
+        "title": "Total integrations",
         "description": "Configured connections"
       },
       "enabled": {
@@ -56,8 +56,8 @@
       "status": "Status",
       "events": "Events",
       "deliveries7d": "Deliveries (7d)",
-      "successRate": "Success Rate",
-      "lastDelivery": "Last Delivery",
+      "successRate": "Success rate",
+      "lastDelivery": "Last delivery",
       "active": "Active"
     },
     "status": {
@@ -92,17 +92,17 @@
     "bulk": {
       "test": {
         "label": "Test",
-        "title": "Bulk Test",
+        "title": "Bulk test",
         "description": "Bulk test: not yet implemented."
       },
       "disable": {
         "label": "Disable",
-        "title": "Bulk Disable",
+        "title": "Bulk disable",
         "description": "Bulk disable: not yet implemented."
       },
       "delete": {
         "label": "Delete",
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "description": "Please delete integrations individually for safety."
       }
     },
@@ -112,19 +112,19 @@
       "urlInvalid": "Must be a valid URL"
     },
     "wizard": {
-      "title": "New Integration",
+      "title": "New integration",
       "description": "Connect FreeSDN to an external service in a few steps.",
-      "submit": "Create Integration",
+      "submit": "Create integration",
       "steps": {
-        "type": "Choose Type",
+        "type": "Choose type",
         "configure": "Configure",
-        "events": "Select Events"
+        "events": "Select events"
       },
       "fields": {
         "name": {
-          "label": "Integration Name",
+          "label": "Integration name",
           "placeholder": "Integration name",
-          "placeholderTyped": "My {{type}} Integration"
+          "placeholderTyped": "My {{type}} integration"
         },
         "url": {
           "label": "Webhook URL",
@@ -134,7 +134,7 @@
           "descDefault": "The HTTPS endpoint that will receive FreeSDN event payloads."
         },
         "secret": {
-          "label": "HMAC Secret (optional)",
+          "label": "HMAC secret (optional)",
           "placeholder": "Shared secret for request signature verification",
           "descPrefix": "FreeSDN signs each delivery with HMAC-SHA256. Verify the",
           "descSuffix": "header in your endpoint."
@@ -163,21 +163,22 @@
       }
     },
     "history": {
-      "title": "Delivery History",
+      "title": "Delivery history",
       "tabs": {
-        "deliveries": "Recent Deliveries",
-        "dlq": "Dead-Letter Queue"
+        "deliveries": "Recent deliveries",
+        "dlq": "Dead-letter queue"
       },
       "noDeliveries": "No deliveries yet",
       "attempt": "· Attempt {{n}}",
       "http": "HTTP {{code}}",
       "dlqEmpty": "No dead-letter entries · all deliveries are healthy.",
       "attemptsCount": "· {{n}} attempts",
+      "attemptsCount_one": "· {{n}} attempt",
       "unknownFailure": "Unknown failure",
       "finalAttempt": "Final attempt: {{time}}",
       "replayed": "Replayed: {{time}}"
     },
     "needsPlugin": "Needs a plugin",
-    "useNotifications": "Use Notifications"
+    "useNotifications": "Use notifications"
   }
 }

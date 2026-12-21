@@ -9,6 +9,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { humanizeValue } from '@/lib/statusText';
 import { isValid } from 'date-fns';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -33,9 +34,10 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Card,
   CardContent,
@@ -51,6 +53,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -142,7 +146,7 @@ function ServiceCard({
             <Icon className="h-4 w-4 text-primary" />
             {title}
           </CardTitle>
-          <Switch
+          <Switch aria-label={title}
             checked={isEnabled}
             onCheckedChange={(v) => onToggle(enabledField, v)}
             disabled={saving}
@@ -226,7 +230,7 @@ export default function CollectorPage() {
       toast({ title: tCommon('success') });
     },
     onError: (err: Error) => {
-      toast({ title: t('CollectorPage.toast.operationFailed'), description: err.message, variant: 'destructive' });
+      toast({ title: t('CollectorPage.toast.operationFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -366,17 +370,18 @@ export default function CollectorPage() {
                 <p className="text-sm font-medium">{t('CollectorPage.config.snmpTrap')}</p>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.port')}</Label>
-                  <Input
-                    type="number"
-                    defaultValue={config.snmp_port}
-                    onChange={(e) =>
-                      setConfigDraft((d) => ({ ...d, snmp_port: Number(e.target.value) }))
+                  <IntegerInput aria-label={t('CollectorPage.config.port')} min={1} max={65535}
+                    value={configDraft.snmp_port ?? config.snmp_port}
+                    onValueChange={(n) =>
+                      setConfigDraft((d) => ({ ...d, snmp_port: n }))
                     }
                   />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.community')}</Label>
-                  <Input
+                  <Input aria-label={t('CollectorPage.config.community')}
+                    type="password"
+                    autoComplete="new-password"
                     defaultValue={config.snmp_community}
                     onChange={(e) =>
                       setConfigDraft((d) => ({ ...d, snmp_community: e.target.value }))
@@ -388,11 +393,10 @@ export default function CollectorPage() {
                 <p className="text-sm font-medium">{t('CollectorPage.config.syslog')}</p>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.port')}</Label>
-                  <Input
-                    type="number"
-                    defaultValue={config.syslog_port}
-                    onChange={(e) =>
-                      setConfigDraft((d) => ({ ...d, syslog_port: Number(e.target.value) }))
+                  <IntegerInput aria-label={t('CollectorPage.config.port')} min={1} max={65535}
+                    value={configDraft.syslog_port ?? config.syslog_port}
+                    onValueChange={(n) =>
+                      setConfigDraft((d) => ({ ...d, syslog_port: n }))
                     }
                   />
                 </div>
@@ -401,11 +405,10 @@ export default function CollectorPage() {
                 <p className="text-sm font-medium">{t('CollectorPage.config.netflow')}</p>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.port')}</Label>
-                  <Input
-                    type="number"
-                    defaultValue={config.netflow_port}
-                    onChange={(e) =>
-                      setConfigDraft((d) => ({ ...d, netflow_port: Number(e.target.value) }))
+                  <IntegerInput aria-label={t('CollectorPage.config.port')} min={1} max={65535}
+                    value={configDraft.netflow_port ?? config.netflow_port}
+                    onValueChange={(n) =>
+                      setConfigDraft((d) => ({ ...d, netflow_port: n }))
                     }
                   />
                 </div>
@@ -414,21 +417,19 @@ export default function CollectorPage() {
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <div className="space-y-1">
                 <Label className="text-xs">{t('CollectorPage.config.logRetention')}</Label>
-                <Input
-                  type="number"
-                  defaultValue={config.log_retention_days}
-                  onChange={(e) =>
-                    setConfigDraft((d) => ({ ...d, log_retention_days: Number(e.target.value) }))
+                <IntegerInput aria-label={t('CollectorPage.config.logRetention')} min={1}
+                  value={configDraft.log_retention_days ?? config.log_retention_days}
+                  onValueChange={(n) =>
+                    setConfigDraft((d) => ({ ...d, log_retention_days: n }))
                   }
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">{t('CollectorPage.config.flowRetention')}</Label>
-                <Input
-                  type="number"
-                  defaultValue={config.flow_retention_days}
-                  onChange={(e) =>
-                    setConfigDraft((d) => ({ ...d, flow_retention_days: Number(e.target.value) }))
+                <IntegerInput aria-label={t('CollectorPage.config.flowRetention')} min={1}
+                  value={configDraft.flow_retention_days ?? config.flow_retention_days}
+                  onValueChange={(n) =>
+                    setConfigDraft((d) => ({ ...d, flow_retention_days: n }))
                   }
                 />
               </div>
@@ -437,7 +438,7 @@ export default function CollectorPage() {
               <Label className="text-xs">
                 {tSettings('SettingsPage.security.access.ipWhitelistLabel')}
               </Label>
-              <Textarea
+              <Textarea spellCheck={false} aria-label={tSettings('SettingsPage.security.access.ipWhitelistLabel')}
                 rows={4}
                 className="font-mono text-xs"
                 placeholder={tSettings('SettingsPage.security.access.ipWhitelistPlaceholder')}
@@ -485,12 +486,12 @@ export default function CollectorPage() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-2xl font-bold">{(statsData.total ?? 0).toLocaleString()}</p>
+              <p className="text-2xl font-bold">{(statsData.total ?? 0).toLocaleString(formatLocale())}</p>
               <div className="mt-2 space-y-1">
                 {(statsData.by_source_type ?? []).map((s) => (
                   <div key={s.source_type} className="flex justify-between text-xs text-muted-foreground">
-                    <span>{s.source_type}</span>
-                    <span>{s.count.toLocaleString()}</span>
+                    <span>{t(`CollectorPage.sourceTypes.${s.source_type}`, { defaultValue: humanizeValue(s.source_type) })}</span>
+                    <span>{s.count.toLocaleString(formatLocale())}</span>
                   </div>
                 ))}
               </div>
@@ -506,7 +507,7 @@ export default function CollectorPage() {
               {(statsData.by_severity ?? []).slice(0, 6).map((s) => (
                 <div key={s.severity} className="flex items-center justify-between">
                   <SeverityBadge severity={s.severity} />
-                  <span className="text-sm">{s.count.toLocaleString()}</span>
+                  <span className="text-sm">{s.count.toLocaleString(formatLocale())}</span>
                 </div>
               ))}
             </CardContent>
@@ -521,7 +522,7 @@ export default function CollectorPage() {
               {(statsData.top_sources ?? []).slice(0, 5).map((s) => (
                 <div key={s.source_ip} className="flex justify-between text-xs">
                   <span className="font-mono">{s.source_ip}</span>
-                  <span className="text-muted-foreground">{s.count.toLocaleString()}</span>
+                  <span className="text-muted-foreground">{s.count.toLocaleString(formatLocale())}</span>
                 </div>
               ))}
             </CardContent>
@@ -552,6 +553,8 @@ export default function CollectorPage() {
                 </div>
               ))}
             </div>
+          ) : logsError && !(recentLogs?.logs ?? []).length ? (
+            <ErrorState onRetry={() => void refetchLogs()} variant="card" />
           ) : recentLogs && (recentLogs.logs ?? []).length > 0 ? (
             <Table>
               <TableHeader>
@@ -568,8 +571,8 @@ export default function CollectorPage() {
                   <TableRow key={log.id}>
                     <TableCell className="text-xs text-muted-foreground font-mono">
                       {log.timestamp && isValid(new Date(log.timestamp))
-                        ? new Date(log.timestamp).toLocaleTimeString()
-                        : '—'}
+                        ? formatDateTime(new Date(log.timestamp), 'time')
+                        : '-'}
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className="text-xs">

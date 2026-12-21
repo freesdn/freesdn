@@ -21,9 +21,13 @@ import {
   Save, Plug, Loader2, Trash2, Eye, EyeOff,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { DisabledReason } from '@/components/ui/disabled-reason';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { IntegerInput } from '@/components/ui/integer-input';
+import { Label, RequiredMark } from '@/components/ui/label';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Separator } from '@/components/ui/separator';
 import { useConfirm } from '@/hooks';
 import type { PBXSystem } from '../types';
@@ -34,6 +38,20 @@ export interface PBXSettingsTabProps {
   updatePBXMutation: UseMutationResult<any, unknown, any, unknown>;
   connectMutation: UseMutationResult<any, unknown, void, unknown>;
   deletePBXMutation: UseMutationResult<any, unknown, void, unknown>;
+}
+
+/** The form as the saved PBX fills it: the starting values, and what "unsaved changes" is measured against. */
+function formFromPbx(pbx: PBXSystem) {
+  const s = (pbx.settings || {}) as Record<string, string>;
+  return {
+    name: pbx.name,
+    ip_address: pbx.ip_address || '',
+    api_port: pbx.api_port || 443,
+    sip_port: pbx.sip_port || 5060,
+    description: pbx.description || '',
+    api_username: s.api_username || '',
+    api_password: s.api_password || '',
+  };
 }
 
 export function PBXSettingsTab({
@@ -54,19 +72,25 @@ export function PBXSettingsTab({
 
   useEffect(() => {
     if (pbx && !settingsInitialized) {
-      const s = (pbx.settings || {}) as Record<string, string>;
-      setSettingsForm({
-        name: pbx.name,
-        ip_address: pbx.ip_address || '',
-        api_port: pbx.api_port || 443,
-        sip_port: pbx.sip_port || 5060,
-        description: pbx.description || '',
-        api_username: s.api_username || '',
-        api_password: s.api_password || '',
-      });
+      setSettingsForm(formFromPbx(pbx));
       setSettingsInitialized(true);
     }
   }, [pbx, settingsInitialized]);
+
+  // Test connection checks the SAVED settings (the server's connect call takes no values). With edits on screen a pass
+  // would say nothing about them, so the button waits for Save. Name and description do not change the connection.
+  const saved = pbx ? formFromPbx(pbx) : null;
+  const unsavedConnection = !!saved && settingsInitialized && (
+    settingsForm.ip_address.trim() !== saved.ip_address || settingsForm.api_port !== saved.api_port
+    || settingsForm.api_username.trim() !== saved.api_username || settingsForm.api_password !== saved.api_password
+  );
+
+  // A new address or API port forgets every saved credential, the AMI and ARI secrets included (service.update_pbx
+  // "retarget"); a save without a new password is refused when any was saved. The reply never says which are saved,
+  // so the form says so rather than requiring a password a PBX without credentials does not need.
+  const retarget = !!saved && settingsInitialized && (
+    settingsForm.ip_address.trim() !== saved.ip_address || settingsForm.api_port !== saved.api_port
+  );
 
   return (
     <div className="space-y-6">
@@ -78,52 +102,55 @@ export function PBXSettingsTab({
         <CardContent className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div className="grid gap-2">
-              <Label>{t('PBXSettingsTab.fields.displayName')}</Label>
-              <Input value={settingsForm.name}
+              <Label>{t('PBXSettingsTab.fields.displayName')}<RequiredMark /></Label>
+              <Input required aria-label={t('PBXSettingsTab.fields.displayName')} value={settingsForm.name}
                 onChange={(e) => setSettingsForm({ ...settingsForm, name: e.target.value })} />
             </div>
             <div className="grid gap-2">
               <Label>{t('PBXSettingsTab.fields.description')}</Label>
-              <Input value={settingsForm.description}
+              <Input aria-label={t('PBXSettingsTab.fields.description')} value={settingsForm.description}
                 onChange={(e) => setSettingsForm({ ...settingsForm, description: e.target.value })} />
             </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             <div className="grid gap-2">
-              <Label>{t('PBXSettingsTab.fields.ipAddress')}</Label>
-              <Input value={settingsForm.ip_address}
+              <Label>{t('PBXSettingsTab.fields.ipAddress')}<RequiredMark /></Label>
+              <CheckedInput required check="address" aria-label={t('PBXSettingsTab.fields.ipAddress')} value={settingsForm.ip_address}
                 onChange={(e) => setSettingsForm({ ...settingsForm, ip_address: e.target.value })} />
             </div>
             <div className="grid gap-2">
               <Label>{t('PBXSettingsTab.fields.apiPort')}</Label>
-              <Input type="number" value={settingsForm.api_port}
-                onChange={(e) => setSettingsForm({ ...settingsForm, api_port: parseInt(e.target.value) || 443 })} />
+              <IntegerInput aria-label={t('PBXSettingsTab.fields.apiPort')} min={1} max={65535} value={settingsForm.api_port}
+                onValueChange={(n) => setSettingsForm({ ...settingsForm, api_port: n })} />
             </div>
             <div className="grid gap-2">
               <Label>{t('PBXSettingsTab.fields.sipPort')}</Label>
-              <Input type="number" value={settingsForm.sip_port}
-                onChange={(e) => setSettingsForm({ ...settingsForm, sip_port: parseInt(e.target.value) || 5060 })} />
+              <IntegerInput aria-label={t('PBXSettingsTab.fields.sipPort')} min={1} max={65535} value={settingsForm.sip_port}
+                onValueChange={(n) => setSettingsForm({ ...settingsForm, sip_port: n })} />
             </div>
           </div>
           <Separator />
-          <h4 className="text-sm font-medium">{t('PBXSettingsTab.auth.heading')}</h4>
+          <h3 className="text-sm font-medium">{t('PBXSettingsTab.auth.heading')}</h3>
           <div className="grid grid-cols-2 gap-4">
             <div className="grid gap-2">
               <Label>{t('PBXSettingsTab.fields.username')}</Label>
-              <Input value={settingsForm.api_username}
+              <Input aria-label={t('PBXSettingsTab.fields.username')} value={settingsForm.api_username}
                 onChange={(e) => setSettingsForm({ ...settingsForm, api_username: e.target.value })} />
             </div>
             <div className="grid gap-2">
               <Label>{t('PBXSettingsTab.fields.password')}</Label>
               <div className="relative">
-                <Input
+                <Input className="pr-10" aria-label={t('PBXSettingsTab.fields.password')}
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
                   value={settingsForm.api_password}
                   onChange={(e) => setSettingsForm({ ...settingsForm, api_password: e.target.value })}
                 />
                 <button
                   type="button"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-pressed={showPassword}
+                  aria-label={showPassword ? t('common:hidePassword') : t('common:showPassword')}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setShowPassword(!showPassword)}
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -131,44 +158,55 @@ export function PBXSettingsTab({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-3 pt-2">
+          {retarget && (
+            <p role="status" className={settingsForm.api_password ? 'text-xs text-muted-foreground' : 'text-xs text-warning'}>
+              {t('PBXSettingsTab.retargetForgetsCredentials')}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-3 pt-2">
             <Button
               onClick={() => updatePBXMutation.mutate({
-                name: settingsForm.name,
-                ip_address: settingsForm.ip_address,
+                name: settingsForm.name.trim(),
+                ip_address: settingsForm.ip_address.trim(),
                 api_port: settingsForm.api_port,
                 sip_port: settingsForm.sip_port,
-                description: settingsForm.description || undefined,
-                api_username: settingsForm.api_username || undefined,
+                // An emptied description or username is sent empty, which the server stores as cleared (an empty
+                // username means the default login). Leaving them out kept the old value while the page said saved.
+                // The password is never read back, so an empty box means "keep the current one".
+                description: settingsForm.description.trim(),
+                api_username: settingsForm.api_username.trim(),
                 api_password: settingsForm.api_password || undefined,
               })}
-              disabled={updatePBXMutation.isPending}
+              // The add form requires a name and an address; saving them emptied left a PBX FreeSDN could not reach.
+              disabled={updatePBXMutation.isPending || !settingsForm.name.trim() || !settingsForm.ip_address.trim() || netProblem('address', settingsForm.ip_address)}
             >
               {updatePBXMutation.isPending
                 ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                 : <Save className="h-4 w-4 mr-2" />}
               {t('PBXSettingsTab.actions.saveSettings')}
             </Button>
-            <Button variant="outline"
-              onClick={() => connectMutation.mutate()}
-              disabled={connectMutation.isPending}
-            >
-              {connectMutation.isPending
-                ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                : <Plug className="h-4 w-4 mr-2" />}
-              {t('PBXSettingsTab.actions.testConnection')}
-            </Button>
+            <DisabledReason reason={unsavedConnection ? t('PBXSettingsTab.actions.testNeedsSave') : undefined}>
+              <Button variant="outline"
+                onClick={() => connectMutation.mutate()}
+                disabled={connectMutation.isPending || unsavedConnection}
+              >
+                {connectMutation.isPending
+                  ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  : <Plug className="h-4 w-4 mr-2" />}
+                {t('PBXSettingsTab.actions.testConnection')}
+              </Button>
+            </DisabledReason>
           </div>
         </CardContent>
       </Card>
 
-      <Card className="border-red-500/20">
+      <Card className="border-destructive/20">
         <CardHeader>
-          <CardTitle className="text-red-600">{t('PBXSettingsTab.dangerZone.title')}</CardTitle>
+          <CardTitle className="text-destructive">{t('PBXSettingsTab.dangerZone.title')}</CardTitle>
           <CardDescription>{t('PBXSettingsTab.dangerZone.description')}</CardDescription>
         </CardHeader>
         <CardContent>
-          <Button variant="destructive" size="sm"
+          <Button disabled={deletePBXMutation.isPending} variant="destructive" size="sm"
             onClick={async () => {
               const ok = await confirm({
                 title: t('VoIPPage.confirm.deletePbxTitle', { name: pbxName }),
@@ -182,7 +220,7 @@ export function PBXSettingsTab({
               }
             }}
           >
-            <Trash2 className="h-4 w-4 mr-2" /> {t('PBXSettingsTab.actions.deletePBX')}
+            {deletePBXMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Trash2 className="h-4 w-4 mr-2" />} {t('PBXSettingsTab.actions.deletePBX')}
           </Button>
         </CardContent>
       </Card>

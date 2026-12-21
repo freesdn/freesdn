@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.models.devices import Device
 from app.models.enterprise import (
@@ -501,7 +502,7 @@ async def _execute_on_device(
             job,
             device_id,
             "failed",
-            error=str(exc),
+            error=reply_text(str(exc)),
             duration_ms=duration_ms,
         )
 
@@ -604,14 +605,18 @@ async def _push_config_to_device(
     *,
     actor_id: UUID | None = None,
 ) -> None:
-    """Push resolved config to a single device via its adapter."""
-    adapter = _adapter_for_device(device)
+    """Push resolved config to a single device via its adapter.
+
+    A firewall gateway's row gets the same records-only refusal as any other device:
+    it said "has no controller" instead (lab, 2026-12-10), which named the wrong reason.
+    """
+    adapter, _target = await _bulk_adapter(db, device)
     # Checked before anything is resolved, staged or sent: no adapter
     # implements push_full_config yet, so a bulk config push cannot apply
     # anywhere. The reason is the device's result in the job.
     from app.services.device_writes import FullConfigPushUnsupported, full_config_push_refusal
 
-    refusal = full_config_push_refusal(adapter, "Bulk config push")
+    refusal = full_config_push_refusal(adapter, "Bulk config push", records_only=True)
     if refusal is not None:
         raise FullConfigPushUnsupported(refusal)
     _require_adapter_capability(
@@ -660,11 +665,54 @@ async def _push_config_to_device(
             logger.info("Device %s already compliant", device.id)
 
 
+async def _gateway_of(db: AsyncSession, device: Device) -> Any | None:
+    """The firewall gateway a ``gateway:<id>`` device row stands for: the live gateway
+    of the device's organization, else None (the row is not a gateway's)."""
+    from app.modules.firewall.models import GatewayConnection
+
+    prefix, _, raw_id = (getattr(device, "external_id", None) or "").partition(":")
+    if prefix != "gateway" or getattr(device, "controller", None) is not None:
+        return None
+    try:
+        gateway_id = UUID(raw_id)
+    except ValueError:
+        return None
+    gw = (
+        await db.execute(
+            select(GatewayConnection).where(
+                GatewayConnection.id == gateway_id,
+                GatewayConnection.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    org_id = getattr(getattr(device, "site", None), "organization_id", None)
+    if gw is None or gw.org_id != org_id:
+        return None
+    return gw
+
+
+async def _bulk_adapter(db: AsyncSession, device: Device) -> tuple[Any, str]:
+    """The adapter a bulk operation reaches ``device`` through, and the id that adapter
+    knows it by. A firewall gateway's device row (``gateway:<id>``) has no controller:
+    it goes through the gateway's own adapter, as the gateway pages do. Any other
+    device goes through its controller."""
+    gw = await _gateway_of(db, device)
+    if gw is not None:
+        from app.modules.gateway.adapter_helpers import build_adapter
+
+        return build_adapter(gw), str(gw.id)
+    return _adapter_for_device(device), device.external_id or device.mac_address
+
+
 async def _reboot_device(db: AsyncSession, device: Device, *, actor_id: UUID | None = None) -> None:
-    """Reboot a device via its adapter (an audited action)."""
+    """Reboot a device via its adapter (an audited action).
+
+    Every gateway in a bulk reboot failed with "has no controller", so a reboot across
+    the firewalls reached none of them (lab, 2026-12-10); see ``_bulk_adapter``.
+    """
     from app.services.device_writes import device_action
 
-    adapter = _adapter_for_device(device)
+    adapter, target = await _bulk_adapter(db, device)
     # The interface is ``reboot_device(device_id)``. This probed for a bare
     # ``reboot()``, which no adapter the factory returns implements, so every
     # bulk reboot raised NotImplementedError and was recorded as a device
@@ -674,7 +722,11 @@ async def _reboot_device(db: AsyncSession, device: Device, *, actor_id: UUID | N
 
     async def _reboot() -> Any:
         async with adapter:
-            return await adapter.reboot_device(device.external_id or device.mac_address)
+            return await adapter.reboot_device(target)
+
+    async def _still_writable() -> None:
+        # Again in the device's turn, on the switch as it is now (RO-1).
+        _refuse_in_read_only_mode(device, "reboot")
 
     result = await device_action(
         db,
@@ -683,6 +735,7 @@ async def _reboot_device(db: AsyncSession, device: Device, *, actor_id: UUID | N
         action="reboot_device",
         parameters={"source": "bulk operation"},
         perform=_reboot,
+        recheck=_still_writable,
     )
     _raise_if_adapter_failed(result, device, "reboot")
     logger.info("Reboot sent to device %s", device.id)

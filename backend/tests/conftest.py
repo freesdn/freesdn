@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-from collections.abc import AsyncGenerator
+import time
+from collections.abc import AsyncGenerator, Callable
 
 import pytest
 import pytest_asyncio
@@ -132,6 +133,21 @@ def _backup_files_may_live_in_the_temp_dir(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(settings, "BACKUP_LOCAL_EXTRA_ROOTS", tempfile.gettempdir())
 
 
+@pytest.fixture(autouse=True)
+def _backup_archives_are_not_judged_against_the_real_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run each test with the backup completeness check off.
+
+    It is on in every real process: an archive is complete only when every real
+    module's contributor collected. Backup tests register their own contributors.
+    The check's own tests switch it on.
+    """
+    import app.services.backup_contributors.completeness as completeness
+
+    monkeypatch.setattr(completeness, "_required", False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _slot_store_is_bound_before_any_test_stubs_redis() -> None:
     """Bind the shared slot/lock client to the real Valkey once, up front.
@@ -168,6 +184,39 @@ def _device_slots_are_private_to_each_test(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.fixture(autouse=True)
+def _a_faked_read_only_switch_is_not_refreshed_from_the_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A test that fakes the read-only decision is not refreshed from the real stores.
+
+    The gates read the switch again before they act (``refresh_adapter_read_only``),
+    which reads Valkey and Postgres and may write them (a refill, a promotion). A test
+    that replaced the decision (``is_adapter_read_only`` or the staging service's
+    ``is_read_only``) has nothing to learn from that read, and could leave values in the
+    shared stores for the next test (RO-1). A test of the refresh itself
+    fakes the stores instead and keeps the real decision, so its refresh still runs.
+    """
+    import app.core.runtime_flags as rf
+    from app.services.adapter_staging import AdapterStagingService
+
+    real_refresh = rf.refresh_adapter_read_only
+    real_decision = rf.is_adapter_read_only
+    real_gate = AdapterStagingService.__dict__["is_read_only"]
+
+    async def _refresh() -> None:
+        if (
+            rf.is_adapter_read_only is not real_decision
+            or AdapterStagingService.__dict__["is_read_only"] is not real_gate
+        ):
+            return
+        await real_refresh()
+
+    monkeypatch.setattr(rf, "refresh_adapter_read_only", _refresh)
+    # A test that fails a forced read leaves the switch unverified for the next test.
+    monkeypatch.setattr(rf, "_unverified_after", None)
+
+
+@pytest.fixture(autouse=True)
 def _device_write_records_join_the_test_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
     """Write staging-ledger rows and device-action audit records in the caller's session.
 
@@ -185,3 +234,58 @@ def _device_write_records_join_the_test_transaction(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(
         device_writes, "ledger_session_factory", lambda db: contextlib.nullcontext(db)
     )
+
+
+class _MemoryStore:
+    """The few Valkey calls the login backoff makes, in memory, for one test. A key
+    set with ``ex`` (or given one by ``expire``) is gone after it, as in Valkey: a
+    store that kept it hid every expiry from the tests (row 126)."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.data: dict[str, str] = {}
+        self.until: dict[str, float] = {}
+        self._clock = clock
+
+    def _live(self, key: str) -> bool:
+        if key in self.until and self._clock() >= self.until[key]:
+            self.data.pop(key, None)
+            self.until.pop(key, None)
+        return key in self.data
+
+    def get(self, key: str) -> str | None:
+        return self.data.get(key) if self._live(key) else None
+
+    def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool | None:
+        if nx and self._live(key):
+            return None
+        self.data[key] = value
+        self.until.pop(key, None)
+        if ex is not None:
+            self.until[key] = self._clock() + ex
+        return True
+
+    def delete(self, key: str) -> None:
+        self.data.pop(key, None)
+        self.until.pop(key, None)
+
+    def incr(self, key: str) -> int:
+        self._live(key)
+        self.data[key] = str(int(self.data.get(key) or 0) + 1)
+        return int(self.data[key])
+
+    def expire(self, key: str, seconds: int) -> bool:
+        if not self._live(key):
+            return False
+        self.until[key] = self._clock() + seconds
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _login_backoff_in_memory(monkeypatch):
+    """Each test starts with no refused logins: app/core/login_backoff.py keeps them in
+    Valkey across processes, and tests reuse the same fake hosts and credentials."""
+    from app.core import login_backoff as lb
+
+    store = _MemoryStore()
+    monkeypatch.setattr(lb.login_backoff, "_redis_factory", lambda: store)
+    return store

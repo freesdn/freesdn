@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db, require_min_role
-from app.core.dependencies import CurrentUser
+from app.core.dependencies import CurrentUser, changes_nothing
 from app.modules.hypervisor.firewall_schemas import (
     FirewallOperationRequest,
     FirewallOperationResponse,
@@ -20,7 +20,9 @@ router = APIRouter()
 
 
 @router.post(
-    "/controllers/{controller_id}/firewall/operations/review", response_model=FirewallReviewResponse
+    "/controllers/{controller_id}/firewall/operations/review",
+    response_model=FirewallReviewResponse,
+    dependencies=[Depends(changes_nothing)],
 )
 async def review_firewall_operation(
     controller_id: UUID,

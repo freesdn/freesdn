@@ -117,9 +117,9 @@ it.each(['pending-probe', 'retained-probe', 'pending-list'] as const)(
   'real logout clears singleton cache and protected route: %s', async kind => {
     const held = kind === 'retained-probe' ? undefined : gate(kind === 'pending-list' ? list : probe);
     mount();
-    if (kind !== 'pending-list') await action('Test Connection');
+    if (kind !== 'pending-list') await action('Test connection');
     if (held) await waitFor(() => expect(held.entered).toHaveBeenCalledOnce());
-    else expect(await screen.findByRole('dialog', { name: 'Connection Test Passed' })).toBeInTheDocument();
+    else expect(await screen.findByRole('dialog', { name: 'Connection test passed' })).toBeInTheDocument();
     await act(async () => { await useAuthStore.getState().logout(); });
     expect(await screen.findByRole('heading', { name: 'Owned login destination' })).toBeInTheDocument();
     expect(requests.filter(config => config.url === '/auth/logout')).toHaveLength(1);
@@ -159,7 +159,7 @@ it.each([
   ['user', 'success'], ['organization', 'success'], ['user', 'error'], ['organization', 'error'],
 ] as const)('late delete completion does not notify a new identity: %s %s', async (transition, outcome) => {
   deleteError = outcome === 'error'; const held = gate(deletion); mount(); await action('Delete');
-  const dialog = await screen.findByRole('dialog', { name: 'Delete Storage Location' });
+  const dialog = await screen.findByRole('dialog', { name: 'Delete storage location' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(held.entered).toHaveBeenCalledOnce());
   await refresh(transition); notification.toast.mockClear();
@@ -174,5 +174,5 @@ it.each([
   // Observe real late callback behavior; a sent delete may already have committed.
   expect(requests.filter(deletion)).toHaveLength(1);
   expect(notification.toast).not.toHaveBeenCalled();
-  expect(screen.queryByRole('dialog', { name: 'Delete Storage Location' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: 'Delete storage location' })).not.toBeInTheDocument();
 });

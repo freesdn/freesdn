@@ -52,6 +52,16 @@ function looksLikePendingChange(data: unknown): boolean {
   );
 }
 
+// A write whose answer was lost (HTTP 502, error.type "outcome_unknown") may or may not have changed the device or
+// controller. Whatever the page shows may now be stale either way, so every query on screen is refetched, whichever
+// page made the write and whether or not it has its own onError. Read from the response body directly: this module
+// stays free of axios and api imports.
+export function isOutcomeUnknownError(error: unknown): boolean {
+  const body = (error as { response?: { data?: unknown } } | null)?.response?.data;
+  const inner = (body as { error?: { type?: unknown } } | null | undefined)?.error;
+  return typeof inner === 'object' && inner !== null && inner.type === 'outcome_unknown';
+}
+
 const mutationCache = new MutationCache({
   onSuccess: (data, _variables, _context, mutation) => {
     if (looksLikePendingChange(data)) {
@@ -68,6 +78,7 @@ const mutationCache = new MutationCache({
   // The toast is dispatched through toastBridge so this non-React module stays
   // free of React/i18n/axios imports (and the import cycle that would create).
   onError: (error, _variables, _context, mutation) => {
+    if (isOutcomeUnknownError(error)) void queryClient.invalidateQueries();
     if (mutation.options.onError) return;
     emitMutationError(error);
   },

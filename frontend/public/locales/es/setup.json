@@ -138,11 +138,11 @@
   },
   "CompleteStep": {
     "progress": {
-      "finalizing": "Finalizando la configuración...",
-      "installingSampleData": "Instalando datos de muestra (esto puede tardar un momento)...",
-      "installingAndDiscovery": "Instalando datos de muestra e iniciando el descubrimiento...",
-      "startingDiscovery": "Iniciando el descubrimiento de dispositivos...",
-      "enablingMonitorOnly": "Habilitando el modo solo monitoreo (solo lectura)..."
+      "finalizing": "Finalizando la configuración…",
+      "installingSampleData": "Instalando datos de muestra (esto puede tardar un momento)…",
+      "installingAndDiscovery": "Instalando datos de muestra e iniciando el descubrimiento…",
+      "startingDiscovery": "Iniciando el descubrimiento de dispositivos…",
+      "enablingMonitorOnly": "Habilitando el modo solo monitoreo (solo lectura)…"
     },
     "errors": {
       "failed": "No se pudo completar la configuración",
@@ -160,7 +160,8 @@
       "organization": "Organización",
       "modulesEnabled": "Módulos habilitados",
       "controllersAdded": "Controladores agregados",
-      "devicesCount": "({{count}} dispositivos)"
+      "devicesCount": "({{count}} dispositivos)",
+      "devicesCount_one": "({{count}} dispositivo)"
     },
     "review": {
       "heading": "¡Ya casi terminas!",
@@ -168,7 +169,7 @@
       "administrator": "Administrador",
       "enabledModules": "Módulos habilitados",
       "controllers": "Controladores",
-      "controllersFound": "{{controllers}} controlador(es), {{devices}} dispositivo(s) encontrados",
+      "controllersFound": "Controladores: {{controllers}} · Dispositivos: {{devices}}",
       "noControllers": "Ninguno agregado (puedes agregarlos más tarde)",
       "accessMode": "Modo de acceso",
       "accessModeManage": "Gestionar (lectura y escritura)",
@@ -183,7 +184,7 @@
     },
     "actions": {
       "goToLogin": "Ir a inicio de sesión",
-      "completing": "Completando la configuración...",
+      "completing": "Completando la configuración…",
       "complete": "Completar configuración"
     }
   },
@@ -192,7 +193,9 @@
     "subtitle": "Conéctese a los controladores de dispositivos para empezar a gestionar su red (opcional)",
     "addedControllers": "Controladores agregados",
     "devicesCount": "{{count}} dispositivos",
+    "devicesCount_one": "{{count}} dispositivo",
     "testSuccess": "¡Conexión exitosa! Se encontraron {{count}} dispositivos",
+    "testSuccess_one": "¡Conexión exitosa! Se encontró {{count}} dispositivo",
     "cloud": "nube",
     "regionCloud": "nube {{region}}",
     "errors": {
@@ -229,9 +232,9 @@
       "regionUsEast": "Este de EE. UU. (use1)",
       "regionEuWest": "Oeste de Europa (euw1)",
       "regionAsiaPacific": "Asia-Pacífico (aps1)",
-      "clientId": "Client ID *",
+      "clientId": "ID de cliente *",
       "clientIdPlaceholder": "Desde Omada → Integración de plataforma → OpenAPI",
-      "clientSecret": "Client Secret *",
+      "clientSecret": "Secreto de cliente *",
       "omadaId": "ID del controlador Omada (omadacId) *",
       "omadaIdPlaceholder": "p. ej., 7f1346dcd01b17a65ad23024e55effe5",
       "omadaIdHintBefore": "Encuéntrelo en la URL de Omada Cloud como el parámetro ",
@@ -242,7 +245,7 @@
     },
     "actions": {
       "testConnection": "Probar conexión",
-      "probingSites": "Detectando sitios...",
+      "probingSites": "Detectando sitios…",
       "nextBindSites": "Siguiente: vincular sitios",
       "addController": "Agregar controlador",
       "cancel": "Cancelar",
@@ -303,9 +306,9 @@
       "label": "Migraciones",
       "upToDate": "Esquema actualizado",
       "countDetail": "{{applied}} aplicadas, {{pending}} pendientes",
-      "running": "Ejecutando...",
+      "running": "Ejecutando…",
       "runningBanner": {
-        "title": "Ejecutando migraciones de la base de datos...",
+        "title": "Ejecutando migraciones de la base de datos…",
         "description": "Esto crea todos los esquemas y tablas. Puede tardar hasta un minuto."
       }
     },
@@ -335,6 +338,7 @@
     "selected": {
       "label": "Seleccionados:",
       "count": "{{count}} módulos",
+      "count_one": "{{count}} módulo",
       "hint": "Puede habilitar o deshabilitar módulos más adelante en Configuración"
     },
     "actions": {

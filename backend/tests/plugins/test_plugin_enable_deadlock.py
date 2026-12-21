@@ -158,20 +158,33 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(ep, "capture_plugin_mutation_authority", capture)
 
-    async def _fake_start_everywhere(plugin_id, session, app=None):
+    async def _fake_start_everywhere(plugin_id, session, app=None, **_kwargs):
         # Exactly what load_plugin does: re-acquire the per-plugin lock.
         state["held_during_start"] = plugin_loader.lifecycle_lock(plugin_id).locked()
         async with plugin_loader.lifecycle_lock(plugin_id):
             state["started"] = True
 
-    async def _fake_start_for_org(plugin_id, org_id, session, app=None):
+    async def _fake_start_for_org(plugin_id, org_id, session, app=None, **_kwargs):
         await _fake_start_everywhere(plugin_id, session, app)
 
     async def _no_audit(*_args, **_kwargs):
         return None
 
+    async def _installed(*_args, **_kwargs):
+        return (True, "installed")
+
+    async def _none_turned_off(*_args, **_kwargs):
+        return set()
+
     monkeypatch.setattr(ep, "_start_plugin_everywhere", _fake_start_everywhere)
     monkeypatch.setattr(ep, "_start_plugin_for_org", _fake_start_for_org)
+    # What stands after the start is read again; these fakes run no SQL.
+    async def _installed_row(*args):
+        state = await _installed(*args)
+        return None if state is None else (state[0], state[1], "1.0.0")
+
+    monkeypatch.setattr(ep, "_plugin_row_now", _installed_row)
+    monkeypatch.setattr(ep, "_get_disabled_org_ids", _none_turned_off)
     monkeypatch.setattr(ep, "_audit_plugin_lifecycle", _no_audit)
     # A fresh lock per test, so a lock leaked by one test cannot decide another.
     plugin_loader._lifecycle_locks.pop(PLUGIN_ID, None)

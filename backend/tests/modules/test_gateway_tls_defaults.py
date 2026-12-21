@@ -32,7 +32,13 @@ POLICIES = ["omitted", True, False]
 
 def payload(vendor: str, choice: str | bool) -> dict:
     body = {"vendor": vendor, "host": "192.168.77.77", "port": 443}
-    body.update({"api_key": "synthetic-key", "api_secret": "synthetic-secret"} if vendor in ("opnsense", "pfsense") else {"username": "synthetic-user", "password": "synthetic-secret"})
+    # pfSense REST API v2 takes a key alone (no secret); OPNsense a key and secret.
+    if vendor == "opnsense":
+        body.update({"api_key": "synthetic-key", "api_secret": "synthetic-secret"})
+    elif vendor == "pfsense":
+        body.update({"api_key": "synthetic-key"})
+    else:
+        body.update({"username": "synthetic-user", "password": "synthetic-secret"})
     if choice != "omitted":
         body["verify_ssl"] = choice
     return body

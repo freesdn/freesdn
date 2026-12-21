@@ -42,15 +42,15 @@ describe('actual archive page authority affordances', () => {
   it.each(principals)('offers appropriate creation controls for %s', async principal => {
     fixture.mount(principal);
     await screen.findByRole('checkbox', { name: 'Select Owned archive ' + backupId });
-    const button = screen.getByRole('button', { name: 'New Backup' });
+    const button = screen.getByRole('button', { name: 'New backup' });
     const admin = ['super_admin', 'org_admin'].includes(principal);
     expect(button).toHaveProperty('disabled', !admin);
     fireEvent.click(button);
     if (!admin) {
-      expect(screen.queryByRole('dialog', { name: 'Create New Backup' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Create new backup' })).not.toBeInTheDocument();
       return;
     }
-    const dialog = await screen.findByRole('dialog', { name: 'Create New Backup' });
+    const dialog = await screen.findByRole('dialog', { name: 'Create new backup' });
     const toggle = within(dialog).getByRole('switch', { name: /Full (backup|vault)/ });
     expect(toggle).toHaveProperty('disabled', principal !== 'super_admin');
     if (principal === 'org_admin') expect(within(dialog).getByText('Only a super administrator can create or download a full vault.')).toBeInTheDocument();
@@ -59,19 +59,19 @@ describe('actual archive page authority affordances', () => {
   it.each(['demotion', 'logout', 'organization change'])('discards a sensitive open form on %s', async change => {
     fixture.mount('super_admin');
     await screen.findByRole('checkbox', { name: 'Select Owned archive ' + backupId });
-    fireEvent.click(screen.getByRole('button', { name: 'New Backup' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Create New Backup' });
+    fireEvent.click(screen.getByRole('button', { name: 'New backup' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create new backup' });
     fireEvent.click(within(dialog).getByRole('switch', { name: /Full (backup|vault)/ }));
     const phrase = within(dialog).getByLabelText('Backup passphrase');
     fireEvent.change(phrase, { target: { value: 'Owned unsent sensitive passphrase' } });
     const next = change === 'logout' ? null : change === 'demotion' ? identity('org_admin') : { ...identity('super_admin')!, organization_id: otherId };
     await act(async () => { useAuthStore.setState({ user: next, isAuthenticated: next !== null }); });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create New Backup' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create new backup' })).not.toBeInTheDocument());
     expect(created()).toHaveLength(0);
     expect(fixture.state.requests.filter(request => request.method === 'post')).toHaveLength(0);
     await act(async () => { useAuthStore.setState({ user: identity('super_admin'), isAuthenticated: true }); });
-    fireEvent.click(screen.getByRole('button', { name: 'New Backup' }));
-    const reopened = await screen.findByRole('dialog', { name: 'Create New Backup' });
+    fireEvent.click(screen.getByRole('button', { name: 'New backup' }));
+    const reopened = await screen.findByRole('dialog', { name: 'Create new backup' });
     fireEvent.click(within(reopened).getByRole('switch', { name: /Full (backup|vault)/ }));
     expect(within(reopened).getByLabelText('Backup passphrase')).toHaveValue('');
   });

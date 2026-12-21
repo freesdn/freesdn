@@ -31,6 +31,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiWlan {
@@ -98,7 +99,7 @@ export function UniFiWlansTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchWlans(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -157,7 +158,7 @@ export function UniFiWlansTab({
             {t('UniFiWlansTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -176,7 +177,7 @@ export function UniFiWlansTab({
           <Label className="text-sm font-medium">
             {t('UniFiWlansTab.stageByWlanId')}
           </Label>
-          <Input
+          <Input aria-label={t('UniFiWlansTab.stageByWlanId')}
             placeholder={t('UniFiWlansTab.wlanIdPlaceholder')}
             value={manualWlanId}
             onChange={(e) => setManualWlanId(e.target.value)}
@@ -254,7 +255,7 @@ export function UniFiWlansTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiWlansTab.loadFailed')}{' '}
-            {(query.error as Error)?.message || t('UniFiWlansTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiWlansTab.unknownError'))}
           </div>
         )}
 

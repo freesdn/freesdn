@@ -7,6 +7,7 @@
  * with device breakdown, PoE budget, firmware status, and controller health.
  */
 
+import { hostUrl } from '@/lib/hostUrl';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -46,6 +47,10 @@ import { useTranslation } from 'react-i18next';
 import { controllersApi, type TestConnectionResult, type ControllerMetadata } from '@/lib/api';
 import { cn, formatRelativeTime, formatUptime, formatWatts } from '@/lib/utils';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
+import { statusText, statusTone, STATUS_TONE_DOT } from '@/lib/statusText';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 interface Controller {
   id: string;
@@ -91,7 +96,7 @@ const STATUS_CONFIG = {
   connected: {
     icon: CheckCircle,
     labelKey: 'status.connected',
-    className: 'bg-emerald-500/10 text-emerald-500',
+    className: 'bg-success/10 text-success',
   },
   disconnected: {
     icon: XCircle,
@@ -101,17 +106,17 @@ const STATUS_CONFIG = {
   error: {
     icon: AlertCircle,
     labelKey: 'status.error',
-    className: 'bg-red-500/10 text-red-500',
+    className: 'bg-destructive/10 text-destructive',
   },
   syncing: {
     icon: RefreshCw,
     labelKey: 'status.syncing',
-    className: 'bg-blue-500/10 text-blue-500',
+    className: 'bg-info/10 text-info',
   },
   unknown: {
     icon: Clock,
     labelKey: 'status.unknown',
-    className: 'bg-amber-500/10 text-amber-500',
+    className: 'bg-warning/10 text-warning',
   },
 };
 
@@ -119,10 +124,10 @@ function InfoRow({ label, value, copyable = false }: { label: string; value: Rea
   const { t } = useTranslation('common');
 
   return (
-    <div className="flex items-start justify-between py-1.5">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <div className="flex items-center gap-2">
-        <span className="text-sm font-medium text-right">{value}</span>
+    <div className="flex items-start justify-between gap-4 py-1.5">
+      <span className="text-sm text-muted-foreground shrink-0">{label}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 text-sm font-medium text-right break-all">{value}</span>
         {copyable && typeof value === 'string' && (
           <CopyButton
             value={value}
@@ -170,7 +175,9 @@ export function ControllerDetailsSheet({
   onEdit,
   onSync,
 }: ControllerDetailsSheetProps) {
-  const { t } = useTranslation('common');
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
+  const { t } = useTranslation(['common', 'controllers']);
   const queryClient = useQueryClient();
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [showErrorHistory, setShowErrorHistory] = useState(false);
@@ -212,7 +219,7 @@ export function ControllerDetailsSheet({
 
   const statusConfig = STATUS_CONFIG[controller.status] || STATUS_CONFIG.unknown;
   const StatusIcon = statusConfig.icon;
-  const controllerUrl = `http${controller.use_ssl ? 's' : ''}://${controller.host}:${controller.port}`;
+  const controllerUrl = hostUrl(controller.use_ssl ? 'https' : 'http', controller.host, controller.port) ?? '';
   const runtime = meta?.runtime_status || {};
   const dc = meta?.device_counts;
   const poe = meta?.poe_budget;
@@ -232,7 +239,7 @@ export function ControllerDetailsSheet({
                 <SheetTitle className="text-left">{controller.name}</SheetTitle>
                 <SheetDescription className="text-left">
                   {TYPE_LABELS[controller.controller_type] || controller.controller_type}
-                  {runtime.version && <span className="ml-2 font-mono text-xs">v{runtime.version}</span>}
+                  {runtime.version && <span className="ml-2 font-mono text-xs">{runtime.version}</span>}
                 </SheetDescription>
               </div>
             </div>
@@ -268,7 +275,12 @@ export function ControllerDetailsSheet({
               {t('ControllerDetailsSheet.actions.edit')}
             </Button>
             <Button variant="outline" size="icon" asChild>
-              <a href={controllerUrl} target="_blank" rel="noopener noreferrer">
+              <a
+                href={controllerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${t('controllers:ControllerDetailPage.actions.openWebUi')} ${t('common:opensInNewTab')}`}
+              >
                 <ExternalLink className="h-4 w-4" />
               </a>
             </Button>
@@ -279,14 +291,14 @@ export function ControllerDetailsSheet({
             <div className={cn(
               'rounded-lg border p-3 text-sm space-y-2',
               testResult.success
-                ? 'bg-emerald-500/10 border-emerald-500/20'
+                ? 'bg-success/10 border-success/20'
                 : 'bg-destructive/10 border-destructive/20',
             )}>
               <div className="flex items-center gap-2 font-medium">
                 {testResult.success ? (
                   <>
-                    <CheckCircle className="h-4 w-4 text-emerald-500" />
-                    <span className="text-emerald-700 dark:text-emerald-400">{t('ControllerDetailsSheet.test.successful')}</span>
+                    <CheckCircle className="h-4 w-4 text-success" />
+                    <span className="text-success">{t('ControllerDetailsSheet.test.successful')}</span>
                   </>
                 ) : (
                   <>
@@ -322,26 +334,26 @@ export function ControllerDetailsSheet({
           {/* Controller Health */}
           {(runtime.cpu_util != null || runtime.mem_util != null) && (
             <div>
-              <h4 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.health.title')}</h4>
+              <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.health.title')}</h3>
               <div className="rounded-lg border p-3 space-y-3">
                 <UtilBar
                   label={t('ControllerDetailsSheet.health.cpu')}
                   icon={Cpu}
                   value={runtime.cpu_util}
-                  color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-red-500' : 'bg-emerald-500'}
+                  color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-destructive' : 'bg-success'}
                 />
                 <UtilBar
                   label={t('ControllerDetailsSheet.health.memory')}
                   icon={MemoryStick}
                   value={runtime.mem_util}
-                  color={runtime.mem_util && runtime.mem_util > 80 ? 'bg-red-500' : 'bg-blue-500'}
+                  color={runtime.mem_util && runtime.mem_util > 80 ? 'bg-destructive' : 'bg-info'}
                 />
                 {runtime.disk_util != null && (
                   <UtilBar
                     label={t('ControllerDetailsSheet.health.disk')}
                     icon={HardDrive}
                     value={runtime.disk_util}
-                    color={runtime.disk_util && runtime.disk_util > 90 ? 'bg-red-500' : 'bg-amber-500'}
+                    color={runtime.disk_util && runtime.disk_util > 90 ? 'bg-destructive' : 'bg-info'}
                   />
                 )}
                 {runtime.uptime != null && (
@@ -358,7 +370,7 @@ export function ControllerDetailsSheet({
 
           {/* Device Breakdown */}
           <div>
-            <h4 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.devices.title')}</h4>
+            <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.devices.title')}</h3>
             {metaLoading ? (
               <Skeleton className="h-20 w-full" />
             ) : dc ? (
@@ -370,11 +382,11 @@ export function ControllerDetailsSheet({
                     <div className="text-xs text-muted-foreground">{t('ControllerDetailsSheet.devices.total')}</div>
                   </div>
                   <div className="rounded-lg border p-2.5 text-center">
-                    <div className="text-xl font-bold text-emerald-500">{dc.online}</div>
+                    <div className="text-xl font-bold text-success">{dc.online}</div>
                     <div className="text-xs text-muted-foreground">{t('ControllerDetailsSheet.devices.online')}</div>
                   </div>
                   <div className="rounded-lg border p-2.5 text-center">
-                    <div className={cn('text-xl font-bold', dc.offline > 0 ? 'text-red-500' : 'text-muted-foreground')}>
+                    <div className={cn('text-xl font-bold', dc.offline > 0 ? 'text-destructive' : 'text-muted-foreground')}>
                       {dc.offline}
                     </div>
                     <div className="text-xs text-muted-foreground">{t('ControllerDetailsSheet.devices.offline')}</div>
@@ -417,9 +429,9 @@ export function ControllerDetailsSheet({
           {/* PoE Budget */}
           {poe && poe.switches_with_poe > 0 && (
             <div>
-              <h4 className="text-sm font-semibold mb-3 flex items-center gap-2">
+              <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
                 <Plug className="h-4 w-4" /> {t('ControllerDetailsSheet.poe.title')}
-              </h4>
+              </h3>
               <div className="rounded-lg border p-3 space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">{t('ControllerDetailsSheet.poe.consumedBudget')}</span>
@@ -432,8 +444,8 @@ export function ControllerDetailsSheet({
                     className={cn(
                       'h-full rounded-full transition-all',
                       poe.total_budget_watts > 0 && (poe.total_consumed_watts / poe.total_budget_watts) > 0.85
-                        ? 'bg-red-500'
-                        : 'bg-emerald-500'
+                        ? 'bg-destructive'
+                        : 'bg-success'
                     )}
                     style={{
                       width: `${poe.total_budget_watts > 0 ? Math.min(100, (poe.total_consumed_watts / poe.total_budget_watts) * 100) : 0}%`,
@@ -453,7 +465,7 @@ export function ControllerDetailsSheet({
           {/* Firmware Status */}
           {fw && fw.total_devices > 0 && (
             <div>
-              <h4 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.firmware.title')}</h4>
+              <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.firmware.title')}</h3>
               <div className="rounded-lg border p-3">
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">{t('ControllerDetailsSheet.firmware.compliance')}</span>
@@ -469,7 +481,7 @@ export function ControllerDetailsSheet({
                         <div className="flex items-center gap-2">
                           <span className="font-mono">{d.current}</span>
                           <span className="text-muted-foreground">&rarr;</span>
-                          <Badge variant="outline" className="text-xs h-5 text-amber-500 border-amber-500/30">
+                          <Badge variant="outline" className="text-xs h-5 text-warning border-warning/30">
                             {d.latest}
                           </Badge>
                         </div>
@@ -485,7 +497,7 @@ export function ControllerDetailsSheet({
 
           {/* Connection Info */}
           <div>
-            <h4 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.connection.title')}</h4>
+            <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.connection.title')}</h3>
             <div className="space-y-1 rounded-lg border p-3">
               <InfoRow label={t('ControllerDetailsSheet.connection.host')} value={controller.host} copyable />
               <InfoRow label={t('ControllerDetailsSheet.connection.port')} value={controller.port.toString()} />
@@ -496,20 +508,20 @@ export function ControllerDetailsSheet({
 
           {/* Sync Status */}
           <div>
-            <h4 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.sync.title')}</h4>
+            <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.sync.title')}</h3>
             <div className="space-y-1 rounded-lg border p-3">
               <InfoRow label={t('ControllerDetailsSheet.sync.autoSync')} value={controller.sync_enabled ? t('ControllerDetailsSheet.common.enabled') : t('ControllerDetailsSheet.common.disabled')} />
-              <InfoRow label={t('ControllerDetailsSheet.sync.interval')} value={`${controller.sync_interval_seconds}s`} />
+              <InfoRow label={t('ControllerDetailsSheet.sync.interval')} value={formatUnit(controller.sync_interval_seconds, 'second')} />
               <InfoRow
                 label={t('ControllerDetailsSheet.sync.lastSync')}
                 value={
-                  <span title={controller.last_sync ? new Date(controller.last_sync).toLocaleString() : undefined}>
+                  <span title={controller.last_sync ? formatDateTime(new Date(controller.last_sync)) : undefined}>
                     {formatRelativeTime(controller.last_sync)}
                   </span>
                 }
               />
               {sync?.last_sync_duration_seconds != null && (
-                <InfoRow label={t('ControllerDetailsSheet.sync.duration')} value={`${sync.last_sync_duration_seconds.toFixed(1)}s`} />
+                <InfoRow label={t('ControllerDetailsSheet.sync.duration')} value={formatUnit(sync.last_sync_duration_seconds, 'second', 1)} />
               )}
               {controller.last_error && (
                 <div className="mt-2 rounded-md bg-destructive/10 p-2 text-xs text-destructive">
@@ -520,6 +532,7 @@ export function ControllerDetailsSheet({
               {sync && sync.error_history.length > 0 && (
                 <div className="mt-2">
                   <button
+                    aria-expanded={showErrorHistory}
                     className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
                     onClick={() => setShowErrorHistory(!showErrorHistory)}
                   >
@@ -545,6 +558,7 @@ export function ControllerDetailsSheet({
           {meta && meta.devices.length > 0 && (
             <div>
               <button
+                aria-expanded={showDeviceList}
                 className="flex items-center gap-2 text-sm font-semibold hover:text-primary transition-colors"
                 onClick={() => setShowDeviceList(!showDeviceList)}
               >
@@ -560,7 +574,7 @@ export function ControllerDetailsSheet({
                         {d.type === 'access_point' && <Wifi className="h-3.5 w-3.5 text-muted-foreground shrink-0" />}
                         {(d.type === 'router' || d.type === 'gateway') && <Server className="h-3.5 w-3.5 text-muted-foreground shrink-0" />}
                         <div className="min-w-0">
-                          <div className="font-medium truncate">{d.name}</div>
+                          <div title={d.name} className="font-medium truncate">{d.name}</div>
                           <div className="text-muted-foreground">{d.ip || d.mac}</div>
                         </div>
                       </div>
@@ -570,8 +584,8 @@ export function ControllerDetailsSheet({
                         )}
                         <div className={cn(
                           'h-2 w-2 rounded-full',
-                          d.status === 'online' ? 'bg-emerald-500' : 'bg-red-500'
-                        )} />
+                          STATUS_TONE_DOT[statusTone(d.status)]
+                        )} role="img" aria-label={statusText(t, d.status)} title={statusText(t, d.status)} />
                       </div>
                     </div>
                   ))}
@@ -582,17 +596,17 @@ export function ControllerDetailsSheet({
 
           {/* Metadata */}
           <div>
-            <h4 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.details.title')}</h4>
+            <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.details.title')}</h3>
             <div className="space-y-1 rounded-lg border p-3">
               <InfoRow label={t('ControllerDetailsSheet.details.controllerId')} value={controller.id} copyable />
               <InfoRow label={t('ControllerDetailsSheet.details.active')} value={controller.is_active ? t('ControllerDetailsSheet.common.yes') : t('ControllerDetailsSheet.common.no')} />
               <InfoRow
                 label={t('ControllerDetailsSheet.details.created')}
-                value={controller.created_at ? new Date(controller.created_at).toLocaleString() : '—'}
+                value={controller.created_at ? formatDateTime(new Date(controller.created_at)) : '-'}
               />
               <InfoRow
                 label={t('ControllerDetailsSheet.details.updated')}
-                value={controller.updated_at ? new Date(controller.updated_at).toLocaleString() : '—'}
+                value={controller.updated_at ? formatDateTime(new Date(controller.updated_at)) : '-'}
               />
             </div>
           </div>

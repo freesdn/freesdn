@@ -327,25 +327,103 @@ def test_netbird_parse_peers_object_itself_null():
     assert out["connected"] is False
 
 
+def _nb_peer(fqdn: str, ip: str, status: str, conn: str, **extra: object) -> dict:
+    """One peer of ``netbird status --json``, every key NetBird 0.82.1 writes
+    (``PeerStateDetailOutput`` in ``client/status/status.go``)."""
+    peer = {
+        "fqdn": fqdn,
+        "netbirdIp": ip,
+        "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "status": status,
+        "lastStatusUpdate": "2026-12-09T02:40:11.5Z",
+        "connectionType": conn,
+        "iceCandidateType": {"local": "", "remote": ""},
+        "iceCandidateEndpoint": {"local": "", "remote": ""},
+        "relayAddress": "",
+        "lastWireguardHandshake": "0001-01-01T00:00:00Z",
+        "transferReceived": 0,
+        "transferSent": 0,
+        "latency": 0,
+        "quantumResistance": False,
+        "networks": None,
+    }
+    peer.update(extra)
+    return peer
+
+
+# `netbird status --json` of a joined NetBird 0.82.1 (``OutputOverview``): one peer
+# direct, one through a relay, one idle that never shook hands.
+NETBIRD_0_82_STATUS = {
+    "peers": {
+        "total": 3,
+        "connected": 2,
+        "details": [
+            _nb_peer(
+                "lab-opnsense.netbird.selfhosted",
+                "100.92.10.2",
+                "Connected",
+                "P2P",
+                lastWireguardHandshake="2026-12-09T02:40:20Z",
+                networks=["10.250.0.0/24"],
+            ),
+            _nb_peer(
+                "lab-pfsense.netbird.selfhosted",
+                "100.92.10.3",
+                "Connected",
+                "Relayed",
+                relayAddress="rels://netbird.lab.invalid:443",
+                lastWireguardHandshake="2026-12-09T02:40:31Z",
+            ),
+            _nb_peer("lab-owrt.netbird.selfhosted", "100.92.10.4", "Idle", "-"),
+        ],
+    },
+    "cliVersion": "0.82.1",
+    "daemonVersion": "0.82.1",
+    "daemonStatus": "Connected",
+    "management": {"url": "https://netbird.lab.invalid:443", "connected": True, "error": ""},
+    "signal": {"url": "https://netbird.lab.invalid:443", "connected": True, "error": ""},
+    "relays": {"total": 1, "available": 1, "details": []},
+    "netbirdIp": "100.92.10.1/16",
+    "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "usesKernelInterface": False,
+    "wireguardPort": 51820,
+    "fqdn": "freesdn.netbird.selfhosted",
+    "quantumResistance": False,
+    "quantumResistancePermissive": False,
+    "networks": [],
+    "dnsServers": [],
+    "events": [],
+    "lazyConnectionEnabled": False,
+    "profileName": "default",
+    "sshServer": {"enabled": False, "sessions": []},
+}
+
+
 def test_netbird_parse_connected_happy_path_unchanged():
     nb = NetbirdService()
-    out = nb._parse_status(
-        {
-            "management": {"connected": True, "url": "https://api.netbird.io"},
-            "signal": {"connected": True},
-            "ip": "100.64.0.5",
-            "peers": {
-                "details": [
-                    {"fqdn": "peer1.netbird.cloud", "ip": "100.64.0.6", "connStatus": "connected"}
-                ]
-            },
-        }
-    )
+    out = nb._parse_status(NETBIRD_0_82_STATUS)
     assert out["connected"] is True
     assert out["management_state"] == "Running"
-    assert out["management_url"] == "https://api.netbird.io"
-    assert out["peer_count"] == 1
-    assert out["connected_peers"] == 1
+    assert out["management_url"] == "https://netbird.lab.invalid:443"
+    assert out["peer_count"] == 3
+    assert out["connected_peers"] == 2
+
+
+def test_netbird_parse_reads_netbird_s_own_keys():
+    """The parser read ``ip``, ``connStatus``, ``direct`` and ``routes``, which NetBird
+    never writes: no address for FreeSDN or any peer, every peer "disconnected"."""
+    out = NetbirdService()._parse_status(NETBIRD_0_82_STATUS)
+    assert out["self_ip"] == "100.92.10.1"  # without NetBird's /16
+    assert out["fqdn"] == "freesdn.netbird.selfhosted"
+    direct, relayed, idle = out["peers"]
+    assert [p["ip"] for p in out["peers"]] == ["100.92.10.2", "100.92.10.3", "100.92.10.4"]
+    assert [p["status"] for p in out["peers"]] == ["connected", "connected", "idle"]
+    assert (direct["direct"], relayed["direct"], idle["direct"]) == (True, False, False)
+    assert relayed["relay"] == "rels://netbird.lab.invalid:443"
+    assert direct["routes"] == ["10.250.0.0/24"] and idle["routes"] == []
+    assert direct["last_handshake"] == "2026-12-09T02:40:20Z"
+    assert idle["last_handshake"] == ""  # Go's zero time: never
+    assert (direct["id"], direct["name"]) == ("lab-opnsense.netbird.selfhosted", "lab-opnsense")
 
 
 # ── Tailscale: NeedsLogin parser robustness ──────────────────────────────────

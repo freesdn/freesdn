@@ -1,38 +1,38 @@
 {
   "title": "Network",
   "vlans": "VLANs",
-  "wifi": "WiFi Networks",
-  "switchPorts": "Switch Ports",
+  "wifi": "WiFi networks",
+  "switchPorts": "Switch ports",
   "clients": "Network Clients",
   "topology": "Topology",
   "ssids": "SSIDs",
-  "portProfiles": "Port Profiles",
+  "portProfiles": "Port profiles",
   "vlanId": "VLAN ID",
-  "vlanName": "VLAN Name",
+  "vlanName": "VLAN name",
   "subnet": "Subnet",
   "gateway": "Gateway",
-  "dhcpEnabled": "DHCP Enabled",
-  "ssidName": "SSID Name",
+  "dhcpEnabled": "DHCP enabled",
+  "ssidName": "SSID name",
   "security": "Security",
   "band": "Band",
   "channel": "Channel",
   "enabled": "Enabled",
   "disabled": "Disabled",
   "portNumber": "Port",
-  "portName": "Port Name",
+  "portName": "Port name",
   "speed": "Speed",
   "duplex": "Duplex",
-  "poeStatus": "PoE Status",
-  "linkStatus": "Link Status",
+  "poeStatus": "PoE status",
+  "linkStatus": "Link status",
   "connected": "Connected",
   "disconnected": "Disconnected",
-  "clientName": "Client Name",
-  "macAddress": "MAC Address",
-  "ipAddress": "IP Address",
-  "connectionType": "Connection Type",
+  "clientName": "Client name",
+  "macAddress": "MAC address",
+  "ipAddress": "IP address",
+  "connectionType": "Connection type",
   "wired": "Wired",
   "wireless": "Wireless",
-  "signalStrength": "Signal Strength",
+  "signalStrength": "Signal strength",
   "uptime": "Uptime",
   "WifiNetworksPage": {
     "page": {
@@ -42,7 +42,7 @@
       "loadError": "Failed to load WiFi networks"
     },
     "stats": {
-      "totalNetworks": "Total Networks",
+      "totalNetworks": "Total networks",
       "configuredSsids": "Configured SSIDs",
       "active": "Active",
       "percentEnabled": "{{percent}}% enabled",
@@ -83,9 +83,9 @@
     "itemName": "network",
     "itemNamePlural": "networks",
     "actions": {
-      "addNetwork": "Add Network",
+      "addNetwork": "Add network",
       "export": "Export",
-      "viewDetails": "View Details",
+      "viewDetails": "View details",
       "enable": "Enable",
       "disable": "Disable",
       "edit": "Edit",
@@ -93,39 +93,40 @@
       "cancel": "Cancel",
       "saving": "Saving…",
       "creating": "Creating…",
-      "saveChanges": "Save Changes",
-      "createNetwork": "Create Network",
+      "saveChanges": "Save changes",
+      "createNetwork": "Create network",
       "deleting": "Deleting…",
-      "deleteNetwork": "Delete Network",
+      "deleteNetwork": "Delete network",
       "menuFor": "Actions for {{ssid}}"
     },
     "security": {
       "modes": {
-        "open": "Open (No Security)",
+        "open": "Open (no security)",
         "wpa2Personal": "WPA2 Personal",
         "wpa3Personal": "WPA3 Personal",
         "wpa2Enterprise": "WPA2 Enterprise",
         "wpa3Enterprise": "WPA3 Enterprise",
-        "wpaWpa2Mixed": "WPA/WPA2 Mixed",
-        "wpa2Wpa3Mixed": "WPA2/WPA3 Mixed",
-        "wpa2Wpa3Transition": "WPA2/WPA3 Transition",
-        "wpaWpa2MixedLegacy": "WPA/WPA2 Mixed (Legacy)"
-      }
+        "wpaWpa2Mixed": "WPA/WPA2 mixed",
+        "wpa2Wpa3Mixed": "WPA2/WPA3 mixed",
+        "wpa2Wpa3Transition": "WPA2/WPA3 transition",
+        "wpaWpa2MixedLegacy": "WPA/WPA2 mixed (legacy)"
+      },
+      "openShort": "Open"
     },
     "features": {
-      "clientIsolation": "Client Isolation",
-      "bandSteering": "Band Steering",
-      "fastRoaming": "Fast Roaming (802.11r)",
+      "clientIsolation": "Client isolation",
+      "bandSteering": "Band steering",
+      "fastRoaming": "Fast roaming (802.11r)",
       "hiddenSsid": "Hidden SSID",
-      "guestNetwork": "Guest Network",
-      "rateLimiting": "Rate Limiting",
-      "macFiltering": "MAC Filtering",
-      "captivePortal": "Captive Portal",
+      "guestNetwork": "Guest network",
+      "rateLimiting": "Rate limiting",
+      "macFiltering": "MAC filtering",
+      "captivePortal": "Captive portal",
       "schedule": "Schedule"
     },
     "detail": {
-      "wlanGroup": "WLAN Group: {{name}}",
-      "wifiNetwork": "WiFi Network",
+      "wlanGroup": "WLAN group: {{name}}",
+      "wifiNetwork": "WiFi network",
       "idLabel": "ID: {{id}}",
       "cards": {
         "security": "Security",
@@ -137,17 +138,17 @@
       "defaultVlan": "Default",
       "typeGuest": "Guest",
       "typePrivate": "Private",
-      "featuresTitle": "Features & Settings",
+      "featuresTitle": "Features & settings",
       "featuresDescription": "Current feature configuration for this SSID",
-      "rateLimitingTitle": "Rate Limiting",
+      "rateLimitingTitle": "Rate limiting",
       "download": "Download",
       "upload": "Upload",
       "mbps": "{{value}} Mbps",
       "unlimited": "Unlimited"
     },
     "form": {
-      "createTitle": "Create WiFi Network",
-      "editTitle": "Edit WiFi Network",
+      "createTitle": "Create WiFi network",
+      "editTitle": "Edit WiFi network",
       "createDescription": "Add a new WiFi network/SSID. It will be created on the controller automatically.",
       "editDescription": "Modify the WiFi network settings. Changes will be pushed to the controller.",
       "tabs": {
@@ -157,13 +158,13 @@
         "qos": "QoS"
       },
       "fields": {
-        "ssid": "SSID (Network Name)",
+        "ssid": "SSID (network name)",
         "band": "Band",
         "vlanId": "VLAN ID",
         "enabled": "Enabled",
-        "securityMode": "Security Mode",
-        "preSharedKey": "Pre-Shared Key",
-        "hiddenNetwork": "Hidden Network"
+        "securityMode": "Security mode",
+        "preSharedKey": "Pre-shared key",
+        "hiddenNetwork": "Hidden network"
       },
       "placeholders": {
         "ssid": "MyNetwork",
@@ -174,9 +175,9 @@
       },
       "bandOptions": {
         "both": "Both (2.4 & 5 GHz)",
-        "band24": "2.4 GHz Only",
-        "band5": "5 GHz Only",
-        "all": "All Bands"
+        "band24": "2.4 GHz only",
+        "band5": "5 GHz only",
+        "all": "All bands"
       },
       "help": {
         "wpaPassword": "WPA passwords must be 8-63 ASCII characters.",
@@ -184,36 +185,43 @@
       },
       "advanced": {
         "clientIsolation": {
-          "label": "Client Isolation",
+          "label": "Client isolation",
           "desc": "Block wireless client-to-client traffic"
         },
         "bandSteering": {
-          "label": "Band Steering",
+          "label": "Band steering",
           "desc": "Prefer 5 GHz capable clients to connect on 5 GHz"
         },
         "fastRoaming": {
-          "label": "Fast Roaming (802.11r)",
+          "label": "Fast roaming (802.11r)",
           "desc": "Enable fast BSS transition for seamless AP handoff"
         }
       },
       "qos": {
-        "enableRateLimiting": "Enable Rate Limiting",
+        "enableRateLimiting": "Enable rate limiting",
         "capBandwidth": "Cap per-client bandwidth",
-        "downloadLimit": "Download Limit (Mbps)",
-        "uploadLimit": "Upload Limit (Mbps)"
-      }
+        "downloadLimit": "Download limit (mbps)",
+        "uploadLimit": "Upload limit (mbps)"
+      },
+      "controllerFieldsReadOnly": "This SSID is on a controller. FreeSDN cannot set client isolation, band steering, fast roaming or rate limits there yet; change them on the controller itself."
     },
     "deleteDialog": {
-      "title": "Delete WiFi Network?",
+      "title": "Delete WiFi network?",
       "description": "Are you sure you want to delete \"{{ssid}}\"? This will disconnect all clients currently using this network and remove it from the controller."
     },
     "toast": {
-      "bulkDeleteTitle": "Bulk Delete",
+      "bulkDeleteTitle": "Bulk delete",
       "bulkDeleteDescription": "Please delete networks individually for safety.",
       "controllerUnconfirmed": "The controller did not confirm the deletion",
       "deleteUnconfirmed": "{{name}} was removed from FreeSDN, but its controller did not confirm the deletion, so the SSID may still be broadcasting. Check the controller. Reason: {{warning}}",
       "deleteKept": "FreeSDN kept {{name}} because its controller did not confirm the deletion. Reason: {{warning}}",
-      "noReason": "no reason given"
+      "noReason": "no reason given",
+      "savedUnconfirmedTitle": "Saved in FreeSDN only",
+      "savedUnconfirmed": "{{name}} was saved in FreeSDN, but its controller did not confirm the change, so the controller may not match. Check the controller. Reason: {{warning}}",
+      "savedOutcomeUnknown": "{{name}} was saved in FreeSDN, but the controller's answer was lost, so the controller may or may not have the change. Check the controller before trying again: saving it again makes a second entry. Reason: {{warning}}",
+      "toggleOutcomeUnknownTitle": "Controller's answer lost",
+      "toggleOnOutcomeUnknown": "The controller may or may not have turned {{name}} on: its answer was lost, so FreeSDN left its record as it was. Check the controller before switching it again. Reason: {{warning}}",
+      "toggleOffOutcomeUnknown": "The controller may or may not have turned {{name}} off: its answer was lost, so FreeSDN left its record as it was. Check the controller before switching it again. Reason: {{warning}}"
     },
     "confirm": {
       "bulkDelete": {
@@ -223,7 +231,9 @@
         "action_one": "Delete network",
         "action_other": "Delete networks"
       }
-    }
+    },
+    "ppskEditOnController": "PPSK networks are changed on the controller; FreeSDN cannot edit them yet.",
+    "ppskEditShort": "Changed on the controller"
   },
   "NetworkClientsPage": {
     "header": {
@@ -235,7 +245,7 @@
       "loadFailed": "Failed to load clients"
     },
     "stats": {
-      "totalClients": "Total Clients",
+      "totalClients": "Total clients",
       "onlineCount": "{{value}} online",
       "online": "Online",
       "connectedPercent": "{{percent}}% connected",
@@ -266,31 +276,31 @@
       "client": "Client",
       "status": "Status",
       "connection": "Connection",
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
       "signal": "Signal",
       "traffic": "Traffic",
-      "lastSeen": "Last Seen"
+      "lastSeen": "Last seen"
     },
     "fields": {
       "status": "Status",
       "connection": "Connection",
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
       "ssid": "SSID",
       "signal": "Signal",
       "hostname": "Hostname",
       "vendor": "Vendor",
       "unknown": "Unknown",
       "unknownVendor": "Unknown vendor",
-      "firstSeen": "First Seen",
-      "lastSeen": "Last Seen"
+      "firstSeen": "First seen",
+      "lastSeen": "Last seen"
     },
     "sheet": {
       "description": "Client details and statistics",
-      "connectionInfo": "Connection Info",
-      "deviceInfo": "Device Info",
-      "trafficStatistics": "Traffic Statistics"
+      "connectionInfo": "Connection info",
+      "deviceInfo": "Device info",
+      "trafficStatistics": "Traffic statistics"
     },
     "traffic": {
       "downloaded": "Downloaded",
@@ -305,7 +315,7 @@
     },
     "actions": {
       "export": "Export",
-      "viewDetails": "View Details",
+      "viewDetails": "View details",
       "block": "Block",
       "unblock": "Unblock",
       "delete": "Delete",
@@ -319,13 +329,13 @@
       "clientUpdated": "Client updated",
       "actionFailed": "Action failed",
       "bulkDelete": {
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "description": "Please remove clients individually for safety."
       }
     },
     "dialog": {
-      "unblockTitle": "Unblock Client?",
-      "blockTitle": "Block Client?",
+      "unblockTitle": "Unblock client?",
+      "blockTitle": "Block client?",
       "unblockDescription": "Allow \"{{name}}\" to reconnect to the network.",
       "blockDescription": "Block \"{{name}}\" from accessing the network. The client will be disconnected immediately.",
       "processing": "Processing…"
@@ -346,23 +356,23 @@
       "partialLoad": "Some data failed to load. Results may be incomplete."
     },
     "stats": {
-      "totalDevices": "Total Devices",
+      "totalDevices": "Total devices",
       "onlineCount": "{{count}} online",
-      "networkClients": "Network Clients",
+      "networkClients": "Network clients",
       "activeCount": "{{count}} active",
       "vlans": "VLANs",
       "networkSegments": "Network segments",
-      "wifiNetworks": "WiFi Networks",
+      "wifiNetworks": "WiFi networks",
       "ssidsConfigured": "SSIDs configured"
     },
     "quickAccess": {
-      "heading": "Quick Access",
+      "heading": "Quick access",
       "vlans": {
         "title": "VLANs",
         "description": "Manage network segmentation"
       },
       "wifi": {
-        "title": "WiFi Networks",
+        "title": "WiFi networks",
         "description": "Configure wireless SSIDs"
       },
       "clients": {
@@ -370,24 +380,24 @@
         "description": "View connected devices"
       },
       "ports": {
-        "title": "Switch Ports",
+        "title": "Switch ports",
         "description": "Manage port configurations"
       }
     },
     "deviceTypes": {
       "switch": "Switches",
-      "accessPoint": "Access Points",
+      "accessPoint": "Access points",
       "gateway": "Gateways",
       "router": "Routers",
       "other": "Other"
     },
     "deviceBreakdown": {
-      "title": "Device Types",
+      "title": "Device types",
       "description": "Breakdown by device category",
       "empty": "No devices found"
     },
     "clientBreakdown": {
-      "title": "Client Connections",
+      "title": "Client connections",
       "description": "Wired vs wireless breakdown",
       "wireless": "Wireless",
       "wired": "Wired",
@@ -396,7 +406,7 @@
       "blockedClients": "Blocked clients"
     },
     "health": {
-      "title": "Network Health",
+      "title": "Network health",
       "description": "Overall infrastructure status",
       "excellent": "Excellent",
       "good": "Good",
@@ -406,12 +416,14 @@
       "offline": "Offline"
     },
     "topology": {
-      "title": "Network Topology",
+      "title": "Network topology",
       "description": "Visual map of your network infrastructure",
-      "viewFullMap": "View Full Map",
+      "viewFullMap": "View full map",
       "devicesCount": "{{count}} devices",
+      "devicesCount_one": "{{count}} device",
       "connectedVia": "connected via",
       "linksCount": "{{count}} links",
+      "linksCount_one": "{{count}} link",
       "noData": "No topology data available",
       "openViewer": "Open interactive topology viewer"
     }
@@ -442,24 +454,24 @@
       "gateway": "Gateway",
       "subnet": "Subnet",
       "dhcp": "DHCP",
-      "dhcpRange": "DHCP Range"
+      "dhcpRange": "DHCP range"
     },
     "stats": {
       "totalVlans": "Total VLANs",
       "rangeValue": "Range {{range}}",
-      "dhcpEnabled": "DHCP Enabled",
+      "dhcpEnabled": "DHCP enabled",
       "percentOfVlans": "{{percent}}% of VLANs",
       "noVlans": "No VLANs",
-      "withGateway": "With Gateway",
+      "withGateway": "With gateway",
       "routedVlans": "Routed VLANs",
-      "vlanRange": "VLAN Range",
-      "lowestHighestId": "Lowest, Highest ID"
+      "vlanRange": "VLAN range",
+      "lowestHighestId": "Lowest, highest ID"
     },
     "toolbar": {
       "searchPlaceholder": "Search VLANs by ID, name, or gateway…",
       "allDhcp": "All DHCP",
-      "dhcpEnabled": "DHCP Enabled",
-      "dhcpDisabled": "DHCP Disabled",
+      "dhcpEnabled": "DHCP enabled",
+      "dhcpDisabled": "DHCP disabled",
       "clearFilters": "Clear filters"
     },
     "itemName": "VLAN",
@@ -476,26 +488,26 @@
       "descriptionPlaceholder": "Optional description",
       "gateway": "Gateway",
       "gatewayPlaceholder": "e.g., 192.168.1.1",
-      "subnetMask": "Subnet Mask",
+      "subnetMask": "Subnet mask",
       "subnetMaskPlaceholder": "e.g., 255.255.255.0",
-      "dhcpServer": "DHCP Server",
+      "dhcpServer": "DHCP server",
       "dhcpServerHelp": "Enable DHCP for automatic IP assignment",
-      "dhcpStart": "DHCP Start",
+      "dhcpStart": "DHCP start",
       "dhcpStartPlaceholder": "e.g., 192.168.1.100",
-      "dhcpEnd": "DHCP End",
+      "dhcpEnd": "DHCP end",
       "dhcpEndPlaceholder": "e.g., 192.168.1.200",
       "cancel": "Cancel",
-      "saving": "Saving...",
-      "creating": "Creating...",
-      "saveChanges": "Save Changes",
+      "saving": "Saving…",
+      "creating": "Creating…",
+      "saveChanges": "Save changes",
       "createSubmit": "Create VLAN"
     },
     "alignment": {
-      "scoreTitle": "VLAN Alignment Score",
-      "scoreSummary": "{{vlans}} VLANs across {{controllers}} controllers",
+      "scoreTitle": "VLAN alignment score",
+      "scoreSummary": "{{vlans}} across {{controllers}}",
       "matrixTitle": "VLAN x Controller Matrix",
       "matrixDescription": "Shows which VLANs are present on which controllers",
-      "syncAll": "Sync All",
+      "syncAll": "Sync all",
       "syncAllConfirm": "Sync all misaligned VLANs across all controllers? This will copy missing VLANs from a source controller.",
       "columnVlan": "VLAN",
       "columnName": "Name",
@@ -508,8 +520,8 @@
     },
     "deleteDialog": {
       "title": "Delete VLAN?",
-      "description": "Remove FreeSDN's record of VLAN {{vlanId}} ({{name}})? The VLAN stays on its controller: delete it there if it is no longer wanted.",
-      "deleting": "Deleting..."
+      "description": "Are you sure you want to delete VLAN {{vlanId}} ({{name}})? This action cannot be undone and may affect devices using this VLAN.",
+      "deleting": "Deleting…"
     },
     "errors": {
       "loadFailed": "Failed to load VLANs"
@@ -520,19 +532,23 @@
       "operationFailed": "Operation failed",
       "distributeSuccess": "VLAN distributed successfully.",
       "distributeFailed": "Failed to distribute VLAN: {{error}}",
-      "distributePartial": "Created on {{succeeded}} controller(s); {{failed}} refused it: {{error}}",
-      "bulkDeleteTitle": "Bulk Delete",
+      "distributePartial_one": "Created on {{count}} controller; {{failed}} refused it: {{error}}",
+      "distributePartial_other": "Created on {{count}} controllers; {{failed}} refused it: {{error}}",
+      "bulkDeleteTitle": "Bulk delete",
       "bulkDeleteMessage": "Please delete VLANs individually for safety.",
       "controllerUnconfirmed": "The controller did not confirm the deletion",
       "deleteUnconfirmed": "VLAN {{name}} was removed from FreeSDN, but its controller did not confirm the deletion, so it may still exist there. Check the controller. Reason: {{warning}}",
       "deleteKept": "FreeSDN kept VLAN {{name}} because its controller did not confirm the deletion. Reason: {{warning}}",
-      "noReason": "no reason given"
+      "noReason": "no reason given",
+      "savedUnconfirmedTitle": "Saved in FreeSDN only",
+      "savedUnconfirmed": "VLAN {{name}} was saved in FreeSDN, but its controller did not confirm the change, so the controller may not match. Check the controller. Reason: {{warning}}",
+      "savedOutcomeUnknown": "{{name}} was saved in FreeSDN, but the controller's answer was lost, so the controller may or may not have the change. Check the controller before trying again: saving it again makes a second entry. Reason: {{warning}}"
     },
     "confirm": {
       "bulkDelete": {
         "title_one": "Delete {{count}} VLAN?",
         "title_other": "Delete {{count}} VLANs?",
-        "body": "FreeSDN removes its records of these VLANs. The VLANs stay on their controllers: delete them there if they are no longer wanted.",
+        "body": "Each VLAN is deleted from its controller right away, without staging, and ports and devices that use it lose it. FreeSDN removes its record even if a controller refuses, in which case the VLAN stays on that controller.",
         "action_one": "Delete VLAN",
         "action_other": "Delete VLANs"
       },
@@ -540,6 +556,34 @@
         "title": "Copy missing VLANs to other controllers?",
         "body": "FreeSDN creates each missing VLAN right away on the controllers that lack it, copied from a controller that has it. VLANs whose settings differ are left as they are. Controllers other than Omada get only the VLAN ID and name, not the subnet, gateway or DHCP settings.",
         "action": "Copy VLANs"
+      }
+    },
+    "manage": {
+      "action": "Manage on controller",
+      "title": "Manage VLAN {{vlanId}} on the controller",
+      "description": "Pick the controller VLAN this record stands for. Nothing is sent to the controller now; the record's next edit is.",
+      "notCreated": "FreeSDN has no record of creating this VLAN on the controller, so the change was saved only in FreeSDN. To send edits there, pick the controller VLAN it stands for.",
+      "loading": "Reading the controller…",
+      "managed": "Edits to this VLAN already go to {{controller}}.",
+      "chooseLegend": "VLANs on {{controller}} with tag {{vlanId}}",
+      "option": "{{name}} (ID {{id}})",
+      "unnamed": "Unnamed",
+      "confirm": "Manage this VLAN",
+      "confirming": "Saving…",
+      "close": "Close",
+      "retry": "Read again",
+      "busy": "The controller is busy. Try again in a moment.",
+      "successTitle": "VLAN managed",
+      "success": "Edits to VLAN {{vlanId}} now go to {{controller}}.",
+      "thisController": "the controller",
+      "reasons": {
+        "no_controller": "No controller at this site lists VLANs for FreeSDN.",
+        "controller_unreachable": "FreeSDN could not connect to the controller.",
+        "type_not_managed": "FreeSDN does not send VLAN edits to this controller type.",
+        "type_not_listing": "This controller type does not list its VLANs.",
+        "list_unreadable": "The controller's VLAN list could not be read.",
+        "controller_listed_none": "The controller listed no VLANs. If it has some, its list could not be read.",
+        "no_matching_vlan": "The controller has no VLAN with tag {{vlanId}}."
       }
     }
   }

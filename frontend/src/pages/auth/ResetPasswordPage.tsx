@@ -26,9 +26,12 @@ import {
   EyeOff,
   ArrowLeft,
 } from 'lucide-react';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export default function ResetPasswordPage() {
   const { t } = useTranslation('auth');
+  // The page names itself in the browser tab and history (it sits outside MainLayout).
+  useDocumentTitle(t('ResetPasswordPage.heading'));
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') || '';
 
@@ -97,16 +100,14 @@ export default function ResetPasswordPage() {
           <Card className="border-border/40 shadow-xl">
             <CardContent noOffset>
               <div className="text-center space-y-4">
-                <div className="mx-auto w-12 h-12 rounded-full bg-green-500/10 flex items-center justify-center">
-                  <Check className="h-6 w-6 text-green-500" />
+                <div className="mx-auto w-12 h-12 rounded-full bg-success/10 flex items-center justify-center">
+                  <Check className="h-6 w-6 text-success" />
                 </div>
-                <h2 className="text-xl font-semibold">{t('ResetPasswordPage.success.heading')}</h2>
+                <h1 className="text-xl font-semibold">{t('ResetPasswordPage.success.heading')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('ResetPasswordPage.success.description')}
                 </p>
-                <Link to="/login">
-                  <Button className="w-full">{t('ResetPasswordPage.success.goToLogin')}</Button>
-                </Link>
+                <Button asChild className="w-full"><Link to="/login">{t('ResetPasswordPage.success.goToLogin')}</Link></Button>
               </div>
             </CardContent>
           </Card>
@@ -130,7 +131,7 @@ export default function ResetPasswordPage() {
           <CardContent noOffset>
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="space-y-2 text-center">
-                <h2 className="text-2xl font-semibold tracking-tight">{t('ResetPasswordPage.heading')}</h2>
+                <h1 className="text-2xl font-semibold tracking-tight">{t('ResetPasswordPage.heading')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('ResetPasswordPage.formDescription')}
                 </p>
@@ -144,7 +145,7 @@ export default function ResetPasswordPage() {
               )}
 
               {!token && (
-                <div className="flex items-center gap-2 p-3 rounded-lg bg-yellow-500/10 text-yellow-700 dark:text-yellow-400 text-sm">
+                <div className="flex items-center gap-2 p-3 rounded-lg bg-warning/10 text-warning text-sm">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   <span>{t('ResetPasswordPage.noTokenWarning')}</span>
                 </div>
@@ -154,7 +155,7 @@ export default function ResetPasswordPage() {
                 <div className="space-y-2">
                   <Label htmlFor="password">{t('ResetPasswordPage.fields.newPassword')}</Label>
                   <div className="relative">
-                    <Input
+                    <Input className="pr-10"
                       id="password"
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••"
@@ -166,8 +167,10 @@ export default function ResetPasswordPage() {
                     />
                     <button
                       type="button"
+                      aria-pressed={showPassword}
+                      aria-label={showPassword ? t('common:hidePassword') : t('common:showPassword')}
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>

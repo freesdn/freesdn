@@ -18,17 +18,8 @@ export const firewallApi = {
   getRule: (id: string) =>
     api.get(`/firewall/rules/${id}`),
 
-  createRule: (data: Record<string, unknown>) =>
-    api.post('/firewall/rules', data),
-
-  updateRule: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/firewall/rules/${id}`, data),
-
-  deleteRule: (id: string) =>
-    api.delete(`/firewall/rules/${id}`),
-
-  reorderRules: (deviceId: string, ruleIds: string[]) =>
-    api.post('/firewall/rules/reorder', ruleIds, { params: { device_id: deviceId } }),
+  // No rule writes: the rule book (FreeSDN-only records, never sent to a gateway) is read-only since 2026-12-08 and
+  // is being retired (owner). A gateway's own rules are changed from its detail page, through staging.
 
   // NAT Rules
   getNATRules: (params?: { device_id?: string; nat_type?: string; is_enabled?: boolean; site_id?: string; limit?: number; offset?: number }) =>

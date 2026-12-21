@@ -18,6 +18,18 @@ def complete_rows(value: Any, *, identity: str | None = None) -> list[dict[str, 
     return rows
 
 
+def sad_rows(value: Any) -> list[dict[str, Any]]:
+    """``GET /api/ipsec/sad/search`` rows that are security associations. With none
+    installed, OPNsense 26.7 parses ``setkey -D``'s "No SAD entries." into a row
+    (src "No", dst "SAD", nat "ntries", no SPI), which the page counted as an
+    active SA; a real SA always has an SPI."""
+    return [
+        row
+        for row in complete_rows(value)
+        if isinstance(row.get("spi"), str) and row["spi"].strip()
+    ]
+
+
 def vpn_payload(
     settings: Any, peers: Any, servers: Any, providers: Any, instances: Any, sad: Any
 ) -> dict[str, Any]:
@@ -27,7 +39,7 @@ def vpn_payload(
     flag(object_at(settings, "general").get("enabled"))
     for value in [peers, servers, instances]:
         complete_rows(value, identity="uuid")
-    complete_rows(sad)
+    sas = sad_rows(sad)
     # PHP's empty provider array encodes as [] rather than an object.
     if providers != []:
         provider_map = object_at(providers)
@@ -36,5 +48,5 @@ def vpn_payload(
     return {
         "wireguard": redact_secrets({"status": settings, "peers": peers, "servers": servers}),
         "openvpn": redact_secrets({"providers": providers, "instances": instances}),
-        "ipsec": redact_secrets(sad),
+        "ipsec": redact_secrets({**sad, "rows": sas, "total": len(sas), "rowCount": len(sas)}),
     }

@@ -46,7 +46,7 @@ async function select(id: string) {
 }
 
 function bulkBar() {
-  return screen.getByText(/backups selected/).closest('.fixed') as HTMLElement;
+  return screen.getByText(/^[0-9]+ selected$/).closest('.fixed') as HTMLElement;
 }
 
 describe('BackupsPage bulk delete confirmation', () => {
@@ -57,7 +57,7 @@ describe('BackupsPage bulk delete confirmation', () => {
 
     fireEvent.click(within(bulkBar()).getByRole('button', { name: 'Delete' }));
     let dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByRole('heading', { name: 'Delete 2 backup(s)?' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: 'Delete 2 backups?' })).toBeInTheDocument();
     expect(within(dialog).getByText('This affects 2 items.')).toBeInTheDocument();
     expect(within(dialog).getByText(/archive file are deleted/)).toBeInTheDocument();
     const listed = within(within(dialog).getByRole('list', { name: 'Affected items' })).getAllByRole('listitem');

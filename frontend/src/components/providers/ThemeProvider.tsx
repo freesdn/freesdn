@@ -38,6 +38,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
     root.style.setProperty('--primary', values.primary);
     root.style.setProperty('--primary-foreground', values.primaryForeground);
+
+    root.style.setProperty('--primary-text', values.primaryText);
     root.style.setProperty('--ring', values.ring);
     root.style.setProperty('--sidebar-accent', values.sidebarAccent);
     root.style.setProperty('--chart-1', values.chart1);
@@ -69,6 +71,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       const values = e.matches ? preset.dark : preset.light;
       root.style.setProperty('--primary', values.primary);
       root.style.setProperty('--primary-foreground', values.primaryForeground);
+
+      root.style.setProperty('--primary-text', values.primaryText);
       root.style.setProperty('--ring', values.ring);
       root.style.setProperty('--sidebar-accent', values.sidebarAccent);
       root.style.setProperty('--chart-1', values.chart1);

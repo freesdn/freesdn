@@ -9,7 +9,7 @@
     },
     "tabs": {
       "roles": "Roles",
-      "matrix": "Permission Matrix"
+      "matrix": "Permission matrix"
     },
     "columns": {
       "role": "Role",
@@ -25,43 +25,43 @@
     },
     "stats": {
       "totalRoles": {
-        "title": "Total Roles",
+        "title": "Total roles",
         "description": "All defined roles"
       },
       "systemRoles": {
-        "title": "System Roles",
+        "title": "System roles",
         "description": "Built-in hierarchy"
       },
       "customRoles": {
-        "title": "Custom Roles",
+        "title": "Custom roles",
         "description": "User-created"
       },
       "usersAssigned": {
-        "title": "Users Assigned",
+        "title": "Users assigned",
         "description": "Across all roles"
       }
     },
     "toolbar": {
       "searchPlaceholder": "Search roles by name, slug, or description…",
-      "allTypes": "All Types",
+      "allTypes": "All types",
       "clearFilters": "Clear filters"
     },
     "itemName": "role",
     "itemNamePlural": "roles",
     "actions": {
       "export": "Export",
-      "createRole": "Create Role",
-      "updateRole": "Update Role",
+      "createRole": "Create role",
+      "updateRole": "Update role",
       "actions": "Actions",
       "actionsForRole": "Actions for {{name}}",
-      "viewPermissions": "View Permissions",
+      "viewPermissions": "View permissions",
       "edit": "Edit",
-      "editRole": "Edit Role",
+      "editRole": "Edit role",
       "delete": "Delete",
-      "deleting": "Deleting...",
+      "deleting": "Deleting…",
       "cancel": "Cancel",
       "close": "Close",
-      "saving": "Saving..."
+      "saving": "Saving…"
     },
     "toasts": {
       "export": {
@@ -69,14 +69,14 @@
         "description": "Bulk export: not yet implemented."
       },
       "bulkDelete": {
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "summary": "{{ok}} deleted, {{failed}} failed, {{skipped}} system roles skipped",
         "nothingTitle": "Nothing to delete",
         "nothingDescription": "System roles cannot be deleted."
       }
     },
     "deleteDialog": {
-      "title": "Delete Role",
+      "title": "Delete role",
       "confirm": "Are you sure you want to delete <strong>{{name}}</strong>? This action cannot be undone.",
       "warningOne": "Warning: {{count}} user is currently assigned to this role.",
       "warningMany": "Warning: {{count}} users are currently assigned to this role."
@@ -87,38 +87,40 @@
       "notGranted": "Not granted"
     },
     "levels": {
-      "superAdmin": "Super Admin",
+      "superAdmin": "Super admin",
       "admin": "Admin",
-      "orgAdmin": "Org Admin",
-      "siteAdmin": "Site Admin",
+      "orgAdmin": "Org admin",
+      "siteAdmin": "Site admin",
       "operator": "Operator",
       "viewer": "Viewer",
       "guest": "Guest"
     },
     "categories": {
-      "usersAccess": "Users & Access",
+      "usersAccess": "Users & access",
       "devices": "Devices",
       "controllers": "Controllers",
       "sites": "Sites",
-      "monitoringAlerts": "Monitoring & Alerts",
-      "securityAudit": "Security & Audit",
+      "monitoringAlerts": "Monitoring & alerts",
+      "securityAudit": "Security & audit",
       "settings": "Settings"
     },
     "roleDialog": {
-      "editTitle": "Edit Role",
-      "createTitle": "Create Role",
+      "editTitle": "Edit role",
+      "createTitle": "Create role",
       "editDescription": "Update role information and permissions",
       "createDescription": "Define a new role with custom permissions",
+      "customRoleNote": "Users cannot hold a custom role yet: every user has one of the five built-in roles. A custom role saves a permission set for later.",
       "nameLabel": "Name *",
       "namePlaceholder": "e.g., Network Admin",
       "slugLabel": "Slug",
       "slugPlaceholder": "auto-generated",
       "descriptionLabel": "Description",
-      "descriptionPlaceholder": "Describe what this role is for...",
+      "descriptionPlaceholder": "Describe what this role is for…",
       "levelLabel": "Level (1-100)",
       "levelHelp": "Higher level = more authority",
       "optionsLabel": "Options",
       "defaultRoleLabel": "Default role for new users",
+      "defaultRoleNote": "Not applied to new users yet.",
       "permissionsLabel": "Permissions",
       "permissionsCount": "{{selected}} of {{total}}"
     },
@@ -127,168 +129,168 @@
       "usersLabel": "Users",
       "permissionsLabel": "Permissions",
       "levelLabel": "Level",
-      "permissionBreakdown": "Permission Breakdown",
+      "permissionBreakdown": "Permission breakdown",
       "slug": "Slug",
       "roleId": "Role ID"
     },
     "permissions": {
       "user": {
         "read": {
-          "label": "View Users",
+          "label": "View users",
           "description": "View user list and details"
         },
         "create": {
-          "label": "Create Users",
+          "label": "Create users",
           "description": "Create new user accounts"
         },
         "update": {
-          "label": "Update Users",
+          "label": "Update users",
           "description": "Modify user information"
         },
         "delete": {
-          "label": "Delete Users",
+          "label": "Delete users",
           "description": "Remove user accounts"
         }
       },
       "role": {
         "read": {
-          "label": "View Roles",
+          "label": "View roles",
           "description": "View role list and details"
         },
         "create": {
-          "label": "Create Roles",
+          "label": "Create roles",
           "description": "Create new roles"
         },
         "update": {
-          "label": "Update Roles",
+          "label": "Update roles",
           "description": "Modify role permissions"
         },
         "delete": {
-          "label": "Delete Roles",
+          "label": "Delete roles",
           "description": "Remove roles"
         }
       },
       "device": {
         "read": {
-          "label": "View Devices",
+          "label": "View devices",
           "description": "View device list and details"
         },
         "create": {
-          "label": "Create Devices",
+          "label": "Create devices",
           "description": "Add new devices"
         },
         "update": {
-          "label": "Update Devices",
+          "label": "Update devices",
           "description": "Modify device settings"
         },
         "delete": {
-          "label": "Delete Devices",
+          "label": "Delete devices",
           "description": "Remove devices"
         },
         "actions": {
-          "label": "Device Actions",
+          "label": "Device actions",
           "description": "Perform actions like reboot, PoE cycle"
         }
       },
       "controller": {
         "read": {
-          "label": "View Controllers",
+          "label": "View controllers",
           "description": "View controller list"
         },
         "create": {
-          "label": "Create Controllers",
+          "label": "Create controllers",
           "description": "Add new controllers"
         },
         "update": {
-          "label": "Update Controllers",
+          "label": "Update controllers",
           "description": "Modify controller settings"
         },
         "delete": {
-          "label": "Delete Controllers",
+          "label": "Delete controllers",
           "description": "Remove controllers"
         },
         "sync": {
-          "label": "Sync Controllers",
+          "label": "Sync controllers",
           "description": "Trigger controller sync"
         }
       },
       "site": {
         "read": {
-          "label": "View Sites",
+          "label": "View sites",
           "description": "View site list and details"
         },
         "create": {
-          "label": "Create Sites",
+          "label": "Create sites",
           "description": "Create new sites"
         },
         "update": {
-          "label": "Update Sites",
+          "label": "Update sites",
           "description": "Modify site settings"
         },
         "delete": {
-          "label": "Delete Sites",
+          "label": "Delete sites",
           "description": "Remove sites"
         }
       },
       "alert": {
         "read": {
-          "label": "View Alerts",
+          "label": "View alerts",
           "description": "View alert list"
         },
         "create": {
-          "label": "Create Alerts",
+          "label": "Create alerts",
           "description": "Create alert rules"
         },
         "update": {
-          "label": "Update Alerts",
+          "label": "Update alerts",
           "description": "Modify alert rules"
         },
         "delete": {
-          "label": "Delete Alerts",
+          "label": "Delete alerts",
           "description": "Remove alert rules"
         },
         "acknowledge": {
-          "label": "Acknowledge Alerts",
+          "label": "Acknowledge alerts",
           "description": "Acknowledge/dismiss alerts"
         }
       },
       "audit": {
         "read": {
-          "label": "View Audit Logs",
+          "label": "View audit logs",
           "description": "Access audit trail"
         },
         "export": {
-          "label": "Export Audit Logs",
+          "label": "Export audit logs",
           "description": "Export audit data"
         },
         "security": {
-          "label": "View Security Events",
+          "label": "View security events",
           "description": "Access security events"
         }
       },
       "security": {
         "manage": {
-          "label": "Manage Security",
+          "label": "Manage security",
           "description": "Manage security settings"
         }
       },
       "setting": {
         "read": {
-          "label": "View Settings",
+          "label": "View settings",
           "description": "View system settings"
         },
         "update": {
-          "label": "Update Settings",
+          "label": "Update settings",
           "description": "Modify system settings"
         }
       },
       "integration": {
         "read": {
-          "label": "View Integrations",
+          "label": "View integrations",
           "description": "View integration configs"
         },
         "manage": {
-          "label": "Manage Integrations",
+          "label": "Manage integrations",
           "description": "Configure integrations"
         }
       }

@@ -41,18 +41,22 @@
       "disabled": "Deshabilitado",
       "peers": "Pares",
       "peerCount": "{{count}} dispositivos",
+      "peerCount_one": "{{count}} dispositivo",
       "ipv6": "IPv6",
       "notAvailable": "N/D"
     },
     "fields": {
       "hostname": "Nombre de host",
-      "hostnameHelp": "El nombre con el que aparecerá este nodo en su tailnet."
+      "hostnameHelp": "El nombre con el que aparecerá este nodo en su tailnet.",
+      "controlServer": "Servidor de control (opcional)",
+      "controlServerHelp": "Solo para un servidor de control propio, como Headscale. Déjelo vacío para usar Tailscale. Si lo indica, este nodo vuelve a iniciar sesión.",
+      "controlServerInvalid": "Escriba una dirección http:// o https:// con un host, sin usuario, consulta ni fragmento, como https://headscale.example.com"
     },
     "authKeyForm": {
       "authKeyLabel": "Clave de autenticación",
       "authKeyHelpPrefix": "Genere una clave de autenticación desde",
       "authKeyHelpSuffix": ". Use una clave reutilizable o de un solo uso.",
-      "authenticating": "Autenticando...",
+      "authenticating": "Autenticando…",
       "connect": "Conectar con clave de autenticación"
     },
     "advanced": {
@@ -85,7 +89,7 @@
       }
     },
     "interactive": {
-      "generating": "Generando URL de inicio de sesión...",
+      "generating": "Generando URL de inicio de sesión…",
       "loginViaBrowser": "Iniciar sesión por navegador",
       "openUrlInstruction": "Abra la URL de abajo en su navegador para autorizar este nodo en su tailnet.",
       "openInBrowser": "Abrir en el navegador",
@@ -94,7 +98,7 @@
     "configure": {
       "title": "Configuración",
       "description": "Modifique la configuración del agente de Tailscale sin volver a autenticarse.",
-      "applying": "Aplicando...",
+      "applying": "Aplicando…",
       "apply": "Aplicar configuración"
     },
     "authenticate": {
@@ -109,7 +113,7 @@
       "suffix": ". Esto permite la inscripción sin intervención y sin interacción del navegador · ideal para implementaciones de producción."
     },
     "loading": {
-      "title": "Comprobando el estado de Tailscale...",
+      "title": "Comprobando el estado de Tailscale…",
       "description": "Consultando el estado de configuración del agente de Tailscale."
     },
     "statusError": {
@@ -124,13 +128,13 @@
       "title": "Iniciar el demonio de Tailscale",
       "descriptionPrefix": "Tailscale está instalado pero el demonio",
       "descriptionSuffix": "no se está ejecutando. Inícielo para comenzar el proceso de autenticación.",
-      "starting": "Iniciando demonio...",
+      "starting": "Iniciando demonio…",
       "start": "Iniciar el demonio de Tailscale"
     },
     "disconnected": {
       "title": "Tailscale está desconectado",
       "description": "Este nodo se desconectó de la tailnet. Vuelva a conectarlo para recuperarlo con su nombre, rutas y ajustes guardados. No hace falta iniciar sesión de nuevo.",
-      "reconnecting": "Reconectando..."
+      "reconnecting": "Reconectando…"
     },
     "unexpectedState": {
       "title": "Estado inesperado",
@@ -191,19 +195,21 @@
       "error": "Error",
       "cancel": "Cancelar",
       "delete": "Eliminar",
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "ping": "Ping",
       "connected": "Conectado",
       "offline": "Desconectado",
       "online": "En línea",
       "na": "N/D",
       "enabled": "Habilitado",
-      "disabled": "Deshabilitado"
+      "disabled": "Deshabilitado",
+      "unknown": "Desconocido",
+      "checking": "Comprobando…"
     },
     "reconnect": {
       "resetToast": "Reconexión restablecida",
       "resetFailed": "No se pudo restablecer la reconexión",
-      "retrying": "Reconectando... intento {{attempt}}/{{max}} (próximo reintento en {{seconds}}s)",
+      "retrying": "Reconectando… intento {{attempt}}/{{max}} (próximo reintento en {{seconds}}s)",
       "exhausted": "Reconexión automática agotada",
       "reset": "Restablecer"
     },
@@ -224,6 +230,7 @@
       "latency": "Latencia:",
       "traffic": "Tráfico:",
       "uptime": "Tiempo activo:",
+      "tunnelReason": "Error del túnel:",
       "disconnectConfirm": "¿Desconectar la conexión VPN \"{{name}}\"?",
       "disconnect": "Desconectar",
       "connect": "Conectar",
@@ -244,7 +251,7 @@
       "editDescription": "Actualice la configuración de la conexión a continuación.",
       "newDescription": "Configure una nueva conexión VPN a una red remota.",
       "connectionName": "Nombre de la conexión",
-      "connectionNamePlaceholder": "p. ej., WireGuard de oficina",
+      "connectionNamePlaceholder": "p. ej. WireGuard de oficina",
       "vpnProvider": "Proveedor de VPN",
       "endpoint": "Extremo",
       "port": "Puerto",
@@ -261,9 +268,9 @@
       "wgConfigContent": "Configuración de WireGuard",
       "wgConfigContentHelp": "Pegue la configuración wg-quick completa (Interface + Peer). Requerido para conectar. PostUp/PreUp/PostDown/PreDown se rechazan.",
       "protocol": "Protocolo",
-      "netbirdSettings": "Configuración de Netbird",
+      "netbirdSettings": "Configuración de NetBird",
       "setupKey": "Clave de configuración",
-      "setupKeyPlaceholder": "Clave de configuración del panel de Netbird",
+      "setupKeyPlaceholder": "Clave de configuración del panel de NetBird",
       "managementUrl": "URL de administración",
       "updateConnection": "Actualizar conexión",
       "createConnection": "Crear conexión"
@@ -275,7 +282,7 @@
       "title": "Eliminar conexión VPN",
       "confirmPrefix": "¿Seguro que desea eliminar",
       "confirmSuffix": "? Esta acción no se puede deshacer.",
-      "deleting": "Eliminando..."
+      "deleting": "Eliminando…"
     },
     "tailscaleNode": {
       "tailscaleIp": "IP de Tailscale",
@@ -303,11 +310,11 @@
       "vpnType": "Tipo de VPN",
       "directNoVpn": "Directa (sin VPN)",
       "tailscaleHostname": "Nombre de host de Tailscale",
-      "tailscaleHostnamePlaceholder": "p. ej., router-sucursal",
+      "tailscaleHostnamePlaceholder": "p. ej. router-sucursal",
       "tailscaleHostnameHelp": "El nombre de máquina de Tailscale que proporciona acceso a la red de este sitio.",
       "wireguardInterface": "Interfaz de WireGuard",
       "peerId": "ID de par",
-      "peerIdPlaceholder": "ID de par de Netbird para este sitio",
+      "peerIdPlaceholder": "ID de par de NetBird para este sitio",
       "networkGroup": "Grupo de red",
       "remoteSubnets": "Subredes remotas",
       "remoteSubnetsHelp": "Lista separada por comas de subredes accesibles a través de esta conexión VPN.",
@@ -322,7 +329,7 @@
       "title": "Nueva plantilla de túnel",
       "description": "Cree una plantilla reutilizable para túneles VPN de sitio a sitio.",
       "templateName": "Nombre de la plantilla",
-      "templateNamePlaceholder": "p. ej., WireGuard S2S de sucursal",
+      "templateNamePlaceholder": "p. ej. WireGuard S2S de sucursal",
       "vpnType": "Tipo de VPN",
       "topology": "Topología",
       "topologyPointToPoint": "Punto a punto",
@@ -330,7 +337,7 @@
       "topologyFullMesh": "Malla completa",
       "defaultSubnets": "Subredes predeterminadas",
       "defaultSubnetsHelp": "CIDR separados por comas a incluir de forma predeterminada.",
-      "creating": "Creando...",
+      "creating": "Creando…",
       "createTemplate": "Crear plantilla"
     },
     "toasts": {
@@ -363,7 +370,7 @@
       "tunnelStatusChangedGeneric": "El estado de un túnel VPN ha cambiado.",
       "updated": "actualizado",
       "reconnectStarted": "Reconexión iniciada",
-      "reconnectStartedNamed": "Intentando reconectar {{name}}...",
+      "reconnectStartedNamed": "Intentando reconectar {{name}}…",
       "reconnectStartedGeneric": "Se inició un intento de reconexión de VPN.",
       "reconnectFailed": "Falló la reconexión",
       "reconnectFailedNamed": "Se agotaron todos los intentos de reconexión para {{name}}.",
@@ -378,7 +385,7 @@
     },
     "header": {
       "title": "Gestión de VPN",
-      "description": "Gestione túneles VPN en Tailscale, WireGuard, OpenVPN y Netbird para el acceso remoto a sitios"
+      "description": "Gestione túneles VPN en Tailscale, WireGuard, OpenVPN y NetBird para el acceso remoto a sitios"
     },
     "errors": {
       "someDataFailed": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -390,8 +397,12 @@
     "stats": {
       "activeConnections": "Conexiones activas",
       "activeConnectionsDesc": "de {{total}} configuradas",
+      "tailscalePeers": "Pares de Tailscale en línea",
+      "netbirdPeers": "Pares de NetBird conectados",
       "peersOnline": "{{count}} pares en línea",
+      "peersOnline_one": "{{count}} par en línea",
       "peersConnected": "{{count}} pares conectados",
+      "peersConnected_one": "{{count}} par conectado",
       "onlinePeers": "Pares en línea",
       "onlinePeersDesc": "En todos los proveedores",
       "sitesWithVpn": "Sitios con VPN",
@@ -399,7 +410,7 @@
     },
     "providers": {
       "tailscale": "Tailscale",
-      "netbird": "Netbird",
+      "netbird": "NetBird",
       "wireguard": "WireGuard",
       "openvpn": "OpenVPN",
       "meshVpn": "VPN de malla",
@@ -408,7 +419,9 @@
       "classicVpn": "VPN clásica",
       "activeCount": "{{count}} activas",
       "tunnelsConfigured": "{{count}} túneles configurados",
-      "connectionsConfigured": "{{count}} conexiones configuradas"
+      "tunnelsConfigured_one": "{{count}} túnel configurado",
+      "connectionsConfigured": "{{count}} conexiones configuradas",
+      "connectionsConfigured_one": "{{count}} conexión configurada"
     },
     "overview": {
       "tailscaleNetwork": "Red de Tailscale",
@@ -416,7 +429,7 @@
       "tailscaleIp": "IP de Tailscale:",
       "tailnet": "Tailnet:",
       "magicDns": "Magic DNS:",
-      "netbirdNetwork": "Red de Netbird",
+      "netbirdNetwork": "Red de NetBird",
       "ip": "IP:",
       "fqdn": "FQDN:",
       "interface": "Interfaz:",
@@ -438,7 +451,7 @@
       "heading": "Conexiones VPN",
       "subtitle": "Cree, edite y gestione todas las conexiones VPN entre proveedores.",
       "emptyTitle": "Sin conexiones VPN",
-      "emptyDescription": "Agregue conexiones VPN para gestionar túneles de Tailscale, WireGuard, OpenVPN o Netbird para el acceso a la red remota.",
+      "emptyDescription": "Agregue conexiones VPN para gestionar túneles de Tailscale, WireGuard, OpenVPN o NetBird para el acceso a la red remota.",
       "emptyAction": "Crear conexión"
     },
     "tabs": {
@@ -471,11 +484,11 @@
       "emptyDescription": "No hay otros dispositivos conectados a su red de Tailscale. Instale Tailscale en los dispositivos de sitios remotos para habilitar la red de malla segura."
     },
     "netbirdTab": {
-      "connectedNoPeersTitle": "Netbird conectado · Sin pares",
-      "connectedNoPeersDescription": "Su cliente de Netbird está conectado pero no hay pares disponibles. Agregue máquinas a su red de Netbird para verlas aquí.",
-      "notConnectedTitle": "Netbird no conectado",
-      "notConnectedDescription": "Instale y conecte Netbird para habilitar la red de malla punto a punto. Netbird ofrece conectividad basada en WireGuard con red sin configuración.",
-      "getNetbird": "Obtener Netbird"
+      "connectedNoPeersTitle": "NetBird conectado · Sin pares",
+      "connectedNoPeersDescription": "Su cliente de NetBird está conectado pero no hay pares disponibles. Agregue máquinas a su red de NetBird para verlas aquí.",
+      "notConnectedTitle": "NetBird no conectado",
+      "notConnectedDescription": "Instale y conecte NetBird para habilitar la red de malla punto a punto. NetBird ofrece conectividad basada en WireGuard con red sin configuración.",
+      "getNetbird": "Obtener NetBird"
     },
     "sitesTab": {
       "heading": "Configuración de VPN del sitio",
@@ -490,7 +503,7 @@
       "subtitle": "Registro de eventos en tiempo real para todas las conexiones y túneles VPN.",
       "severityLabel": "Gravedad:",
       "loadError": "No se pudieron cargar los eventos de VPN.",
-      "searchPlaceholder": "Buscar eventos...",
+      "searchPlaceholder": "Buscar eventos…",
       "emptyTitle": "Sin eventos de VPN",
       "emptyDescription": "No se registraron eventos. Los eventos aparecerán a medida que las conexiones VPN cambien de estado.",
       "emptyDescriptionFiltered": "No se registraron eventos con gravedad \"{{severity}}\". Los eventos aparecerán a medida que las conexiones VPN cambien de estado."
@@ -516,6 +529,7 @@
       "connectionsDesc": "Conexiones activas rastreadas",
       "connectionsByProvider": "Conexiones por proveedor",
       "connectionCount": "{{count}} conexiones",
+      "connectionCount_one": "{{count}} conexión",
       "rx": "RX: {{value}}",
       "tx": "TX: {{value}}",
       "latency": "Latencia: {{value}}",
@@ -529,6 +543,7 @@
       "templates": "Plantillas",
       "created": "Creada el {{date}}",
       "subnetCount": "{{count}} subredes",
+      "subnetCount_one": "{{count}} subred",
       "noTemplates": "Aún no hay plantillas de túnel. Cree una plantilla para comenzar.",
       "activeTunnels": "Túneles activos",
       "enable": "Habilitar",
@@ -546,24 +561,27 @@
       "disableBody": "FreeSDN deja de comprobar su estado. Los gateways conservan su configuración, así que el tráfico sigue fluyendo hasta que desmanteles el túnel.",
       "disableAction": "Deshabilitar túnel",
       "teardownBody": "FreeSDN pide de inmediato a ambos gateways que eliminen la configuración de este túnel y después elimina el túnel. Si un gateway no puede eliminarla, el túnel se elimina igualmente aquí y su configuración permanece en ese gateway, así que revisa ambos gateways después.",
-      "teardownAction": "Desmantelar túnel"
+      "teardownAction": "Desmantelar túnel",
+      "healthNotChecked": "Estado no comprobado: FreeSDN no puede saber si este túnel transporta tráfico."
     },
     "conflictsTab": {
       "loadError": "No se pudieron cargar los datos de conflictos de rutas.",
       "heading": "Análisis de conflictos de rutas",
       "sourcesScanned": "{{count}} fuentes analizadas",
+      "sourcesScanned_one": "{{count}} fuente analizada",
       "noConflictsTitle": "No se detectaron conflictos de rutas",
       "noConflictsDescription": "Todas las rutas VPN están limpias, sin subredes superpuestas.",
       "colSubnet": "Subred",
       "colSourceA": "Fuente A",
       "colSourceB": "Fuente B",
       "colSeverity": "Gravedad",
-      "colOverlapType": "Tipo de superposición"
+      "colOverlapType": "Tipo de superposición",
+      "itemName": "conflictos de rutas"
     },
     "certsTab": {
       "loadError": "No se pudieron cargar los datos del certificado.",
       "heading": "Seguimiento de vencimiento de certificados",
-      "scanning": "Analizando...",
+      "scanning": "Analizando…",
       "scanCertificates": "Analizar certificados",
       "emptyTitle": "No se encontraron certificados",
       "emptyDescription": "Ejecute un análisis de certificados para descubrir y rastrear las fechas de vencimiento de los certificados VPN.",
@@ -572,7 +590,21 @@
       "colSubject": "Asunto",
       "colExpiresAt": "Vence el",
       "colDaysRemaining": "Días restantes",
-      "colSeverity": "Gravedad"
+      "colSeverity": "Gravedad",
+      "itemName": "certificados"
+    },
+    "statusLabel": {
+      "connected": "Conectada",
+      "active": "Activa",
+      "online": "En línea",
+      "disconnected": "Desconectada",
+      "offline": "Sin conexión",
+      "error": "Error",
+      "connecting": "Conectando",
+      "idle": "Inactiva",
+      "pending": "Pendiente",
+      "provisioning": "Aprovisionando",
+      "disabled": "Desactivada"
     }
   },
   "VPNTopologyTab": {

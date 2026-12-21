@@ -115,11 +115,25 @@
         "saved": "已保存",
         "keyConfigured": "已配置加密密钥",
         "savedToast": "加密密钥已保存",
-        "saveFailedToast": "保存加密密钥失败"
+        "saveFailedToast": "保存加密密钥失败",
+        "removeConfirm": {
+          "title": "移除加密密钥？",
+          "description": "FreeSDN 将删除为此摄像头保存的密钥。摄像头本身不会更改。",
+          "action": "移除密钥"
+        }
+      },
+      "webPort": {
+        "title": "Web 端口",
+        "label": "Web API 端口",
+        "description": "摄像机 Web API（海康 ISAPI、ONVIF）的端口，用于快照和设置。视频流使用 RTSP 端口。留空：海康为 80，其他使用 RTSP 端口。",
+        "placeholder": "未设置",
+        "save": "保存端口",
+        "savedToast": "Web 端口已保存",
+        "saveFailedToast": "无法保存 Web 端口"
       }
     },
     "stream": {
-      "connecting": "正在连接视频流...",
+      "connecting": "正在连接视频流…",
       "mainStreamHd": "主码流 (HD)",
       "subStreamSd": "子码流 (SD)",
       "unavailable": "视频流不可用",
@@ -142,7 +156,7 @@
     "image": {
       "title": "图像设置",
       "unsaved": "未保存",
-      "loading": "正在加载图像设置...",
+      "loading": "正在加载图像设置…",
       "unavailable": "无法加载图像设置。此摄像头可能不支持图像调整。",
       "retry": "重试",
       "brightness": "亮度",
@@ -159,7 +173,42 @@
       "save": "保存",
       "saveError": "保存设置失败。请重试。",
       "saveSuccess": "设置保存成功。",
-      "saveFailedToast": "保存图像设置失败"
+      "saveFailedToast": "保存图像设置失败",
+      "values": {
+        "off": "关闭",
+        "close": "关闭",
+        "on": "开启",
+        "open": "开启",
+        "auto": "自动",
+        "manual": "手动",
+        "day": "白天",
+        "night": "夜间",
+        "schedule": "定时",
+        "eventtrigger": "事件触发",
+        "general": "普通",
+        "advanced": "专家",
+        "irisfirst": "光圈优先",
+        "shutterfirst": "快门优先",
+        "gainfirst": "增益优先",
+        "pal": "PAL",
+        "ntsc": "NTSC",
+        "up": "上",
+        "down": "下",
+        "left": "左",
+        "right": "右",
+        "middle": "中",
+        "center": "中"
+      },
+      "notReported": "未上报",
+      "withLevel": "{{value}}，级别 {{level}}",
+      "readFailed": "摄像头未返回图像设置。它可能离线或繁忙，请重试。",
+      "wdrMode": {
+        "open": "开启",
+        "close": "关闭",
+        "auto": "自动"
+      },
+      "wdrLevel": "级别 {{level}}",
+      "wdrHelp": "自动表示由摄像机自行控制宽动态。只支持开启和关闭的摄像机会拒绝自动，此更改将被回滚。"
     },
     "recordings": {
       "exportClip": {
@@ -209,6 +258,13 @@
         "maxDuration": "片段最长时长为 4 小时",
         "exportFailed": "导出失败"
       }
+    },
+    "cameraTypes": {
+      "ip_camera": "IP 摄像机",
+      "ptz_camera": "PTZ 摄像机",
+      "doorbell": "门铃",
+      "intercom": "对讲机",
+      "fixed": "固定"
     }
   },
   "CameraDisplayWall": {
@@ -243,7 +299,7 @@
   "CamerasPage": {
     "title": "摄像头",
     "headerDescription": "{{total}} 个摄像头 · {{online}} 个在线",
-    "searchPlaceholder": "搜索摄像头...",
+    "searchPlaceholder": "搜索摄像头…",
     "unknown": "未知",
     "unknownCamera": "未知摄像头",
     "itemNameCameras": "摄像头",
@@ -267,7 +323,7 @@
     "actions": {
       "liveView": "实时查看",
       "cancel": "取消",
-      "saving": "保存中...",
+      "saving": "保存中…",
       "update": "更新",
       "create": "创建",
       "saveView": "保存视图",
@@ -292,7 +348,7 @@
       "namePlaceholder": "例如：停车场",
       "descriptionLabel": "描述",
       "optional": "（可选）",
-      "descriptionPlaceholder": "简要描述...",
+      "descriptionPlaceholder": "简要描述…",
       "colorLabel": "颜色",
       "selectCameras": "选择摄像头",
       "selectedCount": "已选 {{count}} 个",
@@ -301,7 +357,8 @@
       "clearSelection": "清除选择",
       "noMatchTitle": "没有符合筛选条件的摄像头",
       "noMatchDescription": "请尝试调整搜索或筛选条件。",
-      "selectColor": "选择颜色 {{color}}"
+      "selectColor": "选择颜色 {{color}}",
+      "description": "为分组命名，并选择属于该分组的摄像头。"
     },
     "saveViewDialog": {
       "title": "保存自定义视图",
@@ -353,6 +410,7 @@
       "reachable": "{{percent}}% 可达",
       "noCameras": "暂无摄像头",
       "recording": "录制中",
+      "recordingNotTracked": "暂未跟踪",
       "activelyRecording": "正在录制",
       "issues": "问题",
       "issuesDescription": "{{offline}} 个离线 · {{errors}} 个错误"
@@ -370,7 +428,8 @@
     },
     "empty": {
       "noCamerasTitle": "未找到摄像头",
-      "noCamerasDescription": "请调整筛选条件或添加新摄像头。"
+      "noCamerasDescription": "请调整筛选条件或添加新摄像头。",
+      "noMatchTitle": "没有符合这些筛选条件的摄像头"
     },
     "pagination": {
       "previous": "上一页",
@@ -470,7 +529,8 @@
       "templateCreated": "模板“{{name}}”已创建",
       "createTemplateFailed": "创建模板失败",
       "scheduleApplied": "已为 {{count}} 个摄像头应用计划",
-      "applyScheduleFailed": "应用计划失败"
+      "applyScheduleFailed": "应用计划失败",
+      "groupMembersUnknown": "无法读取该组的摄像机，因此未添加任何摄像机。"
     },
     "deleteDialog": {
       "groupTitle": "删除分组？",
@@ -496,7 +556,7 @@
   },
   "CameraWallPopout": {
     "documentTitle": "摄像头墙",
-    "loading": "正在加载摄像头...",
+    "loading": "正在加载摄像头…",
     "error": "加载摄像头失败。请检查网络连接后重新加载。"
   },
   "MultiPlaybackPage": {
@@ -525,7 +585,7 @@
     },
     "picker": {
       "title": "摄像头",
-      "searchPlaceholder": "搜索摄像头...",
+      "searchPlaceholder": "搜索摄像头…",
       "active": "已选",
       "noCamerasFound": "未找到摄像头"
     },
@@ -564,7 +624,8 @@
       "failed": "无法创建证据保全",
       "releaseFailed": "无法释放证据保全",
       "holdsTitle": "这些摄像机的保全",
-      "downloadBundle": "下载打包 ({{count}})"
+      "downloadBundle": "下载打包 ({{count}})",
+      "holdsUnavailable": "FreeSDN 无法加载这些摄像头的保全记录，因此可能存在此处未显示的保全。{{reason}}"
     }
   },
   "CameraReportsPage": {
@@ -589,13 +650,6 @@
     "common": {
       "yes": "是",
       "no": "否"
-    },
-    "timeAgo": {
-      "never": "从不",
-      "justNow": "刚刚",
-      "minutes": "{{n}} 分钟前",
-      "hours": "{{n}} 小时前",
-      "days": "{{n}} 天前"
     },
     "status": {
       "online": "在线",
@@ -649,12 +703,13 @@
       "online": "在线",
       "offline": "离线",
       "recording": "录制中",
+      "recordingNotTracked": "暂未跟踪",
       "cpu": "CPU",
       "storage": "存储"
     },
     "tabs": {
       "overview": "概览",
-      "channels": "通道 ({{n}})",
+      "channels": "通道",
       "storage": "存储",
       "network": "网络",
       "playback": "回放",
@@ -691,19 +746,42 @@
       "nvrClock": "NVR 时钟",
       "timeMode": "时间模式",
       "manual": "手动",
-      "ntpServer": "NTP 服务器"
+      "ntpServer": "NTP 服务器",
+      "offset": {
+        "label": "时钟偏差",
+        "inStep": "与 FreeSDN 同步",
+        "behind": "比 FreeSDN 慢 {{amount}}",
+        "ahead": "比 FreeSDN 快 {{amount}}",
+        "seconds": "{{s}} 秒",
+        "minutes": "{{m}} 分钟",
+        "minutesSeconds": "{{m}} 分 {{s}} 秒",
+        "warnHint": "请设置录像机的时间（NTP）。录像使用它的时钟，因此 FreeSDN 的时间会偏差这么多，最近几分钟无法播放。"
+      }
     },
     "tracks": {
       "title": "录像轨道 ({{n}})",
       "trackId": "轨道 ID",
       "channel": "通道",
+      "stream": "码流",
+      "codec": "编码",
+      "resolution": "分辨率",
+      "mode": "模式",
       "type": "类型",
       "enabled": "已启用",
       "loop": "循环",
       "description": "描述",
       "showingCount": "显示 {{total}} 条中的 {{shown}} 条",
       "showAll": "显示全部",
-      "showLess": "收起"
+      "showLess": "收起",
+      "streams": {
+        "main": "主码流",
+        "sub": "子码流",
+        "third": "第三码流"
+      },
+      "modes": {
+        "CMR": "连续"
+      },
+      "enabledHint": "来自录像计划开关"
     },
     "encryption": {
       "title": "视频流加密",
@@ -713,7 +791,12 @@
       "saveKey": "保存密钥",
       "remove": "移除",
       "saved": "已保存",
-      "saveError": "保存加密密钥失败。请重试。"
+      "saveError": "保存加密密钥失败。请重试。",
+      "removeConfirm": {
+        "title": "移除加密密钥？",
+        "description": "FreeSDN 将删除为此 NVR 保存的密钥。NVR 本身不会更改。",
+        "action": "移除密钥"
+      }
     },
     "channels": {
       "empty": "未找到通道。请尝试同步 NVR。",
@@ -749,8 +832,8 @@
     },
     "storage": {
       "realtimeTitle": "实时存储与健康",
-      "disksDetected": "检测到 {{n}} 块磁盘",
-      "disksNeedAttention": "· {{n}} 块磁盘需要关注",
+      "disksDetected": "检测到 {{count}} 块磁盘",
+      "disksNeedAttention": "· {{count}} 块磁盘需要关注",
       "refresh": "刷新",
       "totalCapacity": "总容量",
       "used": "已用",
@@ -758,14 +841,15 @@
       "diskHealth": "磁盘健康",
       "pctUtilised": "已使用 {{pct}}%",
       "pctAvailable": "可用 {{pct}}%",
-      "issues": "{{n}} 个问题",
+      "issues": "{{count}} 个问题",
       "attentionRequired": "需要立即处理",
       "allGood": "一切正常",
-      "disksHealthy": "{{n}} 块磁盘健康",
+      "disksHealthy": "{{count}} 块磁盘健康",
       "usedValue": "已用 {{value}}",
       "freeValue": "可用 {{value}}",
       "freeOfTotal": "可用 {{free}}，共 {{total}}",
       "pctOfTotal": "{{total}} 的 {{pct}}%",
+      "fullIsNormal": "覆盖最早录像的 NVR 磁盘始终是满的，这属正常。如果关闭了覆盖，磁盘写满后将停止录像。",
       "utilisationRemaining": "使用率 {{pct}}% · 剩余 {{remaining}}",
       "usedCached": "已用 {{value}}（缓存）",
       "totalValue": "共 {{value}}",
@@ -785,6 +869,7 @@
       "mediumTip": "提示：启用仅移动侦测录制可将存储寿命延长至约 {{n}} 天。",
       "estimateBadge": "估算",
       "estimateDisclaimer": "基于单次使用快照估算，而非实测趋势。仅供粗略参考。",
+      "fullNoEstimate": "磁盘已满时不做估算。覆盖最早录像的 NVR 会一直保持满盘；请确认它在正常录像，而不是剩余空间能用多久。",
       "daysRemainingValueEstimate": "约 {{n}} 天",
       "watchBody": "预计可用空间正在减少。请在采取措施前留意未来几天的使用情况。"
     },
@@ -893,12 +978,13 @@
       "name": "名称",
       "descriptionLabel": "描述",
       "descriptionPlaceholder": "可选描述",
-      "port": "端口",
+      "port": "Web 端口",
       "ipAddress": "IP 地址",
       "serialNumber": "序列号",
       "cancel": "取消",
       "saving": "保存中…",
-      "save": "保存"
+      "save": "保存",
+      "portHint": "录像机网页的端口，通常为 80。"
     },
     "aria": {
       "back": "返回 NVR 列表",
@@ -981,6 +1067,10 @@
       "smartThreshold": "阈值",
       "smartRaw": "原始值",
       "smartStatus": "状态"
+    },
+    "readFailed": {
+      "tracks": "未读取到录像轨道：",
+      "channelStatus": "未读取到通道的实时状态，因此卡片显示的是上次同步的状态："
     }
   },
   "NVRListPage": {
@@ -1027,7 +1117,8 @@
       "needsAttention": "需要关注",
       "activeStreams": "活动流",
       "fpsTarget": "目标 {{fps}} FPS",
-      "noLiveStreams": "无实时流"
+      "noLiveStreams": "无实时流",
+      "notAvailable": "计数不可用"
     },
     "toolbar": {
       "searchPlaceholder": "按名称、IP、型号或序列号搜索 NVR…",
@@ -1069,7 +1160,7 @@
       "confirmPrefix": "确定要删除",
       "confirmSuffix": "这将移除该 NVR 及所有关联的摄像头记录。此操作无法撤销。",
       "cancel": "取消",
-      "deleting": "删除中...",
+      "deleting": "删除中…",
       "delete": "删除"
     },
     "toasts": {
@@ -1092,7 +1183,9 @@
     "starting": "正在启动回放…",
     "startFailed": "无法启动录像回放。",
     "notSupported": "此设备不支持录像回放。",
-    "notDecodable": "此 NVR 无法回放该摄像机的录像--其录制的视频流无法解码。实时画面仍可正常查看。"
+    "notDecodable": "此 NVR 无法回放该摄像机的录像--其录制的视频流无法解码。实时画面仍可正常查看。",
+    "relayMissing": "录像回放需要视频中继，但它未运行。它随 cameras 配置文件提供。",
+    "recorderBehind": "录像机还没有这个时间的录像：它自己的时钟尚未到达这个时间。"
   },
   "CameraEventsPage": {
     "title": "事件回顾",
@@ -1172,6 +1265,7 @@
     "lineDesc": "在图像上点击两个点以放置绊线。",
     "polygonDesc": "点击添加点、拖动调整。至少 3 个点构成区域。",
     "loadingSnapshot": "正在加载摄像机快照…",
+    "snapshotFailed": "无法加载摄像机快照。您仍可绘制区域；区域按其在画面中的位置放置。",
     "cancel": "取消",
     "save": "保存区域"
   }

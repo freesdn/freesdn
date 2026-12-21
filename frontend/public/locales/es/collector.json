@@ -11,7 +11,7 @@
       "title": "Filtros",
       "startTime": "Hora de inicio",
       "endTime": "Hora de fin",
-      "searchPlaceholder": "Buscar mensajes...",
+      "searchPlaceholder": "Buscar mensajes…",
       "allTypes": "Todos los tipos",
       "typeSyslog": "Syslog",
       "typeSnmpTrap": "Trampa SNMP",
@@ -36,7 +36,8 @@
     },
     "results": {
       "title": "Resultados",
-      "count": "{{total}} resultados"
+      "count": "{{total}} resultados",
+      "count_one": "{{total}} resultado"
     },
     "actions": {
       "exportCsv": "Exportar CSV"
@@ -128,6 +129,13 @@
     "empty": {
       "title": "Aún no se han recopilado eventos",
       "description": "Habilita un servicio de recolección arriba y configura tus dispositivos para que envíen traps SNMP, mensajes syslog o datos NetFlow."
+    },
+    "sourceTypes": {
+      "syslog": "Syslog",
+      "snmp_trap": "Trap SNMP",
+      "netflow": "NetFlow",
+      "sflow": "sFlow",
+      "ipfix": "IPFIX"
     }
   }
 }

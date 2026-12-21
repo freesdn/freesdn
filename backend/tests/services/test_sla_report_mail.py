@@ -80,6 +80,11 @@ class SMTPPeer:
                             if self.mode == "auth_reject"
                             else b"235 Authenticated\r\n"
                         )
+                    elif cmd == b"RCPT" and self.mode == "rcpt_lost":
+                        return  # gone before the message: it never reached the relay
+                    elif cmd == b"RCPT" and self.mode == "rcpt_stall":
+                        self.stopped.wait(4)  # past the sender's bound
+                        return
                     elif cmd == b"RCPT" and self.mode in {"temporary", "permanent"}:
                         conn.sendall(
                             (b"450 " if self.mode == "temporary" else b"550 ")
@@ -103,6 +108,12 @@ class SMTPPeer:
                         self.messages.append(bytes(data))
                         if self.mode == "lost_ack":
                             return
+                        if self.mode == "cut_ack":
+                            conn.sendall(b"25\r\n")  # "250 Queued" cut short
+                            continue
+                        if self.mode == "garbled_ack":
+                            conn.sendall(b"2x0 Queued\r\n")  # no code smtplib can read
+                            continue
                         conn.sendall(b"250 Queued\r\n")
                         if self.mode == "close_after_ack":
                             return
@@ -154,6 +165,15 @@ def smtp_peer(tmp_path, monkeypatch):
         )
     )
     keyfile.chmod(0o600)
+
+    # The peer listens on loopback, which ``_smtp_address`` refuses: here it answers
+    # the loopback address, and the session still checks the certificate against
+    # the name it was given (this certificate names localhost only).
+    async def _loopback(host, port):
+        return "127.0.0.1"
+
+    monkeypatch.setattr("app.services.notification._smtp_address", _loopback)
+    monkeypatch.setattr("app.services.sla_report_mail._smtp_address", _loopback)
     monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
     peer = SMTPPeer(certificate, keyfile)
     yield peer
@@ -181,6 +201,12 @@ def provider_for(peer, **extra):
         ("temporary", "retry"),
         ("permanent", "failed"),
         ("lost_ack", "unknown"),
+        # SORT F26: an answer to the message that is no refusal may be the relay's
+        # acceptance (it was a permanent refusal), and a session lost before the
+        # message went out never reached the relay (it was left unknown, never sent).
+        ("cut_ack", "unknown"),
+        ("garbled_ack", "unknown"),
+        ("rcpt_lost", "retry"),
     ],
 )
 async def test_real_smtp_acceptance_boundary(smtp_peer, mode, expected):
@@ -199,6 +225,23 @@ async def test_real_smtp_acceptance_boundary(smtp_peer, mode, expected):
         assert message["To"] == "reader@example.test"
         assert not list(message.iter_attachments())
         assert "Sign in" in message.get_content()
+
+
+async def test_a_relay_stalled_before_the_message_is_tried_again(smtp_peer, monkeypatch):
+    """SORT F26: past the notice's bound with the message never sent, the session sends
+    nothing more and the notice is tried again; it was recorded as possibly delivered
+    and never sent."""
+    monkeypatch.setattr("app.services.sla_report_mail.TOTAL_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr("app.services.notification._SMTP_SUBMIT_RESERVE_SECONDS", 0.5)
+    smtp_peer.mode = "rcpt_stall"
+    result = await send_notice(
+        provider_for(smtp_peer),
+        "reader@example.test",
+        "https://console.example.test/sla/reports?report=test",
+        "<test@freesdn.invalid>",
+    )
+    assert result.state == "retry", result
+    assert smtp_peer.messages == []
 
 
 @pytest.mark.parametrize("operation", ["notice", "send", "verify"])

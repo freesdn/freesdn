@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.tasks.base import FreeSDNTask
 
@@ -126,7 +127,11 @@ def scan_brute_force(self) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("Brute force scan error: %s", e)
-                return {"checked": checked_count, "blocked": blocked_count, "error": str(e)}
+                return {
+                    "checked": checked_count,
+                    "blocked": blocked_count,
+                    "error": reply_text(str(e)),
+                }
 
         return {
             "checked": checked_count,
@@ -163,7 +168,7 @@ def expire_ip_blocks(self) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("IP block expiry error: %s", e)
-                return {"expired": 0, "error": str(e)}
+                return {"expired": 0, "error": reply_text(str(e))}
 
     return asyncio.run(_run())
 
@@ -383,7 +388,7 @@ def detect_anomalies(self) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("Anomaly detection error: %s", e)
-                return {"anomalies_created": anomalies_created, "error": str(e)}
+                return {"anomalies_created": anomalies_created, "error": reply_text(str(e))}
 
         return {"anomalies_created": anomalies_created}
 

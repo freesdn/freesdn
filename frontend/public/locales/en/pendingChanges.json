@@ -22,7 +22,9 @@
       "pickControllerSite": "Pick a controller and site",
       "inboxZero": "Inbox zero",
       "noStatusChanges": "No {{status}} changes",
-      "noneWaiting": "No changes waiting to be applied."
+      "noneWaiting": "No changes waiting to be applied.",
+      "noneInReadSources": "No changes in the sources that could be read",
+      "offline": "Offline: pending changes load once the connection is back"
     },
     "list": {
       "countOne": "{{count}} change",
@@ -66,7 +68,11 @@
       }
     },
     "errors": {
-      "loadFailed": "Failed to load pending changes"
+      "loadFailed": "Failed to load pending changes",
+      "someSourcesFailed_one": "{{failed}} of {{total}} change source could not be read, so this list may be incomplete.",
+      "someSourcesFailed_other": "{{failed}} of {{total}} change sources could not be read, so this list may be incomplete.",
+      "someSourcesForbidden_one": "{{count}} of {{total}} change sources is not shown: your role may not read it.",
+      "someSourcesForbidden_other": "{{count}} of {{total}} change sources are not shown: your role may not read them."
     }
   }
 }

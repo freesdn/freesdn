@@ -38,7 +38,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.adapters.apply_context import apply_window
-from app.adapters.opnsense.client import OPNsenseAPIError, OPNsenseClient
+from app.adapters.exceptions import AdapterRefusedError
+from app.adapters.opnsense.adapter import _failed
+from app.adapters.opnsense.client import OPNsenseAPIError, OPNsenseClient, OPNsenseValidationError
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +84,7 @@ async def test_result_failed_raises_instead_of_returning_success() -> None:
     with pytest.raises(OPNsenseAPIError) as exc:
         await client._request("POST", "/api/firewall/filter/addRule", force=True)
 
-    assert "result=failed" in str(exc.value)
+    assert isinstance(exc.value, OPNsenseValidationError)
 
 
 async def test_validation_detail_is_surfaced_to_the_operator() -> None:
@@ -107,6 +109,38 @@ async def test_message_field_is_used_when_there_are_no_validations() -> None:
         await client._request("POST", "/api/firewall/filter/addRule", force=True)
 
     assert "interface is not assigned" in str(exc.value)
+
+
+async def test_the_reason_reaches_both_routes() -> None:
+    """Lab 26.7, a WireGuard instance staged without a private key: OPNsense said
+    ``server.privkey: A value is required.`` and both routes showed only
+    ``OPNsenseAPIError``. A refusal with a reason is now one the staged change keeps
+    and the gateway page shows (a 409)."""
+    client = _client()
+    _responds(
+        client, {"result": "failed", "validations": {"server.privkey": "A value is required."}}
+    )
+
+    with pytest.raises(OPNsenseValidationError) as exc:
+        await client._request("POST", "/api/wireguard/server/addServer", force=True)
+
+    assert isinstance(exc.value, AdapterRefusedError)
+    assert str(exc.value) == (
+        "OPNsense refused: It did not accept the change. server.privkey: A value is required."
+    )
+    page = _failed(exc.value)
+    assert (page.error_code, page.error) == ("CONFLICT", str(exc.value))
+
+
+async def test_a_refusal_without_a_reason_stays_a_plain_api_error() -> None:
+    client = _client()
+    _responds(client, {"result": "failed"})
+
+    with pytest.raises(OPNsenseAPIError) as exc:
+        await client._request("POST", "/api/firewall/filter/addRule", force=True)
+
+    assert not isinstance(exc.value, AdapterRefusedError)
+    assert "result=failed" in str(exc.value)
 
 
 async def test_case_and_whitespace_variants_still_count_as_refusal() -> None:

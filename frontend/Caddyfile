@@ -20,13 +20,33 @@
 	# unaffected: browsers always send SNI for a name.
 	default_sni {$CADDY_SITE_ADDRESS:localhost}
 	email {$CADDY_ACME_EMAIL:admin@example.com}
+	# The internal CA's root is not installed into the container's own trust store:
+	# nothing in the container needs to trust it, and the edge's root file system is
+	# read-only (the attempt logged an error on every start).
+	skip_install_trust
 }
 
 {$CADDY_SITE_ADDRESS::80} {
 	encode zstd gzip
 
-	# Cap request bodies (matches the old nginx client_max_body_size 50m).
-	request_body {
+	# Cap request bodies at 50 MB (the old nginx client_max_body_size 50m), except
+	# two upload routes that authenticate the caller before they read the body
+	# (release gate 20): a Proxmox ISO or template, up to the UI's 4 GiB, and a
+	# signed agent release, up to 500 MB with its intent. The other large-body
+	# routes parse their body before they check the caller, so they keep 50 MB.
+	@iso_upload path_regexp ^/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?$
+	@release_upload path_regexp ^/api/v1/agents/release-operations/[^/]+/upload/?$
+	@any_other_body {
+		not path_regexp ^/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?$
+		not path_regexp ^/api/v1/agents/release-operations/[^/]+/upload/?$
+	}
+	request_body @iso_upload {
+		max_size 4100MiB
+	}
+	request_body @release_upload {
+		max_size 520MiB
+	}
+	request_body @any_other_body {
 		max_size 50MB
 	}
 

@@ -10,22 +10,161 @@ never delete a pending operation's source just because it is old.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
 import shutil
 import stat
 import tempfile
+import time
 from pathlib import Path
 from typing import BinaryIO
 from uuid import UUID
 
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException
+from starlette.datastructures import UploadFile
 
 from app.core.config import settings
 from app.models.staging import AdapterPendingChange
 
 MAX_BYTES = 4 * 1024**3
 RESERVE_BYTES = 64 * 1024**2
+
+
+#: A file an upload is receiving or copying (``incoming-``) is written to as the bytes
+#: arrive; one untouched for a day was left by a worker that stopped mid-upload.
+ABANDONED_SECONDS = 24 * 3600
+
+
+def sweep_abandoned(root: Path) -> int:
+    """Remove the ``incoming-`` files in ``root`` untouched for ``ABANDONED_SECONDS``."""
+    cutoff = time.time() - ABANDONED_SECONDS
+    removed = 0
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if not entry.name.startswith("incoming-"):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                    os.unlink(entry.path)
+                    removed += 1
+            except FileNotFoundError:
+                continue
+    return removed
+
+
+#: A running upload's hold on the upload volume (``reserve-<bytes>-...``, SORT row 113):
+#: what it may still write, counted by every later upload's capacity check. Its file is
+#: locked for as long as its request runs; one whose lock can be taken was left by a
+#: process that stopped, and is removed. Kept beside the uploads, on their volume, and
+#: checked under ``.lock`` there.
+_RESERVATION_PREFIX = "reserve-"
+
+
+def reservations(root: Path) -> Path:
+    """The directory of the running uploads' reservations, beside ``root``."""
+    where = root.parent / "reservations-v1"
+    where.mkdir(mode=0o700, exist_ok=True)
+    return where
+
+
+class Reservation:
+    """A held reservation of the upload volume; :meth:`release` ends it."""
+
+    def __init__(self, fd: int, path: str) -> None:
+        self._fd: int | None = fd
+        self._path = path
+
+    def release(self) -> None:
+        """End the hold; never raises, and a second call does nothing. The lock goes
+        with the descriptor: an unlink refused (a volume gone read-only) left it open,
+        held until the process ended, and the error replaced the request's own answer
+        (12-18 review). A file left unlocked is removed by the next reservation."""
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            os.unlink(self._path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "An upload reservation could not be removed; the next upload removes it"
+            )
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _release_late(work: asyncio.Future[Reservation | None]) -> None:
+    if work.cancelled() or work.exception() is not None:
+        return
+    held = work.result()
+    if held is not None:
+        held.release()
+
+
+async def hold(root: Path, need: int) -> Reservation | None:
+    """:func:`reserve` in a worker thread. A request cancelled meanwhile (its client
+    gone) stopped waiting, but the thread went on and took the reservation, which
+    nothing released: its locked file held the space until the process ended (12-18
+    review). The thread's reservation is now released when it finishes."""
+    work = asyncio.ensure_future(asyncio.to_thread(reserve, root, need))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        work.add_done_callback(_release_late)
+        raise
+
+
+def reserve(root: Path, need: int) -> Reservation | None:
+    """Hold ``need`` bytes of the upload volume for an upload about to be read, or None
+    when its free space, less what the running uploads hold, cannot take them. Each
+    upload checked the free space alone, so two at once both went on and filled the
+    volume mid-upload (SORT row 113). Shared by every API process on the volume."""
+    import fcntl
+
+    where = reservations(root)
+    lock = os.open(where / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with os.scandir(where) as entries:
+            names = [e.name for e in entries if e.name.startswith(_RESERVATION_PREFIX)]
+        held = 0
+        for name in names:
+            try:
+                size = int(name.split("-", 2)[1])
+            except (IndexError, ValueError):
+                continue
+            path = os.path.join(where, name)
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held += size  # its upload is running
+            else:
+                # Its upload stopped without ending it, or ended it between the open and
+                # the lock: the path is then gone, and the error failed this upload
+                # (12-18 review, Medium).
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+            finally:
+                os.close(fd)
+        if shutil.disk_usage(root).free - held < need:
+            return None
+        fd, path = tempfile.mkstemp(prefix=f"{_RESERVATION_PREFIX}{need}-", dir=where)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return Reservation(fd, path)
+    finally:
+        os.close(lock)
 
 
 def _root() -> Path:

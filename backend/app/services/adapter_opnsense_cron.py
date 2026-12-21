@@ -34,6 +34,7 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_opnsense_firewall import search_rows
 
 # (feature, operation) → bound client method name.
 _APPLY: dict[tuple[str, str], str] = {
@@ -48,6 +49,9 @@ class GatewayOpnsenseCronService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense cron jobs."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -63,7 +67,7 @@ class GatewayOpnsenseCronService(GatewayServiceBase):
             await client.close()
         return {
             "controller_id": controller_id,
-            "items": items,
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 

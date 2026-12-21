@@ -6,7 +6,7 @@
       "createRule": "创建规则"
     },
     "tabs": {
-      "rules": "规则 ({{n}})",
+      "rules": "规则",
       "history": "执行历史"
     },
     "filters": {
@@ -48,8 +48,8 @@
     },
     "ruleCard": {
       "noDescription": "无描述",
-      "actionsCount": "{{n}} 个操作",
-      "executionsCount": "{{n}} 次执行",
+      "actionsCount_other": "{{n}} 个操作",
+      "executionsCount_other": "{{n}} 次执行",
       "lastTriggered": "最近: {{date}}",
       "priority": "优先级: {{value}}",
       "cooldown": "• 冷却时间: {{value}} 秒",
@@ -62,7 +62,8 @@
     "executionRow": {
       "success": "成功",
       "failed": "失败",
-      "actionsCount": "{{n}} 个操作"
+      "deletedRule": "已删除的规则",
+      "actionsCount_other": "{{n}} 个操作"
     },
     "historyTable": {
       "rule": "规则",
@@ -106,6 +107,36 @@
         },
         "cooldown": {
           "label": "冷却时间（秒）"
+        },
+        "eventPattern": {
+          "label": "触发事件",
+          "placeholder": "选择触发此规则的事件",
+          "advanced": "高级",
+          "all": "*（所有事件，数量很大）"
+        }
+      },
+      "actions": {
+        "typeLabel": "操作 {{n}} 的类型",
+        "remove": "删除操作 {{n}}",
+        "removeLast": "规则至少需要一个操作。",
+        "removeBlocked": "其后的某个操作保存了隐藏设置，它必须保持原位。请重新输入其隐藏的值，或先删除其后的操作。",
+        "add": "添加操作",
+        "target": {
+          "url": "Webhook URL",
+          "to": "发送至（电子邮件）",
+          "channel": "Slack 频道"
+        },
+        "placeholder": {
+          "url": "https://hooks.example.com/…",
+          "to": "ops@example.com",
+          "channel": "#network-alerts"
+        },
+        "hiddenPlaceholder": "已隐藏。留空即保留。",
+        "hiddenHint": "保存的值已隐藏，因为它相当于密钥。输入新值即可替换。",
+        "inAppHint": "在 FreeSDN 中通知规则的作者。",
+        "optionalHint": {
+          "url": "可选。留空时使用“通知”中设置的 Webhook 渠道。",
+          "channel": "可选。留空时使用“通知”中设置的 Slack 频道。"
         }
       }
     },
@@ -124,6 +155,14 @@
     },
     "errors": {
       "loadFailed": "加载自动化数据失败"
+    },
+    "paused": {
+      "badge": "已暂停",
+      "reasons": {
+        "author_cannot_edit": "其作者已无权编辑自动化规则"
+      },
+      "banner": "已暂停：{{reason}}。在有权编辑自动化规则的人保存它之前，它不会运行。",
+      "runNowOff": "已暂停的规则无法运行。编辑并保存后即可再次运行。"
     }
   }
 }

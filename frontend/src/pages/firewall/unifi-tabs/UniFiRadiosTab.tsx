@@ -18,6 +18,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -40,6 +42,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiRadioEntry {
@@ -138,7 +141,7 @@ export function UniFiRadiosTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchRadios(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -177,7 +180,7 @@ export function UniFiRadiosTab({
   });
 
   const devices = query.data?.data?.items ?? [];
-  const canStage = form.mac.trim().length > 0;
+  const canStage = form.mac.trim().length > 0 && !netProblem('mac', form.mac);
 
   return (
     <Card>
@@ -193,7 +196,7 @@ export function UniFiRadiosTab({
             {t('UniFiRadiosTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -220,7 +223,7 @@ export function UniFiRadiosTab({
               <Label htmlFor="radio-mac" className="text-xs">
                 {t('UniFiRadiosTab.fields.mac')}
               </Label>
-              <Input
+              <CheckedInput check="mac"
                 id="radio-mac"
                 placeholder="aa:bb:cc:dd:ee:ff"
                 value={form.mac}
@@ -236,7 +239,7 @@ export function UniFiRadiosTab({
                 value={form.radio}
                 onValueChange={(v) => setForm((f) => ({ ...f, radio: v }))}
               >
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label={t('UniFiRadiosTab.fields.band')} className="text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -278,7 +281,7 @@ export function UniFiRadiosTab({
                   setForm((f) => ({ ...f, ht: v === 'unset' ? '' : v }))
                 }
               >
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label={t('UniFiRadiosTab.fields.width')} className="text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -307,7 +310,7 @@ export function UniFiRadiosTab({
                   }))
                 }
               >
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label={t('UniFiRadiosTab.fields.txPowerMode')} className="text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -353,8 +356,7 @@ export function UniFiRadiosTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiRadiosTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiRadiosTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiRadiosTab.unknownError'))}
           </div>
         )}
 

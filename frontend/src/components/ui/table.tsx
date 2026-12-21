@@ -3,20 +3,32 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
+import { useHorizontalOverflow } from "@/hooks/useHorizontalOverflow"
+
+/**
+ * The horizontal scroller around a table. It marks itself `data-x-overflow="true"` while the table is wider than it,
+ * and then the row actions column stays pinned to the right edge instead of sitting off screen (index.css).
+ */
+function TableScroller({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const overflowing = useHorizontalOverflow(ref)
+  return <div ref={ref} data-x-overflow={overflowing || undefined} className={cn("relative w-full overflow-x-auto", className)} {...props} />
+}
 
 const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto">
+  <TableScroller className="overflow-auto">
     <table
       ref={ref}
       // tabular-nums: equal-width digits so counts, ports, IPs and rates
       // line up down a column.
-      className={cn("w-full caption-bottom text-sm tabular-nums", className)}
+      // ui-table: when it scrolls sideways its row actions column stays on screen (index.css).
+      className={cn("ui-table w-full caption-bottom text-sm tabular-nums", className)}
       {...props}
     />
-  </div>
+  </TableScroller>
 ))
 Table.displayName = "Table"
 
@@ -121,4 +133,5 @@ export {
   TableRow,
   TableCell,
   TableCaption,
+  TableScroller,
 }

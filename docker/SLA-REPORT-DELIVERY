@@ -153,7 +153,8 @@ python scripts/check_report_recovery.py --backend CANDIDATE_BACKEND_IMAGE \
   --work-dir /absolute/new/private/report-recovery
 
 The harness resolves exact image IDs, creates a private internal Docker network,
-uses real PostgreSQL dump/restore and a real loopback SMTP STARTTLS peer, and removes
+uses real PostgreSQL dump/restore and a real SMTP STARTTLS peer inside the backend
+container (on its network address: FreeSDN refuses a loopback relay), and removes
 only its own containers/anonymous volumes/network. It reproduces duplicate delivery
 with an unchanged epoch, then checks rotated/empty epochs, reapproval and restart.
 The private directory contains synthetic credentials and snapshots: never publish

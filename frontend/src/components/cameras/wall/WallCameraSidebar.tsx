@@ -67,8 +67,8 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
     }
 
     // Search filter
-    if (search.trim()) {
-      const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (q) {
       filtered = filtered.filter((c) =>
         c.name.toLowerCase().includes(q) ||
         c.ip_address?.toLowerCase().includes(q) ||
@@ -101,7 +101,7 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
             ({onlineCount}/{cameras.length})
           </span>
         </div>
-        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
+        <Button aria-label={t('common:close')} title={t('common:close')} variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>
@@ -110,14 +110,14 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
       <div className="px-2 py-2 space-y-1.5 border-b">
         <div className="relative">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-          <Input
+          <Input aria-label={t('WallCameraSidebar.search.placeholder')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('WallCameraSidebar.search.placeholder')}
             className="h-7 pl-7 text-xs"
           />
           {search && (
-            <button
+            <button aria-label={t('common:SearchBar.clear')}
               className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => setSearch('')}
             >
@@ -126,7 +126,7 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
           )}
         </div>
         <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
-          <SelectTrigger className="h-7 text-xs">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="h-7 text-xs">
             <SelectValue placeholder={t('WallCameraSidebar.status.placeholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -157,21 +157,21 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
                   onDragStart={(e) => handleDragStart(e, camera)}
                   className={cn(
                     'flex items-center gap-2 px-2 py-1.5 rounded cursor-grab active:cursor-grabbing hover:bg-accent/50 transition-colors',
-                    isAssigned && 'opacity-50',
+                    isAssigned && 'text-muted-foreground',
                   )}
                 >
                   {/* Status dot */}
                   <Circle
                     className={cn(
                       'h-2 w-2 flex-shrink-0',
-                      isOnline ? 'fill-emerald-500 text-emerald-500' : 'fill-red-500 text-red-500',
+                      isOnline ? 'fill-success text-success' : 'fill-destructive text-destructive',
                     )}
                   />
 
                   {/* Camera info */}
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-medium truncate">{camera.name}</div>
-                    <div className="text-[10px] text-muted-foreground truncate">
+                    <div title={camera.name} className="text-xs font-medium truncate">{camera.name}</div>
+                    <div title={camera.ip_address || camera.location || camera.model || t('WallCameraSidebar.camera.noDetails')} className="text-[10px] text-muted-foreground truncate">
                       {camera.ip_address || camera.location || camera.model || t('WallCameraSidebar.camera.noDetails')}
                     </div>
                   </div>
@@ -179,7 +179,7 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
                   {/* Indicators */}
                   <div className="flex items-center gap-1 flex-shrink-0">
                     {camera.is_recording && (
-                      <div className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+                      <div className="h-1.5 w-1.5 rounded-full bg-destructive animate-pulse" />
                     )}
                     {isAssigned && (
                       <span className="text-[9px] text-muted-foreground bg-muted px-1 rounded">

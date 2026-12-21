@@ -104,6 +104,8 @@ async def get_node_disk_smart(
     user: Annotated[CurrentUser, Depends(require_permissions("hypervisor:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
+    """SMART data of one disk. ``disk`` is the device's name under ``/dev`` (``sda``,
+    ``nvme0n1``): a path segment cannot carry the ``/dev/sda`` the disk list shows."""
     svc = GatewayProxmoxNodeService(session)
     return await svc.get_disk_smart(controller_id, user.organization_id, node, disk)
 

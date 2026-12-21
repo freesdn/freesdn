@@ -68,10 +68,10 @@ afterEach(() => {
 
 async function createKey(user: ReturnType<typeof userEvent.setup>) {
   renderWithProviders(<APIKeysTab />);
-  await user.click(await screen.findByRole('button', { name: 'New API Key' }));
+  await user.click(await screen.findByRole('button', { name: 'New API key' }));
   await user.type(await screen.findByLabelText(/Name/), 'CI pipeline');
-  await user.click(screen.getByRole('button', { name: 'Create Key' }));
-  await screen.findByText('API Key Created');
+  await user.click(screen.getByRole('button', { name: 'Create key' }));
+  await screen.findByText('API key created');
   return screen.getByRole('dialog');
 }
 

@@ -24,6 +24,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -82,6 +83,10 @@ class Camera(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
             name="ck_cameras_status",
         ),
         CheckConstraint("port >= 1 AND port <= 65535", name="ck_cameras_port"),
+        CheckConstraint(
+            "web_port IS NULL OR (web_port >= 1 AND web_port <= 65535)",
+            name="ck_cameras_web_port",
+        ),
         {"schema": "cameras"},
     )
 
@@ -118,6 +123,9 @@ class Camera(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     # Connection
     ip_address: Mapped[str] = mapped_column(String(45), nullable=False)
     port: Mapped[int] = mapped_column(Integer, default=554)
+    # The web API port (Hikvision ISAPI, ONVIF) of a standalone camera; ``port`` is its
+    # RTSP port. NULL: the camera's web port is not known (camera_web_port() decides).
+    web_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     mac_address: Mapped[str | None] = mapped_column(String(17), nullable=True)
 
     # Device Info
@@ -455,6 +463,9 @@ class EvidenceArchive(Base, UUIDMixin):
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # How the held window allowed for the recorder's clock: requested window, window on
+    # the recorder's clock, error, shift, when measured (RecorderClock.details; 27.01).
+    recorder_clock: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class CameraGroup(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
@@ -510,7 +521,7 @@ class CameraGroupMember(Base, UUIDMixin):
         nullable=False,
     )
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default="now()")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # Relationships
     group: Mapped["CameraGroup"] = relationship("CameraGroup", back_populates="members")
@@ -579,7 +590,9 @@ class CameraHealthSnapshot(Base, UUIDMixin):
         ForeignKey("cameras.cameras.id", ondelete="CASCADE"),
         nullable=False,
     )
-    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default="now()")
+    captured_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
     # Stream metrics
     bitrate_kbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -588,8 +601,11 @@ class CameraHealthSnapshot(Base, UUIDMixin):
     resolution_width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     resolution_height: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    # Availability
-    is_online: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Availability: null when the recorder's status list did not report the channel
+    # (refused, timed out or left it out): the snapshot keeps its stream details and
+    # says nothing of the status (migration 053). No default: the ORM leaves a None
+    # out of the INSERT when the column has one, which stored it as online.
+    is_online: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     # Time sync drift (seconds difference between device and server time)
     time_drift_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -748,7 +764,9 @@ class CameraReport(Base, UUIDMixin):
     report_type: Mapped[str] = mapped_column(
         String(50), nullable=False
     )  # currently only "daily_summary" (data carries counts + 24h events + uptime%)
-    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default="now()")
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
     period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)

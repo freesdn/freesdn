@@ -21,6 +21,19 @@ from app.core.fabric.operations import Operation, OperationTier
 # ── live actions ────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _no_database_to_hold(monkeypatch):
+    from app.core import controller_reach
+
+    async def _nothing_to_hold(*_a, **_k):
+        return None
+
+    # A live action holds the read-only switch's lock through its send (SORT row 73);
+    # with no database behind these cases there is nothing to hold, as for a test
+    # double's bind. The hold is pinned in test_live_action_switch_hold.py.
+    monkeypatch.setattr(controller_reach, "hold_for_write", _nothing_to_hold)
+
+
 def _live(handler) -> Operation:
     return Operation(
         id="test.live_action",

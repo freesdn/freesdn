@@ -33,6 +33,63 @@ from app.models.sla import (
 logger = logging.getLogger("freesdn.enterprise.sla")
 
 
+#: What evaluation measures for each scope (``_gather_health_data``). A threshold
+#: outside this was accepted and never evaluated: the policy showed no data for
+#: ever, and site group, device group and SSID policies measure nothing at all
+#: (lab, 2026-12-10).
+MEASURED_THRESHOLDS: dict[str, frozenset[str]] = {
+    "organization": frozenset({"health_score_min"}),
+    "site": frozenset({"health_score_min"}),
+    "camera": frozenset({"uptime_percent_min"}),
+    "nvr": frozenset({"uptime_percent_min"}),
+}
+
+
+# The share of a window's camera snapshots that must carry a status (the recorder
+# reported the channel) before uptime is measured over them: a window that saw only a
+# few readings claims no compliance either way (gate 08).
+CAMERA_UPTIME_MIN_OBSERVED_SHARE = 0.5
+
+
+def _uptime(total: int, online: int, observed: int, *, devices: int) -> dict[str, Any]:
+    """Camera or recorder availability over a window: uptime over the snapshots that
+    saw a status (``observed_snapshots``), measured only once they are at least
+    :data:`CAMERA_UPTIME_MIN_OBSERVED_SHARE` of all of them. ``total_snapshots`` and
+    ``online_snapshots`` keep their meaning: every snapshot, and those seen online."""
+    data: dict[str, Any] = {
+        "total_snapshots": total,
+        "online_snapshots": online,
+        "observed_snapshots": observed,
+        "total_devices": devices,
+    }
+    if observed and observed >= total * CAMERA_UPTIME_MIN_OBSERVED_SHARE:
+        data["uptime_percent"] = float(online) / float(observed) * 100.0
+    return data
+
+
+def unmeasured_threshold_error(scope: str, thresholds: Any) -> str | None:
+    """Why a policy of ``scope`` with ``thresholds`` would never be evaluated, or None."""
+    if hasattr(thresholds, "model_dump"):
+        thresholds = thresholds.model_dump(exclude_none=True)
+    named = sorted(k for k, v in (thresholds or {}).items() if v is not None)
+    measured = MEASURED_THRESHOLDS.get(scope)
+    if not measured:
+        return (
+            f"{scope} policies are not measured yet. Use an organization or site policy "
+            "(health score) or a camera or NVR policy (uptime)."
+        )
+    allowed = ", ".join(sorted(measured))
+    if not named:
+        return f"Set a threshold: a {scope} policy measures {allowed}."
+    unmeasured = [k for k in named if k not in measured]
+    if unmeasured:
+        return (
+            f"A {scope} policy measures {allowed}; {', '.join(unmeasured)} "
+            "is not measured for it yet."
+        )
+    return None
+
+
 class SLAMonitoringService:
     """Manages SLA policies, evaluates compliance, and tracks breaches."""
 
@@ -186,6 +243,10 @@ class SLAMonitoringService:
             policy.current_compliance_percent = None
             policy.last_evaluated_at = None
         await self.db.flush()
+        # The flush of a changed row expires its onupdate ``updated_at``; the endpoint
+        # builds its response after commit and the lazy load answered 500 after
+        # saving (lab, 2026-12-10). Load it back here.
+        await self.db.refresh(policy)
         return policy
 
     async def delete_policy(self, policy_id: UUID) -> bool:
@@ -609,7 +670,8 @@ class SLAMonitoringService:
         elif policy.scope == SLAPolicyScope.CAMERA.value and policy.scope_id:
             # Real availability uptime from CameraHealthSnapshot.is_online over
             # the policy's evaluation window (the snapshots are written every
-            # 60s by the poll_camera_health task). uptime% = online/total.
+            # 60s by the poll_camera_health task). uptime% = online/observed: a
+            # snapshot whose recorder did not report the channel (null) is neither.
             from app.modules.cameras.models import CameraHealthSnapshot
 
             window = policy.evaluation_window_minutes or 60
@@ -618,6 +680,7 @@ class SLAMonitoringService:
                 select(
                     func.count(CameraHealthSnapshot.id),
                     func.count().filter(CameraHealthSnapshot.is_online.is_(True)),
+                    func.count().filter(CameraHealthSnapshot.is_online.is_not(None)),
                 ).where(
                     CameraHealthSnapshot.camera_id == policy.scope_id,
                     # Re-assert tenancy independently of the create-time scope
@@ -630,14 +693,7 @@ class SLAMonitoringService:
             total = row[0] if row else 0
             if row is None or not total:
                 return {}
-            online = row[1] or 0
-            uptime = float(online) / float(total) * 100.0
-            return {
-                "uptime_percent": uptime,
-                "total_snapshots": total,
-                "online_snapshots": online,
-                "total_devices": 1,
-            }
+            return _uptime(total, row[1] or 0, row[2] or 0, devices=1)
 
         elif policy.scope == SLAPolicyScope.NVR.value and policy.scope_id:
             # All cameras on one NVR: join snapshots through Camera.nvr_id
@@ -651,6 +707,7 @@ class SLAMonitoringService:
                     func.count(CameraHealthSnapshot.id),
                     func.count().filter(CameraHealthSnapshot.is_online.is_(True)),
                     func.count(func.distinct(CameraHealthSnapshot.camera_id)),
+                    func.count().filter(CameraHealthSnapshot.is_online.is_not(None)),
                 )
                 .select_from(CameraHealthSnapshot)
                 .join(Camera, Camera.id == CameraHealthSnapshot.camera_id)
@@ -664,14 +721,7 @@ class SLAMonitoringService:
             total = row[0] if row else 0
             if row is None or not total:
                 return {}
-            online = row[1] or 0
-            uptime = float(online) / float(total) * 100.0
-            return {
-                "uptime_percent": uptime,
-                "total_snapshots": total,
-                "online_snapshots": online,
-                "total_devices": row[2] or 0,
-            }
+            return _uptime(total, row[1] or 0, row[3] or 0, devices=row[2] or 0)
 
         # Fallback — org-wide
         return {}

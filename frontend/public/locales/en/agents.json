@@ -200,7 +200,7 @@
     "itemName": "agent",
     "itemNamePlural": "agents",
     "never": "Never",
-    "pendingApproval": "Pending Approval",
+    "pendingApproval": "Pending approval",
     "partialLoadWarning": "Some data failed to load. Results may be incomplete.",
     "columns": {
       "agent": "Agent",
@@ -208,10 +208,10 @@
       "status": "Status",
       "site": "Site",
       "lastIp": "Last IP",
-      "lastHeartbeat": "Last Heartbeat"
+      "lastHeartbeat": "Last heartbeat"
     },
     "agentTypes": {
-      "site": "Site Agent",
+      "site": "Site agent",
       "scanner": "Scanner",
       "collector": "Collector",
       "gateway": "Gateway"
@@ -230,10 +230,10 @@
     },
     "actions": {
       "export": "Export",
-      "registerAgent": "Register Agent",
+      "registerAgent": "Register agent",
       "menuAria": "Actions for {{name}}",
-      "approveAgent": "Approve Agent",
-      "runScan": "Run Scan",
+      "approveAgent": "Approve agent",
+      "runScan": "Run scan",
       "disconnect": "Disconnect",
       "disconnectConfirm": "Are you sure you want to remove this agent?",
       "menuLabel": "Actions for {{name}}",
@@ -243,7 +243,7 @@
     },
     "stats": {
       "total": {
-        "title": "Total Agents",
+        "title": "Total agents",
         "description": "Registered agents"
       },
       "online": {
@@ -255,17 +255,17 @@
         "description": "Disconnected"
       },
       "pendingApproval": {
-        "title": "Pending Approval",
+        "title": "Pending approval",
         "description": "Awaiting approval"
       },
       "totalAgents": {
-        "title": "Total Agents",
+        "title": "Total agents",
         "description": "Registered agents"
       }
     },
     "fleet": {
       "activeSchedules": {
-        "title": "Active Schedules",
+        "title": "Active schedules",
         "description": "{{count}} total"
       },
       "runs24h": {
@@ -274,11 +274,11 @@
         "allSucceeded": "All succeeded"
       },
       "discoveredHosts": {
-        "title": "Discovered Hosts",
+        "title": "Discovered hosts",
         "description": "{{count}} unadopted"
       },
       "lastRun": {
-        "title": "Last Run",
+        "title": "Last run",
         "description": "Most recent execution",
         "none": "No runs yet",
         "mostRecent": "Most recent execution",
@@ -312,7 +312,8 @@
       "delete": {
         "label": "Delete",
         "title": "Bulk delete done",
-        "confirm": "Delete {{count}} agent(s)? This soft-deletes the registration; existing discoveries and runs are preserved.",
+        "confirm_one": "Delete {{count}} agent? This soft-deletes the registration; existing discoveries and runs are preserved.",
+        "confirm_other": "Delete {{count}} agents? This soft-deletes the registration; existing discoveries and runs are preserved.",
         "result": "{{ok}} deleted",
         "resultWithFailures": "{{ok}} deleted, {{fail}} failed",
         "toastTitle": "Bulk delete done",
@@ -324,30 +325,30 @@
       }
     },
     "register": {
-      "title": "Register New Agent",
+      "title": "Register new agent",
       "description": "Generate credentials for a remote site agent to connect to this FreeSDN instance.",
-      "submit": "Register Agent",
-      "submitting": "Registering...",
-      "copyAll": "Copy All",
+      "submit": "Register agent",
+      "submitting": "Registering…",
+      "copyAll": "Copy all",
       "done": "Done",
       "success": {
-        "title": "Agent Registered Successfully",
+        "title": "Agent registered successfully",
         "description": "Save these credentials securely. The agent key will not be shown again."
       },
       "fields": {
         "agentId": "Agent ID",
-        "agentKey": "Agent Key",
+        "agentKey": "Agent key",
         "websocketUrl": "WebSocket URL",
-        "envVars": "Environment Variables",
+        "envVars": "Environment variables",
         "site": "Site",
         "sitePlaceholder": "Select a site for this agent",
-        "name": "Agent Name",
+        "name": "Agent name",
         "namePlaceholder": "e.g., Branch Office Agent",
-        "type": "Agent Type",
-        "description": "Description (Optional)",
+        "type": "Agent type",
+        "description": "Description (optional)",
         "descriptionPlaceholder": "Brief description of agent purpose",
-        "agentType": "Agent Type",
-        "descriptionLabel": "Description (Optional)"
+        "agentType": "Agent type",
+        "descriptionLabel": "Description (optional)"
       },
       "validation": {
         "site": "Select a site",
@@ -372,7 +373,7 @@
       "connecting": "Connecting",
       "error": "Error",
       "maintenance": "Maintenance",
-      "pendingApproval": "Pending Approval"
+      "pendingApproval": "Pending approval"
     },
     "toolbar": {
       "searchPlaceholder": "Search agents by name, site, or IP…",
@@ -392,10 +393,10 @@
       "daemonAvailable": "Daemon Agent available",
       "desktopAvailable": "Desktop App available",
       "noReleases": "No releases available yet",
-      "daemonAgent": "Daemon Agent",
-      "desktopApp": "Desktop App",
-      "comingSoon": "Coming Soon",
-      "installInstructions": "Install Instructions"
+      "daemonAgent": "Daemon agent",
+      "desktopApp": "Desktop app",
+      "comingSoon": "Coming soon",
+      "installInstructions": "Install instructions"
     },
     "header": {
       "title": "Agent Downloads",
@@ -409,20 +410,20 @@
     },
     "features": {
       "protocols": {
-        "title": "14 Discovery Protocols",
+        "title": "14 Discovery protocols",
         "desc": "ARP, ICMP, TCP, HTTP, SNMP, ONVIF, RTSP, mDNS, SSDP, SIP, NetBIOS, DNS, Banner, SADP"
       },
       "secure": {
-        "title": "Secure by Default",
+        "title": "Secure by default",
         "desc": "Credentials stored in OS keyring, SHA-256 key verification, admin approval required"
       },
       "multiSite": {
-        "title": "Multi-Site Support",
+        "title": "Multi-site support",
         "desc": "Deploy agents at each site · one FreeSDN server manages all locations centrally"
       }
     },
     "quickStart": {
-      "title": "Quick Start",
+      "title": "Quick start",
       "description": "Get an agent connected in 4 steps",
       "steps": {
         "download": {
@@ -459,11 +460,12 @@
       "none": "No releases available yet"
     },
     "buttons": {
-      "daemonAgent": "Daemon Agent",
-      "desktopApp": "Desktop App",
-      "comingSoon": "Coming Soon"
+      "daemonAgent": "Daemon agent",
+      "desktopApp": "Desktop app",
+      "comingSoon": "Coming soon"
     },
-    "installInstructions": "Install Instructions"
+    "installInstructions": "Install instructions",
+    "copyChecksum": "Copy SHA-256 checksum"
   },
   "ReleaseCataloguePanel": {
     "title": "Agent release catalogue",
@@ -475,6 +477,7 @@
     "loadFirst": "Load first page",
     "cancel": "Cancel catalogue load",
     "count": "Showing {{count}} records on this page.",
+    "count_one": "Showing {{count}} record on this page.",
     "empty": "No matching releases on this page.",
     "table": "Agent release observations",
     "platformScope": "Platform scope",
@@ -555,20 +558,20 @@
     "platform": "Release platform",
     "agentType": "Agent type",
     "notes": "Release notes",
-    "notesHelp": "Up to20,000 Unicode code points; the complete value is validated before preparation.",
+    "notesHelp": "Up to 20,000 Unicode code points; the complete value is validated before preparation.",
     "minimum": "Minimum backend version",
     "prerelease": "Prerelease",
     "latest": "Make latest after publication",
     "signingHelp": "Latest publication requires a trusted signing identity. Preparation does not check or change signing configuration.",
     "binary": "Binary to prepare",
     "fileSelected": "{{name}} ({{bytes}} bytes)",
-    "chooseFile": "Choose a binary up to500MiB.",
+    "chooseFile": "Choose a binary up to 500 MiB.",
     "verifyBytes": "The server independently verifies the uploaded bytes.",
     "url": "External download URL",
     "checksum": "External SHA-256",
     "checksumHelp": "Enter64 lowercase hexadecimal characters from your release artifact. The URL is not fetched.",
     "size": "External size in bytes",
-    "sizeHelp": "Exact integer bytes, up to10GiB.",
+    "sizeHelp": "Exact integer bytes, up to 10 GiB.",
     "prepare": "Prepare release intent",
     "progress": "Local checksum progress",
     "cancel": "Cancel local preparation",
@@ -651,7 +654,7 @@
     }
   },
   "AgentReleasesWorkspace": {
-    "title": "Agent releases",
+    "title": "Agent Releases",
     "description": "Load current release observations, then explicitly prepare, recover or promote a release.",
     "retention": "Collapsing a section preserves its local workflow. Leaving this page or changing account clears local presentation; it does not cancel server operations. Keep every original intent required for recovery.",
     "publication": "Prepare, publish or recover a release",

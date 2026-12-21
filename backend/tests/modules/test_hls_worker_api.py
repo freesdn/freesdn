@@ -58,7 +58,7 @@ async def _worker(directory):
         "(p/'00000.ts').write_bytes(b'owned local media');time.sleep(180)"
     )
     cls._build_ffmpeg_args = staticmethod(
-        lambda _url, output, *_rest: [sys.executable, "-c", program, output]
+        lambda _url, output, *_rest, **_kw: [sys.executable, "-c", program, output]
     )
     state = SimpleNamespace(authority="allowed")
 
@@ -69,12 +69,29 @@ async def _worker(directory):
             raise HTTPException(status_code=404, detail="Camera not found")
 
     async def camera(*_args, **_kwargs):
-        return SimpleNamespace(rtsp_main_stream="rtsp://owned.invalid/live", channel_id=1)
+        # The stored stream names the camera's own host: it is opened at the checked
+        # address the credentials give, never resolved again (f9bc4f07e).
+        return SimpleNamespace(
+            rtsp_main_stream="rtsp://owned.invalid/live",
+            channel_id=1,
+            ip_address="owned.invalid",
+        )
 
     async def credentials(*_args):
         return "owned.invalid", 554, "synthetic", "synthetic-only"
 
+    async def go2rtc(*_args):
+        return None
+
+    # The start probes the codec on go2rtc's copy (024a7b1c3). These workers have no
+    # go2rtc, so ffprobe waited up to its 15 s limit before the start reached the
+    # coordinator, and the election tests missed their stage deadline.
+    async def live_codec(*_args):
+        return "h264"
+
     api._enforce_camera_access = access
+    api._ensure_go2rtc_stream = go2rtc
+    api._live_source_codec = live_codec
     api._resolve_credentials = credentials
 
     def emit(value):

@@ -296,6 +296,11 @@ _OPENVPN_BLOCK_TAG_RE = re.compile(r"<(/?)([a-z0-9-]+)>")
 # OpenVPN, like the sidecar's awk scanner, splits on spaces and tabs only.
 _OPENVPN_TOKEN_SPLIT_RE = re.compile(r"[ \t]+")
 _OPENVPN_LINE_STRIP = " \t\r\n\f\v"
+# ``remote <host> [port] [proto]``: one of these in the port's place is a config
+# OpenVPN can never use (it looks "udp" up as a service name and retries for good).
+_OPENVPN_PROTOCOL_WORDS = frozenset(
+    {"udp", "udp4", "udp6", "tcp", "tcp4", "tcp6", "tcp-client", "tcp4-client", "tcp6-client"}
+)
 
 
 def _check_openvpn_directive(tokens: list[str], depth: int = 0) -> None:
@@ -312,6 +317,14 @@ def _check_openvpn_directive(tokens: list[str], depth: int = 0) -> None:
         kind = "Dangerous" if directive in _DANGEROUS_OPENVPN_DIRECTIVES else "Unsupported"
         raise ValueError(f"{kind} OpenVPN directive not allowed: {directive}")
     args = tokens[1:]
+    if directive == "remote" and len(args) > 1 and args[1].lower() in _OPENVPN_PROTOCOL_WORDS:
+        # Not a safety rule (the sidecar's scanner does not need it): OPNsense's
+        # export API writes ``remote <host>  udp`` when the call leaves out the port,
+        # and the tunnel then shows "connecting" for good. Say so at import.
+        raise ValueError(
+            f"OpenVPN 'remote' has no port: '{args[1]}' stands where the port goes. "
+            f"Write remote {args[0][:64]} <port> {args[1]}"
+        )
     if directive == "setenv":
         if not args or _OPENVPN_SETENV_NAME_RE.fullmatch(args[0]) is None:
             raise ValueError("OpenVPN 'setenv' needs a plain variable name")
@@ -624,7 +637,33 @@ class TailscaleSetupStatusResponse(BaseSchema):
 
 
 class _TailscaleInputMixin:
-    """Shared validators for Tailscale hostname and routes."""
+    """Shared validators for Tailscale hostname, routes and control server."""
+
+    @field_validator("login_server", mode="before", check_fields=False)
+    @classmethod
+    def validate_login_server(cls, v: str | None) -> str | None:
+        """A self-hosted control server (Headscale): http(s), a host, nothing else odd.
+        tailscaled contacts it, not the backend."""
+        if v is None or v == "":
+            return None
+        from urllib.parse import urlsplit
+
+        if not isinstance(v, str) or len(v) > 255 or any(c.isspace() for c in v):
+            raise ValueError("login_server must be a URL without spaces (at most 255 characters)")
+        parts = urlsplit(v)
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                "login_server must be an http:// or https:// URL of the control server "
+                "(for example https://headscale.example.com), without a login, query or fragment"
+            )
+        return v.rstrip("/")
 
     @field_validator("hostname", mode="before", check_fields=False)
     @classmethod
@@ -657,7 +696,20 @@ class _TailscaleInputMixin:
 class TailscaleAuthKeyLoginRequest(BaseSchema, _TailscaleInputMixin):
     """Login with a pre-authenticated Tailscale auth key."""
 
-    auth_key: str = Field(..., min_length=1, description="Tailscale auth key (tskey-auth-...)")
+    auth_key: str = Field(
+        ...,
+        min_length=1,
+        max_length=512,
+        pattern=r"^\S+$",
+        description="Tailscale auth key (tskey-auth-...) or a Headscale pre-auth key",
+    )
+    login_server: str | None = Field(
+        None,
+        description=(
+            "A self-hosted control server such as Headscale (https://...); empty for "
+            "Tailscale's own. A node logged in elsewhere logs in again."
+        ),
+    )
     hostname: str | None = Field(None, description="Override the machine hostname on the tailnet")
     accept_routes: bool = Field(True, description="Accept subnet routes advertised by other nodes")
     advertise_routes: list[str] | None = Field(
@@ -672,6 +724,13 @@ class TailscaleAuthKeyLoginRequest(BaseSchema, _TailscaleInputMixin):
 class TailscaleInteractiveLoginRequest(BaseSchema, _TailscaleInputMixin):
     """Start browser-based interactive login."""
 
+    login_server: str | None = Field(
+        None,
+        description=(
+            "A self-hosted control server such as Headscale (https://...); empty for "
+            "Tailscale's own. A node logged in elsewhere logs in again."
+        ),
+    )
     hostname: str | None = Field(None, description="Override the machine hostname on the tailnet")
     accept_routes: bool = Field(True, description="Accept subnet routes from other nodes")
 

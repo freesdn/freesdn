@@ -17,6 +17,7 @@ import pytest
 from fastapi import HTTPException, UploadFile
 
 from app.api.v1.endpoints import data
+from app.core import owned_child
 from app.core.fabric.artifact_broker import ArtifactBroker, ArtifactError
 from app.core.private_files import write_private
 from app.modules.cameras.service import HLSStreamService
@@ -270,6 +271,15 @@ async def test_artifact_sweep_ignores_unsafe_sidecar_and_removes_expired(tmp_pat
     assert not sidecar.exists()
 
 
+def _assert_private_owned_child(args: tuple, kwargs: dict) -> None:
+    """FFmpeg's files are private because the owned-child launcher sets umask 077
+    before it execs (tests/modules/test_camera_hls_uvloop.py runs it). The launch
+    passes no ``umask=``: uvloop, the API's event loop, refuses it, which failed every
+    live HLS start with a 503 (lab cameras, 2026-12-09)."""
+    assert "umask" not in kwargs
+    assert list(args[:3]) == owned_child.owned_child_command(["ffmpeg"])[:3]
+
+
 async def test_hls_process_has_private_files_and_does_not_copy_credentials_to_logs(
     monkeypatch, tmp_path, caplog
 ):
@@ -286,7 +296,7 @@ async def test_hls_process_has_private_files_and_does_not_copy_credentials_to_lo
         uuid4(), "source", "rtsp://user:FIXTURE_SECRET@camera/stream"
     )
     meta = service._sessions[result["session_id"]]
-    assert spawn.call_args.kwargs["umask"] == 0o077
+    _assert_private_owned_child(spawn.call_args.args, spawn.call_args.kwargs)
     assert spawn.call_args.kwargs["stderr"] == asyncio.subprocess.PIPE
     assert permission(meta["output_dir"]) == 0o700
     assert permission(meta["log_path"]) == 0o600
@@ -316,9 +326,9 @@ async def test_hls_spawn_failure_closes_private_log_and_removes_directory(monkey
         assert permission(path) == 0o600
         return handle
 
-    async def spawn(*_args, **kwargs):
+    async def spawn(*args, **kwargs):
         assert kwargs["stderr"] == asyncio.subprocess.PIPE
-        assert kwargs["umask"] == 0o077
+        _assert_private_owned_child(args, kwargs)
         assert len(captured) == 1 and not captured[0].closed
         raise FileNotFoundError("ffmpeg")
 

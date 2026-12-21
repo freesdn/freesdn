@@ -52,7 +52,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   // ── Overview ──────────────────────────────────────────────────────
   {
     id: 'traffic',
-    label: 'Network Traffic',
+    label: 'Network traffic',
     description: 'Aggregate upload / download over the last 24h',
     icon: BarChart3,
     category: 'Overview',
@@ -61,7 +61,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'alerts',
-    label: 'Active Alerts',
+    label: 'Active alerts',
     description: 'Open alerts across all configured rules',
     icon: Shield,
     category: 'Overview',
@@ -70,7 +70,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'device-status',
-    label: 'Device Status',
+    label: 'Device status',
     description: 'Online / offline / warning device counts',
     icon: Wifi,
     category: 'Overview',
@@ -79,7 +79,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'site-health',
-    label: 'Site Health Map',
+    label: 'Site health map',
     description: 'Per-site device counts and reachability',
     icon: Building2,
     category: 'Overview',
@@ -88,7 +88,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'incidents',
-    label: 'Incident Overview',
+    label: 'Incident overview',
     description: 'Open / investigating / resolved breakdown',
     icon: AlertTriangle,
     category: 'Overview',
@@ -108,7 +108,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'top-cpu',
-    label: 'Top CPU Consumers',
+    label: 'Top CPU consumers',
     description: 'Devices burning the most CPU right now',
     icon: Cpu,
     category: 'Performance',
@@ -117,7 +117,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'top-memory',
-    label: 'Top Memory Consumers',
+    label: 'Top memory consumers',
     description: 'Devices with highest memory pressure',
     icon: MemoryStick,
     category: 'Performance',
@@ -126,7 +126,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'port-status',
-    label: 'Port Status',
+    label: 'Port status',
     description: 'Total ports up / down / errors across the fleet',
     icon: Cable,
     category: 'Performance',
@@ -137,7 +137,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   // ── Security ───────────────────────────────────────────────────────
   {
     id: 'security-posture',
-    label: 'Security Posture',
+    label: 'Security posture',
     description: 'Failed logins, IP blocks, anomalies, security events',
     icon: Shield,
     category: 'Security',
@@ -146,7 +146,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'audit-activity',
-    label: 'Audit Activity',
+    label: 'Audit activity',
     description: 'Recent audit events grouped by severity level',
     icon: Eye,
     category: 'Security',
@@ -157,7 +157,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   // ── Network ────────────────────────────────────────────────────────
   {
     id: 'wifi-bands',
-    label: 'Wi-Fi Band Mix',
+    label: 'Wi-fi band mix',
     description: '2.4 / 5 / 6 GHz client distribution',
     icon: Signal,
     category: 'Network',
@@ -175,7 +175,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'manufacturer-mix',
-    label: 'Manufacturer Mix',
+    label: 'Manufacturer mix',
     description: 'Fleet vendor breakdown',
     icon: Package,
     category: 'Network',
@@ -184,7 +184,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'poe-budget',
-    label: 'PoE Power Budget',
+    label: 'PoE power budget',
     description: 'Total PoE wattage delivered across switches',
     icon: Zap,
     category: 'Network',
@@ -195,7 +195,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   // ── System ─────────────────────────────────────────────────────────
   {
     id: 'quick-actions',
-    label: 'Quick Actions',
+    label: 'Quick actions',
     description: 'Shortcuts for discovery, backups, and provisioning',
     icon: Zap,
     category: 'System',
@@ -204,7 +204,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'camera-preview',
-    label: 'Camera Overview',
+    label: 'Camera overview',
     description: 'Live thumbnails of your most recent cameras',
     icon: Camera,
     category: 'System',
@@ -213,7 +213,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'activity',
-    label: 'Recent Activity',
+    label: 'Recent activity',
     description: 'Stream of recent alerts and notable events',
     icon: Activity,
     category: 'System',
@@ -222,7 +222,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'system-status',
-    label: 'System Status',
+    label: 'System status',
     description: 'Backend service health and resource usage',
     icon: Server,
     category: 'System',

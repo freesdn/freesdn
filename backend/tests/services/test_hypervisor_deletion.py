@@ -92,7 +92,10 @@ async def deletion(power, monkeypatch):
             state.read_params.append(dict(request.url.params))
             if state.unused == "error":
                 return httpx.Response(403, json={})
-            return httpx.Response(200, json={"data": 101 if state.unused is True else state.unused})
+            # Proxmox answers with the id as a string ("101").
+            return httpx.Response(
+                200, json={"data": "101" if state.unused is True else state.unused}
+            )
         if "/tasks/" in request.url.path:
             return httpx.Response(
                 200,
@@ -215,7 +218,7 @@ async def test_unusable_or_wrong_task_requires_reconciliation(deletion, ack):
     assert len(deletion.deletion.writes) == 1
 
 
-@pytest.mark.parametrize("unused", [False, 102, "101", "error", None])
+@pytest.mark.parametrize("unused", [False, 102, "102", "error", None])
 async def test_provider_ok_does_not_prove_guest_absence(deletion, unused):
     deletion.deletion.unused = unused
     await submit(deletion)

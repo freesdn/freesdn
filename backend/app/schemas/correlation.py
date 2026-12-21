@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 # Hard cap on the serialised JSONB size of correlation-rule fields that
 # accept free-form structure (``event_patterns``, ``conditions``,
@@ -136,6 +136,23 @@ class CorrelationRuleResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("notification_channels", mode="after")
+    @classmethod
+    def _channel_secrets_hidden(
+        cls, v: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        # Webhook URLs, secrets and headers are shown as a mask an edit sends back to
+        # keep them (S9b, as alert rules: app/core/channel_secrets.py). Stored sealed
+        # (R22): masked as written, so a mask keeps meaning the same value.
+        from app.core.channel_secrets import mask_channels, open_channels
+
+        if v is None:
+            return None
+        masked: dict[str, Any] = mask_channels(
+            open_channels(v), context=str(info.data.get("id", ""))
+        )
+        return masked
 
 
 # ==========================================================================

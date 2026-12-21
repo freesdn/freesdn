@@ -15,32 +15,51 @@ import contextvars
 import copy
 import inspect
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.backup_inventory import validate_backup_metadata
-from app.adapters.base import AdapterResult, BaseAdapter
+from app.adapters.base import AdapterResult, BaseAdapter, unsupported_reads
 from app.adapters.cache import adapter_cache
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterTimeoutError,
+    CapabilityNotSupportedError,
 )
+from app.adapters.pfsense.refs import row_ref
 from app.adapters.registry import adapter_registry
 from app.adapters.trust_inventory import inventory_data, inventory_rows, inventory_settings
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.crypto import decrypt_dict, encrypt_dict
+from app.core.stale_rows import changed_keys
+from app.core.url_secrets import reply_text
 from app.models.core import Organization, Site
 from app.modules.firewall.adapter_settings import gateway_adapter_settings
+from app.modules.firewall.gateway_bodies import vendor_body
+from app.modules.firewall.gateway_credentials import (
+    adapter_login,
+    merged_credentials,
+    stored_credentials,
+)
 from app.modules.firewall.gateway_live_reads import aggregate_payload
+from app.modules.firewall.gateway_tables import (
+    arp_rows,
+    ndp_rows,
+    pfsense_rule_refs,
+    table_count,
+    table_rows,
+)
 from app.modules.firewall.models import (
     GatewayConnection,
     GatewaySyncLog,
@@ -71,6 +90,50 @@ class GatewayNotFoundError(GatewayError):
     def __init__(self, gw_id: UUID):
         super().__init__(f"Gateway connection not found: {gw_id}")
         self.gateway_id = gw_id
+
+
+#: The fields of a gateway that say how it is reached, and its FreeSDN site: a write
+#: was checked against that site, so a move waits for the writes being sent.
+_GATEWAY_REACH_FIELDS = (
+    "site_id",
+    "host",
+    "port",
+    "verify_ssl",
+    "api_key",
+    "api_secret",
+    "username",
+    "password",
+)
+
+
+def _same_host(new: Any, old: Any) -> bool:
+    return str(new or "").strip().rstrip(".").lower() == str(old or "").strip().rstrip(".").lower()
+
+
+def _gateway_moves(gw: Any, fields: dict[str, Any]) -> bool:
+    """Whether this update sends the gateway's requests to another address. The edit
+    form sends the unchanged host and port on every save: those are no move."""
+    host, port = fields.get("host"), fields.get("port")
+    return (host is not None and not _same_host(host, gw.host)) or (
+        port is not None and port != gw.port
+    )
+
+
+#: Gateway writes to a VPN service the tunnel engine writes too: each applies the
+#: service, which puts what a tunnel's unsettled write left saved in effect (G10-20).
+_TUNNEL_SERVICES = frozenset({"wireguard", "openvpn"})
+
+
+async def _refuse_while_a_tunnel_holds(db: Any, gw: Any) -> None:
+    """Refuse (409) a WireGuard or OpenVPN write to ``gw`` while a tunnel's write to
+    the same box may have reached it and has no settled outcome; nothing is sent."""
+    from fastapi import HTTPException
+
+    from app.services.vpn_orchestration import VPNOrchestrationService, gateway_identity
+
+    reason = await VPNOrchestrationService(db).held_for_a_vpn_write(gw.id, gateway_identity(gw))
+    if reason is not None:
+        raise HTTPException(status_code=409, detail=reason)
 
 
 class GatewayConnectionTestError(GatewayError):
@@ -173,6 +236,8 @@ class GatewayLogReadError(GatewayError):
 
 def _gateway_log_rows(result: AdapterResult, limit: int) -> list[dict[str, Any]]:
     if not result.success:
+        if result.error_code == "NOT_SUPPORTED":
+            raise_for_adapter_result(result)  # 501: the gateway has no such log
         raise GatewayLogReadError()
     rows = result.data
     if isinstance(rows, dict):
@@ -271,6 +336,7 @@ _RULE_EDIT_KEYS: dict[str, dict[str, tuple[str, ...]]] = {
         "description": ("description",),
         "enabled": ("enabled",),
         "log": ("log",),
+        "sequence": ("sequence",),
     },
     "pfsense": {
         "action": ("type",),
@@ -299,14 +365,10 @@ _RULE_EDIT_KEYS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
-# 26.12.0: the gateway page's bodies for these reach the firewall in the API's
-# own names (the per-vendor translations come with 27.01, verified on real
-# devices). Creating or editing them from the page is refused here; deleting
-# them, firewall rules and the operational actions are not affected.
 
-# What a vendor's rule read calls each match field. MikroTik's edit body has
-# no way yet to unset a match it leaves out, and pfSense's none to unset a
-# port, so an edit that clears one is checked against the rule on the device.
+# What a vendor's rule read calls each match field. MikroTik's edit body (a
+# PATCH) cannot empty a match, so an edit that clears one is checked against
+# the rule on the device and the match is unset there (``_check_rule_edit``).
 _DEVICE_MATCH_KEYS: dict[str, tuple[str, ...]] = {
     "source_address": ("src-address",),
     "source_port": ("src-port", "srcport", "source_port", "src_port"),
@@ -360,26 +422,6 @@ def _set_on_device(device_rule: dict[str, Any], field: str) -> bool:
     return False
 
 
-_UNTRANSLATED_WRITES = frozenset(
-    {
-        "alias",
-        "dhcp.static_mapping",
-        "dns.domain_override",
-        "dns.override",
-        "ids.settings",
-        "nat.port_forward",
-        "nat.source",
-        "openvpn.instance",
-        "route.static",
-        "shaper.pipe",
-        "shaper.queue",
-        "shaper.rule",
-        "wireguard.peer",
-        "wireguard.server",
-    }
-)
-
-
 def _bulk_order(vendor: Any, action: str, rule_ids: list[str]) -> list[str]:
     """The order a bulk operation visits its rules, each once.
 
@@ -423,13 +465,9 @@ class GatewayService:
         if getattr(gw, "deleted_at", None) is not None:
             raise GatewayNotFoundError(gw.id)
         creds = decrypt_dict(gw.credentials or {})
-
-        if gw.vendor in (GatewayVendor.OPNSENSE, GatewayVendor.PFSENSE):
-            username = creds.get("api_key", "")
-            password = creds.get("api_secret", "")
-        else:  # mikrotik, openwrt
-            username = creds.get("username", "")
-            password = creds.get("password", "")
+        # opnsense: api_key/api_secret; pfsense: an API key alone or a local
+        # user; mikrotik/openwrt: username/password (gateway_credentials).
+        username, password = adapter_login(gw.vendor, creds)
 
         # SECURITY (write-path audit, CRITICAL): never forward write-gate control
         # keys (direct_write_force, etc.) from operator-supplied settings into the
@@ -461,10 +499,15 @@ class GatewayService:
         **extra: Any,
     ) -> BaseAdapter:
         """Instantiate adapter from raw credentials (e.g. a test request)."""
-        if vendor in (GatewayVendor.OPNSENSE, GatewayVendor.PFSENSE):
-            u, p = api_key or "", api_secret or ""
-        else:
-            u, p = username or "", password or ""
+        u, p = adapter_login(
+            vendor,
+            {
+                "api_key": api_key,
+                "api_secret": api_secret,
+                "username": username,
+                "password": password,
+            },
+        )
 
         safe_extra = _safe_gateway_adapter_settings(vendor, extra)
         return adapter_registry.create_adapter(
@@ -636,11 +679,19 @@ class GatewayService:
             )
 
         await self._lock_assignment_parents(org_id, site_id)
+        # One box, one spelling of its address (G10-19): a hostname and its address
+        # would be two boxes to the device's turn and the tunnel hold.
+        from app.services.same_box import refuse_another_spelling
 
-        if vendor in (GatewayVendor.OPNSENSE, GatewayVendor.PFSENSE):
-            creds = {"api_key": api_key or "", "api_secret": api_secret or ""}
-        else:
-            creds = {"username": username or "", "password": password or ""}
+        await refuse_another_spelling(self.db, host, org_id=org_id)
+
+        creds = stored_credentials(
+            vendor,
+            api_key=api_key,
+            api_secret=api_secret,
+            username=username,
+            password=password,
+        )
 
         gw = GatewayConnection(
             org_id=org_id,
@@ -702,6 +753,55 @@ class GatewayService:
             # Explicit null still has the existing no-change semantics.
             target_site_id = gw.site_id
         await self._lock_assignment_parents(org_id, target_site_id)
+        from app.core.device_slot import normalize_host
+
+        if fields.get("host") is not None and normalize_host(fields["host"]) != normalize_host(
+            gw.host
+        ):
+            # One box, one spelling of its address (G10-19); the paired controller
+            # shares the gateway's id and is left out with it.
+            from app.services.same_box import refuse_another_spelling
+
+            await refuse_another_spelling(self.db, fields["host"], org_id=org_id, saving=gw.id)
+
+        # Credential updates — decrypt existing, merge, re-encrypt. Merged before
+        # any field changes, so a refused set leaves the row untouched. pfSense
+        # keeps one set (an API key, or a local user): a new one replaces the other.
+        current = decrypt_dict(gw.credentials or {})
+        try:
+            creds = merged_credentials(gw.vendor, current, fields)
+        except ValueError as exc:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=422, detail=reply_text(str(exc))) from None
+        if _gateway_moves(gw, fields):
+            # S4 for gateways (2026-12-15): the stored secret went to the new address
+            # at the next test or poll, so whoever may edit a gateway could have it
+            # sent to a server they run. The move needs the secret again.
+            from app.modules.firewall.gateway_credentials import (
+                MoveNeedsSecret,
+                held_to_their_address,
+            )
+
+            try:
+                creds = held_to_their_address(gw.vendor, current, creds, fields)
+            except MoveNeedsSecret as exc:
+                from fastapi import HTTPException
+
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        reply_text(
+                            f"Changing this gateway's address needs its {exc.key} again in the "
+                            "same request; a stored secret is never sent to a new address."
+                        )
+                    ),
+                ) from None
+        if any(fields.get(k) is not None for k in _GATEWAY_REACH_FIELDS):
+            # How the gateway is reached may change (US-2 for gateways).
+            # A paired controller row takes the same lock
+            # when it follows below.
+            await self._lock_reach_for_save(gw)
 
         simple_fields = {
             "name",
@@ -717,24 +817,27 @@ class GatewayService:
         for key in simple_fields:
             if key in fields and fields[key] is not None:
                 setattr(gw, key, fields[key])
-
-        # Credential updates — decrypt existing, merge, re-encrypt
-        creds = decrypt_dict(gw.credentials or {})
-        if gw.vendor in (GatewayVendor.OPNSENSE, GatewayVendor.PFSENSE):
-            if fields.get("api_key") is not None:
-                creds["api_key"] = fields["api_key"]
-            if fields.get("api_secret") is not None:
-                creds["api_secret"] = fields["api_secret"]
-        else:
-            if fields.get("username") is not None:
-                creds["username"] = fields["username"]
-            if fields.get("password") is not None:
-                creds["password"] = fields["password"]
         gw.credentials = encrypt_dict(creds)
+        # The controller row a staged change paired with this gateway is what the
+        # gateway services, the device sync and the tunnel push read: it moves with
+        # the gateway (a new site, address or login used to stop at this row).
+        from app.modules.firewall.paired_controller import refresh_paired_controller
+
+        await refresh_paired_controller(self.db, gw)
 
         await self.db.flush()
         await self.db.refresh(gw)
         return gw
+
+    async def _lock_reach_for_save(self, gw: GatewayConnection) -> None:
+        """Hold the gateway's reach lock until this save commits: a write being sent to
+        it refuses the save (503, nothing saved), and new writes wait for the commit
+        (``app/core/controller_reach.py``)."""
+        from app.core.controller_reach import lock_for_save, save_locks
+
+        connection = await self.db.connection()
+        with save_locks():
+            await connection.run_sync(lambda sync: lock_for_save(sync, gw.id))
 
     async def delete_gateway(self, gw_id: UUID, org_id: UUID) -> None:
         """Soft-delete a gateway connection.
@@ -749,7 +852,15 @@ class GatewayService:
         role map silently re-activates.
         """
         gw = await self._get_gw(gw_id, org_id)
+        # Not while a write is being sent to it, as a move: a paired controller row gave
+        # the delete this lock only when the gateway had one.
+        await self._lock_reach_for_save(gw)
         gw.deleted_at = datetime.now(UTC)
+        # Its paired controller row goes with it: it kept answering for the gateway's
+        # id, and the device sync kept the devices synced from it.
+        from app.modules.firewall.paired_controller import refresh_paired_controller
+
+        await refresh_paired_controller(self.db, gw)
 
         # Cascade soft-delete to role assignments referencing this
         # gateway. Use a DELETE statement (the audit-trail value of
@@ -842,7 +953,6 @@ class GatewayService:
                 "version": str(version) if version else None,
                 "model": data.get("model"),
                 "latency_ms": latency,
-                "capabilities": [],  # could be expanded later
             }
         except Exception as exc:
             latency = int((time.monotonic() - t0) * 1000)
@@ -1009,47 +1119,47 @@ class GatewayService:
         The adapter's result comes back as it was, a refusal included, so the
         caller's ``_write_result`` raises with the same status as before.
         """
-        from app.core.device_slot import gateway_slot_key
+        from fastapi import HTTPException
+
+        from app.core.device_slot import gateway_address, gateway_slot_key
         from app.services.device_writes import request_actor_id, write_through_staging
 
         gw = await self._get_gw(gw_id, org_id)
-        if (
-            feature in ("firewall_rule", "firewall_rule.bulk")
-            and operation != "create"
-            and str(gw.vendor).lower() == GatewayVendor.PFSENSE
-        ):
-            from app.services.adapter_pfsense_firewall import PFSENSE_RULE_PAUSED
-
-            raise_for_adapter_result(
-                AdapterResult.fail(PFSENSE_RULE_PAUSED, error_code="NOT_SUPPORTED")
-            )
-        if operation in ("create", "update") and feature in _UNTRANSLATED_WRITES:
-            raise_for_adapter_result(
-                AdapterResult.fail(
-                    "Creating or editing this from the gateway page is paused in this "
-                    "release until it is translated for each firewall and verified on a "
-                    "real one; nothing was written. Make the change on the firewall itself",
-                    error_code="NOT_SUPPORTED",
-                )
-            )
-        if str(gw.vendor).lower() == GatewayVendor.OPENWRT:
-            # The gateway page's names reach OpenWrt through a mapping that
-            # still loses a limit in places (rules, source NAT and WireGuard
-            # peer edits). Until each write is verified on a real router, none
-            # from this page reaches OpenWrt; the OpenWrt tab's staged changes
-            # write fw4's own names.
-            raise_for_adapter_result(
-                AdapterResult.fail(
-                    "Changes to OpenWrt from the gateway page are paused in this "
-                    "release until each one is verified on a real router; nothing "
-                    "was written. The OpenWrt tab's staged changes still work",
-                    error_code="NOT_SUPPORTED",
-                )
-            )
+        # The box whose turn this write takes, kept apart from ``gw``: reading the
+        # gateway again under the hold refreshes that same object.
+        turn_key = gateway_slot_key(gw)
+        address = gateway_address(gw)
+        # A WireGuard or OpenVPN write waits for the tunnel hold (G10-20).
+        tunnel_service = feature.partition(".")[0] in _TUNNEL_SERVICES
 
         async def _on_device() -> Any:
-            async with self._connected(gw) as adapter:
-                return await perform(gw, adapter)
+            # US-2 for gateways: the write
+            # held no lock on how the gateway is reached, so a save could land between
+            # this request's read and the send, and the send went to the address the
+            # request had read. The gateway's lock is held from here to the end of the
+            # send (a save meanwhile is refused), and the gateway is read again under it.
+            from app.core.controller_reach import hold_for_write
+
+            hold = await hold_for_write(gw.id, self.db.bind, self.db, switch=False)
+            try:
+                now = await self._get_gw(gw_id, org_id)
+                if gateway_address(now) != address:
+                    # Moved to another box before this write's turn came: the turn held
+                    # is the old box's, so a write on the new one (a tunnel's push, say)
+                    # was not kept out while this one was sent there.
+                    # Nothing is sent; the request can be made again.
+                    raise HTTPException(
+                        status_code=409,
+                        detail="The gateway was pointed at another address while this "
+                        "change waited for its turn; nothing was sent. Make the change again.",
+                    )
+                if tunnel_service:
+                    await _refuse_while_a_tunnel_holds(self.db, now)
+                async with self._connected(now) as adapter:
+                    return await perform(now, adapter)
+            finally:
+                if hold is not None:
+                    await hold.release()
 
         return await write_through_staging(
             self.db,
@@ -1064,7 +1174,7 @@ class GatewayService:
             force=True,
             actor_id=request_actor_id(),
             return_failed_result=True,
-            slot_key=gateway_slot_key(gw),
+            slot_key=turn_key,
         )
 
     async def _gateway_action(
@@ -1075,26 +1185,56 @@ class GatewayService:
         action: str,
         parameters: dict[str, Any],
         perform: Callable[[GatewayConnection, BaseAdapter], Awaitable[Any]],
+        tunnel_service: bool = False,
     ) -> Any:
         """An operational action (reboot, service control, session kill...).
 
         Not staged: refused in read-only mode before the device is contacted,
         then run in the device's turn, and audited (``device_action:<action>``)
-        once the gateway accepts it.
+        once the gateway accepts it. ``tunnel_service``: a start or restart of a VPN
+        service the tunnel engine writes, which waits for the tunnel hold (A4).
         """
         from fastapi import HTTPException
 
-        from app.core.device_slot import gateway_slot_key
+        from app.core.device_slot import GATEWAY_MOVED, gateway_address, gateway_slot_key
         from app.services.adapter_staging import AdapterStagingService
         from app.services.device_writes import audited_device_action, request_actor_id
 
         gw = await self._get_gw(gw_id, org_id)
-        if AdapterStagingService.is_read_only():
-            raise HTTPException(403, detail="Read-only mode is on: gateway actions are refused.")
+        # The box whose turn this action takes, kept apart from ``gw``: reading the
+        # gateway again under the hold refreshes that same object.
+        turn_key = gateway_slot_key(gw)
+        address = gateway_address(gw)
+
+        async def _still_writable() -> None:
+            if AdapterStagingService.is_read_only():
+                raise HTTPException(
+                    403, detail="Read-only mode is on: gateway actions are refused."
+                )
+
+        await _still_writable()
 
         async def _on_device() -> Any:
-            async with self._connected(gw) as adapter:
-                return await perform(gw, adapter)
+            # As a configuration write's (below): the gateway's lock held to the end of
+            # the action, and the gateway read again under it (US-2 for gateways).
+            from app.core.controller_reach import hold_for_write
+
+            hold = await hold_for_write(gw.id, self.db.bind, self.db, switch=False)
+            try:
+                now = await self._get_gw(gw_id, org_id)
+                if gateway_address(now) != address:
+                    # Pointed at another box before this action's turn came: the turn
+                    # held is the old box's, so a write on the new one (a tunnel's push)
+                    # was not kept out, and a restart there could apply what that write
+                    # left. As a configuration write is refused.
+                    raise HTTPException(status_code=409, detail=GATEWAY_MOVED)
+                if tunnel_service:
+                    await _refuse_while_a_tunnel_holds(self.db, now)
+                async with self._connected(now) as adapter:
+                    return await perform(now, adapter)
+            finally:
+                if hold is not None:
+                    await hold.release()
 
         return await audited_device_action(
             self.db,
@@ -1107,7 +1247,8 @@ class GatewayService:
             actor_id=request_actor_id(),
             parameters=parameters,
             perform=_on_device,
-            slot_key=gateway_slot_key(gw),
+            slot_key=turn_key,
+            recheck=_still_writable,
         )
 
     async def _adapter_for(self, gw_id: UUID, org_id: UUID):
@@ -1195,32 +1336,100 @@ class GatewayService:
     async def get_live_firewall_rules(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_firewall_rules()
-            if not result.success:
-                # Upstream unreachable/error is a gateway failure, not "0 rules"
-                # with HTTP 200 (which the UI read as an empty ruleset).
-                raise AdapterConnectionError(result.error or "Gateway is unreachable")
-            data = result.data if result.success else {}
-            # Normalise to a list
-            rules = data if isinstance(data, list) else data.get("rows", data.get("rules", []))
+            # A failed read is the answer, not "0 rules" (_read_data: 501 for no
+            # such read, 504 on a timeout, else 502 with the device's reason).
+            rules = self._page_rows(gw, "firewall_rule", _read_data(result))
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "rules": rules if isinstance(rules, list) else [],
-                "total": len(rules) if isinstance(rules, list) else 0,
+                "rules": rules,
+                "total": len(rules),
             }
+
+    @staticmethod
+    def _page_rows(gw: Any, kind: str, data: Any) -> list[dict[str, Any]]:
+        """The rows the gateway page shows, from one adapter read: firewall rules
+        (pfSense's with their ``rule_ref``), port forwards, or the NAT list the source
+        NAT dialog edits. The stale-edit check (``_stale_edit``) compares against
+        these, so it sees a row exactly as the page did."""
+        if kind == "port_forward":
+            return table_rows(data, "port_forwards", vendor=gw.vendor)
+        if isinstance(data, list):
+            rules: Any = data
+        elif isinstance(data, dict):
+            rules = data.get("rows", data.get("rules", []))
+        else:
+            # Not an empty list: the firewall's answer could not be read.
+            raise UnreadableGatewayList(
+                f"the firewall's {kind} list came back as {type(data).__name__}"
+            )
+        rules = rules if isinstance(rules, list) else []
+        if kind == "firewall_rule":
+            if str(gw.vendor or "").lower() == GatewayVendor.PFSENSE:
+                rules = pfsense_rule_refs(rules)
+            return rules
+        return table_rows(rules, "nat_rules")
+
+    async def _stale_edit(
+        self,
+        gw: Any,
+        adapter: Any,
+        kind: str,
+        vendor_id: str,
+        opened: dict[str, Any] | None,
+    ) -> AdapterResult | None:
+        """An edit whose dialog sent the row it opened is written only while the firewall
+        holds that row as it was then (owner decision D5, 2026-12-11: firewall rules and
+        NAT). Just before the write the list the page read is read again; a row changed,
+        gone or found twice since answers 409 (CONFLICT) and nothing is written. Traffic
+        counters and a row's place in its list are not a change (``_changed_since_opened``).
+        No ``opened``: no check, as before."""
+        if opened is None:
+            return None
+        what = _STALE_WHAT[kind]
+        vendor = str(getattr(gw.vendor, "value", gw.vendor) or "").lower()
+        if kind == "firewall_rule":
+            result = await adapter.get_firewall_rules()
+        elif kind == "port_forward":
+            result = await adapter.get_port_forwards()
+        else:
+            result = await adapter.get_nat_rules()
+        try:
+            if not isinstance(result, AdapterResult) or not result.success:
+                raise UnreadableGatewayList("the read failed")
+            rows = self._page_rows(gw, kind, result.data)
+        except UnreadableGatewayList:
+            return AdapterResult.fail(
+                f"Could not read the {what}s from the firewall to check that this {what} did "
+                "not change since you opened it; nothing was written"
+            )
+        found = [row for row in rows if _answers_to(vendor, kind, row, vendor_id)]
+        if len(found) != 1:
+            return AdapterResult.fail(
+                f"This {what} is no longer on the firewall as you opened it; nothing was "
+                "written. Reload the list and make the edit again",
+                error_code="CONFLICT",
+            )
+        changed = _changed_since_opened(vendor, kind, opened, jsonable_encoder(found[0]))
+        if changed:
+            return AdapterResult.fail(
+                f"This {what} changed on the firewall since you opened it "
+                f"({', '.join(changed)}); nothing was written. Reload the list and make the "
+                "edit again",
+                error_code="CONFLICT",
+            )
+        return None
 
     async def get_live_nat_rules(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_nat_rules()
-            if not result.success:
-                raise AdapterConnectionError(result.error or "Gateway is unreachable")
-            data = result.data if result.success else {}
-            rules = data if isinstance(data, list) else data.get("rows", data.get("rules", []))
+            # The page fields (``source``, ``destination``) from the vendor's names.
+            rows = self._page_rows(gw, "source_nat", _read_data(result))
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "rules": rules if isinstance(rules, list) else [],
-                "total": len(rules) if isinstance(rules, list) else 0,
+                "rules": rows,
+                "total": len(rows),
             }
 
     async def _read_live_aggregate(
@@ -1248,9 +1457,7 @@ class GatewayService:
     async def get_live_interfaces(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_interfaces()
-            if not result.success:
-                raise AdapterConnectionError(result.error or "Gateway is unreachable")
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
@@ -1261,9 +1468,7 @@ class GatewayService:
     async def get_live_dhcp_leases(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_dhcp_leases()
-            if not result.success:
-                raise AdapterConnectionError(result.error or "Gateway is unreachable")
-            data = result.data if result.success else {}
+            data = _read_data(result)
             leases = data if isinstance(data, list) else data.get("rows", data.get("leases", []))
             return {
                 "gateway_id": str(gw.id),
@@ -1275,10 +1480,8 @@ class GatewayService:
     async def get_live_services(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_services()
-            if not result.success:
-                raise AdapterConnectionError(result.error or "Gateway is unreachable")
-            data = result.data if result.success else {}
-            services = data.get("services", []) if isinstance(data, dict) else []
+            data = _read_data(result)
+            services = table_rows(data, "services")
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
@@ -1297,12 +1500,12 @@ class GatewayService:
     async def get_live_dns_overrides(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_dns_overrides()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "overrides": data.get("overrides", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "overrides": table_rows(data, "overrides", vendor=gw.vendor),
+                "count": table_count(data, "overrides"),
             }
 
     async def create_live_dns_override(
@@ -1317,7 +1520,9 @@ class GatewayService:
             feature="dns.override",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_dns_override(payload),
+            perform=lambda gw, adapter: adapter.create_dns_override(
+                vendor_body(gw.vendor, "dns_override", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1335,7 +1540,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_dns_override(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_dns_override(
+                vendor_id, vendor_body(gw.vendor, "dns_override", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1361,14 +1568,12 @@ class GatewayService:
     async def get_live_dns_domain_overrides(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_dns_domain_overrides()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "domain_overrides": data.get("domain_overrides", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "domain_overrides": table_rows(data, "domain_overrides", vendor=gw.vendor),
+                "count": table_count(data, "domain_overrides"),
             }
 
     async def create_live_dns_domain_override(
@@ -1383,7 +1588,9 @@ class GatewayService:
             feature="dns.domain_override",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_dns_domain_override(payload),
+            perform=lambda gw, adapter: adapter.create_dns_domain_override(
+                vendor_body(gw.vendor, "dns_domain_override", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1401,7 +1608,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_dns_domain_override(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_dns_domain_override(
+                vendor_id, vendor_body(gw.vendor, "dns_domain_override", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1427,14 +1636,12 @@ class GatewayService:
     async def get_live_dhcp_static_mappings(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_dhcp_static_mappings()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "static_mappings": data.get("static_mappings", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "static_mappings": table_rows(data, "static_mappings", vendor=gw.vendor),
+                "count": table_count(data, "static_mappings"),
             }
 
     async def create_live_dhcp_static_mapping(
@@ -1449,7 +1656,9 @@ class GatewayService:
             feature="dhcp.static_mapping",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_dhcp_static_mapping(payload),
+            perform=lambda gw, adapter: adapter.create_dhcp_static_mapping(
+                vendor_body(gw.vendor, "dhcp_static_mapping", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1467,7 +1676,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_dhcp_static_mapping(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_dhcp_static_mapping(
+                vendor_id, vendor_body(gw.vendor, "dhcp_static_mapping", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1493,12 +1704,12 @@ class GatewayService:
     async def get_live_port_forwards(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_port_forwards()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "port_forwards": data.get("port_forwards", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "port_forwards": self._page_rows(gw, "port_forward", data),
+                "count": table_count(data, "port_forwards"),
             }
 
     async def create_live_port_forward(
@@ -1513,7 +1724,9 @@ class GatewayService:
             feature="nat.port_forward",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_port_forward(payload),
+            perform=lambda gw, adapter: adapter.create_port_forward(
+                vendor_body(gw.vendor, "port_forward", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1523,7 +1736,17 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        opened: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        async def _edit(gw: GatewayConnection, adapter: BaseAdapter) -> Any:
+            stale = await self._stale_edit(gw, adapter, "port_forward", vendor_id, opened)
+            if stale is not None:
+                return stale
+            return await adapter.update_port_forward(
+                vendor_id, vendor_body(gw.vendor, "port_forward", payload)
+            )
+
         result = await self._gateway_write(
             gw_id,
             org_id,
@@ -1531,7 +1754,7 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_port_forward(vendor_id, payload),
+            perform=_edit,
         )
         return self._write_result(result)
 
@@ -1566,7 +1789,9 @@ class GatewayService:
             feature="nat.source",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_source_nat_rule(payload),
+            perform=lambda gw, adapter: adapter.create_source_nat_rule(
+                vendor_body(gw.vendor, "source_nat", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1592,12 +1817,12 @@ class GatewayService:
     async def get_live_aliases(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_aliases()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "aliases": data.get("aliases", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "aliases": table_rows(data, "aliases", vendor=gw.vendor),
+                "count": table_count(data, "aliases"),
             }
 
     async def create_live_alias(
@@ -1612,7 +1837,9 @@ class GatewayService:
             feature="alias",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_alias(payload),
+            perform=lambda gw, adapter: adapter.create_alias(
+                vendor_body(gw.vendor, "alias", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1630,7 +1857,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_alias(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_alias(
+                vendor_id, vendor_body(gw.vendor, "alias", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1660,6 +1889,8 @@ class GatewayService:
                 adapter.get_wireguard_peers(),
                 adapter.get_wireguard_handshakes(),
             )
+            _refuse_if_unsupported(servers, peers, hs)
+            _refuse_if_all_failed(servers, peers, hs)
             s_data = servers.data if servers.success else {}
             p_data = peers.data if peers.success else {}
             return {
@@ -1684,7 +1915,9 @@ class GatewayService:
             feature="wireguard.server",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_wireguard_server(payload),
+            perform=lambda gw, adapter: adapter.create_wireguard_server(
+                vendor_body(gw.vendor, "wireguard_server", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1717,7 +1950,9 @@ class GatewayService:
             feature="wireguard.peer",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_wireguard_peer(payload),
+            perform=lambda gw, adapter: adapter.create_wireguard_peer(
+                vendor_body(gw.vendor, "wireguard_peer", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1743,7 +1978,7 @@ class GatewayService:
     async def get_live_openvpn(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_openvpn_status()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             # OpenVPN instance rows include ``tls_key``, ``tls_auth``,
             # ``tls_crypt``, ``cert``, ``key``, ``auth_user_pass`` —
             # all secret. Redact the whole shape before returning.
@@ -1770,7 +2005,9 @@ class GatewayService:
             feature="openvpn.instance",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_openvpn_instance(payload),
+            perform=lambda gw, adapter: adapter.create_openvpn_instance(
+                vendor_body(gw.vendor, "openvpn_instance", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1814,6 +2051,8 @@ class GatewayService:
                 adapter.get_ipsec_tunnels(),
                 adapter.get_ipsec_status(),
             )
+            _refuse_if_unsupported(tunnels, ipsec_status)
+            _refuse_if_all_failed(tunnels, ipsec_status)
             t_data = tunnels.data if tunnels.success else {}
             s_data = ipsec_status.data if ipsec_status.success else {}
             # IPsec phase1/phase2 rows ship the ``psk``/``pre-shared-key``
@@ -1868,12 +2107,12 @@ class GatewayService:
     async def get_live_static_routes(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_static_routes()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "routes": data.get("routes", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "routes": table_rows(data, "routes", vendor=gw.vendor),
+                "count": table_count(data, "routes"),
             }
 
     async def create_live_static_route(
@@ -1888,7 +2127,9 @@ class GatewayService:
             feature="route.static",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_static_route(payload),
+            perform=lambda gw, adapter: adapter.create_static_route(
+                vendor_body(gw.vendor, "static_route", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -1912,12 +2153,12 @@ class GatewayService:
     async def get_live_routing_table(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_routing_table()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "routing_table": data.get("routing_table", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "routing_table": table_rows(data, "routing_table"),
+                "count": table_count(data, "routing_table"),
             }
 
     # --- ARP table --------------------------------------------------------
@@ -1925,12 +2166,12 @@ class GatewayService:
     async def get_live_arp_table(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_arp_table()
-            data = result.data if result.success else {}
+            entries = arp_rows(_read_data(result))
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "arp_entries": data.get("arp_entries", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "arp_entries": entries,
+                "count": len(entries),
             }
 
     # --- Gateway health (WAN gateways) ------------------------------------
@@ -1943,7 +2184,7 @@ class GatewayService:
     async def get_live_ids_settings(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_ids_settings()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
@@ -1962,7 +2203,9 @@ class GatewayService:
             feature="ids.settings",
             operation="update",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.update_ids_settings(payload),
+            perform=lambda gw, adapter: adapter.update_ids_settings(
+                vendor_body(gw.vendor, "ids_settings", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -1974,12 +2217,12 @@ class GatewayService:
     ) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_ids_alerts(limit)
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "alerts": data.get("alerts", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "alerts": table_rows(data, "alerts"),
+                "count": table_count(data, "alerts"),
             }
 
     # --- Traffic Shaper ---------------------------------------------------
@@ -1987,12 +2230,12 @@ class GatewayService:
     async def get_live_shaper_pipes(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_shaper_pipes()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "pipes": data.get("pipes", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "pipes": table_rows(data, "pipes"),
+                "count": table_count(data, "pipes"),
             }
 
     async def create_live_shaper_pipe(
@@ -2007,7 +2250,9 @@ class GatewayService:
             feature="shaper.pipe",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_shaper_pipe(payload),
+            perform=lambda gw, adapter: adapter.create_shaper_pipe(
+                vendor_body(gw.vendor, "shaper_pipe", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -2031,23 +2276,23 @@ class GatewayService:
     async def get_live_shaper_queues(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_shaper_queues()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "queues": data.get("queues", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "queues": table_rows(data, "queues"),
+                "count": table_count(data, "queues"),
             }
 
     async def get_live_shaper_rules(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_shaper_rules()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "rules": data.get("rules", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "rules": table_rows(data, "rules"),
+                "count": table_count(data, "rules"),
             }
 
     # --- Traffic Shaper — CRUD completions --------------------------------
@@ -2066,7 +2311,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_shaper_pipe(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_shaper_pipe(
+                vendor_id, vendor_body(gw.vendor, "shaper_pipe", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2082,7 +2329,9 @@ class GatewayService:
             feature="shaper.queue",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_shaper_queue(payload),
+            perform=lambda gw, adapter: adapter.create_shaper_queue(
+                vendor_body(gw.vendor, "shaper_queue", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -2100,7 +2349,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_shaper_queue(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_shaper_queue(
+                vendor_id, vendor_body(gw.vendor, "shaper_queue", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2133,7 +2384,9 @@ class GatewayService:
             feature="shaper.rule",
             operation="create",
             payload=payload,
-            perform=lambda _gw, adapter: adapter.create_shaper_rule(payload),
+            perform=lambda gw, adapter: adapter.create_shaper_rule(
+                vendor_body(gw.vendor, "shaper_rule", payload)
+            ),
         )
         return self._write_result(result)
 
@@ -2151,7 +2404,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_shaper_rule(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_shaper_rule(
+                vendor_id, vendor_body(gw.vendor, "shaper_rule", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2256,11 +2511,14 @@ class GatewayService:
         count: int = 3,
     ) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
-            result = await adapter.run_ping(host, count)
+            # By keyword: MikroTik and pfSense take it in **kwargs (positional was a 500).
+            result = await adapter.run_ping(host, count=count)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "result": result.data if result.success else {"error": result.message},
+                "result": result.data
+                if result.success
+                else {"error": reply_text(result.error or result.message)},
             }
 
     async def run_live_traceroute(
@@ -2274,7 +2532,9 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "result": result.data if result.success else {"error": result.message},
+                "result": result.data
+                if result.success
+                else {"error": reply_text(result.error or result.message)},
             }
 
     async def run_live_dns_lookup(
@@ -2288,7 +2548,9 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "result": result.data if result.success else {"error": result.message},
+                "result": result.data
+                if result.success
+                else {"error": reply_text(result.error or result.message)},
             }
 
     # --- Logs / System ----------------------------------------------------
@@ -2345,6 +2607,8 @@ class GatewayService:
                 return await adapter.stop_service(service_name)
             return await adapter.restart_service(service_name)
 
+        from app.services.vpn_orchestration import starts_a_tunnel_service
+
         verb = action if action in ("start", "stop") else "restart"
         result = await self._gateway_action(
             gw_id,
@@ -2352,6 +2616,9 @@ class GatewayService:
             action=f"{verb}_service",
             parameters={"service": service_name},
             perform=_control,
+            # Starting OpenVPN or WireGuard applies what a tunnel's unsettled write left
+            # saved on the gateway (A4, follow-up of G10-20).
+            tunnel_service=starts_a_tunnel_service(verb, service_name),
         )
         return self._write_result(result)
 
@@ -2405,7 +2672,17 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        opened: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        async def _edit(gw: GatewayConnection, adapter: BaseAdapter) -> Any:
+            stale = await self._stale_edit(gw, adapter, "source_nat", vendor_id, opened)
+            if stale is not None:
+                return stale
+            return await adapter.update_source_nat_rule(
+                vendor_id, vendor_body(gw.vendor, "source_nat", payload, partial=True)
+            )
+
         result = await self._gateway_write(
             gw_id,
             org_id,
@@ -2413,7 +2690,7 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_source_nat_rule(vendor_id, payload),
+            perform=_edit,
         )
         return self._write_result(result)
 
@@ -2433,7 +2710,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_wireguard_server(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_wireguard_server(
+                vendor_id, vendor_body(gw.vendor, "wireguard_server", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2451,7 +2730,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_wireguard_peer(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_wireguard_peer(
+                vendor_id, vendor_body(gw.vendor, "wireguard_peer", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2471,7 +2752,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_openvpn_instance(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_openvpn_instance(
+                vendor_id, vendor_body(gw.vendor, "openvpn_instance", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2491,7 +2774,9 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_id,
-            perform=lambda _gw, adapter: adapter.update_static_route(vendor_id, payload),
+            perform=lambda gw, adapter: adapter.update_static_route(
+                vendor_id, vendor_body(gw.vendor, "static_route", payload, partial=True)
+            ),
         )
         return self._write_result(result)
 
@@ -2519,17 +2804,26 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "changelog": result.data if result.success else {},
+                "changelog": _read_data(result),
             }
 
     async def firmware_check(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
-        async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
-            result = await adapter.firmware_check()
-            return {
-                "gateway_id": str(gw.id),
-                "vendor": gw.vendor,
-                "result": result.data if result.success else {},
-            }
+        # Not a read: the gateway fetches its update mirror (OPNsense POSTs
+        # core/firmware/check). An action like an ARP flush: refused in read-only
+        # mode, run in the device's turn, audited. A failure raises instead of
+        # answering 200 with an empty result.
+        from app.core.adapter_result import raise_for_adapter_result
+
+        gw = await self._get_gw(gw_id, org_id)
+        result = await self._gateway_action(
+            gw_id,
+            org_id,
+            action="firmware_check",
+            parameters={},
+            perform=lambda _gw, adapter: adapter.firmware_check(),
+        )
+        raise_for_adapter_result(result)
+        return {"gateway_id": str(gw.id), "vendor": gw.vendor, "result": result.data or {}}
 
     async def firmware_update(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         result = await self._gateway_write(
@@ -2545,10 +2839,12 @@ class GatewayService:
     async def firmware_upgrade_status(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.firmware_upgrade_status()
+            # pfSense has no such read: a 501, not an empty status with a 200.
+            _refuse_if_unsupported(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "result": result.data if result.success else {},
+                "result": _read_data(result),
             }
 
     async def get_live_installed_packages(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2559,12 +2855,14 @@ class GatewayService:
             return cached
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_installed_packages()
-            data = result.data if result.success else {}
+            # Before the 5-minute cache: an unsupported read is a 501 each time.
+            _refuse_if_unsupported(result)
+            data = _read_data(result)
             resp = {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "packages": data.get("packages", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "packages": table_rows(data, "packages"),
+                "count": table_count(data, "packages"),
             }
             adapter_cache.set(cache_key, resp, ttl=300)
             return resp
@@ -2577,12 +2875,14 @@ class GatewayService:
             return cached
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_installed_plugins()
-            data = result.data if result.success else {}
+            # Before the 5-minute cache: an unsupported read is a 501 each time.
+            _refuse_if_unsupported(result)
+            data = _read_data(result)
             resp = {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "plugins": data.get("plugins", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "plugins": table_rows(data, "plugins"),
+                "count": table_count(data, "plugins"),
             }
             adapter_cache.set(cache_key, resp, ttl=300)
             return resp
@@ -2680,12 +2980,12 @@ class GatewayService:
     async def get_live_ndp_table(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_ndp_table()
-            data = result.data if result.success else {}
+            entries = ndp_rows(_read_data(result))
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "ndp_entries": data.get("ndp_entries", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "ndp_entries": entries,
+                "count": len(entries),
             }
 
     async def flush_live_arp(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2701,12 +3001,12 @@ class GatewayService:
     async def get_live_vip_status(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_vip_status()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "virtual_ips": data.get("virtual_ips", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "virtual_ips": table_rows(data, "virtual_ips"),
+                "count": table_count(data, "virtual_ips"),
             }
 
     # --- Firewall extras --------------------------------------------------
@@ -2737,13 +3037,24 @@ class GatewayService:
         org_id: UUID,
         vendor_rule_id: str,
         payload: dict[str, Any],
+        *,
+        opened: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        await self._refuse_zoneless_rule(gw_id, org_id)
+        await self._refuse_unsupported_rule(gw_id, org_id, payload)
 
         async def _edit(gw: GatewayConnection, adapter: BaseAdapter) -> Any:
-            refusal, body = await self._check_rule_edit(gw, adapter, vendor_rule_id, payload)
+            stale = await self._stale_edit(gw, adapter, "firewall_rule", vendor_rule_id, opened)
+            if stale is not None:
+                return stale
+            refusal, body, clears = await self._check_rule_edit(
+                gw, adapter, vendor_rule_id, payload
+            )
             if refusal is not None:
                 return refusal
+            if clears:
+                # MikroTik only (see _check_rule_edit): a PATCH plus RouterOS unsets.
+                clearing = cast(Any, adapter).update_firewall_rule_clearing
+                return await clearing(vendor_rule_id, body, clears)
             return await adapter.update_firewall_rule(vendor_rule_id, body)
 
         result = await self._gateway_write(
@@ -2765,7 +3076,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "status": result.data if result.success else {},
+                "status": _read_data(result),
             }
 
     # --- WireGuard extras -------------------------------------------------
@@ -2773,11 +3084,11 @@ class GatewayService:
     async def get_live_wireguard_handshakes(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_wireguard_handshakes()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "handshakes": data.get("handshakes", []) if isinstance(data, dict) else [],
+                "handshakes": table_rows(data, "handshakes"),
             }
 
     # --- OpenVPN extras ---------------------------------------------------
@@ -2785,12 +3096,12 @@ class GatewayService:
     async def get_live_openvpn_sessions(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_openvpn_sessions()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "sessions": data.get("sessions", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "sessions": table_rows(data, "sessions"),
+                "count": table_count(data, "sessions"),
             }
 
     # --- IPsec extras -----------------------------------------------------
@@ -2801,7 +3112,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "status": result.data if result.success else {},
+                "status": _read_data(result),
             }
 
     async def apply_live_ipsec_changes(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2820,11 +3131,11 @@ class GatewayService:
     async def get_live_ids_rulesets(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_ids_rulesets()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "rulesets": data.get("rulesets", []) if isinstance(data, dict) else [],
+                "rulesets": table_rows(data, "rulesets"),
             }
 
     async def get_live_ids_rules(
@@ -2840,12 +3151,12 @@ class GatewayService:
             # never passed anything. Safe, but the comment described a guard
             # that did not exist, which is worse than having no comment.
             result = await adapter.get_ids_rules()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "rules": data.get("rules", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "rules": table_rows(data, "rules"),
+                "count": table_count(data, "rules"),
             }
 
     async def toggle_live_ids_rule(
@@ -2853,15 +3164,18 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         sid: str,
+        enabled: bool | None = None,
     ) -> dict[str, Any]:
+        # The adapter needs the target state; the route used to pass none, so
+        # every toggle from the UI failed with a TypeError. None flips the rule.
         result = await self._gateway_write(
             gw_id,
             org_id,
             feature="ids.rule",
             operation="update",
-            payload={"toggle": True},
+            payload={"toggle": True} if enabled is None else {"enabled": enabled},
             target_id=sid,
-            perform=lambda _gw, adapter: adapter.toggle_ids_rule(sid),
+            perform=lambda _gw, adapter: adapter.toggle_ids_rule(sid, enabled),
         )
         return self._write_result(result)
 
@@ -2881,7 +3195,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "status": result.data if result.success else {},
+                "status": _read_data(result),
             }
 
     async def control_live_ids(
@@ -2924,12 +3238,14 @@ class GatewayService:
     async def get_live_connections(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_connections()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "connections": data.get("connections", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "connections": table_rows(data, "connections"),
+                "count": table_count(data, "connections"),
+                # The read stopped at its row limit: count is the box's total.
+                "truncated": isinstance(data, dict) and data.get("truncated") is True,
             }
 
     async def get_live_pf_info(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2938,7 +3254,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "pf_info": result.data if result.success else {},
+                "pf_info": _read_data(result),
             }
 
     async def get_live_pf_statistics(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2947,7 +3263,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "pf_statistics": result.data if result.success else {},
+                "pf_statistics": _read_data(result),
             }
 
     # --- Monitoring extras ------------------------------------------------
@@ -2958,7 +3274,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "temperature": result.data if result.success else {},
+                "temperature": _read_data(result),
             }
 
     async def get_live_disk_usage(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2967,7 +3283,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "disk_usage": result.data if result.success else {},
+                "disk_usage": _read_data(result),
             }
 
     async def get_live_traffic_stats(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
@@ -2976,7 +3292,7 @@ class GatewayService:
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "traffic": result.data if result.success else {},
+                "traffic": _read_data(result),
             }
 
     # --- System extras ----------------------------------------------------
@@ -2984,19 +3300,24 @@ class GatewayService:
     async def get_live_cron_jobs(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_cron_jobs()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "cron_jobs": data.get("cron_jobs", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "cron_jobs": table_rows(data, "cron_jobs"),
+                "count": table_count(data, "cron_jobs"),
             }
 
     # --- Health check (deep adapter health) -------------------------------
 
     async def health_check_live(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
-            result = await adapter.health_check()
+            # BaseAdapter stubs get_* names only: an adapter without a deep
+            # check (MikroTik) raised AttributeError here, a 500.
+            check = getattr(adapter, "health_check", None)
+            if check is None:
+                raise GatewayAggregateReadError(501, "This gateway read is not supported")
+            result = await check()
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
@@ -3009,59 +3330,78 @@ class GatewayService:
     async def get_live_tailscale_status(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         return await self._read_live_aggregate(gw_id, org_id, "get_tailscale_status", "tailscale")
 
+    async def get_live_netbird_status(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
+        return await self._read_live_aggregate(gw_id, org_id, "get_netbird_status", "netbird")
+
     # --- VLAN / LAGG / Virtual IP Devices --------------------------------
 
     async def get_live_vlan_devices(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_vlan_devices()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "vlans": data.get("vlans", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "vlans": table_rows(data, "vlans"),
+                "count": table_count(data, "vlans"),
             }
 
     async def get_live_lagg_devices(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_lagg_devices()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "laggs": data.get("laggs", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "laggs": table_rows(data, "laggs"),
+                "count": table_count(data, "laggs"),
             }
 
     async def get_live_virtual_ips(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_virtual_ips()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "virtual_ips": data.get("virtual_ips", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "virtual_ips": table_rows(data, "virtual_ips"),
+                "count": table_count(data, "virtual_ips"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
     # Rule Push (Tier A)
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def _refuse_zoneless_rule(self, gw_id: UUID, org_id: UUID) -> None:
-        """Refuse a gateway rule write to OpenWrt before anything is staged.
+    async def _refuse_unsupported_rule(
+        self, gw_id: UUID, org_id: UUID, rule: dict[str, Any]
+    ) -> None:
+        """Refuse a gateway rule write the vendor cannot carry, before anything is staged.
 
-        An OpenWrt (fw4) rule goes between firewall zones (``src`` / ``dest``),
+        OpenWrt: an fw4 rule goes between firewall zones (``src`` / ``dest``),
         which the gateway rule form does not have. The rule reached UCI in the
         form's own names (``action``, ``source_address`` ...), which fw4 does not
         read, so it matched far more traffic than the operator asked for.
+
+        A position (``sequence``) is carried to OPNsense only. Elsewhere it would
+        be dropped and the rule would land where the device puts it, which may
+        be after a rule that already passes the traffic it was meant to block.
         """
         gw = await self._get_gw(gw_id, org_id)
-        if str(gw.vendor).lower() == GatewayVendor.OPENWRT:
+        vendor = str(getattr(gw.vendor, "value", gw.vendor)).lower()
+        if vendor == GatewayVendor.OPENWRT:
             raise_for_adapter_result(
                 AdapterResult.fail(
                     "OpenWrt firewall rules need source and destination zones, which "
                     "this form does not set yet; the rule was not written",
+                    error_code="NOT_SUPPORTED",
+                )
+            )
+        if rule.get("sequence") is not None and vendor != GatewayVendor.OPNSENSE:
+            raise_for_adapter_result(
+                AdapterResult.fail(
+                    "A rule position can be set for OPNsense only in this release; the "
+                    "rule was not written. Leave the position empty and move the rule "
+                    "on the firewall itself",
                     error_code="NOT_SUPPORTED",
                 )
             )
@@ -3073,7 +3413,7 @@ class GatewayService:
         rule: dict[str, Any],
     ) -> dict[str, Any]:
         """Push a vendor-normalised firewall rule to the gateway."""
-        await self._refuse_zoneless_rule(gw_id, org_id)
+        await self._refuse_unsupported_rule(gw_id, org_id, rule)
         vendors: list[str] = []
 
         def _translated(gw: GatewayConnection) -> dict[str, Any]:
@@ -3135,16 +3475,18 @@ class GatewayService:
     @staticmethod
     async def _check_rule_edit(
         gw: Any, adapter: Any, vendor_rule_id: str, payload: dict[str, Any]
-    ) -> tuple[AdapterResult | None, dict[str, Any]]:
-        """A rule edit's vendor body, or the refusal of a clear it cannot carry.
+    ) -> tuple[AdapterResult | None, dict[str, Any], list[str]]:
+        """A rule edit's vendor body and the RouterOS properties to unset, or a refusal.
 
-        On MikroTik (any match) and pfSense (ports) an edit that cleared a
-        match sent nothing for it: the edit applied while the device kept
-        matching the old value, so a block rule stayed narrower than asked.
-        The rule is read first. Clearing a value the device still holds is
-        refused before anything is written; clearing one it never had (an
-        empty field in the dialog) changes nothing and goes through. Only
-        reads here: the caller's staged body sends the edit.
+        A clear the vendor body does not carry (MikroTik: every match, since a
+        PATCH cannot empty one) used to apply while the device kept matching the
+        old value, so a block rule stayed narrower than asked. The rule is read
+        first. On MikroTik each match the router still holds is returned for an
+        ``unset`` (``rule_clears``), unless RouterOS would refuse the rule that
+        leaves (ports without tcp or udp): then nothing is written. Any other
+        vendor's uncarried clear of a value the device holds is refused. Clearing
+        a value the device never had changes nothing and goes through. Only reads
+        here: the caller sends the edit.
         """
         body = GatewayService._translate_rule_to_vendor(gw.vendor, payload, update=True)
         uncarried = _uncarried_clears(gw.vendor, payload, body)
@@ -3154,21 +3496,37 @@ class GatewayService:
             if isinstance(device_rule, list) and len(device_rule) == 1:
                 device_rule = device_rule[0]
             if not isinstance(device_rule, dict) or not device_rule:
-                return AdapterResult.fail(
-                    "Could not read the rule from the firewall to check what this edit "
-                    "clears; nothing was written"
-                ), body
+                return (
+                    AdapterResult.fail(
+                        "Could not read the rule from the firewall to check what this edit "
+                        "clears; nothing was written"
+                    ),
+                    body,
+                    [],
+                )
             still_set = [field for field in uncarried if _set_on_device(device_rule, field)]
+            vendor = str(getattr(gw.vendor, "value", gw.vendor)).lower()
+            if still_set and vendor == "mikrotik":
+                from app.adapters.mikrotik.rule_clears import edit_problem
+
+                clears = [_RULE_EDIT_KEYS["mikrotik"][field][0] for field in still_set]
+                problem = edit_problem(device_rule, body, clears)
+                if problem:
+                    return AdapterResult.fail(problem, error_code="INVALID_CONFIG"), body, []
+                return None, body, clears
             if still_set:
-                vendor = str(getattr(gw.vendor, "value", gw.vendor)).lower()
                 words = " and ".join(_MATCH_WORDS[field] for field in still_set)
-                return AdapterResult.fail(
-                    f"Clearing the {words} of a {_VENDOR_WORDS.get(vendor, vendor)} rule "
-                    "from FreeSDN is not supported in this release; nothing was written. "
-                    "Clear it on the firewall itself",
-                    error_code="NOT_SUPPORTED",
-                ), body
-        return None, body
+                return (
+                    AdapterResult.fail(
+                        f"Clearing the {words} of a {_VENDOR_WORDS.get(vendor, vendor)} rule "
+                        "from FreeSDN is not supported in this release; nothing was written. "
+                        "Clear it on the firewall itself",
+                        error_code="NOT_SUPPORTED",
+                    ),
+                    body,
+                    [],
+                )
+        return None, body, []
 
     @staticmethod
     def _translate_rule_to_vendor(
@@ -3199,10 +3557,9 @@ class GatewayService:
     ) -> dict[str, Any]:
         """Convert a normalised FreeSDN rule dict to vendor-specific format.
 
-        ``update``: an edit that names no interface (or, on MikroTik, no chain)
-        keeps the rule's own. Defaulting them as a new rule does moved a WAN
-        rule to LAN, or a router ``input`` rule to ``forward``, where it no
-        longer protects the router.
+        ``update``: an update that names no interface keeps the rule's
+        interface on the device. Defaulting it to "lan" (as a new rule does)
+        silently moved a WAN rule to LAN.
         """
         keep_interface = update and not rule.get("interface")
         action = rule.get("action", "pass")
@@ -3242,9 +3599,14 @@ class GatewayService:
             }
             if keep_interface:
                 del opn["interface"]
+            if rule.get("sequence") is not None:
+                opn["sequence"] = str(int(rule["sequence"]))
             return opn
 
         elif vendor == GatewayVendor.PFSENSE:
+            # pfSense REST API v2 (FirewallRule) field names: ``interface`` is
+            # a list, ``protocol`` null means any, ports are
+            # ``source_port`` / ``destination_port``.
             pf_type_map = {
                 "allow": "pass",
                 "deny": "block",
@@ -3254,18 +3616,25 @@ class GatewayService:
             }
             r: dict[str, Any] = {
                 "type": pf_type_map.get(action, "pass"),
-                "interface": rule.get("interface") or "lan",
+                "interface": [rule.get("interface") or "lan"],
                 "ipprotocol": "inet",
-                "protocol": protocol if protocol != "any" else "any",
-                "src": src or "any",
-                "dst": dst or "any",
+                "protocol": protocol if protocol and protocol != "any" else None,
+                "source": src or "any",
+                "destination": dst or "any",
                 "descr": desc,
                 "disabled": not enabled,
+                "log": bool(log),
             }
+            # pfREST v2: a null port matches any port, so an edit that
+            # clears one sends null (left out, the old port stayed).
             if src_port:
-                r["srcport"] = src_port
+                r["source_port"] = src_port
+            elif update and "source_port" in rule:
+                r["source_port"] = None
             if dst_port:
-                r["dstport"] = dst_port
+                r["destination_port"] = dst_port
+            elif update and "dest_port" in rule:
+                r["destination_port"] = None
             if keep_interface:
                 del r["interface"]
             return r
@@ -3316,20 +3685,37 @@ class GatewayService:
 
     @staticmethod
     def _extract_vendor_rule_id(vendor: str, result: AdapterResult) -> str | None:
-        """Try to pull the vendor-native rule ID from the adapter result."""
+        """Try to pull the vendor-native rule ID from the adapter result.
+
+        pfSense: the rule's ``tracker``, never its ``id``. In REST API v2 the
+        ``id`` is the rule's position in the list, which shifts when an
+        earlier rule is deleted or moved; the tracker stays with the rule,
+        and the pfSense client resolves update / delete / toggle by it.
+        """
         if not result.success or not result.data:
             return None
         data = result.data
+        if vendor == GatewayVendor.PFSENSE:
+            tracker = data.get("tracker") if isinstance(data, dict) else None
+            if isinstance(tracker, bool):
+                return None
+            if isinstance(tracker, int) and tracker >= 0:
+                return str(tracker)
+            if isinstance(tracker, str) and tracker.strip().isdigit():
+                return tracker.strip()
+            return None
+        # OPNsense answers {"result": "saved", "uuid": ...}, MikroTik REST the
+        # created object with ".id", OpenWrt's ubus uci add {"section": ...}.
+        # "result" is a status word ("saved"), never an id. (The old
+        # expression parsed as `(... or str(result)) if result else None`, so
+        # every reply without "result" gave no id at all.)
         if isinstance(data, dict):
-            return (
-                data.get("uuid")
-                or data.get("id")
-                or data.get(".id")
-                or data.get("rule_id")
-                or str(data.get("result"))
-                if data.get("result")
-                else None
-            )
+            for key in ("uuid", "id", ".id", "rule_id", "section"):
+                value = data.get(key)
+                if isinstance(value, bool) or not isinstance(value, (str, int)):
+                    continue
+                if str(value).strip():
+                    return str(value).strip()
         return None
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3436,13 +3822,13 @@ class GatewayService:
                 log.finished_at = datetime.now(UTC)
                 log.duration_ms = elapsed
                 log.status = "failed"
-                log.error = sanitized_msg
+                log.error = reply_text(sanitized_msg)
 
                 await self.db.flush()
                 return {
                     "status": "failed",
                     "duration_ms": elapsed,
-                    "error": sanitized_msg,
+                    "error": reply_text(sanitized_msg),
                 }
             finally:
                 with suppress(Exception):
@@ -3664,14 +4050,12 @@ class GatewayService:
     async def get_live_syslog_destinations(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_syslog_destinations()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "syslog_destinations": data.get("syslog_destinations", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "syslog_destinations": table_rows(data, "syslog_destinations"),
+                "count": table_count(data, "syslog_destinations"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3681,14 +4065,12 @@ class GatewayService:
     async def get_live_dyndns_accounts(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_dyndns_accounts()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "dyndns_accounts": data.get("dyndns_accounts", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "dyndns_accounts": table_rows(data, "dyndns_accounts"),
+                "count": table_count(data, "dyndns_accounts"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3698,27 +4080,23 @@ class GatewayService:
     async def get_live_captive_portal_zones(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_captive_portal_zones()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "captive_portal_zones": data.get("captive_portal_zones", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "captive_portal_zones": table_rows(data, "captive_portal_zones"),
+                "count": table_count(data, "captive_portal_zones"),
             }
 
     async def get_live_captive_portal_sessions(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_captive_portal_sessions()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "captive_portal_sessions": data.get("captive_portal_sessions", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "captive_portal_sessions": table_rows(data, "captive_portal_sessions"),
+                "count": table_count(data, "captive_portal_sessions"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3728,7 +4106,7 @@ class GatewayService:
     async def get_live_ha_status(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_ha_status()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
@@ -3742,51 +4120,45 @@ class GatewayService:
     async def get_live_kea_dhcpv4_subnets(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_kea_dhcpv4_subnets()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "kea_dhcpv4_subnets": data.get("kea_dhcpv4_subnets", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "kea_dhcpv4_subnets": table_rows(data, "kea_dhcpv4_subnets"),
+                "count": table_count(data, "kea_dhcpv4_subnets"),
             }
 
     async def get_live_kea_dhcpv4_reservations(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_kea_dhcpv4_reservations()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "kea_reservations": data.get("kea_reservations", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "kea_reservations": table_rows(data, "kea_reservations"),
+                "count": table_count(data, "kea_reservations"),
             }
 
     async def get_live_kea_dhcpv4_leases(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_kea_dhcpv4_leases()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "kea_leases": data.get("kea_leases", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "kea_leases": table_rows(data, "kea_leases"),
+                "count": table_count(data, "kea_leases"),
             }
 
     async def get_live_kea_dhcpv6_subnets(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_kea_dhcpv6_subnets()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "kea_dhcpv6_subnets": data.get("kea_dhcpv6_subnets", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "kea_dhcpv6_subnets": table_rows(data, "kea_dhcpv6_subnets"),
+                "count": table_count(data, "kea_dhcpv6_subnets"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3796,14 +4168,12 @@ class GatewayService:
     async def get_live_onetoone_nat_rules(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_onetoone_nat_rules()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "onetoone_nat_rules": data.get("onetoone_nat_rules", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "onetoone_nat_rules": table_rows(data, "onetoone_nat_rules"),
+                "count": table_count(data, "onetoone_nat_rules"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3813,12 +4183,12 @@ class GatewayService:
     async def get_live_bridges(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_bridges()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "bridges": data.get("bridges", []) if isinstance(data, dict) else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "bridges": table_rows(data, "bridges"),
+                "count": table_count(data, "bridges"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3828,7 +4198,7 @@ class GatewayService:
     async def get_live_dhcp_relay(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_dhcp_relay_status()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
@@ -3845,14 +4215,12 @@ class GatewayService:
     async def get_live_proxy_blacklists(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_proxy_blacklists()
-            data = result.data if result.success else {}
+            data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "proxy_blacklists": data.get("proxy_blacklists", [])
-                if isinstance(data, dict)
-                else [],
-                "count": data.get("count", 0) if isinstance(data, dict) else 0,
+                "proxy_blacklists": table_rows(data, "proxy_blacklists"),
+                "count": table_count(data, "proxy_blacklists"),
             }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3980,7 +4348,14 @@ class GatewayService:
     # ═══════════════════════════════════════════════════════════════════
 
     async def get_config_diff(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
-        """Get diff between current running config and last backup."""
+        """Get diff between current running config and last backup.
+
+        A history listed without content (OPNsense) is fetched entry by entry
+        (``download_backup``). OPNsense keeps a history entry of every saved
+        configuration, so its newest entry IS the running configuration; when
+        it is, the comparison is with the entry before it: the last change.
+        ``compared_with`` names the entry used. That comparison masks every
+        secret as the device configuration backups do."""
         import difflib
 
         def require_result(result: Any) -> dict[str, Any]:
@@ -4030,19 +4405,58 @@ class GatewayService:
                     raise GatewayConfigComparisonError(
                         502, "Gateway returned invalid backup content"
                     )
+                compared_with: dict[str, Any] | None = None
+                download = getattr(adapter, "download_backup", None)
+                if not backup_xml and callable(download):
+
+                    async def entry_xml(entry: Any) -> str:
+                        name = entry.get("filename") if isinstance(entry, dict) else None
+                        if not isinstance(name, str) or not name:
+                            raise GatewayConfigComparisonError(
+                                502, "Gateway returned invalid backup history"
+                            )
+                        xml = require_result(await download(name)).get("config_xml")
+                        if not isinstance(xml, str) or not xml.strip():
+                            raise GatewayConfigComparisonError(
+                                502, "Gateway did not return backup content for comparison"
+                            )
+                        return xml
+
+                    compared_with = latest
+                    backup_xml = await entry_xml(latest)
+                    if backup_xml == current_xml and len(backups) > 1:
+                        compared_with = backups[1]
+                        backup_xml = await entry_xml(compared_with)
                 if not backup_xml or not backup_xml.strip():
                     raise GatewayConfigComparisonError(
                         409, "Backup content is unavailable for comparison"
                     )
-                diff_lines = list(
-                    difflib.unified_diff(
-                        backup_xml.splitlines(keepends=True),
-                        current_xml.splitlines(keepends=True),
-                        fromfile="Last Backup",
-                        tofile="Running Config",
-                        lineterm="",
+                truncated = False
+                if compared_with is not None and getattr(gw, "vendor", None) == "opnsense":
+                    # As the device configuration backups show it: every secret as
+                    # a fingerprint, at most MAX_DIFF_LINES lines.
+                    from app.services.device_config_render import (
+                        OPNSENSE_XML,
+                        redacted_diff,
+                        render_redacted,
                     )
-                )
+
+                    diff_lines, truncated = redacted_diff(
+                        render_redacted(OPNSENSE_XML, backup_xml.encode()),
+                        render_redacted(OPNSENSE_XML, current_xml.encode()),
+                        older_label=str(compared_with["filename"]),
+                        newer_label="Running Config",
+                    )
+                else:
+                    diff_lines = list(
+                        difflib.unified_diff(
+                            backup_xml.splitlines(keepends=True),
+                            current_xml.splitlines(keepends=True),
+                            fromfile="Last Backup",
+                            tofile="Running Config",
+                            lineterm="",
+                        )
+                    )
                 return {
                     "gateway_id": str(gw.id),
                     "comparison_available": True,
@@ -4050,6 +4464,15 @@ class GatewayService:
                     "diff_lines": diff_lines,
                     "current_size": len(current_xml),
                     "backup_size": len(backup_xml),
+                    "truncated": truncated,
+                    "compared_with": (
+                        {
+                            key: compared_with.get(key)
+                            for key in ("filename", "timestamp", "description")
+                        }
+                        if compared_with
+                        else None
+                    ),
                     "summary": f"{sum(1 for line in diff_lines if line.startswith('+') and not line.startswith('+++'))} additions, "
                     f"{sum(1 for line in diff_lines if line.startswith('-') and not line.startswith('---'))} deletions",
                 }
@@ -4160,6 +4583,128 @@ _UNREMEMBERED_READS = frozenset(
 )
 
 
+#: Live reads made of several adapter reads, any of which a vendor may lack
+#: (MikroTik has WireGuard peers but no servers or handshakes): they refuse
+#: only when every part is missing (``_refuse_if_unsupported``).
+_PARTLY_SUPPORTED_READS = frozenset({"get_live_wireguard", "get_live_ipsec"})
+
+_UNSUPPORTED_CODES = frozenset({"NOT_SUPPORTED", "NOT_IMPLEMENTED"})
+
+
+def _refuse_if_unsupported(*results: Any) -> None:
+    """501 when every one of ``results`` is the adapter saying it has no such read."""
+    if all(
+        isinstance(r, AdapterResult) and not r.success and r.error_code in _UNSUPPORTED_CODES
+        for r in results
+    ):
+        raise CapabilityNotSupportedError("This gateway does not support this read")
+
+
+class UnreadableGatewayList(TypeError):
+    """A gateway list read that succeeded but gave no list (``_page_rows``)."""
+
+
+_STALE_WHAT = {
+    "firewall_rule": "firewall rule",
+    "port_forward": "port forward",
+    "source_nat": "source NAT rule",
+}
+
+#: Row keys that change while nobody changes the row, by vendor. RouterOS counts a rule's
+#: bytes and packets as traffic passes. pfSense's REST API v2 ``id`` is a row's place in its
+#: list, and so is the ``uci_name`` of an anonymous OpenWrt section (``@redirect[2]``): both
+#: move when another row is added or removed. A pfSense rule's ``rule_ref`` is there only
+#: while another rule shares its tracker. The row itself is found by the id the page writes
+#: it by (``_answers_to``), which stays.
+_UNWATCHED_ROW_KEYS: dict[str, frozenset[str]] = {
+    "mikrotik": frozenset({"bytes", "packets"}),
+    "pfsense": frozenset({"id", "rule_ref"}),
+    "openwrt": frozenset({"uci_name"}),
+}
+
+_PFSENSE_RULE_REF = re.compile(r"pfref\.[A-Za-z0-9_-]+")
+
+
+def _page_row_id(vendor: str, kind: str, row: Any) -> str | None:
+    """The id the gateway page writes a row by: a rule's as the frontend's
+    ``gatewayRuleVendorId`` picks it (pfSense: ``rule_ref``, else the tracker; never the
+    v2 ``id``, a list position), a NAT row's as ``rowWriteId`` (``uuid``, else ``id``).
+    A RouterOS row carries only its ``.id``, which is what a caller writes it by."""
+    if not isinstance(row, dict):
+        return None
+    if vendor == "mikrotik" and isinstance(row.get(".id"), str) and row[".id"].strip():
+        # RouterOS names a row by its .id; another id the row may carry is not it.
+        return row[".id"].strip()
+    if kind == "firewall_rule":
+        if vendor == "pfsense":
+            ref = row.get("rule_ref")
+            if isinstance(ref, str) and _PFSENSE_RULE_REF.fullmatch(ref):
+                return ref
+            tracker = row.get("tracker")
+            if isinstance(tracker, int) and not isinstance(tracker, bool) and tracker >= 0:
+                return str(tracker)
+            if isinstance(tracker, str) and tracker.strip().isdigit():
+                return tracker.strip()
+            return None
+        rule_id = row.get("uuid") or row.get("id") or row.get("tracking_id") or row.get(".id")
+        return None if rule_id is None or rule_id == "" else str(rule_id)
+    for row_id in (row.get("uuid"), row.get("id"), row.get(".id")):
+        if isinstance(row_id, int) and not isinstance(row_id, bool):
+            return str(row_id)
+        if isinstance(row_id, str) and row_id.strip():
+            return row_id.strip()
+    return None
+
+
+def _answers_to(vendor: str, kind: str, row: Any, vendor_id: str) -> bool:
+    """Whether ``row`` is the one the page wrote ``vendor_id`` for. A pfSense rule the
+    page named by ``rule_ref`` (another rule shared its tracker) loses that key once the
+    other rule is gone, but the adapter still finds it by the fields the reference
+    carries, and so does this."""
+    if _page_row_id(vendor, kind, row) == vendor_id:
+        return True
+    return (
+        vendor == "pfsense"
+        and kind == "firewall_rule"
+        and isinstance(row, dict)
+        and _PFSENSE_RULE_REF.fullmatch(vendor_id) is not None
+        and row_ref("firewall_rules", row) == vendor_id
+    )
+
+
+def _changed_since_opened(
+    vendor: str, kind: str, opened: dict[str, Any], now: dict[str, Any]
+) -> list[str]:
+    """The row keys whose value differs between the row the dialog opened and the row
+    the firewall holds now (a key one of them lacks counts), the vendor's moving keys
+    (``_UNWATCHED_ROW_KEYS``) left out."""
+    return changed_keys(opened, now, _UNWATCHED_ROW_KEYS.get(vendor, frozenset()))
+
+
+def _read_data(result: Any) -> Any:
+    """The data of a live read's one adapter call, or the call's failure.
+
+    A failed call used to give an empty table with a 200: the page said "none"
+    where the device could not be read, and ``run_read`` remembered that empty
+    answer as the device's last one. Now it is the read's answer: 501 when the
+    adapter has no such read, else ``raise_for_adapter_result`` (502 with the
+    device's reason, 504 on a timeout...).
+    """
+    _refuse_if_unsupported(result)
+    raise_for_adapter_result(result)
+    return result.data
+
+
+def _refuse_if_all_failed(*results: Any) -> None:
+    """A read made of several adapter calls shows what it could read; when every
+    call failed it answers the first real failure instead of empty tables."""
+    failed = [r for r in results if isinstance(r, AdapterResult) and not r.success]
+    if results and len(failed) == len(results):
+        real = [r for r in failed if r.error_code not in _UNSUPPORTED_CODES]
+        if real:
+            raise_for_adapter_result(real[0])
+
+
 def _turn_taking_read(name: str, read: Any) -> Any:
     """Wrap one ``get_live_*`` read (see app/services/device_live_read.py).
 
@@ -4177,8 +4722,22 @@ def _turn_taking_read(name: str, read: Any) -> Any:
         params = (args, tuple(sorted(kw.items()))) if (args or kw) else ()
         holder = f"UI read ({name.removeprefix('get_live_')})"
         token = _live_read_params.set((name, params))
+
+        async def checked() -> Any:
+            missing: list[str] = []
+            watching = unsupported_reads.set(missing)
+            try:
+                answer = await read(self, gw_id, org_id, *args, **kw)
+            finally:
+                unsupported_reads.reset(watching)
+            if missing and name not in _PARTLY_SUPPORTED_READS:
+                # The adapter has no such read (BaseAdapter's stub answered):
+                # say so (501), not an empty table as if the gateway had none.
+                raise CapabilityNotSupportedError("This gateway does not support this read")
+            return answer
+
         try:
-            return await run_read(holder, lambda: read(self, gw_id, org_id, *args, **kw))
+            return await run_read(holder, checked)
         finally:
             _live_read_params.reset(token)
 

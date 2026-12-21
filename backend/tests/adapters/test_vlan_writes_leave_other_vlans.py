@@ -17,7 +17,7 @@ page's text tag, and took the first of several VLANs with the tag.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -133,7 +133,8 @@ async def test_openwrt_adds_an_interface_the_router_does_not_have() -> None:
         20, "cams", subnet="192.0.2.0/24", gateway_ip="192.0.2.1", parent_if="br-lan"
     )
     assert result.success, result.error
-    api.uci_add.assert_awaited_once_with(
+    interface, zone = api.uci_add.await_args_list
+    assert interface == call(
         "network",
         "interface",
         name="vlan20",
@@ -144,8 +145,11 @@ async def test_openwrt_adds_an_interface_the_router_does_not_have() -> None:
             "netmask": "255.255.255.0",
         },
     )
+    # And a firewall zone of its own: fw4 refused every packet from an
+    # interface in no zone (test_openwrt_alias_vlan_writes.py).
+    assert zone.args == ("firewall", "zone") and zone.kwargs["name"] == "fsdn_vlan20"
     api.uci_set.assert_not_called()
-    api.uci_commit.assert_awaited_once_with("network")
+    assert api.uci_commit.await_args_list == [call("network"), call("firewall")]
 
 
 async def test_openwrt_a_failed_read_reverts_nothing() -> None:
@@ -160,6 +164,15 @@ async def test_openwrt_a_failed_read_reverts_nothing() -> None:
 
 async def test_openwrt_a_failed_write_reverts_what_it_staged() -> None:
     adapter, api = _openwrt({})
+    api.uci_commit.side_effect = RuntimeError("commit refused")
+    result = await adapter.create_vlan_interface(20, "cams", parent_if="br-lan")
+    assert not result.success
+    # The interface and the zone it staged; nothing else of the session's.
+    assert api.uci_revert.await_args_list == [call("network"), call("firewall")]
+
+
+async def test_openwrt_a_failed_write_without_a_zone_leaves_the_firewall_edits() -> None:
+    adapter, api = _openwrt({"cfg02": {".type": "zone", "name": "iot", "network": ["vlan20"]}})
     api.uci_commit.side_effect = RuntimeError("commit refused")
     result = await adapter.create_vlan_interface(20, "cams", parent_if="br-lan")
     assert not result.success
@@ -198,8 +211,8 @@ def _pfsense(vlans: list[dict[str, Any]]) -> tuple[PfSenseAdapter, AsyncMock]:
     adapter = PfSenseAdapter(host="192.0.2.1", username="key", password="secret")
     api = AsyncMock()
     api.get_vlans.return_value = vlans
-    api.get_interfaces.return_value = {"opt1": {"if": "em1.20"}, "lan": {"if": "em1"}}
     adapter._api = api  # type: ignore[assignment]
+    adapter._assigned_interface_id = AsyncMock(return_value="opt1")  # type: ignore[method-assign]
     return adapter, api
 
 
@@ -212,7 +225,7 @@ async def test_pfsense_the_vlan_pages_text_tag_finds_the_vlan(tag: Any) -> None:
     api.delete_interface.assert_awaited_once()
     assert api.delete_interface.await_args.args[0] == "opt1"
     api.delete_vlan.assert_awaited_once()
-    assert api.delete_vlan.await_args.args[0] == 1
+    assert api.delete_vlan.await_args.args[0] == {"if": "em1", "tag": 20}
 
 
 async def test_pfsense_refuses_a_tag_on_two_parents() -> None:
@@ -220,9 +233,187 @@ async def test_pfsense_refuses_a_tag_on_two_parents() -> None:
         [{"id": 0, "if": "em1", "tag": 20}, {"id": 1, "if": "em2", "tag": "20"}]
     )
     result = await adapter.delete_vlan("20")
-    assert not result.success and "nothing was deleted" in (result.error or "")
+    assert not result.success and "several parent interfaces" in (result.error or "")
     api.delete_interface.assert_not_called()
     api.delete_vlan.assert_not_called()
+
+
+async def test_pfsense_an_undo_never_takes_the_tag_on_another_parent() -> None:
+    """the VLAN the create made on em1 is
+    gone; by the tag alone the undo deleted the one left on em2."""
+    adapter, api = _pfsense([{"id": 1, "if": "em2", "tag": 20}])
+    result = await adapter.delete_vlan(20, parent_if="em1")
+    assert result.success and "already absent from em1" in (result.message or "")
+    api.delete_interface.assert_not_called()
+    api.delete_vlan.assert_not_called()
+
+
+async def test_pfsense_an_undo_deletes_the_vlan_on_its_parent_only() -> None:
+    adapter, api = _pfsense(
+        [{"id": 0, "if": "em1", "tag": 20}, {"id": 1, "if": "em2", "tag": "20"}]
+    )
+    result = await adapter.delete_vlan_interface(vlan_id=20, parent_if="em1")
+    assert result.success, result.error
+    api.delete_vlan.assert_awaited_once()
+    assert api.delete_vlan.await_args.args[0] == {"if": "em1", "tag": 20}
+
+
+async def test_pfsense_an_undo_refuses_a_parent_that_is_no_interface_name() -> None:
+    adapter, api = _pfsense([{"id": 0, "if": "em1", "tag": 20}])
+    result = await adapter.delete_vlan(20, parent_if="em1;reboot")
+    assert not result.success
+    api.delete_vlan.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("kw", "why"),
+    [
+        ({"descr": "iot"}, "description changed"),
+        ({"descr": "lab", "assigned_as": "opt3"}, "assigned as opt1"),
+        # Made with no assignment it knew of: one there now was made since.
+        ({"descr": "lab", "assigned_as": ""}, "assigned as opt1"),
+    ],
+)
+async def test_pfsense_an_undo_leaves_a_replacement_made_there(kw, why) -> None:
+    """a place is not ownership. The VLAN with the tag on
+    the parent is a replacement (renamed, or assigned anew), not the one made."""
+    adapter, api = _pfsense([{"id": 0, "if": "em1", "tag": 20, "descr": "lab"}])
+    result = await adapter.delete_vlan(20, parent_if="em1", **kw)
+    assert not result.success and why in (result.error or "")
+    assert result.error_code == "CONFLICT"
+    api.delete_interface.assert_not_called()
+    api.delete_vlan.assert_not_called()
+
+
+async def test_pfsense_an_undo_deletes_the_vlan_it_made() -> None:
+    adapter, api = _pfsense([{"id": 0, "if": "em1", "tag": 20, "descr": "iot"}])
+    result = await adapter.delete_vlan(20, parent_if="em1", descr="iot", assigned_as="opt1")
+    assert result.success, result.error
+    api.delete_interface.assert_awaited_once()
+    api.delete_vlan.assert_awaited_once()
+
+
+async def test_pfsense_an_undo_leaves_an_unassigned_replacement() -> None:
+    """the VLAN it made (assigned as opt1) was removed,
+    and one put there since has no assignment."""
+    adapter, api = _pfsense([{"id": 0, "if": "em1", "tag": 20, "descr": "iot"}])
+    adapter._assigned_interface_id = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    result = await adapter.delete_vlan(20, parent_if="em1", descr="iot", assigned_as="opt1")
+    assert not result.success and result.error_code == "CONFLICT"
+    assert "assigned as nothing" in (result.error or "")
+    api.delete_vlan.assert_not_called()
+
+
+async def test_pfsense_an_undo_leaves_an_assignment_serving_dhcp() -> None:
+    """pfSense drops an interface's DHCP server with
+    it, and an undo switches its own scope off first; one still on was set since."""
+    adapter, api = _pfsense([{"id": 0, "if": "em1", "tag": 20, "descr": "iot"}])
+    api.get_dhcp_servers.return_value = [{"id": "opt1", "enable": True}]
+    result = await adapter.delete_vlan(20, parent_if="em1", descr="iot", assigned_as="opt1")
+    assert not result.success and result.error_code == "CONFLICT"
+    assert "DHCP is on" in (result.error or "")
+    api.delete_interface.assert_not_called()
+    api.delete_vlan.assert_not_called()
+
+
+async def test_pfsense_an_assignment_delete_takes_no_vlan_checks() -> None:
+    """iface_id ignored parent_if."""
+    adapter, api = _pfsense([])
+    result = await adapter.delete_vlan_interface(iface_id="opt2", parent_if="em1")
+    assert not result.success and result.error_code == "INVALID_CONFIG"
+    api.delete_interface.assert_not_called()
+
+
+def _pf_dhcp(
+    servers: list[dict[str, Any]], real: str | None = "em1.20"
+) -> tuple[PfSenseAdapter, AsyncMock]:
+    adapter, api = _pfsense(
+        [{"id": 0, "if": "em1", "tag": 20, "descr": "iot"}, {"id": 1, "if": "em2", "tag": 20}]
+    )
+    api.get_dhcp_servers.return_value = servers
+    api.get_interfaces.return_value = [{"id": "opt1", "if": real}] if real else []
+    return adapter, api
+
+
+_MADE = {
+    "server": "opt1",
+    "range": "10.20.0.10-10.20.0.99",
+    "real_if": "em1.20",
+    "vlan_descr": "iot",
+}
+
+
+async def test_pfsense_a_dhcp_undo_switches_off_the_server_it_set_only() -> None:
+    """by vlan20 the undo resolved the tag again and
+    switched off DHCP on em2's VLAN 20 once em1's was gone."""
+    adapter, api = _pf_dhcp(
+        [{"id": "opt1", "enable": True, "range_from": "10.20.0.10", "range_to": "10.20.0.99"}]
+    )
+    result = await adapter.delete_dhcp_scope("vlan20", **_MADE)
+    assert result.success, result.error
+    api.update_dhcp_server.assert_awaited_once()
+    assert api.update_dhcp_server.await_args.args[:2] == ("opt1", {"enable": False})
+
+
+async def test_pfsense_a_dhcp_undo_leaves_a_replacement_on_the_same_parent() -> None:
+    """em1.20 replaced by another VLAN on em1, given the
+    same id (opt1) and range: the DHCP undo switched its DHCP off, then the VLAN undo
+    refused the VLAN."""
+    adapter, api = _pf_dhcp(
+        [{"id": "opt1", "enable": True, "range_from": "10.20.0.10", "range_to": "10.20.0.99"}]
+    )
+    api.get_vlans.return_value = [{"id": 0, "if": "em1", "tag": 20, "descr": "cameras"}]
+    result = await adapter.delete_dhcp_scope("vlan20", **_MADE)
+    assert not result.success and result.error_code == "CONFLICT"
+    assert "description changed" in (result.error or "")
+    api.update_dhcp_server.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("servers", "ok"),
+    [
+        ([], True),
+        ([{"id": "opt1", "enable": False}], True),
+        ([{"id": "opt1", "enable": True, "range_from": "10.9.0.2", "range_to": "10.9.0.9"}], False),
+    ],
+    ids=["gone", "off", "other-range"],
+)
+async def test_pfsense_a_dhcp_undo_leaves_what_it_did_not_set(servers, ok) -> None:
+    adapter, api = _pf_dhcp(servers)
+    result = await adapter.delete_dhcp_scope("vlan20", **_MADE)
+    assert result.success is ok
+    api.update_dhcp_server.assert_not_called()
+
+
+@pytest.mark.parametrize(("real", "ok"), [(None, True), ("em2.20", False)], ids=["gone", "moved"])
+async def test_pfsense_a_dhcp_undo_checks_what_its_server_stands_for(real, ok) -> None:
+    """em1.20 (opt1) was removed and opt1 given to
+    em2.20, with the same range; the undo switched off the replacement."""
+    adapter, api = _pf_dhcp(
+        [{"id": "opt1", "enable": True, "range_from": "10.20.0.10", "range_to": "10.20.0.99"}],
+        real=real,
+    )
+    result = await adapter.delete_dhcp_scope("vlan20", **_MADE)
+    assert result.success is ok
+    if not ok:
+        assert result.error_code == "CONFLICT" and "em2.20" in (result.error or "")
+    api.update_dhcp_server.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"server": "opt1"},
+        {"server": "opt1", "range": "10.20.0.10-10.20.0.99"},
+        {"server": "opt1", "range": "10.20.0.10-10.20.0.99", "real_if": "em1.20"},
+    ],
+    ids=["no-range", "no-interface", "no-description"],
+)
+async def test_pfsense_a_dhcp_undo_names_its_server_range_and_interface(kw) -> None:
+    adapter, api = _pf_dhcp([])
+    result = await adapter.delete_dhcp_scope("vlan20", **kw)
+    assert not result.success and result.error_code == "INVALID_CONFIG"
+    api.update_dhcp_server.assert_not_called()
 
 
 @pytest.mark.parametrize("ref", ["opt1", "0", "4095", "", "\u00b2"])

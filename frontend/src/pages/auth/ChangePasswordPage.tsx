@@ -26,9 +26,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent } from '@/components/ui/card';
 import { Network, Loader2, AlertCircle, Eye, EyeOff, ShieldAlert } from 'lucide-react';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export default function ChangePasswordPage() {
   const { t } = useTranslation('auth');
+  // The page names itself in the browser tab and history (it sits outside MainLayout).
+  useDocumentTitle(t('ChangePasswordPage.heading'));
   const navigate = useNavigate();
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -90,12 +93,12 @@ export default function ChangePasswordPage() {
           <CardContent noOffset>
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="flex justify-center mb-2">
-                <div className="p-3 rounded-full bg-amber-500/10">
-                  <ShieldAlert className="h-7 w-7 text-amber-500" />
+                <div className="p-3 rounded-full bg-warning/10">
+                  <ShieldAlert className="h-7 w-7 text-warning" />
                 </div>
               </div>
               <div className="space-y-2 text-center">
-                <h2 className="text-2xl font-semibold tracking-tight">{t('ChangePasswordPage.heading')}</h2>
+                <h1 className="text-2xl font-semibold tracking-tight">{t('ChangePasswordPage.heading')}</h1>
                 <p className="text-sm text-muted-foreground">
                   {t('ChangePasswordPage.subheading')}
                 </p>
@@ -126,7 +129,7 @@ export default function ChangePasswordPage() {
                 <div className="space-y-2">
                   <Label htmlFor="newPassword">{t('ChangePasswordPage.fields.newPassword')}</Label>
                   <div className="relative">
-                    <Input
+                    <Input className="pr-10"
                       id="newPassword"
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••"
@@ -138,8 +141,10 @@ export default function ChangePasswordPage() {
                     />
                     <button
                       type="button"
+                      aria-pressed={showPassword}
+                      aria-label={showPassword ? t('common:hidePassword') : t('common:showPassword')}
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>

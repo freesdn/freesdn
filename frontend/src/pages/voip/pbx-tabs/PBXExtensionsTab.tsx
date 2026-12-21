@@ -10,10 +10,13 @@ import { useTranslation } from 'react-i18next';
 import { Phone, RefreshCw, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import type { Extension } from '../types';
 
 export interface PBXExtensionsTabProps {
+  /** The read's error: shown with a retry in place of the empty state, so a failed read never reads as "none". */
+  loadError?: unknown;
+  onRetryLoad?: () => void;
   extensions: Extension[];
   extensionColumns: DataTableColumn<Extension>[];
   extLoading: boolean;
@@ -24,6 +27,8 @@ export interface PBXExtensionsTabProps {
 }
 
 export function PBXExtensionsTab({
+  loadError,
+  onRetryLoad,
   extensions,
   extensionColumns,
   extLoading,
@@ -37,7 +42,7 @@ export function PBXExtensionsTab({
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold">{t('PBXExtensionsTab.heading')}</h3>
+          <h2 className="text-lg font-semibold">{t('PBXExtensionsTab.heading')}</h2>
           <p className="text-sm text-muted-foreground">
             {t('PBXExtensionsTab.countSummary', { count: extensions.length })}
           </p>
@@ -59,6 +64,9 @@ export function PBXExtensionsTab({
         itemName={t('PBXExtensionsTab.itemName')}
         onRowClick={(row) => onSelectExtension(row)}
         emptyState={
+          loadError ? (
+            <ErrorState error={loadError} onRetry={onRetryLoad} />
+          ) :
           <EmptyState
             icon={Phone}
             title={t('PBXExtensionsTab.empty.title')}

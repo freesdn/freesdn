@@ -23,6 +23,7 @@ back and re-verifies the sha256 before uploading.
 Supported features::
 
     storage.store_blob   create   → TrueNASAdapter.upload_file
+    storage.pool         create   → TrueNASAdapter.create_pool (unused disks only)
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.truenas.adapter import TrueNASAdapter
+from app.adapters.truenas.constants import POOL_LAYOUT_MIN_DISKS
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 
@@ -47,7 +50,10 @@ _APPLY: dict[tuple[str, str], str] = {
     ("storage.dataset", "create"): "create_dataset",
     ("storage.snapshot", "create"): "create_snapshot",
     ("storage.snapshot", "delete"): "delete_snapshot",
-    ("storage.scrub", "start"): "start_scrub",
+    # A scrub run is created (the chokepoint stages create/update/delete only;
+    # the Storage page's ``start`` is mapped by the stage route).
+    ("storage.scrub", "create"): "start_scrub",
+    ("storage.pool", "create"): "create_pool",
 }
 
 # Deliberately not here: snapshot ROLLBACK and dataset DELETE. Both destroy
@@ -125,6 +131,73 @@ def _validate_snapshot_id(value: str) -> str:
     if not _ZFS_NAME_RE.match(name):
         raise HTTPException(400, detail=f"snapshot name is unsafe: {name!r}")
     return v
+
+
+_POOL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,49}$")
+_DISK_REF_RE = re.compile(r"^[A-Za-z0-9{][A-Za-z0-9{}._:-]{0,99}$")
+# ZFS reserves these names and prefixes (zpool(8)); ``c`` and a digit is a
+# Solaris device name; ``boot-pool`` is TrueNAS's own.
+_RESERVED_POOL_PREFIXES = ("mirror", "raidz", "draid", "spare")
+_RESERVED_POOL_NAMES = frozenset({"log", "boot-pool"})
+_MAX_POOL_DISKS = 64
+
+
+def _validate_pool_spec(payload: dict[str, Any]) -> tuple[str, str, list[str]]:
+    """A new pool: ``{"name": "tank", "layout": "MIRROR", "disks": ["sdb", "SER123"]}``.
+
+    One data vdev of disks in no pool, each named by device name or serial (the
+    adapter matches them against the appliance's unused disks at apply and refuses
+    the change if any is in use or still holds an exported pool). No encryption and
+    no log, cache, special or spare vdevs: a plain pool; the rest stays in the
+    TrueNAS UI. Checked when staged as well as when applied, so a reviewer never
+    approves a change that cannot run.
+    """
+    name = str(payload.get("name") or "").strip()
+    lowered = name.lower()
+    if (
+        not _POOL_NAME_RE.match(name)
+        or lowered in _RESERVED_POOL_NAMES
+        or lowered.startswith(_RESERVED_POOL_PREFIXES)
+        or re.match(r"^c[0-9]", lowered)
+    ):
+        raise HTTPException(
+            400,
+            detail=(
+                "pool name must start with a letter, use letters, digits and _ . : - "
+                f"(at most 50), and not be a name ZFS reserves: {name!r}"
+            ),
+        )
+    layout = str(payload.get("layout") or "").strip().upper()
+    if layout not in POOL_LAYOUT_MIN_DISKS:
+        raise HTTPException(
+            400,
+            detail=(
+                f"layout must be one of {', '.join(POOL_LAYOUT_MIN_DISKS)}: "
+                f"{payload.get('layout')!r}"
+            ),
+        )
+    raw = payload.get("disks")
+    if not isinstance(raw, list) or not all(isinstance(d, str) for d in raw):
+        raise HTTPException(400, detail="disks must be a list of disk names or serials")
+    disks = [d.strip() for d in raw]
+    bad = [d for d in disks if not _DISK_REF_RE.match(d)]
+    if bad:
+        raise HTTPException(400, detail=f"disk name or serial is unsafe: {bad[0]!r}")
+    if len(set(disks)) != len(disks):
+        raise HTTPException(400, detail="a disk is named twice")
+    need = POOL_LAYOUT_MIN_DISKS[layout]
+    if not need <= len(disks) <= _MAX_POOL_DISKS:
+        raise HTTPException(
+            400,
+            detail=f"{layout} takes {need} to {_MAX_POOL_DISKS} disks, got {len(disks)}",
+        )
+    return name, layout, disks
+
+
+def validate_storage_payload(feature: str, operation: str, payload: dict[str, Any]) -> None:
+    """What can be checked of a change's payload before anyone reviews it."""
+    if (_canonical_feature(feature), operation) == ("storage.pool", "create"):
+        _validate_pool_spec(payload or {})
 
 
 # Defensive payload validation (the adapter re-validates as a backstop). Paths
@@ -222,7 +295,11 @@ async def _apply_management(adapter: TrueNASAdapter, change: Any, payload: dict[
             force=True,
         )
 
-    if key == ("storage.scrub", "start"):
+    if key == ("storage.pool", "create"):
+        name, layout, disks = _validate_pool_spec(payload)
+        return await adapter.create_pool(name=name, layout=layout, disks=disks, force=True)
+
+    if key == ("storage.scrub", "create"):
         return await adapter.start_scrub(
             pool_name=_validate_zfs_path(
                 str(payload.get("pool", "")), field="pool", max_segments=1
@@ -239,6 +316,9 @@ class GatewayTrueNASStorageService(GatewayServiceBase):
     """Staged blob writes to TrueNAS datasets."""
 
     SUPPORTED_CONTROLLER_TYPE = "truenas"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     @staticmethod
     async def _get_truenas_adapter(controller: Controller) -> TrueNASAdapter:
@@ -296,7 +376,9 @@ class GatewayTrueNASStorageService(GatewayServiceBase):
                         expected_sha256=art.get("sha256"),
                     )
                 except DurableArtifactError as exc:
-                    raise HTTPException(409, detail=f"staged blob unavailable: {exc}") from exc
+                    raise HTTPException(
+                        409, detail=reply_text(f"staged blob unavailable: {exc}")
+                    ) from exc
 
                 result = await adapter.upload_file(
                     dataset_path=dataset_path,

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -25,8 +26,13 @@ import { useConfirm } from '@/hooks';
 import { formatDuration, formatTimeAgo } from './components';
 import type { VoicemailMessage } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export default function VoicemailPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -40,7 +46,7 @@ export default function VoicemailPage() {
   const { data: vmRes, isLoading, isError: vmError, refetch } = useQuery({
     queryKey: ['voip-voicemails', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getVoicemails({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const voicemails: VoicemailMessage[] = Array.isArray(vmRes?.data?.items)
@@ -52,7 +58,7 @@ export default function VoicemailPage() {
   const { data: statsRes, isError: statsError } = useQuery({
     queryKey: ['voip-voicemail-stats', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getVoicemailStats(selectedSiteId ? { site_id: selectedSiteId } : undefined),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const stats = statsRes?.data ?? {
@@ -60,6 +66,7 @@ export default function VoicemailPage() {
     unread: voicemails.filter((v) => !v.is_read).length,
     urgent: 0,
   };
+  const noAnswer = !statsRes?.data && vmError;
 
   // ── Mutations ──
 
@@ -101,7 +108,7 @@ export default function VoicemailPage() {
       header: '',
       cell: (row) => row.is_read
         ? <MailOpen className="h-4 w-4 text-muted-foreground" />
-        : <Mail className="h-4 w-4 text-blue-500" />,
+        : <Mail className="h-4 w-4 text-info" />,
     },
     {
       id: 'caller',
@@ -134,7 +141,7 @@ export default function VoicemailPage() {
         const ts = row.message_date || row.created_at;
         return (
           <div className="text-xs">
-            <p>{ts ? new Date(ts).toLocaleDateString() : '-'}</p>
+            <p>{ts ? formatDateTime(new Date(ts), 'date') : '-'}</p>
             <p className="text-muted-foreground">{formatTimeAgo(ts)}</p>
           </div>
         );
@@ -144,7 +151,7 @@ export default function VoicemailPage() {
       id: 'urgent',
       header: '',
       cell: (row) => row.is_urgent
-        ? <Badge className="bg-red-500/20 text-red-600 border-red-500/30 text-xs">{t('VoicemailPage.urgent')}</Badge>
+        ? <Badge className="bg-destructive/10 text-destructive border-destructive/30 text-xs">{t('VoicemailPage.urgent')}</Badge>
         : null,
     },
     {
@@ -153,7 +160,7 @@ export default function VoicemailPage() {
       cell: (row) => (
         <div className="flex items-center gap-1">
           {!row.is_read && (
-            <Button variant="ghost" size="icon" className="h-7 w-7" title={t('VoicemailPage.actions.markRead')}
+            <Button disabled={markReadMutation.isPending} variant="ghost" size="icon" className="h-7 w-7" aria-label={t('VoicemailPage.actions.markRead')} title={t('VoicemailPage.actions.markRead')}
               onClick={() => markReadMutation.mutate(row.id)}>
               <CheckCircle className="h-3.5 w-3.5" />
             </Button>
@@ -163,15 +170,15 @@ export default function VoicemailPage() {
               the affordance visible but disabled + explained so we never hand
               the user a broken path. */}
           <Button variant="ghost" size="icon" className="h-7 w-7" disabled
-            title={t('VoicemailPage.actions.downloadUnavailable')}>
+            aria-label={t('VoicemailPage.actions.downloadUnavailable')} title={t('VoicemailPage.actions.downloadUnavailable')}>
             <Download className="h-3.5 w-3.5" />
           </Button>
-          <Button variant="ghost" size="icon" className="h-7 w-7 text-red-500" title={t('VoicemailPage.actions.delete')}
+          <Button disabled={deleteMutation.isPending} variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label={t('VoicemailPage.actions.delete')} title={t('VoicemailPage.actions.delete')}
             onClick={async () => {
               const ts = row.message_date || row.created_at;
               const label = [
                 row.caller_name || row.caller_id,
-                ts ? new Date(ts).toLocaleString() : '',
+                ts ? formatDateTime(new Date(ts)) : '',
               ].filter(Boolean).join(' · ');
               const ok = await confirm({
                 title: t('VoIPPage.confirm.deleteVoicemail'),
@@ -196,7 +203,7 @@ export default function VoicemailPage() {
       <PageHeader
         icon={Voicemail}
         title={t('VoicemailPage.title')}
-        subtitle={t('VoicemailPage.subtitle', { total: stats.total, unread: stats.unread })}
+        subtitle={t('VoicemailPage.subtitle', { count: stats.total, total: stats.total, unread: stats.unread })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
       />
@@ -220,41 +227,16 @@ export default function VoicemailPage() {
       )}
 
       {/* Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-primary/10 rounded-lg"><Voicemail className="h-5 w-5 text-primary" /></div>
-              <div>
-                <p className="text-2xl font-bold">{stats.total}</p>
-                <p className="text-xs text-muted-foreground">{t('VoicemailPage.stats.totalMessages')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-500/10 rounded-lg"><Mail className="h-5 w-5 text-blue-500" /></div>
-              <div>
-                <p className="text-2xl font-bold">{stats.unread}</p>
-                <p className="text-xs text-muted-foreground">{t('VoicemailPage.stats.unread')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset>
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-red-500/10 rounded-lg"><Clock className="h-5 w-5 text-red-500" /></div>
-              <div>
-                <p className="text-2xl font-bold">{stats.urgent ?? 0}</p>
-                <p className="text-xs text-muted-foreground">{t('VoicemailPage.stats.urgent')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <StatsGrid
+        columns={3}
+        isLoading={isLoading}
+        stats={[
+          // Neither the stats nor the list answered (both reads failed): "-", not 0 messages.
+          { title: t('VoicemailPage.stats.totalMessages'), value: noAnswer ? '-' : stats.total, icon: Voicemail, variant: 'primary' },
+          { title: t('VoicemailPage.stats.unread'), value: noAnswer ? '-' : stats.unread, icon: Mail, variant: 'info' },
+          { title: t('VoicemailPage.stats.urgent'), value: noAnswer ? '-' : stats.urgent ?? 0, icon: Clock, variant: (stats.urgent ?? 0) > 0 ? 'destructive' : 'default' },
+        ]}
+      />
 
       {/* Table */}
       <DataTable

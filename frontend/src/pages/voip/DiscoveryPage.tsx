@@ -16,7 +16,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { isValid } from 'date-fns';
@@ -30,10 +30,11 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
+import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Progress } from '@/components/ui/progress';
@@ -60,7 +61,12 @@ import { cn } from '@/lib/utils';
 import { ScanStatusBadge, VendorLabel, formatTimeAgo } from './components';
 import type { DiscoveryScan, DiscoveredDevice, ScanStatusResponse } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale } from '@/lib/formatLocale';
+import { formatSpan } from '@/lib/duration';
+import { formatPercent } from '@/lib/number';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // ─── Phase configuration for visual display ─────────────────────────────────
 
 const PHASE_STEPS = [
@@ -129,9 +135,7 @@ function useElapsedTimer(startedAt: string | null | undefined, isActive: boolean
 }
 
 function formatElapsed(s: number): string {
-  const m = Math.floor(s / 60);
-  const sec = s % 60;
-  return m > 0 ? `${m}m ${sec}s` : `${sec}s`;
+  return formatSpan(s, { smallest: 'second' });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -139,6 +143,8 @@ function formatElapsed(s: number): string {
 // ═════════════════════════════════════════════════════════════════════════════
 
 export default function DiscoveryPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -167,7 +173,7 @@ export default function DiscoveryPage() {
   // ── Queries ──
 
   // Scan history
-  const { data: scansRes, isLoading: scansLoading, isError: scansError, refetch: refetchScans } = useQuery({
+  const { data: scansRes, isLoading: scansLoading, isFetching: scansFetching, isError: scansError, error: scansErrorObj, refetch: refetchScans } = useQuery({
     queryKey: ['voip-discovery-scans'],
     queryFn: () => voipApi.getDiscoveryScans({ limit: 50 }),
     refetchInterval: activeScanId ? 5_000 : 15_000,
@@ -179,7 +185,7 @@ export default function DiscoveryPage() {
     queryKey: ['voip-discovery-status', activeScanId],
     queryFn: () => voipApi.getDiscoveryScanStatus(activeScanId!),
     enabled: !!activeScanId,
-    refetchInterval: 1_500,
+    refetchInterval: pollUntilFinal(1_500),
   });
   const liveStatus: ScanStatusResponse | undefined = statusRes?.data;
 
@@ -203,9 +209,11 @@ export default function DiscoveryPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveStatus?.status, queryClient]);
 
-  // Auto-scroll activity log
+  // Keep the newest log line in view: scroll the log box only, not the page (scrollIntoView pulled the whole page
+  // down to the log on every new line).
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const viewport = logEndRef.current?.closest<HTMLElement>('[data-radix-scroll-area-viewport]');
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [liveStatus?.progress?.log?.length]);
 
   // Scan detail for results dialog
@@ -311,6 +319,8 @@ export default function DiscoveryPage() {
   const liveDevices = progress?.devices ?? [];
   const runningScans = scans.filter((s) => s.status === 'running').length;
   const totalDevicesFound = scans.reduce((sum, s) => sum + (s.devices_found ?? 0), 0);
+  // The scan list has no answer yet (loading, or the read failed): its counts read "-", not 0.
+  const scansUnknown = scansLoading || scansError;
 
   // ── Scan Table Columns ──
 
@@ -351,9 +361,10 @@ export default function DiscoveryPage() {
       id: 'duration',
       header: t('VoipDiscoveryPage.columns.duration'),
       cell: (row) => {
-        if (!row.completed_at || !row.started_at) return <span className="text-sm text-muted-foreground">--</span>;
+        if (!row.completed_at || !row.started_at) return <span className="text-sm text-muted-foreground">-</span>;
         const ms = new Date(row.completed_at).getTime() - new Date(row.started_at).getTime();
-        return <span className="text-sm">{(ms / 1000).toFixed(1)}s</span>;
+        // Same format as the live timer. Until 2026-12-08 this read "1234.5s", with "s" in every language.
+        return <span className="text-sm">{formatElapsed(Math.max(0, Math.round(ms / 1000)))}</span>;
       },
     },
     {
@@ -365,7 +376,7 @@ export default function DiscoveryPage() {
             <Eye className="h-4 w-4 mr-1" /> {t('VoipDiscoveryPage.actions.results')}
           </Button>
           {row.status !== 'running' && row.status !== 'pending' && (
-            <Button
+            <Button aria-label={t('common:deleteNamed', { name: row.subnet })} title={t('common:deleteNamed', { name: row.subnet })}
               variant="ghost"
               size="sm"
               className="text-destructive hover:text-destructive"
@@ -391,7 +402,7 @@ export default function DiscoveryPage() {
     {
       id: 'mac',
       header: t('VoipDiscoveryPage.deviceColumns.macAddress'),
-      cell: (row) => <span className="font-mono text-sm">{row.mac_address || row.mac || '--'}</span>,
+      cell: (row) => <span className="font-mono text-sm">{row.mac_address || row.mac || '-'}</span>,
     },
     {
       id: 'vendor',
@@ -401,7 +412,7 @@ export default function DiscoveryPage() {
     {
       id: 'model',
       header: t('VoipDiscoveryPage.deviceColumns.model'),
-      cell: (row) => <span className="text-sm">{row.model || '--'}</span>,
+      cell: (row) => <span className="text-sm">{row.model || '-'}</span>,
     },
     {
       id: 'method',
@@ -422,13 +433,13 @@ export default function DiscoveryPage() {
       header: t('VoipDiscoveryPage.deviceColumns.sipRegistration'),
       cell: (row) => {
         if (!row.sip_registered && !row.sip_account) {
-          return <span className="text-sm text-muted-foreground">--</span>;
+          return <span className="text-sm text-muted-foreground">-</span>;
         }
         return (
           <div className="flex flex-col gap-0.5">
             <div className="flex items-center gap-1">
-              <PhoneCall className={cn('h-3.5 w-3.5', row.sip_registered ? 'text-green-500' : 'text-amber-500')} />
-              <span className={cn('text-xs font-medium', row.sip_registered ? 'text-green-600' : 'text-amber-600')}>
+              <PhoneCall className={cn('h-3.5 w-3.5', row.sip_registered ? 'text-success' : 'text-warning')} />
+              <span className={cn('text-xs font-medium', row.sip_registered ? 'text-success' : 'text-warning')}>
                 {row.sip_registered ? t('VoipDiscoveryPage.sip.registered') : t('VoipDiscoveryPage.sip.configured')}
               </span>
             </div>
@@ -448,7 +459,7 @@ export default function DiscoveryPage() {
       cell: (row) => (
         <div className="flex items-center gap-1">
           {row.authenticated ? (
-            <><Unlock className="h-3.5 w-3.5 text-green-500" /><span className="text-xs text-green-600">{t('VoipDiscoveryPage.common.yes')}</span></>
+            <><Unlock className="h-3.5 w-3.5 text-success" /><span className="text-xs text-success">{t('VoipDiscoveryPage.common.yes')}</span></>
           ) : (
             <><Lock className="h-3.5 w-3.5 text-muted-foreground" /><span className="text-xs text-muted-foreground">{t('VoipDiscoveryPage.common.no')}</span></>
           )}
@@ -459,16 +470,16 @@ export default function DiscoveryPage() {
       id: 'is_new',
       header: t('VoipDiscoveryPage.deviceColumns.status'),
       cell: (row) => row.is_new
-        ? <Badge className="bg-green-500/20 text-green-600 border-green-500/30">{t('VoipDiscoveryPage.deviceStatus.new')}</Badge>
+        ? <Badge className="bg-success/10 text-success border-success/30">{t('VoipDiscoveryPage.deviceStatus.new')}</Badge>
         : <Badge variant="secondary">{t('VoipDiscoveryPage.deviceStatus.known')}</Badge>,
     },
     {
       id: 'actions',
       header: '',
       cell: (row) => row.is_new ? (
-        <Button size="sm" variant="outline" onClick={() => navigate('/voip/phones?action=add')}>
+        <Button asChild size="sm" variant="outline"><Link to="/voip/phones?action=add">
           <Upload className="h-3.5 w-3.5 mr-1" /> {t('VoipDiscoveryPage.actions.onboard')}
-        </Button>
+        </Link></Button>
       ) : (
         <Button size="sm" variant="ghost" disabled={!row.phone_id} onClick={() => row.phone_id && navigate(`/voip/phones/${row.phone_id}`)}>
           <Eye className="h-3.5 w-3.5 mr-1" /> {t('VoipDiscoveryPage.actions.view')}
@@ -485,20 +496,19 @@ export default function DiscoveryPage() {
         title={t('VoipDiscoveryPage.header.title')}
         description={t('VoipDiscoveryPage.header.subtitle')}
         breadcrumbs={
-          <button
-            type="button"
-            onClick={() => navigate('/voip')}
+          <Link to="/voip"
+
             aria-label="VoIP"
             className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             VoIP
-          </button>
+          </Link>
         }
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => refetchScans()} disabled={scansLoading}>
-              <RefreshCw className={cn('h-4 w-4 mr-2', scansLoading && 'animate-spin')} />
+            <Button variant="outline" size="sm" onClick={() => refetchScans()} disabled={scansFetching}>
+              <RefreshCw className={cn('h-4 w-4 mr-2', scansFetching && 'animate-spin')} />
               {t('VoipDiscoveryPage.actions.refresh')}
             </Button>
             {!isScanning && (
@@ -520,62 +530,15 @@ export default function DiscoveryPage() {
       )}
 
       {/* ── Stats Cards ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <Card>
-          <CardContent noOffset className="pb-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-500/10 rounded-lg">
-                <Radar className="h-5 w-5 text-blue-500" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold">{scans.length}</p>
-                <p className="text-xs text-muted-foreground">{t('VoipDiscoveryPage.stats.totalScans')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset className="pb-3">
-            <div className="flex items-center gap-3">
-              <div className={cn('p-2 rounded-lg', runningScans > 0 ? 'bg-amber-500/10' : 'bg-muted')}>
-                <RefreshCw className={cn('h-5 w-5', runningScans > 0 ? 'text-amber-500 animate-spin' : 'text-muted-foreground')} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold">{runningScans}</p>
-                <p className="text-xs text-muted-foreground">{t('VoipDiscoveryPage.stats.runningNow')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset className="pb-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-green-500/10 rounded-lg">
-                <Network className="h-5 w-5 text-green-500" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold">{totalDevicesFound}</p>
-                <p className="text-xs text-muted-foreground">{t('VoipDiscoveryPage.stats.devicesFound')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent noOffset className="pb-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-purple-500/10 rounded-lg">
-                <Clock className="h-5 w-5 text-purple-500" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold">
-                  {isScanning ? formatElapsed(elapsed) : '--'}
-                </p>
-                <p className="text-xs text-muted-foreground">{t('VoipDiscoveryPage.stats.scanTime')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <StatsGrid
+        columns={4}
+        stats={[
+          { title: t('VoipDiscoveryPage.stats.totalScans'), value: scansUnknown ? '-' : scans.length, icon: Radar, variant: 'info' },
+          { title: t('VoipDiscoveryPage.stats.runningNow'), value: scansUnknown ? '-' : runningScans, icon: RefreshCw, variant: runningScans > 0 ? 'warning' : 'default' },
+          { title: t('VoipDiscoveryPage.stats.devicesFound'), value: scansUnknown ? '-' : totalDevicesFound, icon: Network, variant: 'success' },
+          { title: t('VoipDiscoveryPage.stats.scanTime'), value: isScanning ? formatElapsed(elapsed) : '-', icon: Clock, variant: 'default' },
+        ]}
+      />
 
       {/* ══════════════════════════════════════════════════════════════════════
           LIVE SCAN PANEL (shown when a scan is active)
@@ -583,10 +546,10 @@ export default function DiscoveryPage() {
       {activeScanId && liveStatus && (
         <Card className={cn(
           'border-2 transition-colors',
-          isScanning ? 'border-blue-500/40 shadow-lg shadow-blue-500/5' : (
-            liveStatus.status === 'completed' ? 'border-green-500/40' :
-            liveStatus.status === 'cancelled' ? 'border-amber-500/40' :
-            'border-red-500/40'
+          isScanning ? 'border-info/40 shadow-lg shadow-info/5' : (
+            liveStatus.status === 'completed' ? 'border-success/40' :
+            liveStatus.status === 'cancelled' ? 'border-warning/40' :
+            'border-destructive/40'
           ),
         )}>
           <CardHeader className="pb-3">
@@ -594,15 +557,15 @@ export default function DiscoveryPage() {
               <div className="flex items-center gap-3">
                 {isScanning ? (
                   <div className="relative">
-                    <Radar className="h-6 w-6 text-blue-500 animate-pulse" />
-                    <span className="absolute -top-1 -right-1 h-3 w-3 bg-blue-500 rounded-full animate-ping" />
+                    <Radar className="h-6 w-6 text-info animate-pulse" />
+                    <span className="absolute -top-1 -right-1 h-3 w-3 bg-info rounded-full animate-ping" />
                   </div>
                 ) : liveStatus.status === 'completed' ? (
-                  <CheckCircle2 className="h-6 w-6 text-green-500" />
+                  <CheckCircle2 className="h-6 w-6 text-success" />
                 ) : liveStatus.status === 'cancelled' ? (
-                  <StopCircle className="h-6 w-6 text-amber-500" />
+                  <StopCircle className="h-6 w-6 text-warning" />
                 ) : (
-                  <XCircle className="h-6 w-6 text-red-500" />
+                  <XCircle className="h-6 w-6 text-destructive" />
                 )}
                 <div>
                   <CardTitle className="text-lg">
@@ -619,7 +582,7 @@ export default function DiscoveryPage() {
               </div>
               <div className="flex items-center gap-3">
                 {isScanning && (
-                  <Badge variant="outline" className="gap-1 text-blue-500 border-blue-500/30">
+                  <Badge variant="outline" className="gap-1 text-info border-info/30">
                     <Clock className="h-3.5 w-3.5" />
                     {formatElapsed(elapsed)}
                   </Badge>
@@ -648,14 +611,14 @@ export default function DiscoveryPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between text-sm">
                 <span className="font-medium">{t('VoipDiscoveryPage.liveScan.overallProgress')}</span>
-                <span className="text-muted-foreground font-mono">{progress?.percent ?? 0}%</span>
+                <span className="text-muted-foreground font-mono">{formatPercent(progress?.percent ?? 0)}</span>
               </div>
               <Progress
                 value={progress?.percent ?? 0}
                 className={cn(
                   'h-3',
-                  liveStatus.status === 'completed' && '[&>div]:bg-green-500',
-                  liveStatus.status === 'failed' && '[&>div]:bg-red-500',
+                  liveStatus.status === 'completed' && '[&>div]:bg-success',
+                  liveStatus.status === 'failed' && '[&>div]:bg-destructive',
                 )}
               />
 
@@ -670,9 +633,9 @@ export default function DiscoveryPage() {
                     <div key={step.key} className="flex items-center gap-1">
                       <div className={cn(
                         'flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium transition-all',
-                        isActive && 'bg-blue-500/10 text-blue-500 ring-1 ring-blue-500/20',
-                        isComplete && !isActive && 'text-green-500',
-                        isFailed && 'text-red-500',
+                        isActive && 'bg-info/10 text-info ring-1 ring-info/20',
+                        isComplete && !isActive && 'text-success',
+                        isFailed && 'text-destructive',
                         !isActive && !isComplete && !isFailed && 'text-muted-foreground',
                       )}>
                         <Icon className={cn('h-3.5 w-3.5', isActive && 'animate-pulse')} />
@@ -712,7 +675,7 @@ export default function DiscoveryPage() {
                           className={cn(
                             'flex items-center justify-between p-2 rounded-md transition-all',
                             i === liveDevices.length - 1 && isScanning
-                              ? 'bg-blue-500/5 border border-blue-500/20'
+                              ? 'bg-info/5 border border-info/20'
                               : 'bg-background/50 border border-transparent hover:border-border',
                           )}
                         >
@@ -721,8 +684,8 @@ export default function DiscoveryPage() {
                               <Monitor className="h-3.5 w-3.5 text-primary" />
                             </div>
                             <div className="min-w-0">
-                              <p className="text-sm font-mono truncate">{dev.ip}</p>
-                              <p className="text-xs text-muted-foreground font-mono truncate">{dev.mac || t('VoipDiscoveryPage.liveScan.macUnknown')}</p>
+                              <p title={dev.ip} className="text-sm font-mono truncate">{dev.ip}</p>
+                              <p title={dev.mac || t('VoipDiscoveryPage.liveScan.macUnknown')} className="text-xs text-muted-foreground font-mono truncate">{dev.mac || t('VoipDiscoveryPage.liveScan.macUnknown')}</p>
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -731,12 +694,12 @@ export default function DiscoveryPage() {
                               <Badge variant="outline" className="text-xs">{dev.model}</Badge>
                             )}
                             {dev.sip_registered && (
-                              <Badge variant="outline" className="text-xs border-green-500/30 text-green-600">
+                              <Badge variant="outline" className="text-xs border-success/30 text-success">
                                 <PhoneCall className="h-3 w-3 mr-0.5" />SIP
                               </Badge>
                             )}
                             {dev.authenticated && (
-                              <Unlock className="h-3.5 w-3.5 text-green-500" />
+                              <Unlock className="h-3.5 w-3.5 text-success" />
                             )}
                           </div>
                         </div>
@@ -755,9 +718,9 @@ export default function DiscoveryPage() {
                     {progress?.log?.length ?? 0}
                   </Badge>
                 </div>
-                <ScrollArea className="h-[240px] rounded-md border bg-zinc-950 dark:bg-zinc-950">
+                <ScrollArea className="h-[240px] rounded-md border on-dark bg-zinc-950 dark:bg-zinc-950">
                   {!progress?.log?.length ? (
-                    <div className="flex items-center justify-center h-full py-12 text-zinc-500">
+                    <div className="flex items-center justify-center h-full py-12 text-zinc-400">
                       <p className="text-sm">{t('VoipDiscoveryPage.liveScan.waitingForEvents')}</p>
                     </div>
                   ) : (
@@ -766,16 +729,16 @@ export default function DiscoveryPage() {
                         const phase = entry.phase ?? '';
                         return (
                         <div key={i} className="flex gap-2 leading-relaxed">
-                          <span className="text-zinc-600 shrink-0">
+                          <span className="text-zinc-400 shrink-0">
                             {entry.ts && isValid(new Date(entry.ts))
-                              ? new Date(entry.ts).toLocaleTimeString('en-US', { hour12: false })
-                              : '—'}
+                              ? new Date(entry.ts).toLocaleTimeString(formatLocale(), { hour12: false })
+                              : '-'}
                           </span>
                           <span className={cn(
-                            phase === 'error' ? 'text-red-400' :
-                            phase === 'complete' || phase === 'done' ? 'text-green-400' :
-                            phase.includes('done') ? 'text-emerald-400' :
-                            phase.includes('start') ? 'text-blue-400' :
+                            phase === 'error' ? 'text-destructive' :
+                            phase === 'complete' || phase === 'done' ? 'text-success' :
+                            phase.includes('done') ? 'text-success' :
+                            phase.includes('start') ? 'text-info' :
                             'text-zinc-300',
                           )}>
                             {entry.message}
@@ -810,9 +773,9 @@ export default function DiscoveryPage() {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-2">
-                <Label>{t('VoipDiscoveryPage.scanForm.subnetLabel')}</Label>
+                <Label>{t('VoipDiscoveryPage.scanForm.subnetLabel')}<RequiredMark /></Label>
                 <div className="flex gap-1">
-                  <Input
+                  <Input required verbatim aria-label={t('VoipDiscoveryPage.scanForm.subnetLabel')}
                     placeholder="192.168.1.0/24"
                     value={scanForm.subnet}
                     onChange={(e) => handleSubnetChange(e.target.value)}
@@ -820,7 +783,7 @@ export default function DiscoveryPage() {
                   />
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="outline" size="icon" className="shrink-0" title={t('VoipDiscoveryPage.scanForm.commonSubnets')}>
+                      <Button variant="outline" size="icon" className="shrink-0" aria-label={t('VoipDiscoveryPage.scanForm.commonSubnets')} title={t('VoipDiscoveryPage.scanForm.commonSubnets')}>
                         <ChevronDown className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -846,7 +809,7 @@ export default function DiscoveryPage() {
               <div className="space-y-2">
                 <Label>{t('VoipDiscoveryPage.scanForm.scanTypeLabel')}</Label>
                 <Select value={scanForm.scan_type} onValueChange={(v) => setScanForm({ ...scanForm, scan_type: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('VoipDiscoveryPage.scanForm.scanTypeLabel')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="arp">{t('VoipDiscoveryPage.scanTypes.arp')}</SelectItem>
                     <SelectItem value="sip">{t('VoipDiscoveryPage.scanTypes.sip')}</SelectItem>
@@ -858,7 +821,7 @@ export default function DiscoveryPage() {
               <div className="space-y-2">
                 <Label>{t('VoipDiscoveryPage.scanForm.autoOnboardLabel')}</Label>
                 <div className="flex items-center gap-3 h-10">
-                  <Switch
+                  <Switch aria-label={t('VoipDiscoveryPage.scanForm.autoOnboardLabel')}
                     checked={scanForm.auto_onboard}
                     onCheckedChange={(v) => setScanForm({ ...scanForm, auto_onboard: v })}
                   />
@@ -874,7 +837,7 @@ export default function DiscoveryPage() {
                     value={scanForm.default_template_id}
                     onValueChange={(v) => setScanForm({ ...scanForm, default_template_id: v })}
                   >
-                    <SelectTrigger><SelectValue placeholder={t('VoipDiscoveryPage.scanForm.selectTemplatePlaceholder')} /></SelectTrigger>
+                    <SelectTrigger aria-label={t('VoipDiscoveryPage.scanForm.defaultTemplateLabel')}><SelectValue placeholder={t('VoipDiscoveryPage.scanForm.selectTemplatePlaceholder')} /></SelectTrigger>
                     <SelectContent>
                       {templates.map((t: any) => (
                         <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
@@ -889,6 +852,7 @@ export default function DiscoveryPage() {
             <div className="mt-4 space-y-3">
               <div className="flex items-center gap-3">
                 <Switch
+                  aria-label={t('VoipDiscoveryPage.credentials.label')}
                   checked={scanForm.use_credentials}
                   onCheckedChange={(v) => setScanForm({ ...scanForm, use_credentials: v })}
                 />
@@ -904,7 +868,7 @@ export default function DiscoveryPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pl-12">
                   <div className="space-y-1">
                     <Label className="text-xs">{t('VoipDiscoveryPage.credentials.username')}</Label>
-                    <Input
+                    <Input verbatim aria-label={t('VoipDiscoveryPage.credentials.username')}
                       placeholder="admin"
                       value={scanForm.cred_username}
                       onChange={(e) => setScanForm({ ...scanForm, cred_username: e.target.value })}
@@ -913,12 +877,12 @@ export default function DiscoveryPage() {
                   </div>
                   <div className="space-y-1">
                     <Label className="text-xs">{t('VoipDiscoveryPage.credentials.password')}</Label>
-                    <Input
+                    <Input aria-label={t('VoipDiscoveryPage.credentials.password')}
                       type="password"
                       placeholder="admin"
                       value={scanForm.cred_password}
                       onChange={(e) => setScanForm({ ...scanForm, cred_password: e.target.value })}
-                      autoComplete="off"
+                      autoComplete="new-password"
                     />
                   </div>
                 </div>
@@ -935,7 +899,7 @@ export default function DiscoveryPage() {
                     {t('VoipDiscoveryPage.credentials.tryDefault')}
                   </Label>
                   <p className="flex items-start gap-1 text-xs text-muted-foreground">
-                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-500" />
+                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-warning" />
                     {t('VoipDiscoveryPage.credentials.tryDefaultWarning')}
                   </p>
                 </div>
@@ -977,6 +941,8 @@ export default function DiscoveryPage() {
             data={scans}
             columns={scanColumns}
             isLoading={scansLoading}
+            error={scansError ? scansErrorObj : undefined}
+            onRetry={() => void refetchScans()}
             embedded
             itemName={t('VoipDiscoveryPage.itemName.scans')}
             paginated

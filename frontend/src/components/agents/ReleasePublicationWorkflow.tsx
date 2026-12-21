@@ -3,6 +3,7 @@
 /** PRIVATE workflow composition. Not registered in the application. */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { releaseButtonClassName, releaseCheckLabelClassName, releaseCheckboxClassName, releaseControlClassName, releaseFileClassName, releaseLabelClassName, releaseTextareaClassName } from './releaseFormClasses';
 import { useAuthStore } from '@/stores/authStore';
 import { captureReleasePublication, type ReleasePublicationDraft } from '@/lib/api/releasePublicationComposer';
 import { ReleaseIntentRecoveryPanel } from './ReleaseIntentRecoveryPanel';
@@ -113,52 +114,52 @@ export function ReleasePublicationWorkflow() {
       <p>{t('ReleasePublicationWorkflow.scope')}</p>
       <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
         <fieldset disabled={locked} className="space-y-3">
-          <div><label htmlFor={`${id}-storage`}>{t('ReleasePublicationWorkflow.storage')}</label><select id={`${id}-storage`} value={form.storage}
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-storage`}>{t('ReleasePublicationWorkflow.storage')}</label><select className={releaseControlClassName} id={`${id}-storage`} value={form.storage}
             onChange={event => edit({ storage: event.currentTarget.value as Form['storage'], file: undefined })}>
             <option value="owned">{t('ReleasePublicationWorkflow.owned')}</option><option value="external">{t('ReleasePublicationWorkflow.external')}</option>
           </select></div>
-          <div><label htmlFor={`${id}-organization`}>{t('ReleasePublicationWorkflow.organization')}</label>
-            <input id={`${id}-organization`} value={form.organization} readOnly={!account?.is_superuser} autoComplete="off"
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-organization`}>{t('ReleasePublicationWorkflow.organization')}</label>
+            <input className={releaseControlClassName} id={`${id}-organization`} value={form.organization} readOnly={!account?.is_superuser} autoComplete="off"
               onChange={event => edit({ organization: event.currentTarget.value })} />
-            <p>{t('ReleasePublicationWorkflow.organizationHelp')}</p></div>
-          <div><label htmlFor={`${id}-version`}>{t('ReleasePublicationWorkflow.version')}</label><input id={`${id}-version`} value={form.version} required maxLength={100}
+            <p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.organizationHelp')}</p></div>
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-version`}>{t('ReleasePublicationWorkflow.version')}</label><input className={releaseControlClassName} id={`${id}-version`} value={form.version} required maxLength={100}
             onChange={event => edit({ version: event.currentTarget.value })} /></div>
-          <div><label htmlFor={`${id}-platform`}>{t('ReleasePublicationWorkflow.platform')}</label><select id={`${id}-platform`} value={form.platform}
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-platform`}>{t('ReleasePublicationWorkflow.platform')}</label><select className={releaseControlClassName} id={`${id}-platform`} value={form.platform}
             onChange={event => edit({ platform: event.currentTarget.value as Form['platform'] })}>
             <option value="linux">linux</option><option value="windows">windows</option><option value="macos">macos</option>
           </select></div>
-          <div><label htmlFor={`${id}-type`}>{t('ReleasePublicationWorkflow.agentType')}</label><select id={`${id}-type`} value={form.agentType}
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-type`}>{t('ReleasePublicationWorkflow.agentType')}</label><select className={releaseControlClassName} id={`${id}-type`} value={form.agentType}
             onChange={event => edit({ agentType: event.currentTarget.value as Form['agentType'] })}>
             <option value="daemon">daemon</option><option value="desktop">desktop</option>
           </select></div>
-          <div><label htmlFor={`${id}-notes`}>{t('ReleasePublicationWorkflow.notes')}</label><textarea id={`${id}-notes`} value={form.notes} maxLength={40000}
-            onChange={event => edit({ notes: event.currentTarget.value })} /><p>{t('ReleasePublicationWorkflow.notesHelp')}</p></div>
-          <div><label htmlFor={`${id}-minimum`}>{t('ReleasePublicationWorkflow.minimum')}</label><input id={`${id}-minimum`} value={form.minimumVersion} maxLength={100}
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-notes`}>{t('ReleasePublicationWorkflow.notes')}</label><textarea className={releaseTextareaClassName} id={`${id}-notes`} value={form.notes} maxLength={40000}
+            onChange={event => edit({ notes: event.currentTarget.value })} /><p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.notesHelp')}</p></div>
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-minimum`}>{t('ReleasePublicationWorkflow.minimum')}</label><input className={releaseControlClassName} id={`${id}-minimum`} value={form.minimumVersion} maxLength={100}
             onChange={event => edit({ minimumVersion: event.currentTarget.value })} /></div>
-          <label><input type="checkbox" checked={form.prerelease} onChange={event => edit({ prerelease: event.currentTarget.checked })} />{t('ReleasePublicationWorkflow.prerelease')}</label>
-          <label><input type="checkbox" checked={form.latest} onChange={event => edit({ latest: event.currentTarget.checked })} />{t('ReleasePublicationWorkflow.latest')}</label>
-          <p>{t('ReleasePublicationWorkflow.signingHelp')}</p>
-          {form.storage === 'owned' ? <div><label htmlFor={`${id}-binary`}>{t('ReleasePublicationWorkflow.binary')}</label>
-            <input key={`${epoch}-${form.storage}`} id={`${id}-binary`} type="file" onChange={event => edit({ file: event.currentTarget.files?.[0] })} />
-            <p>{form.file ? t('ReleasePublicationWorkflow.fileSelected', { name: form.file.name, bytes: form.file.size }) : t('ReleasePublicationWorkflow.chooseFile')} {t('ReleasePublicationWorkflow.verifyBytes')}</p>
+          <label className={releaseCheckLabelClassName}><input className={releaseCheckboxClassName} type="checkbox" checked={form.prerelease} onChange={event => edit({ prerelease: event.currentTarget.checked })} />{t('ReleasePublicationWorkflow.prerelease')}</label>
+          <label className={releaseCheckLabelClassName}><input className={releaseCheckboxClassName} type="checkbox" checked={form.latest} onChange={event => edit({ latest: event.currentTarget.checked })} />{t('ReleasePublicationWorkflow.latest')}</label>
+          <p className="text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.signingHelp')}</p>
+          {form.storage === 'owned' ? <div><label className={releaseLabelClassName} htmlFor={`${id}-binary`}>{t('ReleasePublicationWorkflow.binary')}</label>
+            <input className={releaseFileClassName} key={`${epoch}-${form.storage}`} id={`${id}-binary`} type="file" onChange={event => edit({ file: event.currentTarget.files?.[0] })} />
+            <p className="mt-1 text-sm text-muted-foreground">{form.file ? t('ReleasePublicationWorkflow.fileSelected', { name: form.file.name, bytes: form.file.size }) : t('ReleasePublicationWorkflow.chooseFile')} {t('ReleasePublicationWorkflow.verifyBytes')}</p>
           </div> : <>
-            <div><label htmlFor={`${id}-url`}>{t('ReleasePublicationWorkflow.url')}</label><input id={`${id}-url`} value={form.url} required maxLength={1000}
+            <div><label className={releaseLabelClassName} htmlFor={`${id}-url`}>{t('ReleasePublicationWorkflow.url')}</label><input inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} className={releaseControlClassName} id={`${id}-url`} value={form.url} required maxLength={1000}
               onChange={event => edit({ url: event.currentTarget.value })} /></div>
-            <div><label htmlFor={`${id}-checksum`}>{t('ReleasePublicationWorkflow.checksum')}</label><input id={`${id}-checksum`} value={form.checksum} required maxLength={64}
-              onChange={event => edit({ checksum: event.currentTarget.value })} /><p>{t('ReleasePublicationWorkflow.checksumHelp')}</p></div>
-            <div><label htmlFor={`${id}-size`}>{t('ReleasePublicationWorkflow.size')}</label><input id={`${id}-size`} inputMode="numeric" value={form.size} required maxLength={11}
-              onChange={event => edit({ size: event.currentTarget.value })} /><p>{t('ReleasePublicationWorkflow.sizeHelp')}</p></div>
+            <div><label className={releaseLabelClassName} htmlFor={`${id}-checksum`}>{t('ReleasePublicationWorkflow.checksum')}</label><input className={releaseControlClassName} id={`${id}-checksum`} value={form.checksum} required maxLength={64}
+              onChange={event => edit({ checksum: event.currentTarget.value })} /><p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.checksumHelp')}</p></div>
+            <div><label className={releaseLabelClassName} htmlFor={`${id}-size`}>{t('ReleasePublicationWorkflow.size')}</label><input className={releaseControlClassName} id={`${id}-size`} inputMode="numeric" value={form.size} required maxLength={11}
+              onChange={event => edit({ size: event.currentTarget.value })} /><p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.sizeHelp')}</p></div>
           </>}
-          <button type="submit">{t('ReleasePublicationWorkflow.prepare')}</button>
+          <button className={releaseButtonClassName} type="submit">{t('ReleasePublicationWorkflow.prepare')}</button>
         </fieldset>
       </form>
       {hashing && <div><progress aria-label={t('ReleasePublicationWorkflow.progress')} value={progress} max={100} />
-        <button type="button" onClick={() => pending.current?.abort()}>{t('ReleasePublicationWorkflow.cancel')}</button></div>}
+        <button className={releaseButtonClassName} type="button" onClick={() => pending.current?.abort()}>{t('ReleasePublicationWorkflow.cancel')}</button></div>}
       {notice && <p role="status">{t(`ReleasePublicationWorkflow.${notice}`)}</p>}
       {activity.hasIntent && <p>{t('ReleasePublicationWorkflow.locked')}</p>}
-      <label><input type="checkbox" checked={acknowledged} disabled={hashing || activity.busy}
+      <label className={releaseCheckLabelClassName}><input className={releaseCheckboxClassName} type="checkbox" checked={acknowledged} disabled={hashing || activity.busy}
         onChange={event => setAcknowledged(event.currentTarget.checked)} />{t('ReleasePublicationWorkflow.acknowledgement')}</label>
-      <button type="button" disabled={hashing || activity.busy || !acknowledged} onClick={() => {
+      <button className={releaseButtonClassName} type="button" disabled={hashing || activity.busy || !acknowledged} onClick={() => {
         if (!pending.current && !activityRef.current.busy && acknowledged) reset('notices.closed');
       }}>{t('ReleasePublicationWorkflow.close')}</button>
     </section>

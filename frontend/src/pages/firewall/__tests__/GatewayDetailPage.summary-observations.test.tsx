@@ -19,7 +19,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   const getById = vi.fn(async (id: string) => ({ data: {
     id, name: 'Owned summary gateway', vendor: 'opnsense', host: 'gateway.example.test',
-    port: 443, is_online: true, capabilities: [], settings: {},
+    port: 443, is_online: true, settings: {},
   } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   const methods = { getById, getDeviceSummary: state.summary,
@@ -76,21 +76,21 @@ it('does not admit an inconsistent unknown count to the overview', async () => {
 });
 it('renders measured zero WAN latency and loss', async () => {
   await show({ ...legacyBody(), wan_delay_ms: 0, wan_loss_pct: 0 });
-  expect(within(card('WAN IP')).getByText('Latency: 0 ms, Loss: 0%')).toBeInTheDocument();
+  expect(within(card('WAN IP')).getByText('Latency: 0 ms, loss: 0%')).toBeInTheDocument();
 });
 it.each([undefined, null])('shows unknown for absent WAN samples %s', missing => {
   return show({ ...legacyBody(), wan_delay_ms: missing, wan_loss_pct: missing }).then(() => {
-    expect(within(card('WAN IP')).getByText('Latency: Unknown, Loss: Unknown')).toBeInTheDocument();
+    expect(within(card('WAN IP')).getByText('Latency: Unknown, loss: Unknown')).toBeInTheDocument();
     expect(card('WAN IP').textContent).not.toContain('0%');
   });
 });
 it('keeps measured nonzero latency independent of an unknown loss sample', async () => {
   await show({ ...legacyBody(), wan_delay_ms: 12.5 });
-  expect(within(card('WAN IP')).getByText('Latency: 12.5 ms, Loss: Unknown')).toBeInTheDocument();
+  expect(within(card('WAN IP')).getByText('Latency: 12.5 ms, loss: Unknown')).toBeInTheDocument();
 });
 it('keeps measured zero loss independent of an unknown latency sample', async () => {
   await show({ ...legacyBody(), wan_loss_pct: 0 });
-  expect(within(card('WAN IP')).getByText('Latency: Unknown, Loss: 0%')).toBeInTheDocument();
+  expect(within(card('WAN IP')).getByText('Latency: Unknown, loss: 0%')).toBeInTheDocument();
 });
 it('renders numeric zero uptime', async () => {
   await show({ ...legacyBody(), uptime_text: undefined, uptime: 0 });
@@ -103,17 +103,17 @@ it.each(['services_running', 'services_stopped'])('does not invent the other hal
 });
 it.each(['vpn_tunnels_up', 'vpn_tunnels_total'])('does not invent the other half of %s', async field => {
   await show({ ...legacyBody(), [field]: 3 });
-  expect(screen.queryByText('VPN Tunnels')).not.toBeInTheDocument();
+  expect(screen.queryByText('VPN tunnels')).not.toBeInTheDocument();
 });
 it('retains complete zero service and VPN counters', async () => {
   await show({ ...legacyBody(), services_running: 0, services_stopped: 0, vpn_tunnels_up: 0, vpn_tunnels_total: 0 });
   expect(screen.getByText('0 running')).toBeInTheDocument();
   expect(screen.getByText('0 stopped')).toBeInTheDocument();
-  expect(within(card('VPN Tunnels')).getByText('0 / 0')).toBeInTheDocument();
+  expect(within(card('VPN tunnels')).getByText('0 / 0')).toBeInTheDocument();
 });
 it('retains complete nonzero counters', async () => {
   await show({ ...legacyBody(), services_running: 7, services_stopped: 2, vpn_tunnels_up: 2, vpn_tunnels_total: 3 });
   expect(screen.getByText('7 running')).toBeInTheDocument();
   expect(screen.getByText('2 stopped')).toBeInTheDocument();
-  expect(within(card('VPN Tunnels')).getByText('2 / 3')).toBeInTheDocument();
+  expect(within(card('VPN tunnels')).getByText('2 / 3')).toBeInTheDocument();
 });

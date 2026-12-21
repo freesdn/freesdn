@@ -12,6 +12,7 @@
     "roles": {
       "super_admin": "超级管理员",
       "org_admin": "组织管理员",
+      "site_admin": "站点管理员",
       "operator": "操作员",
       "viewer": "查看者",
       "api_key": "API 密钥"

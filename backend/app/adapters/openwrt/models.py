@@ -160,7 +160,7 @@ class NormalizedDHCPLease(BaseModel):
     mac_address: str = ""
     ip_address: str = ""
     hostname: str = ""
-    expires: int = 0  # epoch timestamp
+    expires: int | bool = 0  # seconds left (luci-rpc), 0 = run out, False = never ends
     status: DHCPLeaseStatus = DHCPLeaseStatus.ACTIVE
 
 

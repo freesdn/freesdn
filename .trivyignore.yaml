@@ -1,0 +1,40 @@
+# Suppressions for the repository filesystem scan (CI "Security Scan") and the
+# HA load balancer image scan, passed to both explicitly (trivy-action
+# `trivyignores`). Release images are scanned with no ignore file and include
+# unfixed findings; their accepted findings live in
+# security/image-cve-review.toml, with a written reason and an expiry.
+#
+# Each entry names the one file it covers (`paths`), so the same advisory in any
+# other go.mod, lock file or image path is still reported. An entry must mirror
+# a review in security/image-cve-review.toml, for a finding with no fixed
+# version, and expire with it, or cover a module that a build check proves is
+# not compiled into what ships.
+
+vulnerabilities:
+  # pion/dtls v2.2.10. No v2 release carries the fixes; v3.1.14 does and is what
+  # NetBird uses. v2 stays in the module graph only through NetBird 0.82.1's
+  # legacy TURN v3 requirement, which prepare.go replaces with TURN v4. It is not
+  # compiled: backend/Dockerfile fails the build unless the NetBird binary links
+  # dtls v3 and no dtls/stun/turn v2 or turn v3 (checked on 2026-12-04: dtls
+  # v3.1.14, stun v3.1.7, turn v4.1.1 only). The image scan reads the binary, so
+  # these have no image review. Revisit at the next NetBird update.
+  - id: CVE-2026-135388
+    paths:
+      - backend/netbird-build/go.mod
+    expired_at: 2027-01-31
+    statement: pion/dtls v2 is not compiled into NetBird (build check in backend/Dockerfile).
+  - id: CVE-2026-135389
+    paths:
+      - backend/netbird-build/go.mod
+    expired_at: 2027-01-31
+    statement: pion/dtls v2 is not compiled into NetBird (build check in backend/Dockerfile).
+  - id: CVE-2026-135390
+    paths:
+      - backend/netbird-build/go.mod
+    expired_at: 2027-01-31
+    statement: pion/dtls v2 is not compiled into NetBird (build check in backend/Dockerfile).
+  - id: CVE-2026-135392
+    paths:
+      - backend/netbird-build/go.mod
+    expired_at: 2027-01-31
+    statement: pion/dtls v2 is not compiled into NetBird (build check in backend/Dockerfile).

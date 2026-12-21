@@ -96,7 +96,7 @@
       },
       "failing": {
         "title": "失败",
-        "description": "近期存在失败"
+        "description": "最近一次投递失败"
       },
       "deliveries": {
         "title": "投递",

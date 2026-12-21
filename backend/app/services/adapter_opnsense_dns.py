@@ -35,6 +35,7 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_opnsense_firewall import search_rows
 
 # (feature, operation) → bound client method name.
 #
@@ -56,6 +57,9 @@ class GatewayOpnsenseDnsService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense Unbound DNS config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -70,7 +74,7 @@ class GatewayOpnsenseDnsService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": overrides,
+            "items": search_rows(overrides),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -85,7 +89,7 @@ class GatewayOpnsenseDnsService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": overrides,
+            "items": search_rows(overrides),
             "fetched_at": datetime.now(UTC),
         }
 

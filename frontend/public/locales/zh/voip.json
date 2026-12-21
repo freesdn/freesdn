@@ -1,6 +1,10 @@
 {
   "PBXDetailPage": {
     "pbxFallbackName": "PBX",
+    "notFound": {
+      "title": "未找到 PBX",
+      "back": "返回 PBX 系统"
+    },
     "common": {
       "enabled": "已启用",
       "disabled": "已禁用",
@@ -83,12 +87,19 @@
       "failed": "同步失败",
       "complete": "同步完成",
       "completeDescription": "分机、中继、振铃组和 IVR 均已更新。",
-      "queuedConnecting": "同步已排队, 正在连接到 PBX...",
-      "watchingProgress": "正在跟踪实时进度...",
-      "connecting": "正在连接到 PBX...",
+      "queuedConnecting": "同步已排队, 正在连接到 PBX…",
+      "watchingProgress": "正在跟踪实时进度…",
+      "connecting": "正在连接到 PBX…",
       "unknownError": "未知错误",
-      "queuedWaiting": "已排队, 正在等待工作进程...",
-      "syncingStep": "正在同步, 第 {{current}}/{{total}} 步"
+      "queuedWaiting": "已排队, 正在等待工作进程…",
+      "syncingStep": "正在同步, 第 {{current}}/{{total}} 步",
+      "gaps": {
+        "title": "同步已完成；部分内容无法读取",
+        "message_one": "有 {{count}} 项无法读取。",
+        "message_other": "有 {{count}} 项无法读取。",
+        "heading": "本次同步未读取",
+        "dismiss": "关闭"
+      }
     },
     "syncStages": {
       "connect": "连接",
@@ -133,7 +144,9 @@
       "deleteRingGroupTitle": "删除振铃组 {{number}}？",
       "deleteTrunkTitle": "删除中继“{{name}}”？",
       "deleteTrunkBody": "中继将直接在 PBX 上删除，不经过审核步骤。此操作无法撤销。",
-      "deleteTrunkAction": "删除中继"
+      "deleteTrunkAction": "删除中继",
+      "hangUpTitle": "挂断此通话？",
+      "hangUpBody": "通话会立即在 PBX 上结束，所有参与方都会断开。此操作无法撤销。"
     },
     "columns": {
       "extension": "分机",
@@ -189,14 +202,14 @@
     },
     "extDialog": {
       "title": "创建分机",
-      "description": "在 PBX 上创建新分机。将通过 FreePBX 适配器创建并保存到本地。",
+      "description": "暂存更改以供审核。在你从“待处理更改”中应用之前，不会写入 PBX。",
       "extensionNumber": "分机号码",
       "displayName": "显示名称",
       "namePlaceholder": "张三",
       "callerIdName": "主叫 ID 名称",
       "callerIdNumber": "主叫 ID 号码",
-      "sipPassword": "SIP 密码",
-      "voicemailPin": "语音信箱 PIN"
+      "voicemailPin": "语音信箱 PIN",
+      "secretByPbx": "FreePBX 会为新分机生成 SIP 密钥。"
     },
     "trunkDialog": {
       "title": "创建 SIP 中继",
@@ -268,7 +281,7 @@
     "trunkEdit": {
       "callerIdNumberOnly": "仅主叫 ID 号码",
       "yesDisabled": "是（已禁用）",
-      "dialOutPrefixPlaceholder": "例如 9",
+      "dialOutPrefixPlaceholder": "例如：9",
       "providerNamePlaceholder": "提供商名称",
       "failoverPlaceholder": "中继名称或 ID"
     },
@@ -371,7 +384,28 @@
       "groupNumber": "组号",
       "announcement": "公告",
       "authentication": "身份验证"
-    }
+    },
+    "syncTiles": {
+      "extensions": "分机",
+      "ring_groups": "振铃组",
+      "trunks": "中继",
+      "queues": "队列",
+      "ivrs": "IVR",
+      "dids": "DID",
+      "voicemail_boxes": "语音信箱",
+      "followme": "跟随",
+      "announcements": "通告",
+      "paging_groups": "寻呼组",
+      "blacklist": "黑名单",
+      "certificates": "证书",
+      "admin_users": "管理员用户",
+      "modules": "模块"
+    },
+    "readFailed": {
+      "extensionLive": "未读取到该分机的实时状态：",
+      "trunkDetail": "未读取到该中继的详细信息，因此显示的是列表中的值："
+    },
+    "readOnlyCalls": "只读模式已开启：拨打和挂断通话均被拒绝。"
   },
   "PhoneDetailPage": {
     "common": {
@@ -400,7 +434,9 @@
       "lines": "线路：",
       "linesValue": "{{active}} 条活动 / 共 {{total}} 条",
       "lockout": "锁定：{{lockout}}",
-      "refresh": "每 5 秒刷新一次"
+      "refresh": "每 5 秒刷新一次",
+      "readFailed": "未读取到电话的实时状态：",
+      "linesActive": "{{active}} 条活动"
     },
     "tabs": {
       "overview": "概览",
@@ -462,7 +498,7 @@
     "provisioning": {
       "statusTitle": "配置下发状态",
       "statusDesc": "当前配置下发状态与历史",
-      "provisioning": "下发中...",
+      "provisioning": "下发中…",
       "provisionNow": "立即下发",
       "windowHint": "写入配置并请求话机重启。如果本站点开启了零接触配置，之后 15 分钟内话机可从其已记录的地址无需签名 URL 获取一次配置。",
       "zeroTouchTitle": "本站点的零接触配置",
@@ -485,7 +521,7 @@
       "discoveredAt": "发现扫描最近在 {{address}} 看到此话机。",
       "useDiscovered": "在该地址测试",
       "saveCreds": "登录成功后保存凭据",
-      "testing": "测试中...",
+      "testing": "测试中…",
       "testConnection": "测试连接",
       "testFailed": "连接测试失败",
       "result": {
@@ -541,12 +577,14 @@
       "descPrefix": "将分机",
       "descFrom": "从",
       "linkedPbx": "已关联的 PBX",
-      "descSuffix": "作为账户 1 下发到此话机。FreeSDN 不缓存 SIP 密钥, 从 FreePBX 输入一次密码，即可直接发送到话机。",
-      "passwordLabel": "SIP 密码（来自 FreePBX 分机）",
-      "passwordPlaceholder": "输入 SIP 密钥",
+      "descSuffix": "作为账户 1 下发到此话机。FreeSDN 不保存 SIP 密钥：密码留空则发送 FreePBX 为该分机生成的密钥，仅在本次下发时读取。",
+      "passwordLabel": "SIP 密码（可选）",
+      "passwordPlaceholder": "留空则使用 FreePBX 的密钥",
       "secretHint": "在 FreePBX 中：应用程序 → 分机 → {{extension}} → 编辑 → \"Secret\"。",
       "plan": "方案（账户 1）：",
-      "pushToPhone": "下发到话机"
+      "pushToPhone": "下发到话机",
+      "secretFromPbx": "密钥：FreePBX 为该分机生成的密钥，仅在本次下发时读取。",
+      "secretGiven": "密钥：你输入的密钥。"
     },
     "migrate": {
       "title": "将话机迁移到其他站点",
@@ -584,7 +622,7 @@
       "title": "纳管设备",
       "description": "将 {{name}} 纳管为活动受管状态",
       "deviceName": "设备名称",
-      "selectTemplate": "选择模板..."
+      "selectTemplate": "选择模板…"
     },
     "toasts": {
       "previewFailed": "预览失败",
@@ -598,7 +636,18 @@
       "rebootSent": "重启指令已发送",
       "rebootFailed": "重启失败",
       "factoryResetSent": "恢复出厂指令已发送",
-      "factoryResetFailed": "恢复出厂失败"
+      "factoryResetFailed": "恢复出厂失败",
+      "onboardFailed": "纳管失败",
+      "decommissionFailed": "停用失败",
+      "maintenanceFailed": "无法更改维护模式",
+      "provisionFailed": "配置下发失败"
+    },
+    "discoveryMethods": {
+      "pbx_sync": "PBX 同步",
+      "manual": "手动",
+      "network_scan": "网络扫描",
+      "lldp": "LLDP",
+      "provisioning": "自动配置"
     }
   },
   "PBXPage": {
@@ -674,14 +723,16 @@
     "toasts": {
       "added": {
         "title": "已添加 PBX",
-        "description": "{{name}} 已成功连接。"
+        "description": "已添加 {{name}}。FreeSDN 尚未连接到它：请打开它并测试连接。"
       },
       "error": {
         "title": "错误",
         "createFailed": "创建 PBX 失败",
         "deleteFailed": "删除 PBX 失败",
         "syncFailed": "同步 PBX 失败"
-      }
+      },
+      "syncStarted": "PBX 同步已开始",
+      "syncStartedDesc": "它在后台运行。"
     },
     "test": {
       "connected": "已连接",
@@ -788,7 +839,7 @@
     "ringTimeSeconds": "{{seconds}} 秒",
     "header": {
       "title": "分机与振铃组",
-      "description": "{{extensions}} 个分机，{{ringGroups}} 个振铃组"
+      "description": "{{extensions}}，{{ringGroups}}"
     },
     "actions": {
       "export": "导出"
@@ -858,6 +909,10 @@
         "body": "每个振铃组将直接在其 PBX 上删除，不经过审核步骤。",
         "action": "删除振铃组"
       }
+    },
+    "tableItemName": {
+      "extensions": "分机",
+      "ringGroups": "振铃组"
     }
   },
   "components": {
@@ -909,6 +964,11 @@
     },
     "pbxType": {
       "other": "其他"
+    },
+    "sip": {
+      "registered": "SIP 已注册",
+      "notRegistered": "SIP 未注册",
+      "unknown": "未报告 SIP 注册状态"
     }
   },
   "PBXOverviewTab": {
@@ -925,7 +985,8 @@
       "ringGroups": "振铃组",
       "queues": "队列",
       "ivrMenus": "IVR 菜单",
-      "dids": "DIDs"
+      "dids": "DIDs",
+      "voicemailNotImported": "尚未导入"
     },
     "trunks": {
       "heading": "SIP 中继",
@@ -1052,13 +1113,15 @@
     "actions": {
       "saveSettings": "保存设置",
       "testConnection": "测试连接",
-      "deletePBX": "删除 PBX"
+      "deletePBX": "删除 PBX",
+      "testNeedsSave": "请先保存：测试使用已保存的地址和登录信息。"
     },
     "dangerZone": {
       "title": "危险区域",
       "description": "无法撤销的永久性操作",
       "deleteConfirm": "删除 PBX \"{{name}}\"？此操作无法撤销。"
-    }
+    },
+    "retargetForgetsCredentials": "新地址或新 API 端口会清除所有已保存的凭据，包括 AMI 和 ARI 密钥：它们绝不会发送到新地址。请再次输入密码以保存，之后重新设置 AMI 密钥。"
   },
   "VoicemailPage": {
     "title": "语音信箱",
@@ -1239,7 +1302,9 @@
       "createPhoneFailed": "创建话机失败",
       "deletePhoneFailed": "删除话机失败",
       "markReadFailed": "标记为已读失败",
-      "deleteVoicemailFailed": "删除语音留言失败"
+      "deleteVoicemailFailed": "删除语音留言失败",
+      "syncStarted": "PBX 同步已开始",
+      "syncStartedDesc": "它在后台运行。"
     },
     "confirm": {
       "deletePhone": "删除话机“{{name}}”？",
@@ -1334,12 +1399,15 @@
       "activeCount": "{{count}} 个活动",
       "ringGroups": "振铃组",
       "voicemails": "语音留言",
-      "unreadMessages": "未读消息"
+      "unreadMessages": "未读消息",
+      "voicemailNotImported": "尚未导入"
     },
     "dashboard": {
       "pbxSystems": "PBX 系统",
       "noPbxConfigured": "未配置 PBX 系统",
       "sipTrunks": "SIP 中继",
+      "trunksPartial": "无法读取 {{names}} 的 SIP 中继。列表显示其他 PBX 系统。",
+      "queuesPartial": "无法读取 {{names}} 的队列。卡片显示其他 PBX 系统。",
       "channels": "{{active}}/{{max}} 路",
       "recentCalls": "最近呼叫",
       "viewAll": "查看全部"
@@ -1355,7 +1423,7 @@
       "emptyDescription": "队列管理即将推出。"
     },
     "phones": {
-      "searchPlaceholder": "按名称、分机、IP、MAC 搜索话机...",
+      "searchPlaceholder": "按名称、分机、IP、MAC 搜索话机…",
       "zeroTouchTitle": "零接触部署",
       "zeroTouchDescription": "通过 GDMS 或本地 DHCP Option 66 自动发现并部署 Grandstream 话机",
       "provisioningSettings": "部署设置",
@@ -1373,7 +1441,7 @@
       "addPbxSystem": "添加 PBX 系统"
     },
     "extensionsTab": {
-      "searchPlaceholder": "搜索分机...",
+      "searchPlaceholder": "搜索分机…",
       "cardTitle": "分机",
       "cardDescription": "所有 PBX 系统中的话机分机"
     },
@@ -1385,11 +1453,11 @@
       "emptyDescription": "创建振铃组，将呼入呼叫路由到多个分机。"
     },
     "callHistory": {
-      "searchPlaceholder": "搜索呼叫...",
+      "searchPlaceholder": "搜索呼叫…",
       "exportCdr": "导出 CDR"
     },
     "voicemail": {
-      "searchPlaceholder": "搜索语音留言...",
+      "searchPlaceholder": "搜索语音留言…",
       "refresh": "刷新",
       "unreadBadge": "{{count}} 条未读",
       "emptyTitle": "无语音留言",
@@ -1397,15 +1465,14 @@
       "urgent": "紧急",
       "new": "新",
       "extDate": "分机 {{ext}} · {{date}}",
-      "play": "播放",
-      "playMarkRead": "播放并标记为已读",
       "download": "下载",
       "downloadToastTitle": "下载",
       "downloadToastDescription": "文件：{{file}}，格式：{{format}}，大小：{{size}} 字节",
       "noAudioError": "此语音留言没有可用的音频文件。",
       "downloadError": "下载语音留言失败。",
       "downloadUnavailable": "音频播放不可用--录音仅存储在 PBX 上。",
-      "delete": "删除"
+      "delete": "删除",
+      "markRead": "标记为已读"
     },
     "itemNames": {
       "calls": "呼叫",
@@ -1414,6 +1481,11 @@
       "extensions": "分机",
       "ringGroups": "振铃组",
       "callRecords": "呼叫记录"
+    },
+    "ringGroupDialog": {
+      "pbx": "PBX",
+      "groupNumber": "组号",
+      "name": "名称"
     }
   },
   "PhonesListPage": {
@@ -1543,7 +1615,7 @@
     "onboardDialog": {
       "title": "纳管设备",
       "description": "将 {{name}} 纳入主动管理",
-      "selectTemplate": "选择模板...",
+      "selectTemplate": "选择模板…",
       "fields": {
         "deviceName": "设备名称",
         "configTemplate": "配置模板",
@@ -1610,7 +1682,13 @@
           "noSip": "没有带 SIP 信息的可发现电话"
         },
         "failed": "自动关联失败"
-      }
+      },
+      "bulkProvisionDesc": "电话会在下次检查配置时获取它。",
+      "bulkMissed": "失败：{{failed}}。跳过：{{skipped}}。",
+      "bulkRebootQueued_one": "已为 {{total}} 部电话中的 {{succeeded}} 部排队重启",
+      "bulkRebootQueued_other": "已为 {{total}} 部电话中的 {{succeeded}} 部排队重启",
+      "bulkProvisionDone_one": "已为 {{total}} 部电话中的 {{succeeded}} 部生成配置",
+      "bulkProvisionDone_other": "已为 {{total}} 部电话中的 {{succeeded}} 部生成配置"
     },
     "confirm": {
       "bulkDelete": {
@@ -1728,7 +1806,7 @@
       "startFirstScan": "开始首次扫描"
     },
     "header": {
-      "title": "网络发现",
+      "title": "电话发现",
       "subtitle": "扫描网络以查找 VoIP 电话和终端"
     },
     "errors": {
@@ -1745,16 +1823,16 @@
       "complete": "扫描完成",
       "cancelled": "扫描已取消",
       "failed": "扫描失败",
-      "initializing": "正在初始化...",
+      "initializing": "正在初始化…",
       "devicesCount": "{{count}} 台设备",
-      "stopping": "正在停止...",
+      "stopping": "正在停止…",
       "stopScan": "停止扫描",
       "overallProgress": "总体进度",
       "discoveredDevices": "已发现设备",
-      "waitingForDevices": "正在等待设备...",
+      "waitingForDevices": "正在等待设备…",
       "macUnknown": "MAC 未知",
       "activityLog": "活动日志",
-      "waitingForEvents": "正在等待事件..."
+      "waitingForEvents": "正在等待事件…"
     },
     "scanForm": {
       "title": "新建发现扫描",
@@ -1764,8 +1842,8 @@
       "scanTypeLabel": "扫描类型",
       "autoOnboardLabel": "自动接入",
       "defaultTemplateLabel": "默认模板",
-      "selectTemplatePlaceholder": "选择模板...",
-      "starting": "正在启动...",
+      "selectTemplatePlaceholder": "选择模板…",
+      "starting": "正在启动…",
       "startDiscovery": "开始发现"
     },
     "scanTypes": {
@@ -1801,12 +1879,12 @@
       "title": "删除扫描记录",
       "descriptionBefore": "这将永久删除以下扫描：",
       "descriptionAfter": "及其结果。此操作无法撤消。",
-      "deleting": "正在删除..."
+      "deleting": "正在删除…"
     }
   },
   "VoipTemplatesPage": {
     "header": {
-      "title": "配置模板",
+      "title": "电话模板",
       "subtitle": "{{count}} 个置备模板"
     },
     "actions": {
@@ -1862,11 +1940,16 @@
       "createFailed": "创建模板失败",
       "updateFailed": "更新模板失败",
       "deleteFailed": "删除模板失败"
+    },
+    "confirmDelete": {
+      "title": "删除模板 {{name}}？",
+      "description": "此操作无法撤销。",
+      "action": "删除模板"
     }
   },
   "FleetDashboardPage": {
     "header": {
-      "title": "设备群仪表板",
+      "title": "设备群概览",
       "subtitle": "GDMS 风格的 VoIP 设备群概览 · 电话、预配、固件合规"
     },
     "actions": {
@@ -1940,7 +2023,7 @@
       "pbx": "PBX"
     },
     "filters": {
-      "searchPlaceholder": "搜索主叫、目标...",
+      "searchPlaceholder": "搜索主叫、目标…",
       "directionPlaceholder": "方向",
       "statusPlaceholder": "状态",
       "allDirections": "所有方向",
@@ -2065,7 +2148,7 @@
     "itemName": "活动通话",
     "empty": {
       "title": "无活动通话",
-      "monitoring": "监控中..."
+      "monitoring": "监控中…"
     }
   },
   "PBXTrunksTab": {
@@ -2090,5 +2173,22 @@
     "itemName": "振铃组",
     "empty": "未找到振铃组",
     "create": "新建振铃组"
+  },
+  "ringStrategies": {
+    "ringall": "全部振铃",
+    "ringall-prim": "全部振铃（主号码）",
+    "hunt": "顺序振铃",
+    "hunt-prim": "顺序振铃（主号码）",
+    "memoryhunt": "累加振铃",
+    "memoryhunt-prim": "累加振铃（主号码）",
+    "firstavailable": "首个空闲",
+    "firstnotonphone": "首个未通话",
+    "random": "随机",
+    "leastrecent": "最久未接",
+    "fewestcalls": "最少通话",
+    "rrmemory": "轮询（记忆）",
+    "rrordered": "轮询（顺序）",
+    "linear": "线性",
+    "wrandom": "加权随机"
   }
 }

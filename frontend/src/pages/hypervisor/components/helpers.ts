@@ -3,39 +3,90 @@
 /**
  * Hypervisor Module - Shared Helpers
  */
+import { formatSpan } from '@/lib/duration';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+
+/** A snapshot name Proxmox takes: a letter, then letters, digits, "-" or "_", at least 2 characters (its configid). */
+export function snapshotNameOk(name: string): boolean {
+  return /^[a-z][a-z0-9_-]+$/i.test(name);
+}
+
+/** A guest ID Proxmox takes for a new, cloned or restored guest: a whole number from 100 to 999999999. */
+export function guestIdOk(raw: string): boolean {
+  return /^\d+$/.test(raw.trim()) && Number(raw) >= 100 && Number(raw) <= 999999999;
+}
+
+/**
+ * A guest name Proxmox takes (a VM's `name`, a container's `hostname`; its dns-name format): letters, digits and
+ * hyphens, a part neither starting nor ending with a hyphen, parts joined by dots, at most 128 characters (the
+ * FreeSDN API's limit). FreeSDN passes the name through, so "web server 1" was staged and failed only on Proxmox.
+ */
+export function guestNameOk(name: string): boolean {
+  const label = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
+  return name.length <= 128 && new RegExp(`^${label}(?:\\.${label})*$`, 'i').test(name);
+}
+
+/** A guest's tags as Proxmox lists them: separated by ";", "," or spaces. */
+export function splitGuestTags(text: string): string[] {
+  return text.split(/[;,\s]+/).filter(Boolean);
+}
+
+/**
+ * Every tag in the text is one Proxmox takes (its pve-tag format: a letter, digit or "_", then letters, digits, "_",
+ * "-", "+" or "."). FreeSDN passes tags through, so "prod!" was staged and failed only on Proxmox.
+ */
+export function guestTagsOk(text: string): boolean {
+  return splitGuestTags(text).every((tag) => /^[a-z0-9_][a-z0-9_+.-]*$/i.test(tag));
+}
 
 export function formatBytes(bytes: number, decimals = 1): string {
   if (bytes <= 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(decimals))} ${sizes[i]}`;
+  return formatByteSize(bytes, { decimals });
 }
 
 export function formatUptime(seconds: number): string {
   if (seconds <= 0) return '-';
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return formatSpan(seconds);
 }
 
 export function formatTimestamp(ts: string | number | null | undefined): string {
   if (!ts) return '-';
   const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
-  return d.toLocaleString();
+  return formatDateTime(d);
 }
 
 export function pctColor(pct: number): string {
-  if (pct > 90) return 'text-red-500';
-  if (pct > 75) return 'text-amber-500';
-  return 'text-green-500';
+  if (pct > 90) return 'text-destructive';
+  if (pct > 75) return 'text-warning';
+  return 'text-success';
 }
 
 export function progressColor(pct: number): string {
-  if (pct > 90) return '[&>div]:bg-red-500';
-  if (pct > 75) return '[&>div]:bg-amber-500';
+  if (pct > 90) return '[&>div]:bg-destructive';
+  if (pct > 75) return '[&>div]:bg-warning';
   return '';
+}
+
+const PVE_LEVELS: Record<string, string> = { c: 'Community', b: 'Basic', s: 'Standard', p: 'Premium' };
+
+/**
+ * Proxmox answers a node's subscription level as a one-letter code (`c`, `b`, `s`, `p`), and `""` with no
+ * subscription. The plan's name, Proxmox's own; an unknown code as sent; null for none (nothing to show).
+ */
+export function pveSubscriptionLevel(level: string | null | undefined): string | null {
+  if (!level || level === 'none') return null;
+  return PVE_LEVELS[level.toLowerCase()] ?? level;
+}
+
+/**
+ * A pre-filled cloud-init field (user, nameserver, search domain) the operator emptied is sent as "", which the server
+ * turns into Proxmox `delete=`; until 2026-12-08 it was left out and the old value stayed while the drawer said saved.
+ * A field that came back empty is left out, so a read that failed can never remove a value it did not show. The
+ * password, SSH keys and IP config are never pre-filled, so an empty box there means "keep".
+ */
+export function clearableCloudInit(value: string, current: unknown): string | undefined {
+  const v = value.trim();
+  if (v) return v;
+  return typeof current === 'string' && current.trim() ? '' : undefined;
 }

@@ -62,6 +62,11 @@ async def owned_clients(monkeypatch):
                     "status": "ok",
                     "data": {"version": "fixture"},
                 },
+                "/api/v2/system/hostname": {
+                    "code": 200,
+                    "status": "ok",
+                    "data": {"hostname": "owned-pfsense", "domain": "fixture"},
+                },
                 "/rest/system/resource": [{"version": "fixture"}],
                 "/rest/system/identity": [{"name": "owned-mikrotik"}],
             }[path]

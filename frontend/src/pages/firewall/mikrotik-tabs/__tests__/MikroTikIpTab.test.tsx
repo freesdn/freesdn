@@ -9,7 +9,7 @@
  * submit button disabled.
  */
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MikroTikIpTab } from '../MikroTikIpTab';
 import { mikrotikApi } from '@/lib/api';
@@ -92,4 +92,26 @@ describe('MikroTikIpTab', () => {
       }),
     );
   });
+
+  it('takes an interface as a route gateway and refuses a malformed address', async () => {
+    mockAddr.mockResolvedValue(empty);
+    mockRoutes.mockResolvedValue(empty);
+    mockPools.mockResolvedValue(empty);
+    renderWithProviders(
+      <MikroTikIpTab controllerId="c1" isActive={true} gatewayName="edge-rtr-1" />,
+    );
+    await waitFor(() => expect(mockRoutes).toHaveBeenCalled());
+    const addBtns = await screen.findAllByRole('button', { name: /Add route/i });
+    fireEvent.click(addBtns[0]);
+    fireEvent.change(await screen.findByLabelText(/Destination \(CIDR\)/i), { target: { value: '10.0.0.0/8' } });
+    const gw = screen.getByLabelText(/^Gateway/i);
+    const submit = screen.getByRole('button', { name: /Stage create/i });
+    // RouterOS takes an interface as a route's gateway; the dialog refused anything but an IPv4 address.
+    fireEvent.change(gw, { target: { value: 'pppoe-out1' } });
+    expect(submit).toBeEnabled();
+    fireEvent.change(gw, { target: { value: '192.168.1' } });
+    expect(submit).toBeDisabled();
+    expect(screen.getByText('Not a valid IP address or network.')).toBeInTheDocument();
+  });
 });
+

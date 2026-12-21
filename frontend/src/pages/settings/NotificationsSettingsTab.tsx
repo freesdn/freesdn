@@ -18,6 +18,7 @@
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { humanizeValue } from '@/lib/statusText';
 import { Link } from 'react-router-dom';
 import {
   Bell,
@@ -41,13 +42,14 @@ import {
 } from 'lucide-react';
 
 import {
+  getApiErrorMessage,
   notificationApi,
   type NotificationPreference,
 } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -142,6 +144,7 @@ function SettingsSection({
   return (
     <Card>
       <button
+        aria-expanded={open}
         type="button"
         onClick={() => setOpen(!open)}
         className="flex items-center w-full gap-3 p-5 text-left hover:bg-muted/30 transition-colors rounded-t-lg"
@@ -217,6 +220,7 @@ function GeneralPreferencesSection({
           description={t('NotificationsSettingsTab.general.enable.description')}
         >
           <Switch
+            aria-label={t('NotificationsSettingsTab.general.enable.label')}
             checked={prefs.notifications_enabled}
             onCheckedChange={(v) => onChange({ notifications_enabled: v })}
           />
@@ -227,6 +231,7 @@ function GeneralPreferencesSection({
 
           <SettingRow label={t('NotificationsSettingsTab.general.email.label')} description={t('NotificationsSettingsTab.general.email.description')}>
             <Switch
+              aria-label={t('NotificationsSettingsTab.general.email.label')}
               checked={prefs.email_enabled}
               onCheckedChange={(v) => onChange({ email_enabled: v })}
             />
@@ -234,6 +239,7 @@ function GeneralPreferencesSection({
 
           <SettingRow label={t('NotificationsSettingsTab.general.slack.label')} description={t('NotificationsSettingsTab.general.slack.description')}>
             <Switch
+              aria-label={t('NotificationsSettingsTab.general.slack.label')}
               checked={prefs.slack_enabled}
               onCheckedChange={(v) => onChange({ slack_enabled: v })}
             />
@@ -241,6 +247,7 @@ function GeneralPreferencesSection({
 
           <SettingRow label={t('NotificationsSettingsTab.general.inApp.label')} description={t('NotificationsSettingsTab.general.inApp.description')}>
             <Switch
+              aria-label={t('NotificationsSettingsTab.general.inApp.label')}
               checked={prefs.in_app_enabled}
               onCheckedChange={(v) => onChange({ in_app_enabled: v })}
             />
@@ -251,7 +258,7 @@ function GeneralPreferencesSection({
             <p className="text-xs text-muted-foreground">
               {t('NotificationsSettingsTab.general.emailOverride.description')}
             </p>
-            <Input
+            <Input aria-label={t('NotificationsSettingsTab.general.emailOverride.label')}
               value={prefs.notification_email || ''}
               onChange={(e) => onChange({ notification_email: e.target.value || undefined })}
               placeholder={t('NotificationsSettingsTab.general.emailOverride.placeholder')}
@@ -301,13 +308,13 @@ function SeverityThresholdsSection({
                 </div>
               </div>
               <Select value={current} onValueChange={(v) => onChange({ [key]: v })}>
-                <SelectTrigger className="w-[140px]">
+                <SelectTrigger aria-label={t('NotificationsSettingsTab.severity.minForChannel', { channel: channelLabel.toLowerCase() })} className="w-[140px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {SEVERITIES.map((s) => (
-                    <SelectItem key={s} value={s} className="capitalize">
-                      {s}
+                    <SelectItem key={s} value={s}>
+                      {t(`common:statusValues.${s}`)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -358,6 +365,7 @@ function QuietHoursSection({
           description={t('NotificationsSettingsTab.quietHours.enable.description')}
         >
           <Switch
+            aria-label={t('NotificationsSettingsTab.quietHours.enable.label')}
             checked={prefs.quiet_hours_enabled}
             onCheckedChange={(v) => onChange({ quiet_hours_enabled: v })}
           />
@@ -371,7 +379,7 @@ function QuietHoursSection({
                 value={prefs.quiet_hours_start || '22:00'}
                 onValueChange={(v) => onChange({ quiet_hours_start: v })}
               >
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('NotificationsSettingsTab.quietHours.startTime')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {hours.map((h) => (
                     <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
@@ -386,7 +394,7 @@ function QuietHoursSection({
                 value={prefs.quiet_hours_end || '07:00'}
                 onValueChange={(v) => onChange({ quiet_hours_end: v })}
               >
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('NotificationsSettingsTab.quietHours.endTime')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {hours.map((h) => (
                     <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
@@ -401,7 +409,7 @@ function QuietHoursSection({
                 value={prefs.quiet_hours_timezone || 'UTC'}
                 onValueChange={(v) => onChange({ quiet_hours_timezone: v })}
               >
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label={t('NotificationsSettingsTab.quietHours.timezone')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {TIMEZONES.map((tz) => (
                     <SelectItem key={tz} value={tz}>{tz.replace(/_/g, ' ')}</SelectItem>
@@ -509,7 +517,7 @@ function CategorySubscriptionsSection({
                     </td>
                     {CHANNELS.map((ch) => (
                       <td key={ch.id} className="text-center px-4 py-3">
-                        <Checkbox
+                        <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: `${t(`NotificationsSettingsTab.${cat.labelKey}`)}, ${t(`NotificationsSettingsTab.${ch.labelKey}`)}` })}
                           checked={catSubs[ch.id as keyof typeof catSubs] ?? true}
                           onCheckedChange={(v) => toggleSub(cat.id, ch.id, !!v)}
                         />
@@ -558,6 +566,7 @@ function DigestSettingsSection({
           description={t('NotificationsSettingsTab.digest.enable.description')}
         >
           <Switch
+            aria-label={t('NotificationsSettingsTab.digest.enable.label')}
             checked={prefs.digest_enabled}
             onCheckedChange={(v) => onChange({ digest_enabled: v })}
           />
@@ -570,7 +579,7 @@ function DigestSettingsSection({
               value={prefs.digest_frequency || 'daily'}
               onValueChange={(v) => onChange({ digest_frequency: v })}
             >
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('NotificationsSettingsTab.digest.frequency')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 {DIGEST_FREQUENCIES.map((f) => (
                   <SelectItem key={f.value} value={f.value}>{t(`NotificationsSettingsTab.${f.labelKey}`)}</SelectItem>
@@ -581,7 +590,7 @@ function DigestSettingsSection({
 
           <div className="space-y-2">
             <Label className="text-xs">{t('NotificationsSettingsTab.digest.deliveryTime')}</Label>
-            <Input
+            <Input aria-label={t('NotificationsSettingsTab.digest.deliveryTime')}
               type="time"
               value={prefs.digest_time || '09:00'}
               onChange={(e) => onChange({ digest_time: e.target.value })}
@@ -603,7 +612,7 @@ function DigestSettingsSection({
 
 function ProvidersSection() {
   const { t } = useTranslation('settings');
-  const { data: providers = [], isLoading } = useQuery({
+  const { data: providers = [], isLoading, isError: providersFailed, refetch: refetchProviders } = useQuery({
     queryKey: ['notification-providers'],
     queryFn: () => notificationApi.getProviders().then((r) => r.data),
     staleTime: 30_000,
@@ -622,6 +631,7 @@ function ProvidersSection() {
   }, [providers]);
 
   const errors = providers.filter((p) => p.last_error && p.is_enabled).length;
+  const ownerChecks = providers.filter((p) => p.owner_check_pending === true).length;
 
   return (
     <SettingsSection
@@ -639,6 +649,8 @@ function ProvidersSection() {
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
+        ) : providers.length === 0 && providersFailed ? (
+          <ErrorState variant="compact" onRetry={() => void refetchProviders()} />
         ) : providers.length === 0 ? (
           <EmptyState
             variant="compact"
@@ -656,7 +668,7 @@ function ProvidersSection() {
                     ch === 'email' ? 'mail' : ch === 'slack' ? 'hash' : ch === 'teams' ? 'message-square' : ch === 'webhook' ? 'globe' : ch === 'sms' ? 'smartphone' : 'message-circle'
                   } className="h-4 w-4 text-muted-foreground" />
                   <div>
-                    <p className="text-xs font-medium capitalize">{ch}</p>
+                    <p className="text-xs font-medium">{t(`NotificationsSettingsTab.channels.${ch}`, { defaultValue: humanizeValue(ch) })}</p>
                     <p className="text-[10px] text-muted-foreground">
                       {stats.enabled}/{stats.total} · {t('NotificationsSettingsTab.providers.verifiedCount', { count: stats.verified })}
                     </p>
@@ -673,6 +685,21 @@ function ProvidersSection() {
                     ? t('NotificationsSettingsTab.providers.errors.one', { count: errors })
                     : t('NotificationsSettingsTab.providers.errors.other', { count: errors })}
                 </span>
+              </div>
+            )}
+
+            {ownerChecks > 0 && (
+              <div role="status" className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                <div className="space-y-1 text-xs">
+                  <p className="font-medium">
+                    {t('NotificationsSettingsTab.providers.ownerCheck.title', { count: ownerChecks })}
+                  </p>
+                  <p className="text-muted-foreground">{t('NotificationsSettingsTab.providers.ownerCheck.description')}</p>
+                  <Link to="/notification-providers" className="text-primary underline-offset-2 hover:underline">
+                    {t('NotificationsSettingsTab.providers.ownerCheck.link')}
+                  </Link>
+                </div>
               </div>
             )}
           </>
@@ -810,6 +837,8 @@ export function NotificationsSettingsTab() {
   const [localPrefs, setLocalPrefs] = useState<NotificationPreference>(DEFAULT_PREFS);
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  // Why the save was refused, in the backend's words (a 422 names the value it will not take).
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Fetch preferences
   const { data: serverPrefs, isLoading: loadingPrefs, isError } = useQuery({
@@ -847,7 +876,8 @@ export function NotificationsSettingsTab() {
       queryClient.invalidateQueries({ queryKey: ['notification-preferences'] });
       setSaveStatus('success');
       setTimeout(() => setSaveStatus('idle'), 3000);
-    } catch {
+    } catch (err) {
+      setSaveError(getApiErrorMessage(err, t('NotificationsSettingsTab.save.error')));
       setSaveStatus('error');
     } finally {
       setIsSaving(false);
@@ -893,14 +923,14 @@ export function NotificationsSettingsTab() {
         <div className="flex items-center gap-2 text-sm">
           {saveStatus === 'success' && (
             <>
-              <CheckCircle className="h-4 w-4 text-emerald-500" />
-              <span className="text-emerald-600 dark:text-emerald-400">{t('NotificationsSettingsTab.save.success')}</span>
+              <CheckCircle className="h-4 w-4 text-success" />
+              <span className="text-success">{t('NotificationsSettingsTab.save.success')}</span>
             </>
           )}
           {saveStatus === 'error' && (
             <>
               <XCircle className="h-4 w-4 text-destructive" />
-              <span className="text-destructive">{t('NotificationsSettingsTab.save.error')}</span>
+              <span role="alert" className="text-destructive">{saveError ?? t('NotificationsSettingsTab.save.error')}</span>
             </>
           )}
           {saveStatus === 'idle' && (

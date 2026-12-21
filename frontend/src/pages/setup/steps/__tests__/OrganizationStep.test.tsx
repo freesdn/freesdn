@@ -11,7 +11,7 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { OrganizationStep } from '@/pages/setup/steps/OrganizationStep';
 import { useSetupStore } from '@/stores/setupStore';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, fillIn } from '@/test-utils';
 
 beforeEach(() => {
   useSetupStore.getState().reset();
@@ -30,7 +30,7 @@ describe('OrganizationStep', () => {
     renderWithProviders(<OrganizationStep onNext={vi.fn()} onPrevious={vi.fn()} />);
 
     const nameInput = screen.getByLabelText(/organization name/i) as HTMLInputElement;
-    await user.type(nameInput, 'Acme  Corp.');
+    await fillIn(user, nameInput, 'Acme  Corp.');
 
     const slugInput = screen.getByLabelText(/url slug/i) as HTMLInputElement;
     // "Acme  Corp." → strip dot, collapse spaces, lowercase → "acme-corp"
@@ -44,10 +44,10 @@ describe('OrganizationStep', () => {
     const continueBtn = screen.getByRole('button', { name: /continue/i });
     expect(continueBtn).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/organization name/i), 'A');
+    await fillIn(user, screen.getByLabelText(/organization name/i), 'A');
     expect(continueBtn).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/organization name/i), 'BC');
+    await fillIn(user, screen.getByLabelText(/organization name/i), 'BC');
     await waitFor(() => expect(continueBtn).not.toBeDisabled());
   });
 
@@ -56,7 +56,7 @@ describe('OrganizationStep', () => {
     const onNext = vi.fn();
     renderWithProviders(<OrganizationStep onNext={onNext} onPrevious={vi.fn()} />);
 
-    await user.type(screen.getByLabelText(/organization name/i), 'My Company');
+    await fillIn(user, screen.getByLabelText(/organization name/i), 'My Company');
     await user.click(screen.getByRole('button', { name: /continue/i }));
 
     await waitFor(() => expect(onNext).toHaveBeenCalledTimes(1));
@@ -79,11 +79,11 @@ describe('OrganizationStep', () => {
     const onNext = vi.fn();
     renderWithProviders(<OrganizationStep onNext={onNext} onPrevious={vi.fn()} />);
 
-    await user.type(screen.getByLabelText(/organization name/i), 'Acme');
+    await fillIn(user, screen.getByLabelText(/organization name/i), 'Acme');
     const slugInput = screen.getByLabelText(/url slug/i);
     // Replace the auto-generated slug with something invalid.
     await user.clear(slugInput);
-    await user.type(slugInput, 'BAD SLUG!');
+    await fillIn(user, slugInput, 'BAD SLUG!');
 
     await user.click(screen.getByRole('button', { name: /continue/i }));
 

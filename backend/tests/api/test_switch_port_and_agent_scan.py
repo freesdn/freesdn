@@ -320,7 +320,7 @@ def test_it_refuses_rather_than_queueing_into_a_void() -> None:
 
     code = _code(discovery.start_agent_scan)
     assert "no active WebSocket connection" in code
-    assert code.index("get_connection_for_site") < code.index("session.add(task)"), (
+    assert code.index("find_connection") < code.index("session.add(task)"), (
         "the row is still created before the connection is checked"
     )
 

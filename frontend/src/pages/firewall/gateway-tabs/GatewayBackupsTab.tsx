@@ -26,6 +26,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useGatewayNotSupported } from './useGatewayNotSupported';
+import { GatewayReturnedNone } from './GatewayLiveReadNotice';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatBytes } from '@/lib/bytes';
+import { formatDecimal } from '@/lib/number';
 
 export interface GatewayBackupsTabProps {
   backups: GatewayBackupMetadata[] | null;
@@ -33,7 +38,8 @@ export interface GatewayBackupsTabProps {
   onRetryBackups?: () => void;
   onRevertBackup: (filename: string) => void;
   onDeleteBackup: (filename: string) => void;
-  onDownloadConfig: () => void;
+  /** Left out for a vendor whose adapter cannot download its configuration (pfSense). */
+  onDownloadConfig?: () => void;
   isDownloadingConfig?: boolean;
   configDiffData: any;
   configDiffLoading: boolean;
@@ -55,6 +61,7 @@ export function GatewayBackupsTab({
   onRetryConfigDiff,
 }: GatewayBackupsTabProps) {
   const { t } = useTranslation('firewall');
+  const notSupported = useGatewayNotSupported();
   // Revert confirmation, destructive overwrite of running config.
   const [pendingRevert, setPendingRevert] = useState<{ filename: string; inventory: GatewayBackupMetadata[] } | null>(null);
   const canRevert = !backupsLoading && backups !== null && pendingRevert?.inventory === backups
@@ -63,16 +70,25 @@ export function GatewayBackupsTab({
 
   const backupColumns: DataTableColumn<GatewayBackupMetadata>[] = [
     { id: 'filename', header: t('GatewayBackupsTab.columns.filename'), accessorFn: (r) => r.filename, sortable: true },
-    { id: 'date', header: t('GatewayBackupsTab.columns.date'), accessorFn: (r) => r.timestamp, cell: (r) => (
-      <span className="text-sm">{r.timestamp || '-'}</span>
+    // The gateway's own time (OPNsense `time_iso`) in the reader's locale; the raw value stays in the tooltip, and
+    // a value that is not a date is shown as sent.
+    { id: 'date', header: t('GatewayBackupsTab.columns.date'), accessorFn: (r) => r.timestamp, cell: (r) => {
+      const at = Date.parse(r.timestamp);
+      return (
+        <span className="text-sm" title={r.timestamp || undefined}>
+          {r.timestamp ? (Number.isFinite(at) ? formatDateTime(at) : r.timestamp) : '-'}
+        </span>
+      );
+    }},
+    { id: 'size', header: t('GatewayBackupsTab.columns.size'), accessorFn: (r) => r.size_bytes, cell: (r) => (
+      <span title={t('GatewayBackupsTab.sizeExact', { bytes: formatDecimal(r.size_bytes, 0) })}>{formatBytes(r.size_bytes)}</span>
     )},
-    { id: 'size', header: t('GatewayBackupsTab.columns.size'), accessorFn: (r) => r.size_bytes, cell: (r) => `${r.size_bytes.toLocaleString()} B` },
     { id: 'actions', header: '', cell: (r) => (
       <div className="flex gap-1">
         <Button variant="ghost" size="sm" onClick={() => { if (backups && !backupsLoading) setPendingRevert({ filename: r.filename, inventory: backups }); }}>
           <RotateCcw className="h-3.5 w-3.5 mr-1" /> {t('GatewayBackupsTab.actions.revert')}
         </Button>
-        <Button variant="ghost" size="sm" aria-label={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} onClick={() => { if (backups && !backupsLoading) onDeleteBackup(r.filename); }}>
+        <Button variant="ghost" size="sm" aria-label={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} title={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} onClick={() => { if (backups && !backupsLoading) onDeleteBackup(r.filename); }}>
           <Trash2 className="h-3.5 w-3.5 text-destructive" />
         </Button>
 
@@ -84,16 +100,18 @@ export function GatewayBackupsTab({
     <>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-2"><Archive className="h-4 w-4" /> {t('GatewayBackupsTab.backups.title')}</CardTitle>
               <CardDescription>{t('GatewayBackupsTab.backups.description')}</CardDescription>
             </div>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={isDownloadingConfig} aria-busy={isDownloadingConfig}>
-                <Download className="h-4 w-4 mr-1" />
-                {t('GatewayBackupsTab.actions.exportConfig', { defaultValue: 'Export configuration' })}
-              </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onDownloadConfig && (
+                <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={isDownloadingConfig} aria-busy={isDownloadingConfig}>
+                  <Download className="h-4 w-4 mr-1" />
+                  {t('GatewayBackupsTab.actions.exportConfig', { defaultValue: 'Export configuration' })}
+                </Button>
+              )}
             </div>
           </div>
           <p role="status" className="text-sm text-muted-foreground">
@@ -104,6 +122,8 @@ export function GatewayBackupsTab({
           <CardContent><p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
             <RefreshCw className="h-4 w-4 animate-spin" /> {t('GatewayBackupsTab.backups.loading')}
           </p></CardContent>
+        ) : notSupported('backups') ? (
+          <CardContent>{notSupported('backups')}</CardContent>
         ) : backups === null ? (
           <CardContent className="space-y-3">
             <p role="status" className="text-sm text-muted-foreground">{t('GatewayBackupsTab.backups.unavailable')}</p>
@@ -111,7 +131,7 @@ export function GatewayBackupsTab({
               <RefreshCw className="h-4 w-4 mr-1" /> {t('GatewayBackupsTab.backups.retry')}
             </Button>}
           </CardContent>
-        ) : <DataTable data={backups} columns={backupColumns} embedded />}
+        ) : <DataTable data={backups} emptyState={notSupported('backups') ?? <div className="py-8 text-center"><GatewayReturnedNone /></div>} columns={backupColumns} embedded />}
       </Card>
 
       {/* ─── Config Diff ──────────────────────────────────────── */}
@@ -132,6 +152,7 @@ export function GatewayBackupsTab({
             && diff.has_changes === (diff.diff_lines.length > 0)
             && Number.isInteger(diff.current_size) && diff.current_size > 0
             && Number.isInteger(diff.backup_size) && diff.backup_size > 0;
+          if (notSupported('config-diff')) return <CardContent>{notSupported('config-diff')}</CardContent>;
           if (!comparable) {
             return (
               <CardContent className="space-y-3">
@@ -155,13 +176,22 @@ export function GatewayBackupsTab({
                 <Badge variant={diff.has_changes ? 'destructive' : 'default'}>{diff.has_changes ? t('GatewayBackupsTab.diff.changesDetected') : t('GatewayBackupsTab.diff.noChanges')}</Badge>
                 {diff.summary && <span className="text-muted-foreground">{diff.summary}</span>}
               </div>
+              {typeof diff.compared_with?.filename === 'string' && (
+                <p className="text-sm text-muted-foreground">
+                  {t('GatewayBackupsTab.diff.comparedWith', {
+                    timestamp: diff.compared_with.timestamp || '-',
+                    description: diff.compared_with.description || diff.compared_with.filename,
+                    defaultValue: 'Compared with the configuration saved {{timestamp}}: {{description}}',
+                  })}
+                </p>
+              )}
               {diff.diff_lines && diff.diff_lines.length > 0 && (
                 <pre className="text-xs bg-muted p-3 rounded-lg overflow-auto max-h-[400px] font-mono">
                   {diff.diff_lines.map((line: string, i: number) => (
                     <div key={i} className={
-                      line.startsWith('+') && !line.startsWith('+++') ? 'text-green-600 dark:text-green-400' :
-                      line.startsWith('-') && !line.startsWith('---') ? 'text-red-600 dark:text-red-400' :
-                      line.startsWith('@@') ? 'text-blue-600 dark:text-blue-400' :
+                      line.startsWith('+') && !line.startsWith('+++') ? 'text-success' :
+                      line.startsWith('-') && !line.startsWith('---') ? 'text-destructive' :
+                      line.startsWith('@@') ? 'text-info' :
                       'text-muted-foreground'
                     }>{line}</div>
                   ))}

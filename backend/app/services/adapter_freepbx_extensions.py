@@ -36,8 +36,18 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
+from app.adapters.freepbx.rest_client import EXT_SECRET_NOT_SETTABLE
+from app.core.url_secrets import reply_text
 from app.services.adapter_freepbx_base import FreePBXServiceBase
 from app.services.adapter_redaction import redact_list, redact_secrets
+
+# (feature, operation) -> the FreePBX client method the applier calls. The
+# operation is the feature's last part (the PBX page and API stage them so).
+_APPLY: dict[tuple[str, str], str] = {
+    ("pbx.extension.create", "create"): "create_extension",
+    ("pbx.extension.update", "update"): "update_extension",
+    ("pbx.extension.delete", "delete"): "delete_extension",
+}
 
 
 class FreePBXExtensionsService(FreePBXServiceBase):
@@ -46,6 +56,10 @@ class FreePBXExtensionsService(FreePBXServiceBase):
     Resolution of the PBX (``voip.pbx``), the controllers-FK auto-pair,
     and adapter construction are inherited from :class:`FreePBXServiceBase`.
     """
+
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Envelope helpers ────────────────────────────────────────────────
 
@@ -85,7 +99,9 @@ class FreePBXExtensionsService(FreePBXServiceBase):
         result = await client.list_extensions()
         if isinstance(result, AdapterResult):
             if not result.success:
-                raise HTTPException(502, detail=result.error or "list_extensions failed")
+                raise HTTPException(
+                    502, detail=reply_text(result.error) or "list_extensions failed"
+                )
             data = result.data or []
         else:
             data = result
@@ -107,13 +123,7 @@ class FreePBXExtensionsService(FreePBXServiceBase):
 
         ctrl = await self._get_controller(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        result = await client.get_extension(ext_number)
-        if isinstance(result, AdapterResult):
-            if not result.success:
-                raise HTTPException(404, detail=result.error or "extension not found")
-            data = result.data or {}
-        else:
-            data = result
+        data = self._one(await client.get_extension(ext_number), f"extension {ext_number!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes (always safe — never touches the PBX) ──────────────
@@ -137,11 +147,7 @@ class FreePBXExtensionsService(FreePBXServiceBase):
             - ``pbx.extension.update``  (operation=``update``, target_id=ext_number)
             - ``pbx.extension.delete``  (operation=``delete``, target_id=ext_number)
         """
-        _ALLOWED_FEATURES = {
-            "pbx.extension.create",
-            "pbx.extension.update",
-            "pbx.extension.delete",
-        }
+        _ALLOWED_FEATURES = {feature for feature, _ in _APPLY}
         if feature not in _ALLOWED_FEATURES:
             raise HTTPException(
                 400,
@@ -150,6 +156,12 @@ class FreePBXExtensionsService(FreePBXServiceBase):
                     f"service; expected one of {sorted(_ALLOWED_FEATURES)}"
                 ),
             )
+        # FreePBX's API cannot set an extension's SIP secret (it makes its own):
+        # refused before anything is recorded, not after a review at apply.
+        if feature != "pbx.extension.delete" and any(
+            isinstance(key, str) and key.lower() == "extpassword" for key in (payload or {})
+        ):
+            raise HTTPException(400, detail=EXT_SECRET_NOT_SETTABLE)
 
         # ``_stage`` (FreePBXServiceBase) resolves + tenant-checks the PBX,
         # lazily auto-pairs the controllers row for the staging FK, then
@@ -211,7 +223,7 @@ class FreePBXExtensionsService(FreePBXServiceBase):
                 if not result.success:
                     raise HTTPException(
                         502,
-                        detail=result.error or "freepbx rejected the change",
+                        detail=reply_text(result.error) or "freepbx rejected the change",
                     )
                 return (
                     result.data

@@ -92,6 +92,24 @@ async def test_oauth2_login_401_raises_auth_error():
         await c._oauth2_login()
 
 
+async def test_an_unreachable_token_endpoint_is_named_in_the_reply():
+    """12-19 review: "token request failed: <cause>" read as a credential, and the reply
+    hid the whole cause; the operator saw neither the host nor why."""
+    import aiohttp
+
+    from app.adapters.freepbx.exceptions import FreePBXConnectionError
+    from app.core.url_secrets import reply_text
+
+    class _Down(_TokenSession):
+        def post(self, *a, **k):
+            raise aiohttp.ClientConnectionError("Cannot connect to host pbx.example.test:443")
+
+    with pytest.raises(FreePBXConnectionError) as caught:
+        await _client(_Down())._oauth2_login()
+    assert reply_text(caught.value) == str(caught.value)
+    assert "Cannot connect to host pbx.example.test:443" in str(caught.value)
+
+
 @pytest.mark.asyncio
 async def test_ensure_token_uses_cache_when_valid():
     c = _client(_TokenSession())

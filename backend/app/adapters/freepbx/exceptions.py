@@ -11,6 +11,7 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterOutcomeUnknownError,
     AdapterTimeoutError,
 )
 
@@ -63,6 +64,11 @@ class FreePBXApiError(FreePBXError):
     ):
         super().__init__(message, adapter_id=adapter_id)
         self.status_code = status_code
+
+
+class FreePBXUnsettledWriteError(FreePBXApiError, AdapterOutcomeUnknownError):
+    """A mutation the PBX answered with a server error, a redirect or a body that is
+    not JSON: it may have been made (SORT E80)."""
 
 
 # ─── AMI-specific exceptions ────────────────────────────────────────────────

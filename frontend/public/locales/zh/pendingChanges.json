@@ -22,7 +22,9 @@
       "pickControllerSite": "请选择控制器和站点",
       "inboxZero": "收件箱已清空",
       "noStatusChanges": "没有{{status}}状态的更改",
-      "noneWaiting": "没有等待应用的更改。"
+      "noneWaiting": "没有等待应用的更改。",
+      "noneInReadSources": "可读取的来源中没有变更",
+      "offline": "离线：连接恢复后将加载待处理的变更"
     },
     "list": {
       "countOne": "{{count}} 项更改",
@@ -66,7 +68,11 @@
       }
     },
     "errors": {
-      "loadFailed": "加载待处理更改失败"
+      "loadFailed": "加载待处理更改失败",
+      "someSourcesFailed_one": "{{total}} 个变更来源中有 {{failed}} 个无法读取，此列表可能不完整。",
+      "someSourcesFailed_other": "{{total}} 个变更来源中有 {{failed}} 个无法读取，此列表可能不完整。",
+      "someSourcesForbidden_one": "{{total}} 个变更来源中有 {{count}} 个未显示：您的角色无权读取。",
+      "someSourcesForbidden_other": "{{total}} 个变更来源中有 {{count}} 个未显示：您的角色无权读取。"
     }
   }
 }

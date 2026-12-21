@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from app.adapters.unifi import UniFiAdapter
@@ -103,9 +103,6 @@ async def get_site_health(
     """Health rollup across WAN / LAN / WLAN / VPN / WWW subsystems."""
     try:
         subsystems = await adapter.get_site_health(site)
-    except Exception as exc:
-        # validators raise AdapterError(400); rewrap to HTTPException.
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiSiteHealthResponse(site=site, subsystems=subsystems)

@@ -37,15 +37,24 @@ from app.services.adapter_truenas_storage import (
     _APPLY,
     _WITHHELD_OPERATIONS,
     GatewayTrueNASStorageService,
+    validate_storage_payload,
 )
 
 router = APIRouter(prefix="/gateway-storage", tags=["gateway-storage"])
 
 _PREFIXES = ("storage.", "truenas.storage.")
 
+# The Storage page's name for an action, and what it stages as: the staging
+# chokepoint takes create, update and delete only (a reboot is a ``create``
+# too), and a scrub staged as ``start`` was refused there with a 400, so no
+# scrub could be staged at all (lab FreeSDN against the lab TrueNAS,
+# 2026-12-07).
+_OPERATION_ALIASES: dict[tuple[str, str], str] = {("storage.scrub", "start"): "create"}
 
-def validate_storage_operation(feature: str, operation: str) -> None:
-    """Refuse anything this endpoint cannot actually carry out.
+
+def validate_storage_operation(feature: str, operation: str) -> str:
+    """Refuse anything this endpoint cannot actually carry out; return the
+    operation to stage (an action's alias mapped, ``start`` for a scrub).
 
     Pulled out of the route so it can be tested by calling it. The checks lived
     inline first, and the tests could only grep the route's source -- which
@@ -59,6 +68,7 @@ def validate_storage_operation(feature: str, operation: str) -> None:
     if not feature.startswith(_PREFIXES):
         raise HTTPException(400, detail="storage endpoint only accepts storage.* features")
 
+    operation = _OPERATION_ALIASES.get((feature.removeprefix("truenas."), operation), operation)
     key = (feature.removeprefix("truenas."), operation)
 
     # Refused at STAGE, not only at apply. A withheld operation that stages
@@ -82,6 +92,7 @@ def validate_storage_operation(feature: str, operation: str) -> None:
                 + ", ".join(sorted(f"{f}/{o}" for f, o in _APPLY))
             ),
         )
+    return operation
 
 
 @router.post(
@@ -103,7 +114,8 @@ async def stage_storage_change(
     Nothing reaches the appliance here. The change appears in the pending list
     and only runs if an operator later force-applies it.
     """
-    validate_storage_operation(feature, operation)
+    operation = validate_storage_operation(feature, operation)
+    validate_storage_payload(feature, operation, body.payload)
 
     svc = GatewayTrueNASStorageService(session)
     change = await svc.stage_change(

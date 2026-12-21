@@ -5,7 +5,10 @@
   },
   "actions": {
     "addTrueNAS": "添加 TrueNAS 存储",
-    "newDataset": "新建数据集"
+    "newDataset": "新建数据集",
+    "newPool": "新建存储池",
+    "noFreeDisks": "没有可用于新池的空闲磁盘",
+    "noPoolYet": "请先创建存储池"
   },
   "errors": {
     "loadAppliances": "无法加载存储设备。",
@@ -50,14 +53,7 @@
   "time": {
     "uptimeDays": "{{d}} 天 {{h}} 小时",
     "uptimeHours": "{{h}} 小时 {{m}} 分钟",
-    "uptimeMinutes": "{{m}} 分钟",
-    "justNow": "刚刚",
-    "daysAgo_one": "{{count}} 天前",
-    "daysAgo_other": "{{count}} 天前",
-    "hoursAgo_one": "{{count}} 小时前",
-    "hoursAgo_other": "{{count}} 小时前",
-    "minutesAgo_one": "{{count}} 分钟前",
-    "minutesAgo_other": "{{count}} 分钟前"
+    "uptimeMinutes": "{{m}} 分钟"
   },
   "sections": {
     "pools": "存储池",
@@ -66,7 +62,8 @@
     "disksBadge": "{{disks}} · 原始容量 {{raw}}",
     "datasets": "数据集",
     "snapshots": "快照",
-    "snapshotsBadgeOf": "{{shown}} / {{total}}"
+    "snapshotsBadgeOf": "{{shown}} / {{total}}",
+    "disksItemName": "磁盘"
   },
   "services": {
     "running": "运行中",
@@ -204,5 +201,42 @@
       "username": "API 密钥所有者为必填项",
       "apiKey": "API 密钥为必填项"
     }
+  },
+  "poolDialog": {
+    "title": "创建存储池",
+    "description": "用 TrueNAS 报告为未使用的磁盘创建一个 ZFS 池。这会暂存请求供您应用；应用时由 TrueNAS 创建该池。",
+    "submit": "暂存存储池",
+    "staged": "存储池 {{pool}} 已暂存，等待审核。",
+    "nameLabel": "存储池名称",
+    "layoutLabel": "布局",
+    "disksLabel": "磁盘",
+    "minDisks_one": "至少 {{count}} 块磁盘",
+    "minDisks_other": "至少 {{count}} 块磁盘",
+    "tooFewDisks_one": "{{layout}}：至少 {{count}} 块磁盘",
+    "tooFewDisks_other": "{{layout}}：至少 {{count}} 块磁盘",
+    "noDisks": "没有空闲磁盘：每块磁盘都在池中或包含已导出的池。",
+    "disksHelp": "TrueNAS 报告不属于任何池的磁盘。应用更改时 TrueNAS 会再次检查，拒绝正在使用的磁盘，且不写入任何内容。",
+    "layouts": {
+      "STRIPE": "条带",
+      "MIRROR": "镜像",
+      "RAIDZ1": "RAIDZ1",
+      "RAIDZ2": "RAIDZ2",
+      "RAIDZ3": "RAIDZ3"
+    },
+    "layoutHelp": {
+      "STRIPE": "无冗余：任一磁盘损坏都会丢失整个存储池。",
+      "MIRROR": "每块磁盘保存相同数据；只要还剩一块磁盘，存储池就能保留。",
+      "RAIDZ1": "可承受一块磁盘损坏。",
+      "RAIDZ2": "可承受两块磁盘损坏。",
+      "RAIDZ3": "可承受三块磁盘损坏。"
+    },
+    "nameErrors": {
+      "required": "存储池名称为必填项",
+      "tooLong": "存储池名称最多 50 个字符",
+      "characters": "以字母开头；之后只能使用字母、数字和 _ . : -",
+      "reserved": "ZFS 保留此名称（mirror、raidz、draid、spare、log、c 加数字、boot-pool）"
+    },
+    "unconfirmed": "TrueNAS 未说明哪些磁盘未使用，因此这里列出的是本页没有任何池使用的磁盘，其中包括启动盘。应用更改时 TrueNAS 会拒绝正在使用的磁盘，且不写入任何内容。",
+    "exportedPool": "包含已导出的池 {{pool}}；创建池会销毁它"
   }
 }

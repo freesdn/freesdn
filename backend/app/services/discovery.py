@@ -34,6 +34,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
 from app.db.models import Controller
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,8 @@ class DiscoveryService:
             except Exception as e:
                 logger.error("Discovery failed for controller %s: %s", controller.name, e)
                 total_stats["failed_controllers"] += 1
-                total_stats["errors"].append({"controller": controller.name, "error": str(e)})
+                total_stats["errors"].append(
+                    {"controller": controller.name, "error": reply_text(str(e))}
+                )
 
         return total_stats

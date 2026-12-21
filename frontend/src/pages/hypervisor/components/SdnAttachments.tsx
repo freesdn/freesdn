@@ -10,16 +10,18 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { ErrorState } from '@/components/ui/empty-state';
 import { Label } from '@/components/ui/label';
+import { formatDateTime } from '@/lib/formatLocale';
+import { NativeSelect } from '@/components/ui/native-select';
 
 type Read = SdnAttachmentInspection['guests'][number];
-const selectStyle = 'block w-full rounded-md border bg-background p-2 text-sm';
+const selectStyle = 'block w-full';
 
 function ReadStatus({ read }: { read: Pick<Read, 'status' | 'reason' | 'observed_at' | 'omitted_fields'> }) {
   const { t } = useTranslation('hypervisor');
   return <div className="space-y-1 text-sm">
     <Badge variant="outline">{read.status === 'not_observed' ? t('SdnDependencies.notObserved') : t(`SdnInspection.status.${read.status}`)}</Badge>
     {read.reason && <p>{t(`SdnDependencies.reasons.${read.reason}`)}</p>}
-    <p className="text-xs text-muted-foreground">{new Date(read.observed_at).toLocaleString()}</p>
+    <p className="text-xs text-muted-foreground">{formatDateTime(new Date(read.observed_at))}</p>
     {!!read.omitted_fields && <p className="text-muted-foreground">{t('SdnInspection.omitted', { count: read.omitted_fields })}</p>}
   </div>;
 }
@@ -55,22 +57,22 @@ function AttachmentPanel({ controllerId }: { controllerId: string }) {
         if (requested) void query.refetch(); else setRequested(true);
       }}>{t(requested ? 'SdnAttachments.refresh' : 'SdnAttachments.inspect')}</Button>
       {requested && query.isFetching && <p role="status">{t('SdnInspection.refreshing')}</p>}
-      {requested && (query.isError || wrongController) && <ErrorState message={t('SdnInspection.failed')} />}
+      {requested && (query.isError || wrongController) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void query.refetch()} />}
       {visible && <>
-        <p className="text-sm">{t('SdnInspection.observed', { time: new Date(visible.finished_at).toLocaleString() })}</p>
+        <p className="text-sm">{t('SdnInspection.observed', { time: formatDateTime(new Date(visible.finished_at)) })}</p>
         <Badge variant="outline">{t('SdnDependencies.reads', { used: visible.requests_made, limit: visible.request_limit })}</Badge>
         {visible.response_limit_reached && <p role="alert">{t('SdnDependencies.limited')}</p>}
         <div className="grid gap-3 sm:grid-cols-2">
           {(['guest_inventory', 'node_inventory'] as const).map(key => <section key={key} className="rounded border p-3">
-            <h4 className="font-medium">{t(`SdnAttachments.${key}`)}</h4>
+            <h3 className="font-medium">{t(`SdnAttachments.${key}`)}</h3>
             <ReadStatus read={visible[key]} />
-            {visible[key].status === 'available' && <p className="text-sm">{t('SdnAttachments.selection', { selected: visible[key].selected, total: visible[key].visible_count, omitted: visible[key].omitted_by_limit, limit: visible[key].selection_limit })}</p>}
+            {visible[key].status === 'available' && <p className="text-sm">{t('SdnAttachments.selection', { count: visible[key].visible_count, selected: visible[key].selected, total: visible[key].visible_count, omitted: visible[key].omitted_by_limit, limit: visible[key].selection_limit })}</p>}
           </section>)}
         </div>
         <p className="text-sm text-muted-foreground">{t('SdnAttachments.coverage')}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           {visible.vnets.map(v => <section key={v.view} className="rounded border p-3">
-            <h4 className="font-medium">{t('SdnAttachments.vnets', { view: t(`SdnInspection.views.${v.view}`) })}</h4>
+            <h3 className="font-medium">{t('SdnAttachments.vnets', { view: t(`SdnInspection.views.${v.view}`) })}</h3>
             <ReadStatus read={v} />
             {v.status === 'available' && v.identities != null && <p className="text-sm">{t('SdnAttachments.visibleVnets', { count: v.identities.length })}</p>}
           </section>)}
@@ -78,14 +80,14 @@ function AttachmentPanel({ controllerId }: { controllerId: string }) {
         <p className="text-sm text-muted-foreground">{t('SdnAttachments.guestBoundary')}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <div><Label htmlFor={id + '-guest'}>{t('SdnAttachments.guest')}</Label>
-            <select id={id + '-guest'} className={selectStyle} value={guest?.vmid ?? ''} disabled={!guests.length} onChange={e => setGuestId(e.target.value)}>
+            <NativeSelect id={id + '-guest'} className={selectStyle} value={guest?.vmid ?? ''} disabled={!guests.length} onChange={e => setGuestId(e.target.value)}>
               {!guests.length && <option value="">{t('SdnAttachments.noGuest')}</option>}
               {guests.map(g => <option key={g.vmid} value={g.vmid}>{g.guest_type} {g.vmid} · {g.node}</option>)}
-            </select></div>
+            </NativeSelect></div>
           <div><Label htmlFor={id + '-view'}>{t('SdnAttachments.view')}</Label>
-            <select id={id + '-view'} className={selectStyle} value={view} onChange={e => setView(e.target.value as Read['view'])}>
+            <NativeSelect id={id + '-view'} className={selectStyle} value={view} onChange={e => setView(e.target.value as Read['view'])}>
               {(['current', 'pending_merged'] as const).map(v => <option key={v} value={v}>{t(`SdnAttachments.views.${v}`)}</option>)}
-            </select></div>
+            </NativeSelect></div>
         </div>
         {guest && <section className="space-y-2 rounded border p-3">
           <ReadStatus read={guest} />
@@ -103,10 +105,10 @@ function AttachmentPanel({ controllerId }: { controllerId: string }) {
         </section>}
         <p className="text-sm text-muted-foreground">{t('SdnAttachments.hostBoundary')}</p>
         <div><Label htmlFor={id + '-node'}>{t('SdnAttachments.node')}</Label>
-          <select id={id + '-node'} className={selectStyle} value={host?.node ?? ''} disabled={!visible.hosts.length} onChange={e => setNode(e.target.value)}>
+          <NativeSelect id={id + '-node'} className={selectStyle} value={host?.node ?? ''} disabled={!visible.hosts.length} onChange={e => setNode(e.target.value)}>
             {!visible.hosts.length && <option value="">{t('SdnAttachments.noHost')}</option>}
             {visible.hosts.map(h => <option key={h.node} value={h.node}>{h.node}</option>)}
-          </select></div>
+          </NativeSelect></div>
         {host && <section className="space-y-2 rounded border p-3">
           <ReadStatus read={host} />
           {host.status === 'available' && host.interfaces != null && <>

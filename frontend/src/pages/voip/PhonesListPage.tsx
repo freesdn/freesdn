@@ -11,8 +11,10 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { refreshPhones } from './refreshPhones';
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -27,8 +29,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, NoResultsState } from '@/components/ui/empty-state';
 import { Badge } from '@/components/ui/badge';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
@@ -41,25 +45,37 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { voipApi } from '@/lib/api';
+import { voipApi, type BulkPhoneResult } from '@/lib/api';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { SearchBar } from '@/components/ui/search-bar';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { Download } from 'lucide-react';
 import { PhoneStatusBadge, LifecycleBadge, ProvisionBadge, SIPIndicator, VendorLabel, formatTimeAgo } from './components';
 import type { VoIPPhone } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { summariseBulkDelete } from '@/lib/bulk-result';
+import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { cn, trimFormText } from '@/lib/utils';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { useViewPreference } from '@/hooks/useViewPreference';
+import { formatPercent } from '@/lib/number';
+import { localDate } from '@/lib/localInput';
+
+import { pollUntilFinal } from '@/lib/api/liveRead';
+const EMPTY_NEW_PHONE = { name: '', mac_address: '', ip_address: '', vendor: 'grandstream', model: '', location: '' };
 
 export default function PhonesListPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -69,9 +85,9 @@ export default function PhonesListPage() {
 
   const [search, setSearch] = useState('');
   const [filterLifecycle, setFilterLifecycle] = useState(searchParams.get('lifecycle') || 'all');
-  const [filterVendor, setFilterVendor] = useState('all');
-  const [filterStatus, setFilterStatus] = useState('all');
-  const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [filterVendor, setFilterVendor] = useRememberedState<string>('filterVendor', 'all');
+  const [filterStatus, setFilterStatus] = useRememberedState<string>('filterStatus', 'all');
+  const [viewMode, setViewMode] = useViewPreference('phones', 'table', ['table', 'grid'] as const);
   const [showAddDialog, setShowAddDialog] = useState(searchParams.get('action') === 'add');
   const [showOnboardDialog, setShowOnboardDialog] = useState(false);
   const [showBulkConnectDialog, setShowBulkConnectDialog] = useState(false);
@@ -96,7 +112,7 @@ export default function PhonesListPage() {
       vendor: filterVendor !== 'all' ? filterVendor : undefined,
       search: search || undefined,
     } as any),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
 
@@ -113,14 +129,14 @@ export default function PhonesListPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => voipApi.deletePhone(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['voip-phones'] }),
+    onSuccess: () => refreshPhones(queryClient),
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.deleteFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const onboardMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => voipApi.onboardPhone(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+      refreshPhones(queryClient);
       setShowOnboardDialog(false);
       setSelectedPhone(null);
     },
@@ -129,20 +145,20 @@ export default function PhonesListPage() {
 
   const decommissionMutation = useMutation({
     mutationFn: (id: string) => voipApi.decommissionPhone(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['voip-phones'] }),
+    onSuccess: () => refreshPhones(queryClient),
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.decommissionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const maintenanceMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => voipApi.toggleMaintenance(id, enabled),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['voip-phones'] }),
+    onSuccess: () => refreshPhones(queryClient),
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.maintenanceFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const provisionMutation = useMutation({
     mutationFn: (id: string) => voipApi.provisionPhone(id, { force: true }),
     onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+      refreshPhones(queryClient);
       // A phone that refused the reboot only fetches its new config if it
       // restarts inside the 15-minute provisioning window.
       if (res?.data?.rebooted === false) {
@@ -152,15 +168,33 @@ export default function PhonesListPage() {
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.provisionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
+  // A bulk reboot answers with the reboots queued (not phones back up), a bulk provision with the configurations
+  // generated; either can leave some phones out, and the toast counts them.
+  const bulkOutcome = (r: BulkPhoneResult | undefined, titleKey: string, descKey?: string) => {
+    if (!r) return;
+    const missed = r.failed + r.skipped;
+    toast({
+      title: t(titleKey, { succeeded: r.succeeded, total: r.total, count: r.total }),
+      description: missed ? t('PhonesListPage.toasts.bulkMissed', { failed: r.failed, skipped: r.skipped }) : descKey ? t(descKey) : undefined,
+      variant: r.failed ? 'destructive' : undefined,
+    });
+  };
+
   const bulkRebootMutation = useMutation({
     mutationFn: (ids: string[]) => voipApi.bulkReboot(ids),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['voip-phones'] }),
+    onSuccess: (res) => {
+      refreshPhones(queryClient);
+      bulkOutcome(res?.data, 'PhonesListPage.toasts.bulkRebootQueued');
+    },
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.bulkRebootFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
   const bulkProvisionMutation = useMutation({
     mutationFn: (ids: string[]) => voipApi.bulkProvision(ids),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['voip-phones'] }),
+    onSuccess: (res) => {
+      refreshPhones(queryClient);
+      bulkOutcome(res?.data, 'PhonesListPage.toasts.bulkProvisionDone', 'PhonesListPage.toasts.bulkProvisionDesc');
+    },
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.bulkProvisionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
@@ -170,7 +204,7 @@ export default function PhonesListPage() {
     onSuccess: (res) => {
       const data = res.data;
       setBulkConnectResults(data);
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+      refreshPhones(queryClient);
       toast({
         title: t('PhonesListPage.toasts.bulkConnectComplete.title'),
         description: t('PhonesListPage.toasts.bulkConnectComplete.description', {
@@ -190,17 +224,19 @@ export default function PhonesListPage() {
   });
 
   // ── Add Phone Dialog State ──
-  const [newPhone, setNewPhone] = useState({
-    name: '', mac_address: '', ip_address: '', vendor: 'grandstream',
-    model: '', location: '',
-  });
+  const [newPhone, setNewPhone] = useState(EMPTY_NEW_PHONE);
+  // A Cancel kept what was typed; the next Add phone opened with it.
+  const openAddPhone = () => {
+    setNewPhone(EMPTY_NEW_PHONE);
+    setShowAddDialog(true);
+  };
 
   const createMutation = useMutation({
     mutationFn: (data: any) => voipApi.createPhone(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+      refreshPhones(queryClient);
       setShowAddDialog(false);
-      setNewPhone({ name: '', mac_address: '', ip_address: '', vendor: 'grandstream', model: '', location: '' });
+      setNewPhone(EMPTY_NEW_PHONE);
     },
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.createFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
@@ -219,7 +255,7 @@ export default function PhonesListPage() {
       const linked = counts.linked || 0;
       const skipped = counts.skipped || 0;
       const alreadyLinked = counts.already_linked || 0;
-      queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+      refreshPhones(queryClient);
       if (linked > 0) {
         toast({
           title: t('PhonesListPage.toasts.autoLink.linked.title', { count: linked }),
@@ -228,13 +264,13 @@ export default function PhonesListPage() {
       } else if (alreadyLinked > 0) {
         toast({
           title: t('PhonesListPage.toasts.autoLink.allLinked.title'),
-          description: t('PhonesListPage.toasts.autoLink.allLinked.description', { alreadyLinked }),
+          description: t('PhonesListPage.toasts.autoLink.allLinked.description', { count: alreadyLinked, alreadyLinked }),
         });
       } else {
         toast({
           title: t('PhonesListPage.toasts.autoLink.none.title'),
           description: skipped > 0
-            ? t('PhonesListPage.toasts.autoLink.none.skipped', { skipped })
+            ? t('PhonesListPage.toasts.autoLink.none.skipped', { count: skipped, skipped })
             : t('PhonesListPage.toasts.autoLink.none.noSip'),
         });
       }
@@ -264,15 +300,7 @@ export default function PhonesListPage() {
       p.name, p.status, p.lifecycle_state, p.ip_address, p.mac_address, p.vendor, p.model, p.extension, p.firmware_version, p.location, p.last_seen,
     ].map(escape).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `phones-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`phones-${localDate()}.csv`, csv);
   }
 
   // ── Bulk delete · confirm + per-phone delete with a summary toast ──
@@ -300,7 +328,7 @@ export default function PhonesListPage() {
     if (!confirmed) return;
     const results = await Promise.allSettled(ids.map((id) => voipApi.deletePhone(id)));
     const summary = summariseBulkDelete(results, t);
-    queryClient.invalidateQueries({ queryKey: ['voip-phones'] });
+    refreshPhones(queryClient);
     setSelectedIds([]);
     toast({
       title: t('PhonesListPage.toasts.bulkDelete.title'),
@@ -317,7 +345,7 @@ export default function PhonesListPage() {
       header: t('PhonesListPage.columns.device'),
       cell: (row) => (
         <div className="flex flex-col gap-0.5">
-          <span className="font-medium truncate max-w-[200px]">{row.name || row.mac_address || t('PhonesListPage.unnamed')}</span>
+          <span title={row.name || row.mac_address || t('PhonesListPage.unnamed')} className="font-medium truncate max-w-[200px]">{row.name || row.mac_address || t('PhonesListPage.unnamed')}</span>
           <span className="text-xs text-muted-foreground">{row.model || row.vendor || ''}</span>
         </div>
       ),
@@ -367,12 +395,12 @@ export default function PhonesListPage() {
             <div className="flex flex-col gap-0.5">
               <span className="font-mono text-sm">{row.extension}</span>
               {row.extension_display && row.extension_display !== row.extension && (
-                <span className="text-xs text-muted-foreground truncate max-w-[160px]">
+                <span title={row.extension_display} className="text-xs text-muted-foreground truncate max-w-[160px]">
                   {row.extension_display}
                 </span>
               )}
               {row.pbx_system_name && (
-                <span className="text-[10px] text-muted-foreground truncate max-w-[160px]">
+                <span className="text-[10px] text-muted-foreground truncate max-w-[160px]" title={t('PhonesListPage.extension.onPbx', { name: row.pbx_system_name })}>
                   {t('PhonesListPage.extension.onPbx', { name: row.pbx_system_name })}
                 </span>
               )}
@@ -383,7 +411,7 @@ export default function PhonesListPage() {
           return (
             <div className="flex flex-col gap-0.5">
               <span className="font-mono text-sm text-muted-foreground">{row.sip_user}</span>
-              <span className="text-[10px] text-amber-600">{t('PhonesListPage.extension.unlinked')}</span>
+              <span className="text-[10px] text-warning">{t('PhonesListPage.extension.unlinked')}</span>
             </div>
           );
         }
@@ -406,7 +434,7 @@ export default function PhonesListPage() {
       id: 'location',
       header: t('PhonesListPage.columns.location'),
       accessorKey: 'location',
-      cell: (row) => <span className="text-sm truncate max-w-[120px]">{row.location || '-'}</span>,
+      cell: (row) => <span title={row.location || '-'} className="text-sm truncate max-w-[120px]">{row.location || '-'}</span>,
     },
     {
       id: 'last_seen',
@@ -423,7 +451,7 @@ export default function PhonesListPage() {
         <div onClick={(e) => e.stopPropagation()}>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('PhonesListPage.rowActions.menuFor', { name: row.name || row.mac_address })}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('PhonesListPage.rowActions.menuFor', { name: row.name || row.mac_address })} title={t('PhonesListPage.rowActions.menuFor', { name: row.name || row.mac_address })}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -438,16 +466,16 @@ export default function PhonesListPage() {
             )}
             {row.lifecycle_state === 'managed' && (
               <>
-                <DropdownMenuItem onClick={() => provisionMutation.mutate(row.id)}>
+                <DropdownMenuItem disabled={provisionMutation.isPending} onClick={() => provisionMutation.mutate(row.id)}>
                   <Settings className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.reprovision')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: true })}>
+                <DropdownMenuItem disabled={maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: true })}>
                   <Wrench className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.maintenanceMode')}
                 </DropdownMenuItem>
               </>
             )}
             {row.lifecycle_state === 'maintenance' && (
-              <DropdownMenuItem onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: false })}>
+              <DropdownMenuItem disabled={maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: false })}>
                 <CheckCircle className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.exitMaintenance')}
               </DropdownMenuItem>
             )}
@@ -494,20 +522,40 @@ export default function PhonesListPage() {
 
   // ── Stats ──
   const onlineCount = phones.filter((p) => p.status === 'online').length;
+  // A failed first read has no phones to count: say so rather than 0.
+  const phonesUnknown = phonesError && !phonesRes;
+  const phoneCount = (n: number): number | string => (phonesUnknown ? '-' : n);
   const managedCount = phones.filter((p) => p.lifecycle_state === 'managed').length;
   const sipRegisteredCount = phones.filter((p) => p.sip_registered).length;
   const hasActiveFilters =
     search !== '' || filterLifecycle !== 'all' || filterVendor !== 'all' || filterStatus !== 'all';
+  // Filters that match nothing say so, rather than "No phones found" with Add and Discover. The grid view shows the
+  // same state: it used to show nothing at all.
+  const emptyState = phonesError ? (
+    <ErrorState onRetry={() => void refetch()} />
+  ) : hasActiveFilters ? (
+    <NoResultsState
+      searchQuery={search || undefined}
+      onClear={() => { setSearch(''); setFilterLifecycle('all'); setFilterVendor('all'); setFilterStatus('all'); }}
+    />
+  ) : (
+    <EmptyState
+      icon={Phone}
+      title={t('PhonesListPage.empty.title')}
+      action={{ label: t('PhonesListPage.actions.addPhone'), onClick: openAddPhone, icon: Plus }}
+      secondaryAction={{ label: t('PhonesListPage.empty.discoverDevices'), onClick: () => navigate('/voip/discovery') }}
+    />
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
         icon={Phone}
         title={t('PhonesListPage.header.title')}
-        description={t('PhonesListPage.header.description', { count: phones.length })}
+        description={t('PhonesListPage.header.description', { count: isLoading || phonesUnknown ? ('-' as unknown as number) : phones.length })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        primaryAction={{ label: t('PhonesListPage.actions.addPhone'), icon: Plus, onClick: () => setShowAddDialog(true) }}
+        primaryAction={{ label: t('PhonesListPage.actions.addPhone'), icon: Plus, onClick: openAddPhone }}
         secondaryActions={[
           {
             label: autoLinkMutation.isPending ? t('PhonesListPage.actions.linking') : t('PhonesListPage.actions.autoLink'),
@@ -535,30 +583,30 @@ export default function PhonesListPage() {
         stats={[
           {
             title: t('PhonesListPage.stats.totalPhones.title'),
-            value: phones.length,
+            value: phoneCount(phones.length),
             icon: Phone,
             variant: 'primary',
             description: t('PhonesListPage.stats.totalPhones.description'),
           },
           {
             title: t('PhonesListPage.stats.online.title'),
-            value: onlineCount,
+            value: phoneCount(onlineCount),
             icon: Wifi,
             variant: 'success',
-            description: phones.length > 0
+            description: phonesUnknown ? undefined : phones.length > 0
               ? t('PhonesListPage.stats.online.reachable', { percent: Math.round((onlineCount / phones.length) * 100) })
               : t('PhonesListPage.stats.online.noPhones'),
           },
           {
             title: t('PhonesListPage.stats.managed.title'),
-            value: managedCount,
+            value: phoneCount(managedCount),
             icon: CheckCircle,
             variant: 'info',
             description: t('PhonesListPage.stats.managed.description'),
           },
           {
             title: t('PhonesListPage.stats.sipRegistered.title'),
-            value: sipRegisteredCount,
+            value: phoneCount(sipRegisteredCount),
             icon: Plug,
             variant: 'success',
             description: t('PhonesListPage.stats.sipRegistered.description'),
@@ -572,9 +620,10 @@ export default function PhonesListPage() {
           onChange={setSearch}
           placeholder={t('PhonesListPage.filters.searchPlaceholder')}
           className="w-full sm:w-auto"
+          resultCount={phonesRes?.data?.total ?? phones.length} resultsPending={isLoading}
         />
         <Select value={filterLifecycle} onValueChange={setFilterLifecycle}>
-          <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder={t('PhonesListPage.filters.lifecycle.placeholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.state')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('PhonesListPage.filters.lifecycle.placeholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PhonesListPage.filters.lifecycle.all')}</SelectItem>
             <SelectItem value="discovered">{t('PhonesListPage.filters.lifecycle.discovered')}</SelectItem>
@@ -585,7 +634,7 @@ export default function PhonesListPage() {
           </SelectContent>
         </Select>
         <Select value={filterVendor} onValueChange={setFilterVendor}>
-          <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder={t('PhonesListPage.filters.vendor.placeholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('PhonesListPage.filters.vendor.placeholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PhonesListPage.filters.vendor.all')}</SelectItem>
             <SelectItem value="grandstream">Grandstream</SelectItem>
@@ -596,7 +645,7 @@ export default function PhonesListPage() {
           </SelectContent>
         </Select>
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger className="w-full sm:w-[140px]"><SelectValue placeholder={t('PhonesListPage.filters.status.placeholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[140px]"><SelectValue placeholder={t('PhonesListPage.filters.status.placeholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PhonesListPage.filters.status.all')}</SelectItem>
             <SelectItem value="online">{t('PhonesListPage.filters.status.online')}</SelectItem>
@@ -620,18 +669,20 @@ export default function PhonesListPage() {
         )}
         <div className="ml-auto flex items-center gap-2">
           <Button
+            aria-pressed={viewMode === 'table'}
             variant={viewMode === 'table' ? 'default' : 'outline'}
             size="icon" className="h-8 w-8"
             onClick={() => setViewMode('table')}
-            aria-label={t('PhonesListPage.viewMode.table')}
+            aria-label={t('PhonesListPage.viewMode.table')} title={t('PhonesListPage.viewMode.table')}
           >
             <List className="h-4 w-4" />
           </Button>
           <Button
+            aria-pressed={viewMode === 'grid'}
             variant={viewMode === 'grid' ? 'default' : 'outline'}
             size="icon" className="h-8 w-8"
             onClick={() => setViewMode('grid')}
-            aria-label={t('PhonesListPage.viewMode.grid')}
+            aria-label={t('PhonesListPage.viewMode.grid')} title={t('PhonesListPage.viewMode.grid')}
           >
             <LayoutGrid className="h-4 w-4" />
           </Button>
@@ -639,9 +690,11 @@ export default function PhonesListPage() {
       </PageToolbar>
 
       {/* Table View */}
-      {viewMode === 'table' ? (
+      {viewMode === 'grid' && phones.length === 0 && !isLoading ? (
+        emptyState
+      ) : viewMode === 'table' ? (
         <DataTable
-          data={phones}
+          data={phones} searchQuery={search}
           columns={columns}
           isLoading={isLoading}
           selectable
@@ -649,29 +702,23 @@ export default function PhonesListPage() {
           getRowId={(row) => row.id}
           getRowLabel={(row) => row.name || row.mac_address || row.id}
           onRowClick={(row) => navigate(`/voip/phones/${row.id}`)}
+          rowHref={(row) => `/voip/phones/${row.id}`}
           searchable={false}
           itemName={t('PhonesListPage.itemName.phones')}
           paginated
           defaultPageSize={25}
-          emptyState={
-            <EmptyState
-              icon={Phone}
-              title={t('PhonesListPage.empty.title')}
-              action={{ label: t('PhonesListPage.actions.addPhone'), onClick: () => setShowAddDialog(true), icon: Plus }}
-              secondaryAction={{ label: t('PhonesListPage.empty.discoverDevices'), onClick: () => navigate('/voip/discovery') }}
-            />
-          }
+          emptyState={emptyState}
         />
       ) : (
         /* Grid View */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {phones.map((phone) => (
-            <Card key={phone.id} className="cursor-pointer hover:border-primary/40 transition-colors"
-              onClick={() => navigate(`/voip/phones/${phone.id}`)}>
+            <Card key={phone.id} className={cn('cursor-pointer hover:border-primary/40 transition-colors', PRESSABLE_FOCUS)}
+              {...opensPage(`/voip/phones/${phone.id}`, navigate)}>
               <CardContent noOffset className="p-4 space-y-3">
                 <div className="flex items-start justify-between">
                   <div className="flex-1 min-w-0">
-                    <p className="font-medium truncate">{phone.name || phone.mac_address || t('PhonesListPage.unnamed')}</p>
+                    <p title={phone.name || phone.mac_address || t('PhonesListPage.unnamed')} className="font-medium truncate">{phone.name || phone.mac_address || t('PhonesListPage.unnamed')}</p>
                     <p className="text-xs text-muted-foreground">{phone.model || phone.vendor}</p>
                   </div>
                   <PhoneStatusBadge status={phone.status} />
@@ -744,27 +791,28 @@ export default function PhonesListPage() {
       />
 
       {/* Add Phone Dialog */}
-      <Dialog open={showAddDialog} onOpenChange={setShowAddDialog}>
+      <Dialog open={showAddDialog} onOpenChange={(o) => { if (!createMutation.isPending) setShowAddDialog(o); }}>
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>{t('PhonesListPage.addDialog.title')}</DialogTitle>
             <DialogDescription>{t('PhonesListPage.addDialog.description')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate(trimFormText(newPhone)); }}>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label>{t('PhonesListPage.addDialog.fields.name')}</Label>
-              <Input placeholder={t('PhonesListPage.addDialog.placeholders.name')} value={newPhone.name}
+              <Label>{t('PhonesListPage.addDialog.fields.name')}<RequiredMark /></Label>
+              <Input required aria-label={t('PhonesListPage.addDialog.fields.name')} placeholder={t('PhonesListPage.addDialog.placeholders.name')} value={newPhone.name}
                 onChange={(e) => setNewPhone({ ...newPhone, name: e.target.value })} />
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>{t('PhonesListPage.addDialog.fields.macAddress')}</Label>
-                <Input placeholder="00:0B:82:xx:xx:xx" value={newPhone.mac_address}
+                <Input verbatim aria-label={t('PhonesListPage.addDialog.fields.macAddress')} placeholder="00:0B:82:xx:xx:xx" value={newPhone.mac_address}
                   onChange={(e) => setNewPhone({ ...newPhone, mac_address: e.target.value })} />
               </div>
               <div className="grid gap-2">
                 <Label>{t('PhonesListPage.addDialog.fields.ipAddress')}</Label>
-                <Input placeholder="192.168.1.100" value={newPhone.ip_address}
+                <CheckedInput check="address" aria-label={t('PhonesListPage.addDialog.fields.ipAddress')} placeholder="192.168.1.100" value={newPhone.ip_address}
                   onChange={(e) => setNewPhone({ ...newPhone, ip_address: e.target.value })} />
               </div>
             </div>
@@ -772,7 +820,7 @@ export default function PhonesListPage() {
               <div className="grid gap-2">
                 <Label>{t('PhonesListPage.addDialog.fields.vendor')}</Label>
                 <Select value={newPhone.vendor} onValueChange={(v) => setNewPhone({ ...newPhone, vendor: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('PhonesListPage.addDialog.fields.vendor')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="grandstream">Grandstream</SelectItem>
                     <SelectItem value="yealink">Yealink</SelectItem>
@@ -785,27 +833,28 @@ export default function PhonesListPage() {
               </div>
               <div className="grid gap-2">
                 <Label>{t('PhonesListPage.addDialog.fields.model')}</Label>
-                <Input placeholder="GRP2612" value={newPhone.model}
+                <Input verbatim aria-label={t('PhonesListPage.addDialog.fields.model')} placeholder="GRP2612" value={newPhone.model}
                   onChange={(e) => setNewPhone({ ...newPhone, model: e.target.value })} />
               </div>
             </div>
             <div className="grid gap-2">
               <Label>{t('PhonesListPage.addDialog.fields.location')}</Label>
-              <Input placeholder={t('PhonesListPage.addDialog.placeholders.location')} value={newPhone.location}
+              <Input aria-label={t('PhonesListPage.addDialog.fields.location')} placeholder={t('PhonesListPage.addDialog.placeholders.location')} value={newPhone.location}
                 onChange={(e) => setNewPhone({ ...newPhone, location: e.target.value })} />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowAddDialog(false)}>{t('PhonesListPage.common.cancel')}</Button>
-            <Button onClick={() => createMutation.mutate(newPhone)} disabled={!newPhone.name?.trim()}>
+            <Button type="button" variant="outline" onClick={() => setShowAddDialog(false)}>{t('PhonesListPage.common.cancel')}</Button>
+            <Button type="submit" disabled={!newPhone.name?.trim() || netProblem('address', newPhone.ip_address)}>
               <Plus className="h-4 w-4 mr-2" /> {t('PhonesListPage.actions.addPhone')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Onboard Dialog */}
-      <Dialog open={showOnboardDialog} onOpenChange={setShowOnboardDialog}>
+      <Dialog open={showOnboardDialog} onOpenChange={(o) => { if (!onboardMutation.isPending) setShowOnboardDialog(o); }}>
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>{t('PhonesListPage.onboardDialog.title')}</DialogTitle>
@@ -813,17 +862,25 @@ export default function PhonesListPage() {
               {t('PhonesListPage.onboardDialog.description', { name: selectedPhone?.name || selectedPhone?.mac_address })}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (selectedPhone) onboardMutation.mutate({
+              id: selectedPhone.id,
+              data: {
+                name: onboardData.name || undefined,
+                config_template_id: onboardData.config_template_id || undefined,
+                location: onboardData.location || undefined,
+              },
+            }); }}>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
               <Label>{t('PhonesListPage.onboardDialog.fields.deviceName')}</Label>
-              <Input value={onboardData.name}
+              <Input aria-label={t('PhonesListPage.onboardDialog.fields.deviceName')} value={onboardData.name}
                 onChange={(e) => setOnboardData({ ...onboardData, name: e.target.value })} />
             </div>
             <div className="grid gap-2">
               <Label>{t('PhonesListPage.onboardDialog.fields.configTemplate')}</Label>
               <Select value={onboardData.config_template_id}
                 onValueChange={(v) => setOnboardData({ ...onboardData, config_template_id: v })}>
-                <SelectTrigger><SelectValue placeholder={t('PhonesListPage.onboardDialog.selectTemplate')} /></SelectTrigger>
+                <SelectTrigger aria-label={t('PhonesListPage.onboardDialog.fields.configTemplate')}><SelectValue placeholder={t('PhonesListPage.onboardDialog.selectTemplate')} /></SelectTrigger>
                 <SelectContent>
                   {templates.map((tpl: any) => (
                     <SelectItem key={tpl.id} value={tpl.id}>{tpl.name}</SelectItem>
@@ -833,23 +890,17 @@ export default function PhonesListPage() {
             </div>
             <div className="grid gap-2">
               <Label>{t('PhonesListPage.onboardDialog.fields.location')}</Label>
-              <Input value={onboardData.location}
+              <Input aria-label={t('PhonesListPage.onboardDialog.fields.location')} value={onboardData.location}
                 onChange={(e) => setOnboardData({ ...onboardData, location: e.target.value })} />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowOnboardDialog(false)}>{t('PhonesListPage.common.cancel')}</Button>
-            <Button onClick={() => selectedPhone && onboardMutation.mutate({
-              id: selectedPhone.id,
-              data: {
-                name: onboardData.name || undefined,
-                config_template_id: onboardData.config_template_id || undefined,
-                location: onboardData.location || undefined,
-              },
-            })}>
-              <Upload className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.onboard')}
+            <Button type="button" variant="outline" onClick={() => setShowOnboardDialog(false)}>{t('PhonesListPage.common.cancel')}</Button>
+            <Button disabled={onboardMutation.isPending} type="submit">
+              {onboardMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Upload className="h-4 w-4 mr-2" />} {t('PhonesListPage.rowActions.onboard')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -887,7 +938,7 @@ export default function PhonesListPage() {
                     <Label htmlFor="bulk-username" className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                       {t('PhonesListPage.bulkConnect.username')}
                     </Label>
-                    <Input
+                    <Input verbatim
                       id="bulk-username"
                       value={bulkConnectCreds.username}
                       onChange={(e) => setBulkConnectCreds({ ...bulkConnectCreds, username: e.target.value })}
@@ -903,12 +954,13 @@ export default function PhonesListPage() {
                       <Input
                         id="bulk-password"
                         type={showBulkPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
                         value={bulkConnectCreds.password}
                         onChange={(e) => setBulkConnectCreds({ ...bulkConnectCreds, password: e.target.value })}
                         placeholder={t('PhonesListPage.bulkConnect.passwordPlaceholder')}
                         className="h-10 pr-10"
                       />
-                      <Button
+                      <Button aria-label={showBulkPassword ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showBulkPassword}
                         type="button" variant="ghost" size="icon"
                         className="absolute right-1 top-1/2 -translate-y-1/2 h-8 w-8 text-muted-foreground hover:text-foreground"
                         onClick={() => setShowBulkPassword(!showBulkPassword)}
@@ -988,11 +1040,11 @@ export default function PhonesListPage() {
                   }`}>
                     <div className="flex items-center justify-center gap-1.5 mb-1">
                       <XCircle className={`h-4 w-4 ${bulkConnectResults.failed > 0 ? 'text-destructive' : 'text-muted-foreground/40'}`} />
-                      <span className={`text-2xl font-bold ${bulkConnectResults.failed > 0 ? 'text-destructive' : 'text-muted-foreground/50'}`}>
+                      <span className={`text-2xl font-bold ${bulkConnectResults.failed > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
                         {bulkConnectResults.failed}
                       </span>
                     </div>
-                    <p className={`text-[11px] font-medium uppercase tracking-wider ${bulkConnectResults.failed > 0 ? 'text-destructive/70' : 'text-muted-foreground/40'}`}>
+                    <p className={`text-[11px] font-medium uppercase tracking-wider ${bulkConnectResults.failed > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
                       {t('PhonesListPage.bulkConnect.results.failed')}
                     </p>
                   </div>
@@ -1003,11 +1055,11 @@ export default function PhonesListPage() {
                   }`}>
                     <div className="flex items-center justify-center gap-1.5 mb-1">
                       <AlertCircle className={`h-4 w-4 ${bulkConnectResults.skipped > 0 ? 'text-warning' : 'text-muted-foreground/40'}`} />
-                      <span className={`text-2xl font-bold ${bulkConnectResults.skipped > 0 ? 'text-warning' : 'text-muted-foreground/50'}`}>
+                      <span className={`text-2xl font-bold ${bulkConnectResults.skipped > 0 ? 'text-warning' : 'text-muted-foreground'}`}>
                         {bulkConnectResults.skipped}
                       </span>
                     </div>
-                    <p className={`text-[11px] font-medium uppercase tracking-wider ${bulkConnectResults.skipped > 0 ? 'text-warning/70' : 'text-muted-foreground/40'}`}>
+                    <p className={`text-[11px] font-medium uppercase tracking-wider ${bulkConnectResults.skipped > 0 ? 'text-warning' : 'text-muted-foreground'}`}>
                       {t('PhonesListPage.bulkConnect.results.skipped')}
                     </p>
                   </div>
@@ -1017,7 +1069,7 @@ export default function PhonesListPage() {
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>{t('PhonesListPage.bulkConnect.results.successRate')}</span>
                     <span className="font-mono font-medium">
-                      {Math.round((bulkConnectResults.succeeded / bulkConnectResults.total) * 100)}%
+                      {formatPercent((bulkConnectResults.succeeded / bulkConnectResults.total) * 100, 0)}
                     </span>
                   </div>
                   <Progress
@@ -1067,7 +1119,7 @@ export default function PhonesListPage() {
 
                       {/* Device name & IP */}
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium truncate">
+                        <p title={r.name || r.ip_address || r.phone_id} className="text-sm font-medium truncate">
                           {r.name || r.ip_address || r.phone_id}
                         </p>
                         <div className="flex items-center gap-2 mt-0.5">
@@ -1107,11 +1159,11 @@ export default function PhonesListPage() {
                         ) : r.error ? (
                           <Badge variant="outline" className="h-6 text-[10px] font-medium border-destructive/30 text-destructive bg-destructive/5 max-w-[140px]">
                             <XCircle className="h-3 w-3 mr-1 shrink-0" />
-                            <span className="truncate">{r.error}</span>
+                            <span title={r.error} className="truncate">{r.error}</span>
                           </Badge>
                         ) : (
                           <Badge variant="outline" className="h-6 text-[10px] font-medium border-warning/30 text-warning bg-warning/5">
-                            {r.status}
+                            {statusText(t, r.status)}
                           </Badge>
                         )}
                       </div>
@@ -1124,7 +1176,7 @@ export default function PhonesListPage() {
 
               <div className="flex items-center justify-between px-6 py-4 bg-muted/20">
                 <p className="text-xs text-muted-foreground">
-                  {t('PhonesListPage.bulkConnect.results.summary', { succeeded: bulkConnectResults.succeeded, total: bulkConnectResults.total })}
+                  {t('PhonesListPage.bulkConnect.results.summary', { count: bulkConnectResults.total, succeeded: bulkConnectResults.succeeded, total: bulkConnectResults.total })}
                 </p>
                 <Button onClick={() => {
                   setShowBulkConnectDialog(false);

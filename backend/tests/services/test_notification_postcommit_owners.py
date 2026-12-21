@@ -71,7 +71,7 @@ async def test_camera_ingestion_owner_persists_notifications_without_losing_inge
     monkeypatch.setattr(crypto, "decrypt_credential", lambda _ciphertext: "synthetic")
     monkeypatch.setattr(cameras, "AsyncSessionLocal", lambda: db)
 
-    async def dispatch(*_args):
+    async def dispatch(*_args, **_kwargs):
         assert db.commit.await_count == 1
         if mode == "dispatch_failed":
             raise RuntimeError(CANARY)

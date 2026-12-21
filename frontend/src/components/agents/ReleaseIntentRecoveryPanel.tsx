@@ -6,6 +6,7 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { releaseButtonClassName, releaseControlClassName, releaseFileClassName, releaseLabelClassName } from './releaseFormClasses';
 import { beginReleaseIntentRetention, importReleaseIntentFile, ReleaseIntentFileError,
   type ReleaseIntentRetention, type ReleaseRecoveryAction } from '@/lib/api/releaseIntentRetention';
 import { ReleaseTransportError } from '@/lib/api/releaseOperationTransport';
@@ -112,7 +113,7 @@ export function ReleaseIntentRecoveryPanel({ prepareIntent, preparePayload, disa
     <h2 className="text-lg font-semibold">{t('ReleaseIntentRecoveryPanel.title')}</h2>
     <p>{t('ReleaseIntentRecoveryPanel.retentionHelp')}</p>
     <p>{t('ReleaseIntentRecoveryPanel.authorityHelp')}</p>
-    {prepareIntent && <button type="button" disabled={working} onClick={() => {
+    {prepareIntent && <button className={releaseButtonClassName} type="button" disabled={working} onClick={() => {
       try {
         if (disabled || pending.current || replacementBlocked()) return;
         const raw = prepareIntent(); const selected = preparePayload?.();
@@ -125,8 +126,8 @@ export function ReleaseIntentRecoveryPanel({ prepareIntent, preparePayload, disa
         adopt(next); setPayload(captured);
       } catch (failure) { setError(safeError(failure)); }
     }}>{t('ReleaseIntentRecoveryPanel.usePrepared')}</button>}
-    <div><label htmlFor={`${id}-import`}>{t('ReleaseIntentRecoveryPanel.import')}</label>
-      <input id={`${id}-import`} type="file" accept=".json,application/json" disabled={working || !!(lockReplacement && active)} onChange={event => {
+    <div><label className={releaseLabelClassName} htmlFor={`${id}-import`}>{t('ReleaseIntentRecoveryPanel.import')}</label>
+      <input className={releaseFileClassName} id={`${id}-import`} type="file" accept=".json,application/json" disabled={working || !!(lockReplacement && active)} onChange={event => {
         const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) importFile(file);
       }} /></div>
     {view?.closed && <p role="status">{t('ReleaseIntentRecoveryPanel.expired')}</p>}
@@ -140,37 +141,37 @@ export function ReleaseIntentRecoveryPanel({ prepareIntent, preparePayload, disa
         <dt>{t('ReleaseIntentRecoveryPanel.bytes')}</dt><dd>{active.document.metadata.file_size}</dd>
         <dt>{t('ReleaseIntentRecoveryPanel.checksum')}</dt><dd className="break-all">{active.document.metadata.checksum_sha256}</dd>
       </dl>
-      <button type="button" disabled={working} onClick={() => {
+      <button className={releaseButtonClassName} type="button" disabled={working} onClick={() => {
         try { if (!disabled && !pending.current) session.current?.download(); } catch (failure) { setError(safeError(failure)); }
       }}>{t('ReleaseIntentRecoveryPanel.downloadIntent')}</button>
       <p role="status">{active.fileVerified ? t('ReleaseIntentRecoveryPanel.verified')
         : active.downloadIssued ? t('ReleaseIntentRecoveryPanel.downloadIssued')
           : t('ReleaseIntentRecoveryPanel.saveRequired')}</p>
-      <div><label htmlFor={`${id}-verify`}>{t('ReleaseIntentRecoveryPanel.verifyFile')}</label>
-        <input id={`${id}-verify`} type="file" accept=".json,application/json" disabled={working} onChange={event => {
+      <div><label className={releaseLabelClassName} htmlFor={`${id}-verify`}>{t('ReleaseIntentRecoveryPanel.verifyFile')}</label>
+        <input className={releaseFileClassName} id={`${id}-verify`} type="file" accept=".json,application/json" disabled={working} onChange={event => {
           const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
           const current = session.current;
           if (file && current) void run(signal => current.verifySelectedFile(file, signal), false);
         }} /></div>
       <div className="flex gap-3">
-        <button type="button" disabled={working} onClick={() => read('review')}>{t('ReleaseIntentRecoveryPanel.review')}</button>
-        <button type="button" disabled={working} onClick={() => read('inspect')}>{t('ReleaseIntentRecoveryPanel.inspect')}</button>
+        <button className={releaseButtonClassName} type="button" disabled={working} onClick={() => read('review')}>{t('ReleaseIntentRecoveryPanel.review')}</button>
+        <button className={releaseButtonClassName} type="button" disabled={working} onClick={() => read('inspect')}>{t('ReleaseIntentRecoveryPanel.inspect')}</button>
       </div>
       {!active.reviewed && <p>{t('ReleaseIntentRecoveryPanel.reviewRequired')}</p>}
       {active.reviewed && !active.journalObserved && <p>{t('ReleaseIntentRecoveryPanel.noHistory')}</p>}
       {active.inspectionRequired && <p role="alert">{t('ReleaseIntentRecoveryPanel.uncertain')}</p>}
-      <div><label htmlFor={`${id}-action`}>{t('ReleaseIntentRecoveryPanel.action')}</label>
-        <select id={`${id}-action`} value={action} disabled={working} onChange={event => setAction(event.currentTarget.value as ReleaseRecoveryAction)}>
+      <div><label className={releaseLabelClassName} htmlFor={`${id}-action`}>{t('ReleaseIntentRecoveryPanel.action')}</label>
+        <select className={releaseControlClassName} id={`${id}-action`} value={action} disabled={working} onChange={event => setAction(event.currentTarget.value as ReleaseRecoveryAction)}>
           {choices.map(choice => <option key={choice} value={choice}>{t(`ReleaseIntentRecoveryPanel.actions.${choice}`)}</option>)}
         </select></div>
-      {action === 'upload' && <div><label htmlFor={`${id}-payload`}>{t('ReleaseIntentRecoveryPanel.originalBinary')}</label>
-        <input id={`${id}-payload`} type="file" disabled={working} onChange={event => setPayload(event.currentTarget.files?.[0])} />
-        <p>{payload ? t('ReleaseIntentRecoveryPanel.binarySelected') : ''}{t('ReleaseIntentRecoveryPanel.binaryHelp')}</p></div>}
-      <div><label htmlFor={`${id}-confirmation`}>{t('ReleaseIntentRecoveryPanel.confirmation')}</label>
-        <input id={`${id}-confirmation`} autoComplete="off" value={confirmation} disabled={working} onChange={event => setConfirmation(event.currentTarget.value)} /></div>
-      <button type="button" disabled={!canMutate} onClick={mutate}>{t('ReleaseIntentRecoveryPanel.execute', { action: t(`ReleaseIntentRecoveryPanel.actions.${action}`) })}</button>
+      {action === 'upload' && <div><label className={releaseLabelClassName} htmlFor={`${id}-payload`}>{t('ReleaseIntentRecoveryPanel.originalBinary')}</label>
+        <input className={releaseFileClassName} id={`${id}-payload`} type="file" disabled={working} onChange={event => setPayload(event.currentTarget.files?.[0])} />
+        <p className="mt-1 text-sm text-muted-foreground">{payload ? t('ReleaseIntentRecoveryPanel.binarySelected') : ''}{t('ReleaseIntentRecoveryPanel.binaryHelp')}</p></div>}
+      <div><label className={releaseLabelClassName} htmlFor={`${id}-confirmation`}>{t('ReleaseIntentRecoveryPanel.confirmation')}</label>
+        <input className={releaseControlClassName} id={`${id}-confirmation`} autoComplete="off" value={confirmation} disabled={working} onChange={event => setConfirmation(event.currentTarget.value)} /></div>
+      <button className={releaseButtonClassName} type="button" disabled={!canMutate} onClick={mutate}>{t('ReleaseIntentRecoveryPanel.execute', { action: t(`ReleaseIntentRecoveryPanel.actions.${action}`) })}</button>
     </>}
-    {working && <button type="button" onClick={() => pending.current?.abort()}>{t('ReleaseIntentRecoveryPanel.cancelWait')}</button>}
+    {working && <button className={releaseButtonClassName} type="button" onClick={() => pending.current?.abort()}>{t('ReleaseIntentRecoveryPanel.cancelWait')}</button>}
     {error && <p role="alert">{t(`ReleaseIntentRecoveryPanel.${error}`)}</p>}
     {observation !== undefined && <div><h3>{t('ReleaseIntentRecoveryPanel.observation')}</h3>
       <p>{t('ReleaseIntentRecoveryPanel.observationHelp')}</p>

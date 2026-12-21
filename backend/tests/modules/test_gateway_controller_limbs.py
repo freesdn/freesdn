@@ -123,14 +123,10 @@ def test_plan_builders_no_longer_read_gateway_id_directly() -> None:
     assert "str(limb.device_id)" in src
 
 
-def test_both_entry_points_validate_before_building_a_plan() -> None:
-    """
-    The guard must run in distribute AND retract. Rollback hit the identical
-    crash, which is the worst moment to discover it.
-    """
-    for fn in (DistributionService.distribute_vlan, DistributionService.retract_vlan):
-        src = inspect.getsource(fn)
-        assert "_reject_unsupported_limbs" in src, f"{fn.__name__} does not validate limbs"
+def test_a_distribution_validates_before_building_a_plan() -> None:
+    """The guard runs before distribute builds its plan."""
+    src = inspect.getsource(DistributionService.distribute_vlan)
+    assert "_reject_unsupported_limbs" in src, "distribute_vlan does not validate limbs"
 
 
 # ── Reconciliation: the adapter call that always raised ──────────

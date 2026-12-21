@@ -115,8 +115,8 @@ class _Res:
 
 
 class _FakeDB:
-    """Returns canned results for the 3 selects in _load_merged_config (orgs,
-    modules, configs) — the actual select() objects are ignored."""
+    """Returns canned results for the 3 selects in _load_merged_config (active orgs,
+    orgs that disabled the module, configs) — the select() objects are ignored."""
 
     def __init__(self, results: list) -> None:
         self._results = results
@@ -132,7 +132,7 @@ async def test_merged_config_merges_and_unions(monkeypatch) -> None:
     monkeypatch.delenv("COLLECTOR_SYSLOG_PORT", raising=False)
     org = uuid4()
     cfg = _cfg(organization_id=org, syslog_enabled=True, allowed_source_ips=["10.0.0.0/8"])
-    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[(org,)]), _Res(scalar_list=[cfg])])
+    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[]), _Res(scalar_list=[cfg])])
     merged = await collector_run._load_merged_config(db)
     assert merged is not None
     assert merged.syslog_enabled is True
@@ -144,7 +144,7 @@ async def test_merged_config_env_port_wins(monkeypatch) -> None:
     monkeypatch.setenv("COLLECTOR_SYSLOG_PORT", "5514")
     org = uuid4()
     cfg = _cfg(organization_id=org, syslog_enabled=True, syslog_port=514)
-    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[(org,)]), _Res(scalar_list=[cfg])])
+    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[]), _Res(scalar_list=[cfg])])
     merged = await collector_run._load_merged_config(db)
     assert merged is not None
     assert merged.syslog_port == 5514  # deployment env overrides the DB port
@@ -155,8 +155,14 @@ async def test_merged_config_none_when_no_eligible_org() -> None:
     assert await collector_run._load_merged_config(db) is None
 
 
+async def test_merged_config_skips_an_org_that_disabled_the_module() -> None:
+    org = uuid4()
+    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[(org,)]), _Res(scalar_list=[])])
+    assert await collector_run._load_merged_config(db) is None
+
+
 async def test_merged_config_none_when_all_protocols_disabled() -> None:
     org = uuid4()
     cfg = _cfg(organization_id=org)  # eligible org, but nothing enabled
-    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[(org,)]), _Res(scalar_list=[cfg])])
+    db = _FakeDB([_Res(rows=[(org,)]), _Res(rows=[]), _Res(scalar_list=[cfg])])
     assert await collector_run._load_merged_config(db) is None

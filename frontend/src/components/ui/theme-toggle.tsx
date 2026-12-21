@@ -93,6 +93,7 @@ export function ThemeToggle({ variant = 'dropdown', className = '' }: ThemeToggl
           { value: 'system' as const, icon: Monitor, label: t('ThemeToggle.themes.system') },
         ].map(({ value, icon: Icon, label }) => (
           <button
+            aria-pressed={theme === value}
             key={value}
             onClick={() => setTheme(value)}
             className={`
@@ -135,7 +136,7 @@ export function ThemeToggle({ variant = 'dropdown', className = '' }: ThemeToggl
       <div className="
         absolute right-0 top-full mt-1 py-1 min-w-[140px]
         bg-popover border border-border rounded-lg shadow-lg
-        opacity-0 invisible group-hover:opacity-100 group-hover:visible
+        opacity-0 invisible group-hover:opacity-100 group-hover:visible group-focus-within:opacity-100 group-focus-within:visible
         transition-all duration-200 z-50
       ">
         {[
@@ -144,6 +145,7 @@ export function ThemeToggle({ variant = 'dropdown', className = '' }: ThemeToggl
           { value: 'system' as const, icon: Monitor, label: t('ThemeToggle.themes.system') },
         ].map(({ value, icon: Icon, label }) => (
           <button
+            aria-pressed={theme === value}
             key={value}
             onClick={() => setTheme(value)}
             className={`

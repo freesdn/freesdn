@@ -396,6 +396,33 @@ def test_partial_indexes_really_are_partial(which: str, upgraded_url: URL, fresh
         engine.dispose()
 
 
+@pytest.mark.parametrize("which", ["upgraded", "fresh"])
+def test_no_timestamp_default_is_a_frozen_instant(
+    which: str, upgraded_url: URL, fresh_url: URL
+) -> None:
+    """A timestamp column's default is ``now()``, not the moment its table was made.
+
+    ``compare_metadata`` above does not compare server defaults, so it never saw 18
+    columns whose models said ``server_default="now()"``: a quoted literal PostgreSQL
+    converts once at CREATE TABLE. The frozen baseline carries them (2026-08-28), and
+    047 resets them on an upgraded database.
+    """
+    url = upgraded_url if which == "upgraded" else fresh_url
+    engine = scratch_engine(url)
+    try:
+        with engine.connect() as conn:
+            frozen = conn.execute(
+                sa.text(
+                    "SELECT table_schema || '.' || table_name || '.' || column_name "
+                    "FROM information_schema.columns WHERE data_type LIKE 'timestamp%' "
+                    "AND column_default ~ '^''[0-9]{4}-[0-9]{2}-[0-9]{2}' ORDER BY 1"
+                )
+            ).scalars()
+            assert list(frozen) == []
+    finally:
+        engine.dispose()
+
+
 def test_phantom_unique_constraints_are_physically_present(fresh_url: URL) -> None:
     """Prove the two exempted ``add_constraint`` diffs really are comparator artifacts.
 

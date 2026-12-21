@@ -128,12 +128,12 @@ export async function openDownload(id = backupId) {
   const menu = await openRowMenu(id); fireEvent.click(within(menu).getByRole('menuitem', { name: /^Download$/ }));
 }
 export async function submitCreate() {
-  fireEvent.click(await screen.findByRole('button', { name: 'New Backup' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Create New Backup' });
-  fireEvent.change(within(dialog).getByLabelText('Backup Name'), { target: { value: 'Owned queued vault' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'New backup' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Create new backup' });
+  fireEvent.change(within(dialog).getByLabelText('Backup name'), { target: { value: 'Owned queued vault' } });
   fireEvent.click(within(dialog).getByRole('switch', { name: /Full (backup|vault)/ }));
   fireEvent.change(within(dialog).getByLabelText('Backup passphrase'), { target: { value: archivePassphrase } });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Create Backup' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Create backup' }));
   await screen.findByRole('dialog', { name: 'Confirm vault export' });
 }
 export async function readRequirements(legacy = false) {

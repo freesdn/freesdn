@@ -346,6 +346,31 @@ class TestNegotiatorClusterGuards:
         assert await n._claim_event(conn, ev) is True  # first worker claims
         assert await n._claim_event(conn, ev) is False  # second worker, same event → skip
 
+    async def test_a_claim_outlives_every_redelivery_of_a_queued_event(self) -> None:
+        """OM-4 rounds 3 and 4: a claim lasted 300 seconds, and an event
+        published again under its own id and time after that (the Omada monitor's queue,
+        for 12 hours) ran the connection again. A claim lasts a day. The event's own time
+        is not judged: a live camera alert carries the device's clock, and one 13 hours
+        behind was refused."""
+        from datetime import UTC, datetime, timedelta
+
+        from app.core.fabric.negotiator import Negotiator
+
+        ttls: list = []
+
+        class FakeRedis:
+            async def set(self, _k, _v, nx=False, ex=None):  # noqa: ANN001
+                ttls.append(ex)
+                return True
+
+        n = Negotiator()
+        n._redis = FakeRedis()
+        now = datetime.now(UTC)
+        for at in [now, now - timedelta(hours=13), now + timedelta(hours=2), "not a time"]:
+            ev = type("E", (), {"id": f"e-{at}", "timestamp": at})()
+            assert await n._claim_event(_engine_conn(), ev) is True
+        assert ttls == [24 * 3600] * 4
+
     async def test_cooldown_refuses_without_shared_coordination(self) -> None:
         from app.core.fabric.negotiator import Negotiator
 

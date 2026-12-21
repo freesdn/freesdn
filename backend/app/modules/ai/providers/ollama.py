@@ -14,6 +14,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
+from app.core.config import settings
 from app.core.http_client import build_async_client
 from app.modules.ai.providers.base import (
     BaseLLMProvider,
@@ -34,8 +35,14 @@ class OllamaProvider(BaseLLMProvider):
 
     def __init__(self, api_key: str = "", base_url: str = DEFAULT_OLLAMA_URL):
         self.base_url = base_url.rstrip("/")
+        # A private, loopback or reserved address only when the operator allows it
+        # (AI_OLLAMA_ALLOW_PRIVATE_HOSTS). Checked on every connection, not only when
+        # the address was saved: a name can resolve elsewhere by then (security
+        # review 2026-12-12). Cloud metadata is refused either way.
+        allow_private = bool(getattr(settings, "AI_OLLAMA_ALLOW_PRIVATE_HOSTS", False))
         self._client = build_async_client(
-            allow_loopback=True,  # a model server may run on this host
+            allow_loopback=allow_private,  # a model server may run on this host
+            public_only=not allow_private,
             base_url=self.base_url,
             headers={"Content-Type": "application/json"},
             timeout=300.0,  # Local models can be slow on first load

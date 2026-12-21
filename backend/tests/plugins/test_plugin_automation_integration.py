@@ -384,8 +384,12 @@ def test_the_alert_fingerprint_is_derived_not_random():
     of the same rule a brand new alert -- the alert-storm bug one layer down.
     """
     block = _alert_create_block()
-    assert "sha256" in block
-    assert "uuid4" not in block, "the alert fingerprint is random, defeating dedup"
+    # The fingerprint's own expression: the alert's id is a uuid4 given before the
+    # insert (G03-4), which is no dedup key.
+    expression = block.split("fingerprint = ", 1)[1].split("hexdigest()", 1)[0]
+    assert "sha256" in expression
+    assert "uuid4" not in expression, "the alert fingerprint is random, defeating dedup"
+    assert "fingerprint=fingerprint" in block
 
 
 def test_the_system_alert_rule_is_per_organization():

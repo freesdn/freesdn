@@ -17,6 +17,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useSiteStore } from '@/stores/siteStore';
+import { ErrorState } from '@/components/ui/empty-state';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface ControllerLite {
   id: string;
@@ -30,6 +32,11 @@ interface Props {
   onControllerChange: (id: string | null) => void;
   siteId: string | null;
   onSiteChange: (id: string | null) => void;
+  /** The controller list is still loading: say so rather than "No controllers configured". */
+  loading?: boolean;
+  /** The controller list failed to load (the thrown value). */
+  error?: unknown;
+  onRetry?: () => void;
 }
 
 export function GatewayControllerSitePicker({
@@ -38,11 +45,17 @@ export function GatewayControllerSitePicker({
   onControllerChange,
   siteId,
   onSiteChange,
+  loading = false,
+  error,
+  onRetry,
 }: Props) {
   const { t } = useTranslation('gateway');
   const sites = useSiteStore((s) => s.sites);
 
+  const failed = !!error && controllers.length === 0;
+
   return (
+    <div className="space-y-3">
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <label className="mb-1 block text-xs font-medium text-muted-foreground">
@@ -51,10 +64,15 @@ export function GatewayControllerSitePicker({
         <Select
           value={controllerId ?? ''}
           onValueChange={(v) => onControllerChange(v || null)}
+          disabled={failed || (loading && controllers.length === 0)}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label={t('GatewayControllerSitePicker.controller.label')}>
             <SelectValue
-              placeholder={t('GatewayControllerSitePicker.controller.placeholder')}
+              placeholder={
+                loading && controllers.length === 0
+                  ? t('GatewayControllerSitePicker.controller.loading')
+                  : t('GatewayControllerSitePicker.controller.placeholder')
+              }
             />
           </SelectTrigger>
           <SelectContent>
@@ -81,7 +99,7 @@ export function GatewayControllerSitePicker({
           value={siteId ?? ''}
           onValueChange={(v) => onSiteChange(v || null)}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label={t('GatewayControllerSitePicker.site.label')}>
             <SelectValue
               placeholder={t('GatewayControllerSitePicker.site.placeholder')}
             />
@@ -101,6 +119,14 @@ export function GatewayControllerSitePicker({
           </SelectContent>
         </Select>
       </div>
+    </div>
+    {failed && (
+      <ErrorState
+        variant="compact"
+        message={getApiErrorMessage(error, t('GatewayControllerSitePicker.controller.loadFailed'))}
+        onRetry={onRetry}
+      />
+    )}
     </div>
   );
 }

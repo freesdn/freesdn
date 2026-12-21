@@ -24,6 +24,7 @@ CLUSTER_RESOURCES = "/cluster/resources"
 CLUSTER_HA_STATUS = "/cluster/ha/status/current"
 CLUSTER_HA_RESOURCES = "/cluster/ha/resources"
 CLUSTER_HA_GROUPS = "/cluster/ha/groups"
+CLUSTER_HA_RULES = "/cluster/ha/rules"
 CLUSTER_BACKUP = "/cluster/backup"
 CLUSTER_BACKUP_JOB = "/cluster/backup/{jobid}"
 CLUSTER_FIREWALL_RULES = "/cluster/firewall/rules"
@@ -180,7 +181,9 @@ STORAGE_FILE_RESTORE = "/nodes/{node}/storage/{storage}/file-restore/list"
 # ── Ceph ───────────────────────────────────────────────────────────────────
 NODE_CEPH_STATUS = "/nodes/{node}/ceph/status"
 NODE_CEPH_OSD = "/nodes/{node}/ceph/osd"
-NODE_CEPH_POOLS = "/nodes/{node}/ceph/pools"
+# Proxmox VE 7 moved the pool list to ceph/pool; VE 9 answers ceph/pools with 501
+# "not implemented" (lab cluster, 2026-12-07).
+NODE_CEPH_POOLS = "/nodes/{node}/ceph/pool"
 NODE_CEPH_MON = "/nodes/{node}/ceph/mon"
 NODE_CEPH_MDS = "/nodes/{node}/ceph/mds"
 NODE_CEPH_FS = "/nodes/{node}/ceph/fs"

@@ -446,3 +446,28 @@ class TestNetworkErrorMapping:
         )
         with pytest.raises(AdapterConnectionError):
             await client.get("/stat/device")
+
+
+@pytest.mark.parametrize("unreadable", ["server error", "not JSON"])
+async def test_a_write_without_a_readable_answer_may_have_landed(monkeypatch, unreadable) -> None:
+    from app.adapters.unifi import client as _unifi_client
+    from app.services.adapter_staging import outcome_is_unknown
+
+    monkeypatch.setattr(_unifi_client, "_is_adapter_read_only", lambda: False)
+    client = _make_client(is_unifi_os=False)
+    client._authenticated = True
+    if unreadable == "server error":
+        answer = _ok_response({"meta": {"rc": "error", "msg": "busy"}}, status=504)
+    else:
+        answer = _ok_response({}, status=200)
+        answer.json = MagicMock(side_effect=ValueError("not json"))
+        answer.content = b"<html>busy</html>"
+    client._client.request = AsyncMock(return_value=answer)  # type: ignore[method-assign]
+
+    with pytest.raises(UniFiAPIError) as wrote:
+        await client._request("PUT", "/rest/networkconf/n1", json={"name": "x"})
+    with pytest.raises(UniFiAPIError) as read:
+        await client._request("GET", "/rest/networkconf")
+
+    assert outcome_is_unknown(wrote.value)
+    assert not outcome_is_unknown(read.value)

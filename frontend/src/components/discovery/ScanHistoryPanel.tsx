@@ -20,17 +20,19 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { discoveryApi, type ScanHistoryItem } from '@/lib/api';
+import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 interface ScanHistoryPanelProps {
   onViewScan?: (scanId: string) => void;
 }
 
 const STATUS_CONFIG: Record<string, { icon: React.ElementType; color: string; labelKey: string }> = {
-  completed: { icon: CheckCircle2, color: 'text-green-500', labelKey: 'status.completed' },
-  running: { icon: Loader2, color: 'text-blue-500', labelKey: 'status.running' },
+  completed: { icon: CheckCircle2, color: 'text-success', labelKey: 'status.completed' },
+  running: { icon: Loader2, color: 'text-info', labelKey: 'status.running' },
   failed: { icon: XCircle, color: 'text-destructive', labelKey: 'status.failed' },
   cancelled: { icon: XCircle, color: 'text-muted-foreground', labelKey: 'status.cancelled' },
-  pending: { icon: Clock, color: 'text-yellow-500', labelKey: 'status.pending' },
+  pending: { icon: Clock, color: 'text-warning', labelKey: 'status.pending' },
 };
 
 function formatRelativeTime(dateStr: string, t: TFunction): string {
@@ -45,6 +47,8 @@ function formatRelativeTime(dateStr: string, t: TFunction): string {
 }
 
 export default function ScanHistoryPanel({ onViewScan }: ScanHistoryPanelProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('common');
   const { data: history = [], isLoading } = useQuery({
     queryKey: ['discovery', 'scan-history'],
@@ -86,8 +90,8 @@ export default function ScanHistoryPanel({ onViewScan }: ScanHistoryPanelProps) 
               return (
                 <div
                   key={scan.scan_id || scan.id}
-                  className="flex items-center gap-3 p-3 rounded-lg border hover:bg-muted/30 transition-colors cursor-pointer"
-                  onClick={() => onViewScan?.(scan.scan_id || scan.id || '')}
+                  className={cn('flex items-center gap-3 p-3 rounded-lg border hover:bg-muted/30 transition-colors cursor-pointer', PRESSABLE_FOCUS)}
+                  onClick={() => onViewScan?.(scan.scan_id || scan.id || '')} {...pressable(() => onViewScan?.(scan.scan_id || scan.id || ''))}
                 >
                   <StatusIcon
                     className={cn(

@@ -160,6 +160,8 @@ async def set_adapter_read_only_state(
                 "setting_read_only": body.read_only,
                 "read_only": result.status.read_only,
                 "enforced_by": result.status.enforced_by,
+                # Turning it on waits for the writes already being sent (RO-2).
+                "writes_in_flight_finished": result.drained,
             },
             tags=["write-safety"],
         )

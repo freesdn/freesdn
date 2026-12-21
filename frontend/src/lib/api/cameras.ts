@@ -3,6 +3,7 @@
 import { api, API_URL, getWebSocketUrl } from './client';
 import { getDemoCameraSnapshotPath } from '@/demo/cameraSnapshots';
 import { isDemoMode } from '@/demo/mode';
+import type { components } from './generated/openapi';
 import type {
   SmartCapabilities, MotionDetectionConfig, PrivacyMaskConfig, LineCrossingConfig,
   IntrusionDetectionConfig, RecordingScheduleConfig, FaceDetectionConfig,
@@ -21,6 +22,8 @@ export interface CameraCreateRequest {
   name: string;
   ip_address: string;
   port?: number;
+  /** The camera's web API port (ISAPI, ONVIF); null leaves it unknown. Standalone cameras only. */
+  web_port?: number | null;
   site_id?: string;
   nvr_id?: string;
   channel_id?: number;
@@ -38,6 +41,8 @@ export interface CameraUpdateRequest {
   name?: string;
   ip_address?: string;
   port?: number;
+  /** null clears it. */
+  web_port?: number | null;
   site_id?: string;
   location?: string;
   description?: string;
@@ -45,6 +50,13 @@ export interface CameraUpdateRequest {
   camera_type?: string;
   stream_encryption_key?: string;
 }
+
+/** What GET /cameras/{id}/image serves; a level or mode the camera does not report is null. */
+export type ImageSettingsResponse = components['schemas']['ImageSettingsResponse'];
+/** A PTZ tour save, start or stop: a 200 can still carry `success: false` (the camera refused). */
+export type PTZTourWriteResult = components['schemas']['PTZPatrolStartStop'];
+export type CameraNtp = components['schemas']['CameraNtpResponse'];
+export type CameraNtpRequest = components['schemas']['CameraNtpRequest'];
 
 export interface ImageSettingsRequest {
   brightness?: number;
@@ -185,16 +197,21 @@ export const camerasApi = {
   getFaceDetection: (id: string) => api.get<FaceDetectionConfig>(`/cameras/${e(id)}/face-detection`),
   setFaceDetection: (id: string, data: Partial<FaceDetectionConfig>) => api.put<FaceDetectionConfig>(`/cameras/${e(id)}/face-detection`, data),
 
+  /** The camera's clock source as the camera reports it (Hikvision). */
+  getNtp: (id: string) => api.get<CameraNtp>(`/cameras/${e(id)}/time/ntp`),
+  /** A staged write: points the camera's clock at an NTP server and switches it to NTP. */
+  setNtp: (id: string, data: CameraNtpRequest) => api.put<CameraNtp>(`/cameras/${e(id)}/time/ntp`, data),
+
   getHolidaySchedule: (id: string) => api.get<HolidayScheduleConfig>(`/cameras/${e(id)}/holiday-schedule`),
   setHolidaySchedule: (id: string, data: HolidayScheduleConfig) => api.put<HolidayScheduleConfig>(`/cameras/${e(id)}/holiday-schedule`, data),
 
   getPTZTours: (id: string) => api.get<PTZPatrol[]>(`/cameras/${e(id)}/ptz/tours`),
   getPTZTour: (id: string, tourId: number) => api.get<PTZPatrol>(`/cameras/${e(id)}/ptz/tours/${e(tourId)}`),
   setPTZTour: (id: string, tourId: number, data: { name: string; enabled: boolean; actions: Omit<PTZPatrolAction, 'id'>[] }) =>
-    api.put<PTZPatrol>(`/cameras/${e(id)}/ptz/tours/${e(tourId)}`, data),
+    api.put<PTZTourWriteResult>(`/cameras/${e(id)}/ptz/tours/${e(tourId)}`, data),
   deletePTZTour: (id: string, tourId: number) => api.delete(`/cameras/${e(id)}/ptz/tours/${e(tourId)}`),
-  startPTZTour: (id: string, tourId: number) => api.post(`/cameras/${e(id)}/ptz/tours/${e(tourId)}/start`),
-  stopPTZTour: (id: string, tourId: number) => api.post(`/cameras/${e(id)}/ptz/tours/${e(tourId)}/stop`),
+  startPTZTour: (id: string, tourId: number) => api.post<PTZTourWriteResult>(`/cameras/${e(id)}/ptz/tours/${e(tourId)}/start`),
+  stopPTZTour: (id: string, tourId: number) => api.post<PTZTourWriteResult>(`/cameras/${e(id)}/ptz/tours/${e(tourId)}/stop`),
 
   getHealth: (id: string) => api.get<CameraHealthData>(`/cameras/${e(id)}/health`),
   getHealthHistory: (id: string, hours?: number) =>
@@ -401,6 +418,8 @@ export interface EvidenceArchive {
   error?: string | null;
   created_at: string;
   completed_at?: string | null;
+  /** How the window moved for the recorder's clock (null for holds archived before migration 039). */
+  recorder_clock?: components['schemas']['RecorderClockDetails'] | null;
 }
 
 export const evidenceApi = {
@@ -448,9 +467,12 @@ export interface CameraReportData {
   total_cameras?: number;
   online_cameras?: number;
   total_events?: number;
-  uptime_pct?: number;
+  /** null when the period had no camera polls to count (G08-1). */
+  uptime_pct?: number | null;
   total_snapshots?: number;
   online_snapshots?: number;
+  /** Snapshots that carried a status (the recorder reported the channel); uptime is over these (gate 08). */
+  observed_snapshots?: number;
 }
 
 export interface CameraReport {
@@ -526,7 +548,7 @@ export const ptzAutoTrackingApi = {
 // ── NVR Time Drift ───────────────────────────────────────────────────────────
 
 export const nvrHealthApi = {
-  getTimeDrift: (params?: { threshold_seconds?: number }) =>
+  getTimeDrift: (params?: { threshold?: number }) =>
     api.get('/cameras/nvrs/health/time-drift', { params }),
 };
 

@@ -37,6 +37,8 @@ describe('routeTransitionKey: a tab is the same page', () => {
     ['/voip/phones/p-1', '/voip/phones/p-1/config'],
     ['/voip/pbx/x-1', '/voip/pbx/x-1/trunks'],
     ['/voip/extensions', '/voip/extensions/ringgroups'],
+    ['/agents/agent-1', '/agents/agent-1/runs'],
+    ['/fabric', '/fabric/catalog'],
   ])('%s and %s share a key', (base, tabbed) => {
     expect(routeTransitionKey(tabbed)).toBe(routeTransitionKey(base));
   });

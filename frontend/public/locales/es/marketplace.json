@@ -8,7 +8,7 @@
       "syncRegistry": "Sincronizar registro"
     },
     "filters": {
-      "searchPlaceholder": "Buscar complementos..."
+      "searchPlaceholder": "Buscar complementos…"
     },
     "categories": {
       "all": "Todas las categorías",
@@ -54,22 +54,23 @@
     },
     "restartRequired": {
       "title": "Instalado. Reinicia la API para terminar.",
-      "body": "Esta version cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva version, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+      "body": "Esta versión cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva versión, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
     },
     "updateDialog": {
       "title": "¿Actualizar este complemento?",
       "body": "{{name}} se actualizara de v{{from}} a v{{to}}.",
-      "warning": "La nueva version es codigo de terceros y se ejecuta con todos los privilegios del backend, igual que la version que ya tienes. Se detiene, se reemplaza y se reinicia; se conservan sus ajustes y programaciones.",
+      "warning": "La nueva versión es código de terceros y se ejecuta con todos los privilegios del backend, igual que la versión que ya tienes. Se detiene, se reemplaza y se reinicia; se conservan sus ajustes y programaciones.",
       "confirm": "Actualizar"
     }
   },
   "PluginDetailPage": {
-    "loading": "Cargando complemento...",
+    "loading": "Cargando complemento…",
     "notFound": "Complemento no encontrado",
     "backToMarketplace": "Volver al mercado",
     "verified": "Verificado",
     "by": "por",
     "ratingSummary": "{{rating}} ({{count}} reseñas)",
+    "ratingSummary_one": "{{rating}} ({{count}} reseña)",
     "installedWithVersion": "Instalado ({{version}})",
     "install": "Instalar",
     "installDialog": {
@@ -87,12 +88,14 @@
     "noChangelog": "No hay registro de cambios disponible",
     "reviews": "Reseñas",
     "writeReview": "Escribir una reseña",
-    "reviewPlaceholder": "Comparte tu experiencia con este complemento...",
+    "reviewPlaceholder": "Comparte tu experiencia con este complemento…",
     "submitReview": "Enviar reseña",
     "submitReviewFailed": "Error al enviar la reseña",
     "restartRequired": {
       "title": "Instalado. Reinicia la API para terminar.",
-      "body": "Esta version cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva version, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
-    }
+      "body": "Esta versión cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva versión, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+    },
+    "reviewTitle": "Título de la reseña",
+    "reviewBody": "Texto de la reseña"
   }
 }

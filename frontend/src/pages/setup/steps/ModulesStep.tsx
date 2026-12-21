@@ -188,7 +188,7 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
                     }`}
                     onClick={() => handleToggle(module.id)}
                   >
-                    <Checkbox
+                    <Checkbox aria-label={module.name}
                       checked={isSelected}
                       disabled={isDependency}
                       className="mt-1"

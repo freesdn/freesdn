@@ -62,6 +62,7 @@ def authority(monkeypatch):
             pass
 
     monkeypatch.setattr(db_module, "AsyncSessionLocal", Session)
+    monkeypatch.setattr(db_module, "run_session_factory", Session)
     f.session = Session
     f.runtime = type(automation_engine)()
     f.runtime._check_throttle = AsyncMock(return_value=True)
@@ -226,11 +227,13 @@ async def test_production_queries_bind_tenant_and_live_organization(authority):
 
 
 @pytest.mark.asyncio
-async def test_manual_service_uses_database_ownership_and_forwards_scope(authority):
+async def test_manual_service_uses_database_ownership_and_forwards_scope(authority, monkeypatch):
     f = authority
     await f.runtime.register_rule(deepcopy(f.snapshot))
     f.runtime._rules[f.row.id].organization_id = uuid4()
     f.runtime.trigger_rule = AsyncMock(return_value=SimpleNamespace(success=True))
+    # The author check is its own read (SORT row 92): this transport serves rows only.
+    monkeypatch.setattr(AutomationService, "paused_rule_ids", AsyncMock(return_value=set()))
     async with f.session() as db:
         result = await AutomationService(db, f.runtime).trigger_rule(
             f.row.id, {"owned": True}, organization_id=f.row.organization_id

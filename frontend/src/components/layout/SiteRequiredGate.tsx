@@ -18,9 +18,11 @@ import { useSiteStore } from '@/stores/siteStore';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { sitesApiV2 } from '@/lib/api/sites';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export function SiteRequiredGate() {
   const { t } = useTranslation('common');
+  useDocumentTitle(t('SiteRequiredGate.title'));
   const sites = useSiteStore((s) => s.sites);
   const selectSite = useSiteStore((s) => s.selectSite);
   // Same query as the TopBar SiteSelector (shared cache): the store's list is
@@ -67,7 +69,7 @@ export function SiteRequiredGate() {
                     className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="min-w-0 flex-1 truncate font-medium">{site.name}</span>
+                    <span title={site.name} className="min-w-0 flex-1 truncate font-medium">{site.name}</span>
                     <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                   </button>
                 </li>

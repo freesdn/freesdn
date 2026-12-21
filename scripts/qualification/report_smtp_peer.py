@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Private loopback TLS SMTP peer for the isolated restore rehearsal only."""
+"""Private TLS SMTP peer for the isolated restore rehearsal only."""
 
 if not __debug__:
     raise RuntimeError("Qualification must run without Python optimization")
@@ -16,6 +16,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+# FreeSDN refuses an SMTP relay on a loopback address (it checks every address its
+# host resolves to), so the peer answers on the container's own network address
+# under this name: check_report_recovery.py starts each container with it as its
+# hostname, which Docker maps to that address in /etc/hosts.
+RELAY_HOST = "smtp-relay.example.test"
+
 
 class SMTPPeer:
     def __init__(self, cert, key, port=1587):
@@ -23,7 +29,7 @@ class SMTPPeer:
         self.context.load_cert_chain(cert, key)
         self.socket = socket.socket()
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.socket.bind(("127.0.0.1", port))
+        self.socket.bind((socket.gethostbyname(RELAY_HOST), port))
         self.socket.listen()
         self.socket.settimeout(0.1)
         self.port = self.socket.getsockname()[1]
@@ -112,7 +118,7 @@ class SMTPPeer:
 
 def start_peer(directory: Path) -> SMTPPeer:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, RELAY_HOST)])
     now = datetime.now(UTC)
     cert = (
         x509.CertificateBuilder()
@@ -124,7 +130,7 @@ def start_peer(directory: Path) -> SMTPPeer:
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False
+            x509.SubjectAlternativeName([x509.DNSName(RELAY_HOST)]), critical=False
         )
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False

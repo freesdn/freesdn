@@ -14,6 +14,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
+from app.core.url_secrets import reply_text
+
 logger = logging.getLogger(__name__)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -207,7 +209,46 @@ async def restore_from_vault(
     if len(raw) > 64 * 1024 * 1024:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "backup file too large")
 
-    from app.services.backup import BackupRecoveryError, BackupService, backup_failure_detail
+    from app.services.backup import (
+        BackupRecoveryError,
+        BackupService,
+        backup_failure_detail,
+        capture_first_install_undo_point,
+    )
+
+    def _failed(exc: Exception) -> HTTPException:
+        if isinstance(exc, BackupRecoveryError):
+            return HTTPException(
+                status.HTTP_409_CONFLICT,
+                backup_failure_detail(
+                    exc, "Vault restore did not complete; review archive compatibility."
+                ),
+            )
+        if isinstance(exc, ValueError):
+            return HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                backup_failure_detail(
+                    exc, "Invalid vault archive or passphrase; verify the backup and retry."
+                ),
+            )
+        # Parser/database failures can embed decrypted records and credentials.
+        # Keep diagnostics to the error class, without provider text or traceback.
+        logger.error("First-install vault restore failed (%s)", type(exc).__name__)
+        return HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Vault restore failed; check archive and database availability.",
+        )
+
+    backup = BackupService(service.db)
+    try:
+        # Read before the bootstrap lock: an organization this instance already
+        # holds is snapshotted first, in a session of its own, because that commit
+        # would let the transaction's lock go (row 55).
+        vault = await backup.parse_fresh_vault(raw, passphrase=passphrase)
+        undo_point = await capture_first_install_undo_point(service.db, vault.organization_id)
+    except Exception as exc:
+        await service.db.rollback()
+        raise _failed(exc) from None
 
     # The initial dependency can become stale while another bootstrap commits.
     # Share administrator creation's transaction lock and recheck before restore.
@@ -218,35 +259,13 @@ async def restore_from_vault(
         )
 
     try:
-        result = await BackupService(service.db).restore_fresh_instance_from_vault(
-            raw, passphrase=passphrase, org_name=org_name
+        result = await backup.restore_fresh_instance_from_vault(
+            raw, passphrase=passphrase, org_name=org_name, vault=vault, undo_point=undo_point
         )
         await service.db.commit()
-    except BackupRecoveryError as exc:
-        await service.db.rollback()
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            backup_failure_detail(
-                exc, "Vault restore did not complete; review archive compatibility."
-            ),
-        ) from None
-    except ValueError as exc:
-        await service.db.rollback()
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            backup_failure_detail(
-                exc, "Invalid vault archive or passphrase; verify the backup and retry."
-            ),
-        ) from None
     except Exception as exc:
         await service.db.rollback()
-        # Parser/database failures can embed decrypted records and credentials.
-        # Keep diagnostics to the error class, without provider text or traceback.
-        logger.error("First-install vault restore failed (%s)", type(exc).__name__)
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "Vault restore failed; check archive and database availability.",
-        ) from None
+        raise _failed(exc) from None
     await clear_setup_code()
     return {"success": True, **result}
 
@@ -297,7 +316,7 @@ async def create_admin(
 ) -> AdminCreateResponse:
     resp = await service.create_admin_user(request)
     if not resp.success:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=resp.error)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(resp.error))
     await clear_setup_code()
     return resp
 
@@ -318,7 +337,7 @@ async def create_organization(
 ) -> OrganizationCreateResponse:
     resp = await service.create_organization(request)
     if not resp.success:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=resp.error)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(resp.error))
     return resp
 
 
@@ -343,7 +362,7 @@ async def enable_modules(
 ) -> ModuleSelectionResponse:
     resp = await service.enable_modules(request)
     if not resp.success:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=resp.error)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(resp.error))
     return resp
 
 
@@ -387,7 +406,7 @@ async def add_controller(
 ) -> ControllerAddResponse:
     resp = await service.add_controller(request)
     if not resp.success:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=resp.error)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(resp.error))
     return resp
 
 
@@ -413,6 +432,19 @@ async def complete_setup(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Setup has already been finalized.",
+        )
+    # Finalizing before the admin step answered success, marked nothing (there
+    # is no organization yet) and wrote a SETUP_COMPLETE audit row tagged
+    # super_admin_created with no admin (seen on a fresh pro install whose admin
+    # step had been refused). The admin step creates the admin and the
+    # organization together, so the admin's existence is the precondition.
+    if not await service.has_super_admin():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Create the administrator and the organization first (the admin step); "
+                "nothing was finalized."
+            ),
         )
     # Client IP + user agent, so complete_setup can write an audit log entry
     # identifying the anonymous actor who ran the one-shot setup wizard.

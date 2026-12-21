@@ -4,8 +4,11 @@
     "subtitle": "ZFS pool health, capacity, redundancy, disk temperatures, alerts and snapshots across your storage appliances, with staged changes."
   },
   "actions": {
-    "addTrueNAS": "Add TrueNAS Storage",
-    "newDataset": "New dataset"
+    "addTrueNAS": "Add TrueNAS storage",
+    "newDataset": "New dataset",
+    "newPool": "New pool",
+    "noFreeDisks": "No disk is free for a new pool",
+    "noPoolYet": "Create a pool first"
   },
   "errors": {
     "loadAppliances": "Failed to load storage appliances.",
@@ -50,14 +53,7 @@
   "time": {
     "uptimeDays": "{{d}}d {{h}}h",
     "uptimeHours": "{{h}}h {{m}}m",
-    "uptimeMinutes": "{{m}}m",
-    "justNow": "just now",
-    "daysAgo_one": "{{count}} day ago",
-    "daysAgo_other": "{{count}} days ago",
-    "hoursAgo_one": "{{count}} hour ago",
-    "hoursAgo_other": "{{count}} hours ago",
-    "minutesAgo_one": "{{count}} minute ago",
-    "minutesAgo_other": "{{count}} minutes ago"
+    "uptimeMinutes": "{{m}}m"
   },
   "sections": {
     "pools": "Pools",
@@ -66,7 +62,8 @@
     "disksBadge": "{{disks}} · {{raw}} raw",
     "datasets": "Datasets",
     "snapshots": "Snapshots",
-    "snapshotsBadgeOf": "{{shown}} of {{total}}"
+    "snapshotsBadgeOf": "{{shown}} of {{total}}",
+    "disksItemName": "disks"
   },
   "services": {
     "running": "running",
@@ -171,10 +168,10 @@
     "staged": "Deletion of {{snapshot}} staged for review."
   },
   "addDialog": {
-    "title": "Add TrueNAS Storage",
+    "title": "Add TrueNAS storage",
     "description": "Connect a TrueNAS SCALE or CORE appliance to see pool health, capacity and disks. Adding it changes nothing on the appliance.",
     "submit": "Add appliance",
-    "heading": "TrueNAS Storage",
+    "heading": "TrueNAS storage",
     "testNeedsFields": "Enter the host, the API key owner and the API key to test the connection.",
     "name": "Name",
     "namePlaceholder": "e.g. Backup NAS",
@@ -186,7 +183,7 @@
     "keyOwner": "API key owner",
     "keyOwnerHelp": "The login-enabled account the API key belongs to. On TrueNAS 25.x the <code>root</code> account is disabled by default; use <code>truenas_admin</code>.",
     "apiKey": "API key",
-    "apiKeyPlaceholder": "3-…  (Credentials > API Keys)",
+    "apiKeyPlaceholder": "3-…  (Credentials > API keys)",
     "showKey": "Show API key",
     "hideKey": "Hide API key",
     "apiKeyHelp": "The connection always uses TLS: TrueNAS revokes any key it sees over plaintext. A read-only key is enough to monitor the appliance; applying staged changes needs a key that can write.",
@@ -204,5 +201,42 @@
       "username": "API key owner is required",
       "apiKey": "API key is required"
     }
+  },
+  "poolDialog": {
+    "title": "Create a pool",
+    "description": "One ZFS pool from disks TrueNAS reports as unused. This stages the request for you to apply; TrueNAS builds the pool when it is applied.",
+    "submit": "Stage pool",
+    "staged": "Pool {{pool}} staged for review.",
+    "nameLabel": "Pool name",
+    "layoutLabel": "Layout",
+    "disksLabel": "Disks",
+    "minDisks_one": "at least {{count}} disk",
+    "minDisks_other": "at least {{count}} disks",
+    "tooFewDisks_one": "{{layout}}: at least {{count}} disk",
+    "tooFewDisks_other": "{{layout}}: at least {{count}} disks",
+    "noDisks": "No disk is free: every disk is in a pool or holds an exported pool.",
+    "disksHelp": "Disks TrueNAS reports in no pool. When the change is applied TrueNAS checks again and refuses a disk that is in use, and nothing is written.",
+    "layouts": {
+      "STRIPE": "Stripe",
+      "MIRROR": "Mirror",
+      "RAIDZ1": "RAIDZ1",
+      "RAIDZ2": "RAIDZ2",
+      "RAIDZ3": "RAIDZ3"
+    },
+    "layoutHelp": {
+      "STRIPE": "No redundancy: losing any one disk loses the whole pool.",
+      "MIRROR": "Every disk holds the same data; the pool survives all but one disk failing.",
+      "RAIDZ1": "Survives one disk failing.",
+      "RAIDZ2": "Survives two disks failing.",
+      "RAIDZ3": "Survives three disks failing."
+    },
+    "nameErrors": {
+      "required": "Pool name is required",
+      "tooLong": "A pool name is at most 50 characters",
+      "characters": "Start with a letter; then letters, numbers and _ . : - only",
+      "reserved": "ZFS keeps this name for itself (mirror, raidz, draid, spare, log, c followed by a digit, boot-pool)"
+    },
+    "unconfirmed": "TrueNAS did not say which disks are unused, so these are the disks no pool on this page names, boot disks among them. When the change is applied TrueNAS refuses a disk that is in use, and nothing is written.",
+    "exportedPool": "Holds the exported pool {{pool}}; creating a pool would destroy it"
   }
 }

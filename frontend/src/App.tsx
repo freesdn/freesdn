@@ -283,7 +283,7 @@ function App() {
           }
         />
         <Route
-          path="/fabric"
+          path="/fabric/:tab?"
           element={
             <ProtectedRoute>
               <MainLayout>
@@ -568,7 +568,8 @@ function App() {
         <Route
           path="/firmware"
           element={
-            <ProtectedRoute>
+            // firmware:read (roles below operator lack it): without it every read answers 403.
+            <ProtectedRoute requiredPermissions={['firmware:read']}>
               <MainLayout>
                 <FirmwarePage />
               </MainLayout>
@@ -578,7 +579,8 @@ function App() {
         <Route
           path="/firmware/:tab"
           element={
-            <ProtectedRoute>
+            // firmware:read (roles below operator lack it): without it every read answers 403.
+            <ProtectedRoute requiredPermissions={['firmware:read']}>
               <MainLayout>
                 <FirmwarePage />
               </MainLayout>
@@ -830,7 +832,7 @@ function App() {
           }
         />
         <Route
-          path="/agents/:id"
+          path="/agents/:id/:tab?"
           element={
             <ProtectedRoute>
               <MainLayout>

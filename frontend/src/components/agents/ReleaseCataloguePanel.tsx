@@ -6,6 +6,8 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatBytes } from '@/lib/bytes';
 import { useAuthStore } from '@/stores/authStore';
 import { requestReleaseBinaryDownload } from '@/lib/api/releaseBinaryDownload';
 import { beginReleaseOperationAction, type ReleaseCatalogueFilters } from '@/lib/api/releaseOperationTransport';
@@ -118,7 +120,7 @@ export function ReleaseCataloguePanel() {
             <th scope="row"><code className="block w-40 break-all text-xs font-normal leading-5">{row.id}</code></th>
             <td className="whitespace-nowrap">{row.version}</td><td className="whitespace-nowrap">{row.platform}</td><td className="whitespace-nowrap">{row.agent_type}</td>
             <td className="min-w-44 break-all font-mono text-xs leading-5">{row.organization_id ?? t('ReleaseCataloguePanel.platformScope')}</td>
-            <td><time className="block min-w-40 break-words text-xs leading-5" dateTime={row.published_at}>{row.published_at}</time></td><td className="whitespace-nowrap tabular-nums">{row.file_size}</td>
+            <td><time className="block min-w-40 break-words text-xs leading-5" dateTime={row.published_at} title={row.published_at}>{formatDateTime(new Date(row.published_at), 'dateTimeShort')}</time></td><td className="whitespace-nowrap tabular-nums" title={String(row.file_size)}>{formatBytes(row.file_size)}</td>
             <td className="whitespace-nowrap">{row.is_latest && <span>{t('ReleaseCataloguePanel.latest')} </span>}
               {row.is_prerelease && <span>{t('ReleaseCataloguePanel.prerelease')}</span>}</td>
             <td><details><summary className="cursor-pointer whitespace-nowrap rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('ReleaseCataloguePanel.details')}</summary>
@@ -126,7 +128,7 @@ export function ReleaseCataloguePanel() {
                 <dt>{t('ReleaseCataloguePanel.url')}</dt><dd className="break-all">{row.download_url}</dd>
                 <dt>SHA-256</dt><dd><code>{row.checksum_sha256}</code></dd>
                 <dt>{t('ReleaseCataloguePanel.signature')}</dt><dd className="break-all">{row.signature ?? t('ReleaseCataloguePanel.noSignature')}</dd>
-                <dt>{t('ReleaseCataloguePanel.minimum')}</dt><dd>{row.min_backend_version || '—'}</dd>
+                <dt>{t('ReleaseCataloguePanel.minimum')}</dt><dd>{row.min_backend_version || '-'}</dd>
                 <dt>{t('ReleaseCataloguePanel.downloads')}</dt><dd>{row.download_count}</dd>
                 <dt>{t('ReleaseCataloguePanel.notes')}</dt><dd className="whitespace-pre-wrap">{row.release_notes}</dd>
               </dl>

@@ -58,10 +58,10 @@
       "edit": "Editar",
       "editRole": "Editar rol",
       "delete": "Eliminar",
-      "deleting": "Eliminando...",
+      "deleting": "Eliminando…",
       "cancel": "Cancelar",
       "close": "Cerrar",
-      "saving": "Guardando..."
+      "saving": "Guardando…"
     },
     "toasts": {
       "export": {
@@ -109,16 +109,18 @@
       "createTitle": "Crear rol",
       "editDescription": "Actualiza la información y los permisos del rol",
       "createDescription": "Define un nuevo rol con permisos personalizados",
+      "customRoleNote": "Los usuarios aún no pueden tener un rol personalizado: cada usuario tiene uno de los cinco roles integrados. Un rol personalizado guarda un conjunto de permisos para más adelante.",
       "nameLabel": "Nombre *",
       "namePlaceholder": "p. ej., Administrador de red",
       "slugLabel": "Slug",
       "slugPlaceholder": "generado automáticamente",
       "descriptionLabel": "Descripción",
-      "descriptionPlaceholder": "Describe para qué sirve este rol...",
+      "descriptionPlaceholder": "Describe para qué sirve este rol…",
       "levelLabel": "Nivel (1-100)",
       "levelHelp": "Mayor nivel = más autoridad",
       "optionsLabel": "Opciones",
       "defaultRoleLabel": "Rol predeterminado para usuarios nuevos",
+      "defaultRoleNote": "Todavía no se aplica a los usuarios nuevos.",
       "permissionsLabel": "Permisos",
       "permissionsCount": "{{selected}} de {{total}}"
     },

@@ -37,6 +37,7 @@ from app.models.core import Organization, Site
 from app.models.devices import Device
 from app.models.security_audit import AuditLogRecord
 from app.models.staging import AdapterPendingChange
+from app.services.device_writes import RECORDS_ONLY
 
 
 class _Fake:
@@ -358,6 +359,8 @@ async def test_the_rollback_route_answers_501_with_the_reason(
 
     assert refused.value.status_code == 501
     assert "cannot apply a full configuration" in refused.value.detail
+    # A config version's rollback is not the enterprise records: no records-only text.
+    assert "records in FreeSDN only" not in refused.value.detail
     assert world.box.entered == 0
     assert await _ledger(db_session) == []
 
@@ -385,14 +388,14 @@ async def test_drift_remediation_that_cannot_apply_contacts_nothing_and_records_
 
     monkeypatch.setattr(svc.template_resolver, "resolve", _desired)
     monkeypatch.setattr(svc.health_service, "compute_device_health", _health)
-    monkeypatch.setattr(
-        "app.services.auto_backup.AutoBackupService.backup_before_change", _backup
-    )
+    monkeypatch.setattr("app.services.auto_backup.AutoBackupService.backup_before_change", _backup)
 
     out = await svc.reconcile_device(world.device, _NoFullConfigPush(world.box))
 
     assert out["push_status"] == "failed"
     assert "Drift auto-remediation is not available" in out["push_error"]
+    # Owner decision (a), 2026-12-10: drift is a record only; the gateway pages do it.
+    assert RECORDS_ONLY in out["push_error"]
     assert backups == [], "no pre-change backup for a push that cannot happen"
     assert dc.pushed_at is None and not dc.pushed_config
     assert await _ledger(db_session) == []
@@ -599,8 +602,10 @@ async def test_a_bulk_config_push_that_cannot_apply_contacts_nothing(
 
     monkeypatch.setattr(bulk, "_adapter_for_device", lambda _d: _NoFullConfigPush(world.box))
 
-    with pytest.raises(FullConfigPushUnsupported, match="Bulk config push is not available"):
+    with pytest.raises(FullConfigPushUnsupported, match="Bulk config push is not available") as e:
         await bulk._push_config_to_device(db_session, world.device, None)
+    # Owner decision (a), 2026-12-10: bulk config push is a record only.
+    assert RECORDS_ONLY in str(e.value) and "Firewall > Orchestration" in str(e.value)
 
     assert world.box.entered == 0
     assert await _ledger(db_session) == []

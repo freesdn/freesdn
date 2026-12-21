@@ -22,6 +22,7 @@ import { RoutingConfigSection } from './config/RoutingConfigSection';
 import { AnnouncementsConfigSection } from './config/AnnouncementsConfigSection';
 import { SecurityConfigSection } from './config/SecurityConfigSection';
 import { SystemConfigSection } from './config/SystemConfigSection';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 export interface PBXConfigTabProps {
   fullConfig: any;
@@ -36,12 +37,14 @@ export function PBXConfigTab({
   isSyncing,
   onSync,
 }: PBXConfigTabProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold">{t('PBXConfigTab.heading')}</h3>
+          <h2 className="text-lg font-semibold">{t('PBXConfigTab.heading')}</h2>
           <p className="text-sm text-muted-foreground">
             {t('PBXConfigTab.description')}
             {fullConfig?.synced_at && (

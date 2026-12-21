@@ -46,7 +46,8 @@ from app.core.backup_downloads import DownloadPool
 from app.core.config import get_settings
 from app.core.dependencies import CurrentUser, is_unscoped_org_admin, is_unscoped_superuser
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES
-from app.core.site_access import assert_can_access_site
+from app.core.site_access import assert_can_access_site, reachable_site_ids
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
 from app.models.core import Site
@@ -70,6 +71,7 @@ from app.schemas.backup import (
     SupportedStorageTypes,
 )
 from app.schemas.vault_export_openapi import vault_consumption_openapi
+from app.services.audit import AuditAction, AuditService, ResourceType
 from app.services.backup import (
     SUPPORTED_STORAGE_TYPES,
     BackupInputError,
@@ -219,7 +221,7 @@ async def create_storage_location(
     except ValueError as exc:
         # _validate_endpoint_url SSRF rejection bubbles as ValueError.
         # Translate to 400 so the FE can show a clear error.
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc)))
 
 
 @storage_router.patch("/{location_id}", response_model=StorageLocationResponse)
@@ -240,7 +242,7 @@ async def update_storage_location(
             location_id, **data.model_dump(exclude_unset=True)
         )
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))) from None
     if not loc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
     return loc
@@ -458,6 +460,10 @@ async def import_config(
             overwrite_existing=overwrite_existing,
             organization_id=org_id,
         )
+    except HTTPException:
+        # An answer of its own: a controller being written to refused its new settings
+        # (503, Retry-After), nothing applied.
+        raise
     except Exception as exc:
         # The request dependency rolls back the transaction. Do not let an
         # unexpected database/parser failure reach traceback-reporting middleware.
@@ -542,7 +548,7 @@ async def create_schedule(
     try:
         return await BackupService(session).create_schedule(**dump)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from exc
 
 
 @router.put("/schedules/{schedule_id}", response_model=BackupScheduleResponse)
@@ -567,7 +573,7 @@ async def update_schedule(
     try:
         s = await BackupService(session).update_schedule(schedule_id, **updates)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from exc
     if not s:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
     return s
@@ -611,7 +617,7 @@ async def toggle_schedule(
     try:
         s = await BackupService(session).toggle_schedule(schedule_id, body.is_enabled)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from exc
     if not s:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
     return {"ok": True}
@@ -662,13 +668,17 @@ async def restore_backup(
     except ValueError as e:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            backup_failure_detail(e, "Backup restore input or storage configuration is invalid."),
+            reply_text(
+                backup_failure_detail(
+                    e, "Backup restore input or storage configuration is invalid."
+                )
+            ),
         ) from None
     except Exception as exc:
         log.error("Backup restore failed for org=%s (%s)", org_id, type(exc).__name__)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            backup_failure_detail(exc, "Backup restore failed"),
+            reply_text(backup_failure_detail(exc, "Backup restore failed")),
         ) from None
 
 
@@ -692,7 +702,8 @@ async def preview_backup_manifest(
         )
     except ValueError as e:
         raise HTTPException(
-            status.HTTP_404_NOT_FOUND, backup_failure_detail(e, "Backup manifest is unavailable.")
+            status.HTTP_404_NOT_FOUND,
+            reply_text(backup_failure_detail(e, "Backup manifest is unavailable.")),
         ) from None
     except Exception as exc:
         log.error("Backup manifest failed for org=%s (%s)", org_id, type(exc).__name__)
@@ -743,11 +754,8 @@ async def list_backups(
     # "No backups" and a total of 0 while their own site's backups sat on page
     # 2 -- the rows were not hidden so much as never reached. Filtering in SQL
     # also makes the pagination arithmetic honest again.
-    grants = (
-        list(current_user.accessible_site_ids)
-        if getattr(current_user, "is_site_limited", False)
-        else None
-    )
+    reachable = reachable_site_ids(current_user)
+    grants = list(reachable) if reachable is not None else None
     return await BackupService(session).list_backups(
         site_id=site_id,
         backup_type=backup_type,
@@ -843,7 +851,9 @@ async def create_backup(
         # surface it rather than the generic 500 below, which hides the cause.
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            backup_failure_detail(e, "Backup input or storage configuration is invalid."),
+            reply_text(
+                backup_failure_detail(e, "Backup input or storage configuration is invalid.")
+            ),
         ) from None
     except Exception as exc:
         # Provider/database tracebacks may contain credentials or decrypted
@@ -930,7 +940,7 @@ async def download_backup(
     except HTTPException:
         raise
     except (BackupInputError, BackupArtifactError) as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc))) from None
     except Exception as exc:
         log.error("Backup download failed for org=%s (%s)", org_id, type(exc).__name__)
         raise HTTPException(
@@ -1032,3 +1042,47 @@ async def delete_backup(
     ok = await svc.delete_backup(backup_id)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
+
+
+@router.post("/{backup_id}/forget", status_code=status.HTTP_204_NO_CONTENT)
+async def forget_backup(
+    backup_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
+) -> None:
+    """Remove a backup's record without deleting its file.
+
+    For a record the delete cannot remove: its destination cannot prune, or the file is
+    already gone and the destination answers in a way FreeSDN cannot tell apart from a
+    refused read. FreeSDN does not touch the destination: remove the file there
+    yourself if it is still present. Recorded in the audit log with the file's path.
+    """
+    if not is_unscoped_org_admin(current_user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin required")
+    org_id = _org_id(current_user)
+    svc = BackupService(session)
+    backup = await svc.get_backup_for_organization(backup_id, org_id)
+    if not backup:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
+    name, storage_type, storage_path = backup.name, backup.storage_type, backup.storage_path
+
+    if not await svc.forget_backup(backup_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
+    # In the forgetting transaction: the record goes only with its audit row.
+    await AuditService(session).log(
+        action=AuditAction.DELETE,
+        resource_type=ResourceType.BACKUP,
+        resource_id=backup_id,
+        resource_name=name,
+        actor_id=current_user.id,
+        actor_email=getattr(current_user, "email", None),
+        organization_id=org_id,
+        extra_metadata={
+            "record_only": True,
+            "storage_type": storage_type,
+            "storage_path": storage_path,
+        },
+        tags=["backup", "forget"],
+        strict=True,
+    )
+    await session.commit()

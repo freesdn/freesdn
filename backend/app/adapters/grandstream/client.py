@@ -48,13 +48,20 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 from typing import Any
 from urllib.parse import urlencode
 
 import aiohttp
 
 from app.adapters import io_policy
+from app.adapters.apply_context import (
+    answered_as_refused,
+    count_device_read,
+    count_device_write,
+)
 from app.core.http_client import build_aiohttp_session, checked_connector
+from app.core.url_host import url_host
 
 from .constants import (
     PHONE_API_ACCESS,
@@ -71,8 +78,11 @@ from .constants import (
     PHONE_API_GET_SYSTEM_STATUS,
     PHONE_API_GET_TIME,
     PHONE_API_MAKE_CALL,
+    PHONE_API_MPK_DOWNLOAD,
+    PHONE_API_MPK_SAVE,
     PHONE_API_PHONE_OPERATION,
     PHONE_API_SYS_OPERATION,
+    PHONE_DEFAULT_HTTPS_PORT,
     PHONE_DEFAULT_PORT,
     PHONE_DEFAULT_USERNAME,
     PHONE_KEEPALIVE_INTERVAL,
@@ -83,6 +93,7 @@ from .exceptions import (
     GrandstreamApiError,
     GrandstreamAuthError,
     GrandstreamConnectionError,
+    GrandstreamUnsettledWriteError,
 )
 from .models import (
     PhoneInfo,
@@ -98,11 +109,40 @@ logger = logging.getLogger("freesdn.adapters.grandstream.client")
 #: surfaced so the staged change becomes ``reconciliation_required`` rather than
 #: being silently applied twice.
 _IDEMPOTENT_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
+#: A POST that changes nothing on the phone: counted as a read (row 142).
+_READ_POST_PATHS: frozenset[str] = frozenset({PHONE_API_GET_PHONE_STATUS})
 
 
 def _sha256_hex(value: str) -> str:
     """sjcl-compatible: hex-encoded SHA-256."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+# "day", "days" or the phone's own "day(s)"; "min", "minutes" or "minute(s)".
+_UPTIME_DAYS = re.compile(r"(\d+)\s*day(?:s|\(s\))?,?\s*")
+_UPTIME_HOURS = re.compile(r"(\d+):\s*(\d+)")
+_UPTIME_MINUTES = re.compile(r"(\d+)\s*min(?:ute)?(?:s|\(s\))?")
+
+
+def uptime_seconds(text: str) -> int:
+    """The phone's uptime text (``api-get_time``) in seconds; 0 when unreadable.
+
+    The lab GXP2170 (firmware 1.0.11.106) writes hours and minutes, " 2: 7" (it read
+    " 2:14" 75 s after " 2:13", 2026-12-09), and "8 minute(s)" in its first hour: after
+    a reboot the phone row kept the uptime it had before, because only "8 min" was read.
+    BusyBox's "N days," and "N min" forms are read as well.
+    """
+    rest = text.strip()
+    total = 0
+    days = _UPTIME_DAYS.match(rest)
+    if days:
+        total += int(days.group(1)) * 86400
+        rest = rest[days.end() :]
+    if hours := _UPTIME_HOURS.fullmatch(rest):
+        return total + int(hours.group(1)) * 3600 + int(hours.group(2)) * 60
+    if minutes := _UPTIME_MINUTES.fullmatch(rest):
+        return total + int(minutes.group(1)) * 60
+    return total
 
 
 class GrandstreamPhoneClient:
@@ -130,7 +170,7 @@ class GrandstreamPhoneClient:
         password: str,
         *,
         username: str = PHONE_DEFAULT_USERNAME,
-        port: int = PHONE_DEFAULT_PORT,
+        port: int | None = None,
         use_ssl: bool = True,
         verify_ssl: bool = False,
         acknowledge_plaintext: bool = False,
@@ -145,13 +185,18 @@ class GrandstreamPhoneClient:
         from app.adapters.base import validate_host
 
         self.host = validate_host(host)
+        # No port given: the scheme's own. A fixed 80 sent every HTTPS phone (the
+        # default) a TLS handshake on its HTTP port, so no phone action ever reached
+        # a phone that serves HTTPS (the lab GXP2170, 2026-12-09).
+        if port is None:
+            port = PHONE_DEFAULT_HTTPS_PORT if use_ssl else PHONE_DEFAULT_PORT
         self.port = port
         self.username = username
         self.password = password
         self.use_ssl = use_ssl
 
         self._scheme = "https" if use_ssl else "http"
-        self._base_url = f"{self._scheme}://{self.host}:{self.port}"
+        self._base_url = f"{self._scheme}://{url_host(self.host)}:{self.port}"
 
         self._session: aiohttp.ClientSession | None = None
         self._connected = False
@@ -346,6 +391,10 @@ class GrandstreamPhoneClient:
     async def _login(self) -> None:
         """Run the 3-step challenge-response auth."""
         assert self._session is not None
+        # A login starts from no session: with an ended session's cookies still in the
+        # jar the phone refuses the challenge with 403, so the re-login after an expired
+        # or ended session never got through (lab GXP2170, 2026-12-09).
+        self._session.cookie_jar.clear()
 
         # Step 1 — access challenge. Body must be ``access=sha256_hex(username)``.
         try:
@@ -448,6 +497,35 @@ class GrandstreamPhoneClient:
         json_body: list | dict | None = None,
         include_sid: bool = False,
     ) -> dict[str, Any] | list | str:
+        """``_request_uncounted``, a write counted for the staged apply that sends it
+        (``count_device_write``) and a read that fails before the apply sent any write
+        marked as such (``count_device_read``): phone writes were not counted, so a
+        config save the phone answered in words FreeSDN does not read (not its JSON
+        ``success``) was recorded failed, though the phone may have saved it (row 142).
+        An answer that says it saved nothing is refused (``answered_as_refused``)."""
+        send = self._request_uncounted(
+            method,
+            path,
+            data=data,
+            params=params,
+            json_body=json_body,
+            include_sid=include_sid,
+        )
+        verb = method.upper()
+        if verb in _IDEMPOTENT_METHODS or (verb == "POST" and path in _READ_POST_PATHS):
+            return await count_device_read(send)
+        return await count_device_write(send)
+
+    async def _request_uncounted(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: list | dict | None = None,
+        include_sid: bool = False,
+    ) -> dict[str, Any] | list | str:
         """Send an authenticated request to the phone.
 
         The phone sets two cookies at dologin time:
@@ -538,16 +616,28 @@ class GrandstreamPhoneClient:
                         headers=self._headers(),
                     )
                 async with req as resp:
-                    if resp.status == 401:
+                    # 401: the session expired. 403: another client of the same user
+                    # logged out, which ends every session of that user (lab GXP2170,
+                    # 2026-12-09): FreeSDN's own phone poll did, mid-way through a key
+                    # write, and the write's undo was refused. Neither request was acted
+                    # on (the refused save left the key as it was), so log in again and
+                    # send it once more.
+                    if resp.status in (401, 403):
                         if attempt == 1:
-                            # Try to recover by re-logging-in once.
                             with contextlib.suppress(Exception):
                                 await self._login()
                             continue
-                        raise GrandstreamAuthError("Phone session expired")
+                        if resp.status == 401:
+                            raise GrandstreamAuthError("Phone session expired")
 
                     if resp.status >= 400:
-                        raise GrandstreamApiError(
+                        # A write answered with a server error may have been made:
+                        # only a 4xx refuses it (SORT E80; ``http_answer_verdict``).
+                        writes = not is_idempotent and path not in _READ_POST_PATHS
+                        unsettled = writes and resp.status >= 500
+                        raise (
+                            GrandstreamUnsettledWriteError if unsettled else GrandstreamApiError
+                        )(
                             f"Phone API error: HTTP {resp.status}",
                             status_code=resp.status,
                         )
@@ -623,6 +713,9 @@ class GrandstreamPhoneClient:
                 "AccountRegisteredServer5",
                 "AccountRegistered6",
                 "AccountRegisteredServer6",
+                # The program (firmware) version: the login reply's "ver" is 0.0.0.0
+                # on the lab GXP2170 (firmware 1.0.11.106, 2026-12-09).
+                "68",
                 # The SIP user IDs for accounts 1-6
                 "35",
                 "404",
@@ -694,6 +787,8 @@ class GrandstreamPhoneClient:
         if isinstance(result, dict):
             ok = result.get("response") == "success"
             if not ok:
+                # The phone's own answer: it saved nothing (row 142).
+                answered_as_refused()
                 from app.modules.voip.setting_secrets import secret_values, shown_provider_text
 
                 # The reply can echo the values written, a SIP password among
@@ -749,11 +844,13 @@ class GrandstreamPhoneClient:
         if isinstance(sys_resp, dict):
             system_processes = sys_resp.get("results", []) or []
 
+        login_ver = self._ver if self._ver and self._ver != "0.0.0.0" else ""
         info = PhoneInfo(
             mac_address=self._mac or "",
             model=config.get("phone_model", ""),
-            firmware_version=self._ver or "",
+            firmware_version=config.get("68", "") or login_ver,
             ip_address=self.host,
+            uptime=uptime_seconds(uptime_str),
         )
 
         accounts: list[SIPAccountStatus] = []
@@ -931,23 +1028,62 @@ class GrandstreamPhoneClient:
             return resp.get("response") == "success"
         return False
 
-    async def phone_operation(self, op: str, **kwargs: Any) -> bool:
-        """Drive in-call operations: answer / hangup / hold / unhold / transfer.
+    async def phone_operation(self, op: str, arg: str = "") -> bool:
+        """An in-call operation on the phone: ``ANSWER``, ``HANGUP`` or ``HOLD``.
 
-        ``op`` is one of: ``ANSWER``, ``HANGUP``, ``HOLD``, ``UNHOLD``,
-        ``TRANSFER``, ``CONFERENCE``, ``DTMF``. Extra args depend on op:
-            phone_operation("TRANSFER", number="201")
-            phone_operation("DTMF", digit="5")
+        The phone's call API is a form post of ``cmd``, ``arg`` and the session id, as
+        its own web app sends it. This sent JSON ``{"request": "ANSWER"}``, which the
+        lab GXP2170 (firmware 1.0.11.106) refused (2026-12-09). ``acceptcall`` answered
+        a ringing line there; ``endcall`` and ``holdcall`` are the commands in the
+        phone's web app. Nothing else is offered: transfer, conference and DTMF had no
+        command behind them.
         """
-        payload = {"request": op.upper(), **kwargs}
+        cmd = _PHONE_OPERATION_COMMANDS.get(op.upper())
+        if cmd is None:
+            raise ValueError(f"Phone operation {op!r} is not supported")
         resp = await self._request(
             "POST",
             PHONE_API_PHONE_OPERATION,
-            json_body=payload,
+            data={"cmd": cmd, "arg": arg, "sid": ""},
         )
         if isinstance(resp, dict):
             return resp.get("response") == "success"
         return False
+
+    async def get_line_keys(self) -> list[dict[str, Any]]:
+        """The phone's live key table, as its key manager holds it.
+
+        ``api-mpk_download?type=1&page=0`` answers ``{"results": [...]}``, one row per key
+        with ``VKID`` (the key number), ``TypeMode``, ``Account``, ``Description``,
+        ``ValueName``, ``Priority`` and ``Locked``: all 48 keys of the lab GXP2170
+        (firmware 1.0.11.106, 2026-12-09) in that one page. ``TypeMode`` uses the key
+        table's own mode numbers (``provisioner.LINE_KEY_TABLE_MODES``).
+        """
+        resp = await self._request("GET", PHONE_API_MPK_DOWNLOAD, params={"type": "1", "page": "0"})
+        rows = resp.get("results") if isinstance(resp, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise GrandstreamApiError("Phone did not return its key table")
+        return [dict(row) for row in rows if isinstance(row, dict)]
+
+    async def save_line_keys(self, rows: list[dict[str, Any]]) -> bool:
+        """Save the whole key table, as the phone's web app does (``api-save_mpk``).
+
+        The only key write the lab GXP2170 acts on at once: it updates the live keys and
+        the config together. Writing the same keys' P-values with ``set_config`` is
+        stored, but the keys stay as they were (lab, 2026-12-09).
+        """
+        resp = await self._request("POST", PHONE_API_MPK_SAVE, json_body=rows)
+        if isinstance(resp, dict) and resp.get("response") == "success":
+            return True
+        if isinstance(resp, dict):
+            # The phone's own answer: it saved nothing (row 142).
+            answered_as_refused()
+        logger.warning("Phone %s refused the key table save", self.host)
+        return False
+
+
+# FreeSDN's in-call operations -> the phone's call API commands (see phone_operation).
+_PHONE_OPERATION_COMMANDS = {"ANSWER": "acceptcall", "HANGUP": "endcall", "HOLD": "holdcall"}
 
 
 def _account_user_pvalue(account_idx: int) -> str:

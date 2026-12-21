@@ -114,3 +114,16 @@ def test_endpoints_gate_on_the_implemented_sets():
         assert "IMPLEMENTED_TRIGGER_TYPES" in src or "implemented_action_types" in src, (
             listing.__name__
         )
+
+
+@pytest.mark.parametrize(
+    "name", ["handle_llm_classify", "handle_llm_extract", "handle_llm_summarize"]
+)
+async def test_an_llm_action_that_fails_says_so(name: str) -> None:
+    """An LLM action that could not run answers ``success: False``, the way the
+    engine reads a failure: its history is not green and the chain stops."""
+    import app.services.automation_llm as llm
+
+    answer = await getattr(llm, name)({"__context__": {}, "input_fields": "not a list"})
+
+    assert answer["success"] is False and answer["error"]

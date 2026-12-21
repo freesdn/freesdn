@@ -19,7 +19,6 @@ from app.db.session import create_test_engine, get_session
 from app.main import app
 from app.models.api_keys import APIKey, generate_api_key
 from app.models.core import Organization, TokenRevocation, User, UserSession
-from app.models.security_audit import AuditLogRecord
 from app.services.backup import BackupService
 from app.services.backup_contributors import (
     BackupArchive,
@@ -236,7 +235,6 @@ async def test_queued_administrator_revalidates_authority(monkeypatch, request, 
                     await asyncio.gather(pending, return_exceptions=True)
     finally:
         async with AsyncSession(engine) as cleanup:
-            await cleanup.execute(delete(AuditLogRecord).where(AuditLogRecord.actor_id == str(actor_id)))
             await cleanup.execute(delete(APIKey).where(APIKey.user_id == actor_id))
             await cleanup.execute(delete(UserSession).where(UserSession.user_id == actor_id))
             await cleanup.execute(delete(User).where(User.id.in_([actor_id, target_id])))

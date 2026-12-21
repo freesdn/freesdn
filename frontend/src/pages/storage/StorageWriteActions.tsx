@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Storage write actions: snapshot, dataset create, scrub, snapshot delete.
+ * Storage write actions: pool create, snapshot, dataset create, scrub, snapshot delete.
  *
  * Every one STAGES a change (never touches the appliance directly) via
  * ``POST /gateway-storage/{id}/changes/{feature}``, and the operator applies it
@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { Trans, useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Camera, Database, Play, Trash2 } from 'lucide-react';
+import { AlertTriangle, Camera, Database, HardDrive, Play, Trash2 } from 'lucide-react';
 import { FormDialog } from '@/components/ui/form-dialog';
 import {
   FormControl,
@@ -43,8 +43,11 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { stageStorageChange } from '@/lib/api';
 import { pendingChangesQueryKey } from '@/components/gateways/PendingChangesDrawer';
-import type { StorageDataset, StoragePool, StorageSnapshot } from '@/lib/api';
+import type { StorageDataset, StorageDisk, StoragePool, StorageSnapshot } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { formatBytes } from '@/lib/bytes';
+import { candidateDisks, diskChoice, exportedPoolDisks, layoutMin, MAX_POOL_DISKS, POOL_LAYOUTS, poolNameProblem } from './poolCreate';
 
 // A ZFS snapshot/dataset name segment: TrueNAS accepts a conservative set, and
 // the backend re-validates -- this catches the obvious typo before a round trip.
@@ -142,7 +145,7 @@ export function SnapshotDatasetDialog({
               <FormItem>
                 <FormLabel>{t('snapshotDialog.nameLabel')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="freesdn-20260824-1830" {...field} />
+                  <Input verbatim placeholder="freesdn-20260824-1830" {...field} />
                 </FormControl>
                 <FormDescription>
                   <Trans
@@ -240,7 +243,7 @@ export function CreateDatasetDialog({
               <FormItem>
                 <FormLabel>{t('datasetDialog.pathLabel')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="backups" {...field} />
+                  <Input verbatim placeholder="backups" {...field} />
                 </FormControl>
                 <FormDescription>
                   <Trans
@@ -267,6 +270,161 @@ export function CreateDatasetDialog({
                 <FormControl>
                   <Input placeholder={t('datasetDialog.commentPlaceholder')} {...field} />
                 </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        </>
+      )}
+    </FormDialog>
+  );
+}
+
+// ── create a pool ───────────────────────────────────────────────────────
+
+const poolSchema = (t: TFunction) =>
+  z
+    .object({
+      name: z.string(),
+      layout: z.enum(['STRIPE', 'MIRROR', 'RAIDZ1', 'RAIDZ2', 'RAIDZ3']),
+      disks: z.array(z.string()).max(MAX_POOL_DISKS),
+    })
+    .superRefine((v, ctx) => {
+      const problem = poolNameProblem(v.name);
+      if (problem) ctx.addIssue({ code: 'custom', path: ['name'], message: t(`poolDialog.nameErrors.${problem}`) });
+      const min = layoutMin(v.layout);
+      if (v.disks.length < min) {
+        ctx.addIssue({ code: 'custom', path: ['disks'], message: t('poolDialog.tooFewDisks', { count: min, layout: t(`poolDialog.layouts.${v.layout}`) }) });
+      }
+    });
+type PoolValues = z.infer<ReturnType<typeof poolSchema>>;
+
+/**
+ * One data vdev from disks no pool uses (storage.pool create). TrueNAS checks the disks again when the change is
+ * applied and refuses the whole change, with nothing written, when one is in use. No encryption, no extra vdevs.
+ */
+export function CreatePoolDialog({
+  controllerId,
+  disks,
+  open,
+  onOpenChange,
+  onStaged,
+}: {
+  controllerId: string;
+  disks: StorageDisk[];
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  onStaged: () => void;
+}) {
+  const { t } = useTranslation('storage');
+  const schema = useMemo(() => poolSchema(t), [t]);
+  const stage = useStageStorage(controllerId, onStaged);
+  const candidates = candidateDisks(disks);
+  const exported = exportedPoolDisks(disks);
+  const unconfirmed = candidates.some((d) => diskChoice(d) === 'unconfirmed');
+
+  return (
+    <FormDialog<PoolValues>
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('poolDialog.title')}
+      description={t('poolDialog.description')}
+      schema={schema}
+      defaultValues={{ name: '', layout: candidates.length >= 2 ? 'MIRROR' : 'STRIPE', disks: [] }}
+      submitLabel={t('poolDialog.submit')}
+      onSubmit={async (values) => {
+        const name = values.name.trim();
+        await stage(
+          { feature: 'storage.pool', operation: 'create', payload: { name, layout: values.layout, disks: values.disks } },
+          t('poolDialog.staged', { pool: name }),
+        );
+      }}
+    >
+      {(form) => (
+        <>
+          <FormField
+            control={form.control}
+            name="name"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('poolDialog.nameLabel')}</FormLabel>
+                <FormControl>
+                  <Input verbatim placeholder="tank" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="layout"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('poolDialog.layoutLabel')}</FormLabel>
+                <Select value={field.value} onValueChange={field.onChange}>
+                  <FormControl>
+                    <SelectTrigger aria-label={t('poolDialog.layoutLabel')}><SelectValue /></SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    {POOL_LAYOUTS.map((l) => (
+                      <SelectItem key={l.value} value={l.value}>
+                        {t(`poolDialog.layouts.${l.value}`)} · {t('poolDialog.minDisks', { count: l.min })}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FormDescription>{t(`poolDialog.layoutHelp.${field.value}`)}</FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="disks"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('poolDialog.disksLabel')}</FormLabel>
+                {unconfirmed && (
+                  <p className="flex items-start gap-2 text-xs text-warning">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                    <span>{t('poolDialog.unconfirmed')}</span>
+                  </p>
+                )}
+                {candidates.length === 0 && exported.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">{t('poolDialog.noDisks')}</p>
+                ) : (
+                  <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border p-2">
+                    {candidates.map((d) => {
+                      const checked = field.value.includes(d.name);
+                      return (
+                        <label key={d.name} className="flex cursor-pointer items-center gap-3 rounded px-2 py-1.5 hover:bg-muted/50">
+                          <Checkbox
+                            checked={checked}
+                            aria-label={d.name}
+                            onCheckedChange={(on) => field.onChange(on === true ? [...field.value, d.name] : field.value.filter((n) => n !== d.name))}
+                          />
+                          <span className="font-mono text-sm">{d.name}</span>
+                          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={[d.type, d.model].filter(Boolean).join(' · ')}>{[d.type, d.model].filter(Boolean).join(' · ')}</span>
+                          <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(d.size, { decimals: 1, fixed: true, iec: true })}</span>
+                        </label>
+                      );
+                    })}
+                    {exported.map((d) => (
+                      <div key={d.name} className="flex items-start gap-3 rounded px-2 py-1.5 opacity-70">
+                        <Checkbox checked={false} disabled aria-label={d.name} className="mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-3">
+                            <span className="font-mono text-sm">{d.name}</span>
+                            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={[d.type, d.model].filter(Boolean).join(' · ')}>{[d.type, d.model].filter(Boolean).join(' · ')}</span>
+                            <span className="text-xs tabular-nums text-muted-foreground">{formatBytes(d.size, { decimals: 1, fixed: true, iec: true })}</span>
+                          </div>
+                          <p className="text-xs text-warning">{t('poolDialog.exportedPool', { pool: d.exported_pool })}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <FormDescription>{t('poolDialog.disksHelp')}</FormDescription>
                 <FormMessage />
               </FormItem>
             )}
@@ -377,4 +535,4 @@ export function DeleteSnapshotDialog({
   );
 }
 
-export const StorageActionIcons = { Camera, Database, Play, Trash2 };
+export const StorageActionIcons = { Camera, Database, HardDrive, Play, Trash2 };

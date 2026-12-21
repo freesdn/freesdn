@@ -148,7 +148,19 @@
       },
       "accent": {
         "title": "Color de acento",
-        "description": "Personaliza el color principal usado en botones, enlaces, selecciones y la barra lateral en toda la aplicación"
+        "description": "Personaliza el color principal usado en botones, enlaces, selecciones y la barra lateral en toda la aplicación",
+        "presets": {
+          "blue": "Azul empresarial",
+          "indigo": "Índigo",
+          "violet": "Violeta",
+          "emerald": "Esmeralda",
+          "teal": "Verde azulado",
+          "amber": "Ámbar",
+          "rose": "Rosa",
+          "orange": "Naranja",
+          "cyan": "Cian",
+          "slate": "Pizarra"
+        }
       },
       "preview": {
         "title": "Vista previa en vivo",
@@ -184,11 +196,14 @@
         "title": "Base de datos",
         "postgresVersion": "Versión de PostgreSQL",
         "connectionPool": "Grupo de conexiones",
-        "connectionPoolValue": "20 + 30 de desbordamiento",
+        "connectionPoolValue": "{{size}} + {{overflow}} de reserva por proceso",
         "schemas": "Esquemas",
-        "enabled": "Habilitado"
+        "enabled": "Habilitado",
+        "logdbNotInstalled": "No instalada",
+        "logdbNotAnswering": "No responde"
       },
       "cacheQueue": {
+        "cache": "Caché",
         "title": "Caché y cola",
         "celeryWorkers": "Procesos de Celery",
         "workersActive": "{{workers}} activos",
@@ -199,7 +214,6 @@
       "runtime": {
         "title": "Tiempo de ejecución",
         "uptime": "Tiempo activo",
-        "apiRoutes": "Rutas de la API",
         "modulesLoaded": "Módulos cargados",
         "adapters": "Adaptadores"
       },
@@ -304,10 +318,10 @@
     },
     "providers": {
       "openai": {
-        "description": "Modelos de las series GPT-4o y GPT-4 mediante la API de OpenAI"
+        "description": "Modelos GPT mediante la API de OpenAI"
       },
       "anthropic": {
-        "description": "Modelos de la serie Claude 3 mediante la API de Anthropic"
+        "description": "Modelos Claude mediante la API de Anthropic"
       },
       "ollama": {
         "description": "Modelos de código abierto alojados localmente mediante Ollama"
@@ -320,11 +334,11 @@
     },
     "fields": {
       "apiKey": "Clave de API",
-      "apiKeyPlaceholder": "Ingresa la clave de API...",
+      "apiKeyPlaceholder": "Ingresa la clave de API…",
       "apiKeyHint": "Déjalo en blanco para conservar la clave existente",
       "baseUrl": "URL base",
       "defaultModel": "Modelo predeterminado",
-      "defaultModelPlaceholder": "Selecciona el modelo predeterminado..."
+      "defaultModelPlaceholder": "Selecciona el modelo predeterminado…"
     },
     "test": {
       "success": "Conexión exitosa",
@@ -335,7 +349,8 @@
       "save": "Guardar",
       "testConnection": "Probar conexión",
       "configureApiKeyFirst": "Configura primero la clave de API",
-      "update": "Actualizar"
+      "update": "Actualizar",
+      "openProviderDocs": "Abrir la página de claves de {{name}} en una pestaña nueva"
     },
     "errors": {
       "saveFailed": "Error al guardar la configuración",
@@ -392,9 +407,10 @@
     },
     "models": {
       "live": "{{count}} modelos listados por tu clave de API",
+      "live_one": "{{count}} modelo listado por tu clave de API",
       "fallbackHint": "Lista integrada: anade una clave de API, o revisa la conectividad, para cargar los modelos que tu clave permite",
       "refresh": "Actualizar",
-      "loading": "Cargando modelos..."
+      "loading": "Cargando modelos…"
     }
   },
   "APIKeysTab": {
@@ -633,7 +649,7 @@
       "disabled": "Deshabilitados"
     },
     "toolbar": {
-      "searchPlaceholder": "Filtrar módulos...",
+      "searchPlaceholder": "Filtrar módulos…",
       "categoryPlaceholder": "Categoría",
       "allCategories": "Todas las categorías",
       "refresh": "Actualizar"
@@ -658,6 +674,7 @@
     },
     "footer": {
       "count": "{{shown}} de {{total}} módulos",
+      "count_one": "{{shown}} de {{total}} módulo",
       "filtered": "(filtrado)"
     },
     "dialog": {
@@ -697,7 +714,10 @@
     "channels": {
       "email": "Correo",
       "slack": "Slack",
-      "in_app": "En la app"
+      "in_app": "En la app",
+      "webhook": "Webhook",
+      "sms": "SMS",
+      "teams": "Teams"
     },
     "general": {
       "title": "Preferencias generales",
@@ -791,6 +811,12 @@
       "manage": {
         "title": "Gestionar proveedores",
         "description": "Configuración completa de proveedores, consola de pruebas, diagnósticos de estado y herramientas de depuración."
+      },
+      "ownerCheck": {
+        "title_one": "{{count}} proveedor necesita una revisión del propietario",
+        "title_other": "{{count}} proveedores necesitan una revisión del propietario",
+        "description": "Un proveedor sin organización pudo pertenecer a una organización eliminada. Un superadministrador lo confirma como proveedor de la plataforma o lo elimina.",
+        "link": "Revisar proveedores"
       }
     },
     "loadError": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos.",
@@ -812,7 +838,9 @@
       "rotateTitle": "Rotar el secreto de cliente",
       "cancel": "Cancelar",
       "deleting": "Eliminando…",
-      "deleteApp": "Eliminar aplicación"
+      "deleteApp": "Eliminar aplicación",
+      "rotateConfirm": "Rotar secreto",
+      "rotating": "Rotando…"
     },
     "status": {
       "inactive": "Inactiva"
@@ -871,6 +899,10 @@
       "title": "Eliminar aplicación OAuth2",
       "description": "Esta aplicación se desactivará y todos los tokens emitidos se revocarán de inmediato."
     },
+    "rotateDialog": {
+      "title": "Rotar el secreto de cliente",
+      "description": "El secreto actual deja de funcionar de inmediato, así que cada cliente que lo use necesita el nuevo. Los tokens ya emitidos siguen siendo válidos hasta que caduquen. El nuevo secreto se muestra una sola vez."
+    },
     "validation": {
       "nameRequired": "El nombre de la aplicación es obligatorio",
       "uriRequired": "Se requiere una URI",
@@ -907,7 +939,10 @@
       "urlPlaceholder": "https://example.com/plugin.zip",
       "restartRequired": {
         "title": "Instalado. Reinicia la API para terminar.",
-        "body": "Esta version cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva version, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+        "body": "Esta versión cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva versión, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+      },
+      "installed": {
+        "title": "Instalado. Lea la nota de abajo."
       }
     },
     "capabilities": {
@@ -950,7 +985,7 @@
       },
       "updates": {
         "title": "Actualizaciones",
-        "description": "Version mas reciente disponible"
+        "description": "Versión más reciente disponible"
       }
     },
     "searchPlaceholder": "Buscar complementos por nombre o descripción…",
@@ -959,11 +994,12 @@
       "description": "Instala un archivo ZIP de complemento para ampliar la funcionalidad de FreeSDN."
     },
     "itemName": "complemento",
-    "confirmBulkUninstall": "¿Desinstalar {{count}} complemento(s)?",
+    "confirmBulkUninstall_one": "¿Desinstalar {{count}} complemento?",
+    "confirmBulkUninstall_other": "¿Desinstalar {{count}} complementos?",
     "uninstallDialog": {
       "title": "¿Desinstalar complemento?",
-      "description": "Esto llama al hook de desinstalacion del complemento y elimina sus archivos en todas partes. Sus ajustes guardados, incluidas las credenciales, se conservan para que una reinstalacion retome donde lo dejaste.",
-      "purgeLabel": "Eliminar tambien los ajustes y credenciales de este complemento",
+      "description": "Esto llama al hook de desinstalación del complemento y elimina sus archivos en todas partes. Sus ajustes guardados, incluidas las credenciales, se conservan para que una reinstalación retome donde lo dejaste.",
+      "purgeLabel": "Eliminar también los ajustes y credenciales de este complemento",
       "purgeHint": "Para todas las organizaciones, no solo la tuya. Elige esto cuando hayas terminado con el complemento, no cuando estes diagnosticando un problema."
     },
     "errors": {
@@ -992,7 +1028,7 @@
     },
     "settings": {
       "title": "Ajustes",
-      "loading": "Cargando ajustes...",
+      "loading": "Cargando ajustes…",
       "save": "Guardar ajustes",
       "saveFailed": "No se pudieron guardar los ajustes",
       "savedOk": "Guardado.",
@@ -1017,7 +1053,8 @@
       "description": "Esto llama al hook de desinstalación de cada complemento y elimina sus archivos en todas partes. Sus ajustes guardados, incluidas las credenciales, se conservan para que una reinstalación retome donde lo dejaste.",
       "action_one": "Desinstalar complemento",
       "action_other": "Desinstalar complementos"
-    }
+    },
+    "enableOvertaken": "Otra solicitud lo volvió a desactivar mientras se iniciaba. Actívelo de nuevo si todavía lo quiere activo."
   },
   "SSOSettingsPage": {
     "header": {
@@ -1029,7 +1066,8 @@
     "confirmDelete": "¿Eliminar el proveedor de SSO \"{{name}}\"?",
     "status": {
       "active": "Activo",
-      "disabled": "Deshabilitado"
+      "disabled": "Deshabilitado",
+      "testing": "En pruebas"
     },
     "columns": {
       "provider": "Proveedor",

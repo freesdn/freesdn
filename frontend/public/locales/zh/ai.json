@@ -7,7 +7,7 @@
       "result": "结果"
     },
     "message": {
-      "usingTools": "正在使用工具..."
+      "usingTools": "正在使用工具…"
     },
     "conversation": {
       "untitled": "新对话",
@@ -34,12 +34,13 @@
       "switchHealth": "检查 switch-core-01 的健康状况"
     },
     "status": {
-      "thinking": "思考中...",
+      "thinking": "思考中…",
       "sendFailed": "消息发送失败"
     },
     "input": {
-      "placeholder": "询问有关你的网络的问题...",
-      "hint": "按 Enter 发送"
+      "placeholder": "询问有关你的网络的问题…",
+      "hint": "按 Enter 发送",
+      "send": "发送"
     },
     "deleteDialog": {
       "title": "删除对话？",

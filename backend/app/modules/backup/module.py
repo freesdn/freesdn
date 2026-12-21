@@ -61,12 +61,12 @@ class BackupModule(BaseModule):
         """Return the module manifest."""
         return ModuleManifest(
             id="backup",
-            name="Configuration Backup",
+            name="Configuration backup",
             version="1.1.0",
             description=(
-                "Portable configuration snapshot (sites / controllers / devices / "
-                "users / automation). Not a full-system DR backup — see "
-                "docs.freesdn.org and the pg-backup container for DR."
+                "Portable configuration snapshot (sites, controllers, devices, "
+                "users, automation). Not a full-system backup: for disaster "
+                "recovery see docs.freesdn.org and the pg-backup container."
             ),
             author="FreeSDN Team",
             license="AGPL-3.0-only",
@@ -254,11 +254,12 @@ class BackupModule(BaseModule):
         from app.modules.backup.models import (
             Backup,
             BackupSchedule,
+            BackupScheduleOccurrence,
             RestoreJob,
             StorageLocation,
         )
 
-        return [Backup, BackupSchedule, StorageLocation, RestoreJob]
+        return [Backup, BackupSchedule, BackupScheduleOccurrence, StorageLocation, RestoreJob]
 
     def get_tasks(self) -> dict[str, Callable[..., Any]]:
         """Backup tasks are registered via app.tasks.backup."""

@@ -12,5 +12,5 @@ export const vendorLabels: Record<string, string> = {
   opnsense: 'OPNsense',
   pfsense: 'pfSense',
   mikrotik: 'MikroTik',
-  openwrt: 'OpenWRT',
+  openwrt: 'OpenWrt',
 };

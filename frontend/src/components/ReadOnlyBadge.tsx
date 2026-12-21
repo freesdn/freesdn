@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { Eye } from 'lucide-react';
 import { useUIStore } from '@/stores';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -17,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
  * Must render inside the sidebar's TooltipProvider.
  */
 export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
+  const { t } = useTranslation('common');
   const readOnlyMode = useUIStore((state) => state.readOnlyMode);
   if (!readOnlyMode) return null;
 
@@ -27,14 +29,14 @@ export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
           <TooltipTrigger asChild>
             <Link
               to="/settings/access"
-              aria-label="Read-only mode — device writes are disabled"
+              aria-label={t('ReadOnlyBadge.aria', 'Read-only mode: device writes are off')}
               className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/15 text-warning transition-colors hover:bg-warning/25"
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           </TooltipTrigger>
           <TooltipContent side="right" sideOffset={10}>
-            Read-only — device writes disabled
+            {t('ReadOnlyBadge.tooltip', 'Read only: device writes are off')}
           </TooltipContent>
         </Tooltip>
       </div>
@@ -45,11 +47,11 @@ export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
     <div className="px-3 pt-2">
       <Link
         to="/settings/access"
-        title="Read-only mode — device writes are disabled. Click to change."
-        className="flex w-fit items-center gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-warning transition-colors hover:bg-warning/20"
+        title={t('ReadOnlyBadge.title', 'Read-only mode: device writes are off. Click to change.')}
+        className="flex w-fit items-center gap-1.5 rounded-md bg-warning/10 px-2 py-1 pointer-coarse:min-h-6 text-[10px] font-semibold uppercase tracking-wider text-warning transition-colors hover:bg-warning/20"
       >
         <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
-        Read only
+        {t('ReadOnlyBadge.label', 'Read only')}
       </Link>
     </div>
   );

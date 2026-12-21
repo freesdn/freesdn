@@ -10,6 +10,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
+import { deviceHostValid } from '@/lib/hostUrl';
 import { Server } from 'lucide-react';
 import { FormDialog } from '@/components/ui/form-dialog';
 import {
@@ -38,6 +39,33 @@ interface Controller {
   sync_interval_seconds: number;
   is_active: boolean;
   site_id: string;
+  /** The stored config, secrets redacted (a stored secret reads as a non-empty mask). */
+  config?: Record<string, unknown>;
+  connection_mode?: string;
+}
+
+/**
+ * The secret this controller signs in with, as the backend picks it (controllers.py `_secret_in_use`): the cloud
+ * client secret, a Proxmox API token secret, or the password. A move to a new host, port or scheme needs it again
+ * in the same save: a stored secret is never sent to a new address, and the backend answers 409 without it.
+ */
+export type ControllerSecretKey = 'password' | 'client_secret' | 'token_secret';
+
+export function controllerSecretKey(controller: Pick<Controller, 'controller_type' | 'config' | 'connection_mode'>): ControllerSecretKey {
+  const config = controller.config ?? {};
+  if ((controller.connection_mode ?? config.connection_mode) === 'cloud') return 'client_secret';
+  if ((controller.controller_type || '').toLowerCase() === 'proxmox' && config.token_id) return 'token_secret';
+  return 'password';
+}
+
+const sameHost = (a: string, b: string) =>
+  a.trim().replace(/\.$/, '').toLowerCase() === b.trim().replace(/\.$/, '').toLowerCase();
+
+export function controllerEndpointChanged(
+  controller: Pick<Controller, 'host' | 'port' | 'use_ssl'>,
+  values: { host: string; port: number | string; use_ssl: boolean },
+): boolean {
+  return !sameHost(values.host, controller.host) || Number(values.port) !== controller.port || values.use_ssl !== controller.use_ssl;
 }
 
 interface EditControllerModalProps {
@@ -50,7 +78,11 @@ const buildSchema = (t: (key: string) => string) =>
   z.object({
     name: z.string().trim().min(1, t('EditControllerModal.validation.nameRequired')),
     description: z.string(),
-    host: z.string().trim().min(1, t('EditControllerModal.validation.hostRequired')),
+    host: z
+      .string()
+      .trim()
+      .min(1, t('EditControllerModal.validation.hostRequired'))
+      .refine(deviceHostValid, t('netInput.deviceHost')),
     port: z.coerce
       .number()
       .int()
@@ -61,13 +93,21 @@ const buildSchema = (t: (key: string) => string) =>
     sync_enabled: z.boolean(),
     sync_interval_seconds: z.coerce.number().int().min(60, t('EditControllerModal.validation.minSeconds')),
     is_active: z.boolean(),
+    secret: z.string(),
   });
 type EditFormValues = z.infer<ReturnType<typeof buildSchema>>;
 
 export function EditControllerModal({ controller, open, onOpenChange }: EditControllerModalProps) {
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
-  const schema = buildSchema(t);
+  const secretKey = controller ? controllerSecretKey(controller) : 'password';
+  // Only a secret the controller has stored blocks a move; one with none stored moves freely (as the backend does).
+  const hasStoredSecret = !!controller?.config?.[secretKey];
+  const schema = buildSchema(t).superRefine((values, ctx) => {
+    if (controller && hasStoredSecret && controllerEndpointChanged(controller, values) && !values.secret) {
+      ctx.addIssue({ code: 'custom', path: ['secret'], message: t('EditControllerModal.secret.required') });
+    }
+  });
 
   // Fetch sites for reference (display only · site_id is immutable here)
   const { data: sitesData } = useQuery({
@@ -91,10 +131,14 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
         sync_enabled: data.sync_enabled,
         sync_interval_seconds: data.sync_interval_seconds,
         is_active: data.is_active,
+        // Sent only with a move; an unchanged address keeps the stored secret.
+        ...(data.secret && controllerEndpointChanged(controller, data) ? { [secretKey]: data.secret } : {}),
       });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
+      // The controller's own page is cached for 5 minutes; without this it showed the old name and host.
+      if (controller) queryClient.invalidateQueries({ queryKey: ['controller', controller.id] });
       onOpenChange(false);
     },
   });
@@ -111,6 +155,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
     sync_enabled: controller.sync_enabled,
     sync_interval_seconds: controller.sync_interval_seconds,
     is_active: controller.is_active,
+    secret: '',
   };
 
   return (
@@ -141,7 +186,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
               <FormItem>
                 <FormLabel>{t('EditControllerModal.fields.name')}</FormLabel>
                 <FormControl>
-                  <Input {...field} />
+                  <Input aria-required="true" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -164,7 +209,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
 
           <FormItem>
             <FormLabel>{t('EditControllerModal.fields.site')}</FormLabel>
-            <Input value={siteName} disabled className="bg-muted" />
+            <Input aria-label={t('EditControllerModal.fields.site')} value={siteName} disabled className="bg-muted" />
             <FormDescription>{t('EditControllerModal.descriptions.siteImmutable')}</FormDescription>
           </FormItem>
 
@@ -177,7 +222,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
                   <FormItem>
                     <FormLabel>{t('EditControllerModal.fields.host')}</FormLabel>
                     <FormControl>
-                      <Input {...field} />
+                      <Input aria-required="true" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -191,7 +236,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
                 <FormItem>
                   <FormLabel>{t('EditControllerModal.fields.port')}</FormLabel>
                   <FormControl>
-                    <Input type="number" min={1} max={65535} {...field} />
+                    <Input aria-required="true" type="number" min={1} max={65535} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -214,6 +259,23 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
               </FormItem>
             )}
           />
+
+          {hasStoredSecret && controllerEndpointChanged(controller, form.watch()) && (
+            <FormField
+              control={form.control}
+              name="secret"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t(`EditControllerModal.secret.label.${secretKey}`)}</FormLabel>
+                  <FormControl>
+                    <Input type="password" autoComplete="new-password" aria-required="true" {...field} />
+                  </FormControl>
+                  <FormDescription>{t('EditControllerModal.secret.description')}</FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
 
           <FormField
             control={form.control}

@@ -1,5 +1,5 @@
 gosu 1.20 (upstream commit 29b939aa5bd4), Copyright Tianon Gravi and contributors. Apache-2.0; see LICENSE.
-FreeSDN rebuilds the released source with Go 1.27.4 and the dependency versions in go.mod/go.sum.
+FreeSDN rebuilds the released source with Go 1.27.5 and the dependency versions in go.mod/go.sum.
 This is a FreeSDN build, not an upstream gosu release binary.
 
 Bundled dependency license texts

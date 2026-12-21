@@ -37,6 +37,8 @@ _FEATURE_RISK: dict[str, Risk] = {
     # HA create can immediately start/stop workloads or alter placement.
     "proxmox.ha.resource": Risk.CATASTROPHIC,
     "proxmox.ha.group": Risk.CATASTROPHIC,
+    # A rule moves running guests (a strict node-affinity rule at once).
+    "proxmox.ha.rule": Risk.CATASTROPHIC,
     "proxmox.vm.destroy": Risk.CATASTROPHIC,
     "proxmox.vm.convert_to_template": Risk.CATASTROPHIC,
     "proxmox.vm.stop": Risk.DESTRUCTIVE,

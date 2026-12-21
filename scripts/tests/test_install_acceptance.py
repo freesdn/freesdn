@@ -287,3 +287,28 @@ def test_a_defect_tolerated_job_must_still_have_run(module, policy_state):
     job = _portal_failure(policy_state)
     job["total_runs"] = 0
     assert module.logdb_policies_ready(policy_state) is False
+
+
+def test_an_optional_dependency_on_an_unplanned_service_is_dropped(module):
+    # The api waits for pgbouncer only in the pooled tiers (required: false); Lite's
+    # compose config leaves pgbouncer out, and the written plan must still start.
+    services = {
+        "api": {
+            "depends_on": {
+                "postgres": {"condition": "service_healthy", "required": True},
+                "pgbouncer": {"condition": "service_healthy", "required": False},
+            }
+        },
+        "postgres": {},
+    }
+    module.drop_absent_optional_dependencies(services)
+    assert services["api"]["depends_on"] == {
+        "postgres": {"condition": "service_healthy", "required": True}
+    }
+
+
+@pytest.mark.parametrize("dependency", [{"condition": "service_healthy"}, {"required": True}])
+def test_a_required_dependency_on_an_unplanned_service_fails(module, dependency):
+    services = {"api": {"depends_on": {"pgbouncer": dependency}}}
+    with pytest.raises(ValueError, match="pgbouncer"):
+        module.drop_absent_optional_dependencies(services)

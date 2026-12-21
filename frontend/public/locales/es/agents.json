@@ -312,7 +312,8 @@
       "delete": {
         "label": "Eliminar",
         "title": "Eliminación masiva completada",
-        "confirm": "¿Eliminar {{count}} agente(s)? Esto elimina el registro de forma reversible; los descubrimientos y las ejecuciones existentes se conservan.",
+        "confirm_one": "¿Eliminar {{count}} agente? Esto elimina el registro de forma reversible; los descubrimientos y las ejecuciones existentes se conservan.",
+        "confirm_other": "¿Eliminar {{count}} agentes? Esto elimina el registro de forma reversible; los descubrimientos y las ejecuciones existentes se conservan.",
         "result": "{{ok}} eliminados",
         "resultWithFailures": "{{ok}} eliminados, {{fail}} fallidos",
         "toastTitle": "Eliminación masiva completada",
@@ -327,7 +328,7 @@
       "title": "Registrar nuevo agente",
       "description": "Genera credenciales para que un agente de sitio remoto se conecte a esta instancia de FreeSDN.",
       "submit": "Registrar agente",
-      "submitting": "Registrando...",
+      "submitting": "Registrando…",
       "copyAll": "Copiar todo",
       "done": "Listo",
       "success": {
@@ -463,7 +464,8 @@
       "desktopApp": "Aplicación de escritorio",
       "comingSoon": "Próximamente"
     },
-    "installInstructions": "Instrucciones de instalación"
+    "installInstructions": "Instrucciones de instalación",
+    "copyChecksum": "Copiar suma SHA-256"
   },
   "ReleaseCataloguePanel": {
     "title": "Catálogo de versiones del agente",
@@ -475,6 +477,7 @@
     "loadFirst": "Cargar primera página",
     "cancel": "Cancelar carga del catálogo",
     "count": "Se muestran {{count}} registros en esta página.",
+    "count_one": "Se muestra {{count}} registro en esta página.",
     "empty": "No hay versiones coincidentes en esta página.",
     "table": "Observaciones de versiones del agente",
     "platformScope": "Ámbito de plataforma",

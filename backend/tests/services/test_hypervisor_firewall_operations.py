@@ -12,12 +12,14 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.adapters.proxmox.adapter import CHANGED_SINCE_READ
 from app.models.staging import AdapterPendingChange
 from app.modules.hypervisor.firewall_schemas import FirewallOperationRequest, FirewallReviewRequest
 from app.services import hypervisor_firewall_operations as control
 from app.services import proxmox_task_tracking as tracking
 from app.services.adapter_proxmox_firewall import GatewayProxmoxFirewallService
 from app.services.adapter_staging import AdapterStagingService
+from tests.adapters.test_proxmox_write_outcomes import DIGEST_REFUSAL as STALE
 from tests.adapters.test_proxmox_write_outcomes import connected
 from tests.services.test_hypervisor_power import power as power
 from tests.services.test_hypervisor_power import rows
@@ -77,7 +79,9 @@ async def system(power, monkeypatch):
                 s.rules.insert(0, {"action": "REJECT", "type": "out", "enable": 1})
             actual = control.digest(s.options if path.endswith("/options") else s.rules)[:40]
             if request.method != "POST" and data.pop("digest", None) != actual:
-                return httpx.Response(409, json={"errors": {"digest": "modified"}})
+                # As Proxmox refuses a stale digest (lab PVE 9.3.1): HTTP 500, before
+                # writing anything.
+                return httpx.Response(500, json={"data": None, "message": STALE})
             if s.mode != "no_effect":
                 if path.endswith("/options"):
                     s.options.update(data)
@@ -256,7 +260,7 @@ async def test_native_digest_catches_race_after_review(system):
     body = await reviewed(c)
     c.state.mode = "race"
     receipt = await submit(c, body)
-    assert receipt.status == "failed"
+    assert receipt.status == "failed" and receipt.failure_reason == CHANGED_SINCE_READ
     assert len(c.state.rules) == 3 and c.state.rules[1]["action"] == "ACCEPT"
     assert len(c.state.writes) == 1
 

@@ -27,7 +27,7 @@ async def wire():
         host="192.0.2.99", username="owned", password="owned", verify_ssl=True
     )
     adapter._api.max_retries = 1
-    state = {"wire": {}, "faults": {}, "requests": []}
+    state = {"wire": {}, "optional": {}, "faults": {}, "requests": []}
 
     async def response(request):
         path = request.url.path
@@ -37,9 +37,11 @@ async def wire():
             raise asyncio.CancelledError(MARKER)
         if fault == "unavailable":
             return httpx.Response(503, json={"message": MARKER})
-        if path not in state["wire"]:
-            return httpx.Response(404, json={"message": "Unknown fixture endpoint"})
-        return httpx.Response(200, json=state["wire"][path])
+        if path in state["wire"]:
+            return httpx.Response(200, json=state["wire"][path])
+        if path in state["optional"]:
+            return httpx.Response(200, json=state["optional"][path])
+        return httpx.Response(404, json={"message": "Unknown fixture endpoint"})
 
     adapter._api._client = httpx.AsyncClient(
         base_url=adapter._api.base_url, transport=httpx.MockTransport(response)
@@ -52,6 +54,8 @@ async def wire():
 
 def configure(state, kind):
     state["wire"] = copy.deepcopy(FIXTURES[kind]["wire"])
+    # parts the read stands without (a mesh VPN's live status), read after the rest
+    state["optional"] = copy.deepcopy(FIXTURES[kind].get("optional", {}))
 
 
 async def call(wire, kind):
@@ -74,7 +78,9 @@ async def test_documented_wire_data_and_service_states(wire, kind, running):
     body = result.data[kind]
     for key, value in FIXTURES[kind]["expected"].items():
         assert body[key] == (running if key == "running" else value)
-    assert sorted(path for _, path in state["requests"]) == sorted(state["wire"])
+    assert sorted(path for _, path in state["requests"]) == sorted(
+        [*state["wire"], *state["optional"]]
+    )
     assert all(
         method == ("POST" if "/search" in path else "GET") for method, path in state["requests"]
     )
@@ -265,3 +271,180 @@ async def test_telegraf_influx_v2_and_url_credentials(wire):
     assert body["influx_v2_url"] == "https://example.test/metrics" and "private" not in json.dumps(
         body
     )
+
+
+# ---- the mesh VPN plugins' live status (optional parts) -------------------------
+
+# `tailscale status --json` (tailscale's ipnstate.Status) of a joined router.
+TAILNET = {
+    "Version": "1.104.7",
+    "BackendState": "Running",
+    "AuthURL": "",
+    "TailscaleIPs": ["100.64.0.2"],
+    "Self": {
+        "ID": "n1",
+        "PublicKey": "nodekey:owned-self",
+        "HostName": "lab-opnsense",
+        "DNSName": "lab-opnsense.owned.ts.net.",
+        "OS": "freebsd",
+        "UserID": 1,
+        "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"],
+        "Addrs": ["203.0.113.5:41641"],
+        "CurAddr": "",
+        "Relay": "fra",
+        "Online": True,
+        "ExitNode": False,
+    },
+    "MagicDNSSuffix": "owned.ts.net",
+    "CurrentTailnet": {
+        "Name": "owner@owned.example",
+        "MagicDNSSuffix": "owned.ts.net",
+        "MagicDNSEnabled": True,
+    },
+    "Peer": {
+        "nodekey:owned-peer1": {
+            "ID": "n2",
+            "PublicKey": "nodekey:owned-peer1",
+            "HostName": "freesdn",
+            "DNSName": "freesdn.owned.ts.net.",
+            "OS": "linux",
+            "UserID": 1,
+            "TailscaleIPs": ["100.64.0.1"],
+            "Addrs": ["198.51.100.7:41641"],
+            "CurAddr": "198.51.100.7:41641",
+            "Relay": "fra",
+            "Online": True,
+            "ExitNode": False,
+            "Active": True,
+        },
+        "nodekey:owned-peer2": {
+            "ID": "n3",
+            "PublicKey": "nodekey:owned-peer2",
+            "HostName": "lab-pfsense",
+            "DNSName": "lab-pfsense.owned.ts.net.",
+            "OS": "freebsd",
+            "UserID": 1,
+            "TailscaleIPs": ["100.64.0.3"],
+            "Addrs": None,
+            "CurAddr": "",
+            "Relay": "",
+            "Online": False,
+            "ExitNode": False,
+        },
+    },
+    "User": {"1": {"ID": 1, "LoginName": "owner@owned.example", "DisplayName": "Owned"}},
+}
+TS_STATUS = "/api/tailscale/status/status"
+NB_STATUS = "/api/netbird/status/status"
+
+
+async def test_tailscale_reads_the_joined_tailnet_and_nothing_private(wire):
+    _, state = wire
+    configure(state, "tailscale")
+    state["optional"][TS_STATUS] = copy.deepcopy(TAILNET)
+    result = await call(wire, "tailscale")
+    assert result.success
+    tailnet = result.data["tailscale"]["tailnet"]
+    assert tailnet["backend_state"] == "Running"
+    assert tailnet["self"]["hostname"] == "lab-opnsense"
+    assert tailnet["self"]["dns_name"] == "lab-opnsense.owned.ts.net"
+    assert tailnet["self"]["tailscale_ips"] == ["100.64.0.2", "fd7a:115c:a1e0::2"]
+    assert (tailnet["peer_count"], tailnet["online_peers"]) == (2, 1)
+    by_name = {p["hostname"]: p for p in tailnet["peers"]}
+    assert by_name["freesdn"]["direct"] is True and by_name["lab-pfsense"]["direct"] is False
+    body = json.dumps(result.data)
+    for private in ("nodekey:", "198.51.100.7", "203.0.113.5", "owner@owned.example"):
+        assert private not in body
+
+
+async def test_tailscale_login_link_never_leaves_the_router(wire):
+    """While NeedsLogin the status carries AuthURL: whoever opens it adds the router to
+    their tailnet."""
+    _, state = wire
+    configure(state, "tailscale")
+    state["optional"][TS_STATUS] = {
+        "BackendState": "NeedsLogin",
+        "AuthURL": "https://login.tailscale.com/a/owned-login-link",
+        "Self": None,
+        "Peer": None,
+        "CurrentTailnet": None,
+    }
+    result = await call(wire, "tailscale")
+    assert result.success
+    assert result.data["tailscale"]["tailnet"]["backend_state"] == "NeedsLogin"
+    assert result.data["tailscale"]["tailnet"]["peers"] == []
+    assert "owned-login-link" not in json.dumps(result.data)
+
+
+@pytest.mark.parametrize("kind,path", [("tailscale", TS_STATUS), ("netbird", NB_STATUS)])
+@pytest.mark.parametrize("trouble", ["unavailable", {}, "text", None])
+async def test_an_unreadable_mesh_status_leaves_settings_and_service(wire, kind, path, trouble):
+    _, state = wire
+    configure(state, kind)
+    if trouble == "unavailable":
+        state["faults"][path] = "unavailable"
+    else:
+        state["optional"][path] = trouble
+    result = await call(wire, kind)
+    assert result.success is True
+    body = result.data[kind]
+    assert body["tailnet" if kind == "tailscale" else "mesh"] is None  # unknown, not stopped
+    assert body["settings"]["enabled"] is True and body["running"] is True
+
+
+async def test_netbird_reads_the_joined_mesh_and_never_the_setup_key(wire):
+    _, state = wire
+    configure(state, "netbird")
+    state["optional"][NB_STATUS] = {
+        "peers": {
+            "total": 2,
+            "connected": 1,
+            "details": [
+                {
+                    "fqdn": "freesdn.owned.netbird",
+                    "netbirdIp": "100.92.10.1",
+                    "publicKey": "owned-peer-key",
+                    "status": "Connected",
+                    "connectionType": "P2P",
+                    "iceCandidateEndpoint": {"local": "", "remote": "198.51.100.7:51820"},
+                    "relayAddress": "",
+                    "lastWireguardHandshake": "2026-12-09T02:40:20Z",
+                    "networks": ["10.250.0.0/24"],
+                },
+                {
+                    "fqdn": "lab-pfsense.owned.netbird",
+                    "netbirdIp": "100.92.10.3",
+                    "publicKey": "owned-peer-key2",
+                    "status": "Idle",
+                    "connectionType": "-",
+                    "lastWireguardHandshake": "0001-01-01T00:00:00Z",
+                    "networks": None,
+                },
+            ],
+        },
+        "daemonVersion": "0.82.0",
+        "daemonStatus": "Connected",
+        "management": {"url": "https://netbird.owned.example:443", "connected": True},
+        "signal": {"url": "https://netbird.owned.example:443", "connected": True},
+        "netbirdIp": "100.92.10.2/16",
+        "publicKey": "owned-self-key",
+        "fqdn": "lab-opnsense.owned.netbird",
+    }
+    result = await call(wire, "netbird")
+    assert result.success
+    mesh = result.data["netbird"]["mesh"]
+    assert mesh["connected"] is True and mesh["self_ip"] == "100.92.10.2"
+    assert mesh["management_url"] == "https://netbird.owned.example:443"
+    assert (mesh["peer_count"], mesh["connected_peers"]) == (2, 1)
+    assert [p["status"] for p in mesh["peers"]] == ["connected", "idle"]
+    assert mesh["peers"][0] == {
+        "hostname": "freesdn.owned.netbird",
+        "ip": "100.92.10.1",
+        "status": "connected",
+        "direct": True,
+        "routes": ["10.250.0.0/24"],
+    }
+    body = json.dumps(result.data)
+    assert "owned-peer-key" not in body and "owned-self-key" not in body
+    assert "198.51.100.7" not in body
+    assert all("/authentication/" not in path for _, path in state["requests"])

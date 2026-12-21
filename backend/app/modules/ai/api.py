@@ -23,6 +23,7 @@ from app.core.dependencies import (
     is_unscoped_org_admin,
     require_permissions,
 )
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig, OrgLLMPolicy
 from app.modules.ai.service import AIChatService, _decrypt, _encrypt
@@ -697,7 +698,10 @@ async def test_provider(
         return {"success": ok}
     except Exception as e:
         logger.error("AI provider connection test failed: %s", e, exc_info=True)
-        return {"success": False, "error": f"Connection test failed ({type(e).__name__})"}
+        return {
+            "success": False,
+            "error": reply_text(f"Connection test failed ({type(e).__name__})"),
+        }
 
 
 @router.get("/providers/{provider_id}/models")
@@ -774,7 +778,7 @@ async def list_provider_models(
                 static = p.list_models()
     except Exception as e:
         logger.error("AI provider model listing failed: %s", e, exc_info=True)
-        return _fallback(f"Listing failed ({type(e).__name__})")
+        return reply_text(_fallback(f"Listing failed ({type(e).__name__})"))
 
     if not models:
         return _fallback("Provider returned no models")
@@ -895,7 +899,7 @@ async def get_governance_logs(
             "prompt_tokens": log.prompt_tokens,
             "completion_tokens": log.completion_tokens,
             "success": log.success,
-            "error": log.error,
+            "error": reply_text(log.error),
             "latency_ms": round(log.latency_ms, 1),
             "rule_id": str(log.rule_id) if log.rule_id else None,
             "created_at": log.created_at.isoformat(),

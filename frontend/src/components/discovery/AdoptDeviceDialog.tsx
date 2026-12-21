@@ -41,6 +41,7 @@ import { cn } from '@/lib/utils';
 import { discoveryApi, credentialsApi } from '@/lib/api';
 import DriverSelector, { type DriverInfo } from './DriverSelector';
 import type { DiscoveredDevice } from './DiscoveredDeviceCard';
+import { vendorLabel } from '@/components/ui/type-badge';
 
 interface AdoptDeviceDialogProps {
   device: DiscoveredDevice | null;
@@ -354,7 +355,7 @@ export default function AdoptDeviceDialog({
                                     <div className="flex items-center gap-2">
                                       <Key className="h-3.5 w-3.5" />
                                       {c.name}
-                                      {c.vendor && <Badge variant="secondary" className="text-[9px]">{c.vendor}</Badge>}
+                                      {c.vendor && <Badge variant="secondary" className="text-[9px]">{vendorLabel(c.vendor)}</Badge>}
                                     </div>
                                   </SelectItem>
                                 ))}
@@ -392,7 +393,7 @@ export default function AdoptDeviceDialog({
                           <FormItem>
                             <FormLabel>{t('AdoptDeviceDialog.fields.username')}</FormLabel>
                             <FormControl>
-                              <Input placeholder="admin" {...userField} />
+                              <Input verbatim placeholder="admin" {...userField} />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -405,7 +406,7 @@ export default function AdoptDeviceDialog({
                           <FormItem>
                             <FormLabel>{t('AdoptDeviceDialog.fields.password')}</FormLabel>
                             <FormControl>
-                              <Input type="password" placeholder="••••••••" {...pwField} />
+                              <Input type="password" autoComplete="new-password" placeholder="••••••••" {...pwField} />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -445,11 +446,11 @@ export default function AdoptDeviceDialog({
                   {device.vendor && (
                     <div className="flex items-center justify-between text-sm">
                       <span className="text-muted-foreground">{t('AdoptDeviceDialog.review.vendor')}</span>
-                      <Badge variant="secondary">{device.vendor}</Badge>
+                      <Badge variant="secondary">{vendorLabel(device.vendor)}</Badge>
                     </div>
                   )}
                 </div>
-                <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-sm text-blue-700 dark:text-blue-300">
+                <div className="p-3 rounded-lg bg-info/10 border border-info/20 text-sm text-info">
                   {t('AdoptDeviceDialog.review.info')}
                 </div>
               </div>

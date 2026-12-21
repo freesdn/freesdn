@@ -16,11 +16,12 @@ voicemail config NOT recordings"):
     - ``voip.extensions``      — extensions incl. voicemail_enabled flag
     - ``voip.ring_groups``     — ring groups + membership
     - ``voip.config_templates`` — phone provisioning templates
+    - ``voip.phones``          — managed phones; a vault carries their saved
+                                  logins (a phone's login cannot be re-discovered)
 
   Excluded (transient / sensitive / instance-tied):
     - ``voip.call_logs``       — CDRs are operational telemetry, not config
     - ``voip.voicemail_messages`` — recordings, not config
-    - ``voip.phones``          — physical-device discovery state, re-discovered
     - PBX ``*_enc`` columns    — Fernet ciphertexts tied to this instance's
                                   SECRET_KEY; useless on restore elsewhere AND
                                   a credential-exfil risk in a portable archive
@@ -36,7 +37,8 @@ invariants).
 
 Restore order (FK dependency): PBX first (needs a Site, restored by the
 ``core`` contributor via ``depends_on=("core",)``), THEN extensions +
-ring groups (need a PBX), THEN config templates (need a Site).
+ring groups (need a PBX), THEN config templates (need a Site), THEN phones
+(need a Site; a PBX, extension, controller or template not restored is nulled).
 """
 
 from __future__ import annotations
@@ -53,6 +55,10 @@ from app.services.backup_contributors import (
     RejectGuard,
     RestoreResult,
     restore_records,
+)
+from app.services.backup_contributors.vault_settings import (
+    open_record_secrets,
+    reseal_record_secrets,
 )
 
 if TYPE_CHECKING:
@@ -150,6 +156,20 @@ _PBX_SECRET_ENC_FIELDS = (
 )
 
 
+# A phone's own secret columns (encrypt_credential each), handled like the PBX ones.
+_PHONE_SECRET_ENC_FIELDS = ("sip_password_enc", "admin_password_enc", "xml_password_enc")
+
+# Template fields a vault keeps as stored (so encrypted values in them are opened too).
+_TEMPLATE_FIELDS = (
+    "sip_settings",
+    "network_settings",
+    "provisioning_settings",
+    "feature_settings",
+    "line_key_settings",
+    "raw_overrides",
+)
+
+
 def _vault_dec(value: Any) -> Any:
     """Decrypt a single encrypt_credential field for a vault payload (pass through
     plaintext / empty)."""
@@ -163,6 +183,17 @@ def _template_field(blob: Any, include_secrets: bool) -> Any:
     return blob if include_secrets else _redact(blob, pvalues=True)
 
 
+def _without_import_state(settings: Any) -> Any:
+    """PBX settings without ``cdr_sync``, the call import's state on this controller.
+
+    Release gate 09: a backup does not carry call history, so the import's checkpoint
+    restored with its PBX onto a controller without that history skipped the first
+    import's backfill. Without it the next import resumes from the stored calls."""
+    if not isinstance(settings, dict) or "cdr_sync" not in settings:
+        return settings
+    return {k: v for k, v in settings.items() if k != "cdr_sync"}
+
+
 def _settings_for(blob: Any, include_secrets: bool) -> Any:
     """Vault keeps settings intact (sealed); config snapshot redacts secret keys."""
     return (blob or {}) if include_secrets else _redact(blob or {}, pvalues=True)
@@ -172,7 +203,8 @@ class VoipBackupContributor:
     """Backup/restore for the VoIP module's portable configuration."""
 
     contributor_id: str = "voip"
-    schema_version: str = "1.0.0"
+    # 1.1.0: phones, and the vault side field for encrypted settings values (additive).
+    schema_version: str = "1.1.0"
     # Extensions / config templates reference sites + the core contributor
     # restores sites first. PBX rows also reference sites.
     depends_on: tuple[str, ...] = ("core",)
@@ -191,22 +223,19 @@ class VoipBackupContributor:
             PBX,
             ConfigTemplate,
             Extension,
+            Phone,
             RingGroup,
         )
 
         site_filter = options.get("site_id")
         include_secrets = bool(options.get("include_secrets", False))
-
-        # --- PBX (org-scoped via Site join) ---
-        pbx_q = (
-            select(PBX)
-            .join(Site, PBX.site_id == Site.id)
-            .where(
-                Site.organization_id == organization_id,
-                Site.deleted_at.is_(None),
-                PBX.deleted_at.is_(None),
-            )
+        # The organization's live sites, shared by the PBX, template and phone queries.
+        org_sites = select(Site.id).where(
+            Site.organization_id == organization_id, Site.deleted_at.is_(None)
         )
+
+        # --- PBX (org-scoped via the org's sites) ---
+        pbx_q = select(PBX).where(PBX.site_id.in_(org_sites), PBX.deleted_at.is_(None))
         if site_filter:
             pbx_q = pbx_q.where(PBX.site_id == site_filter)
         pbx_rows = (await session.execute(pbx_q)).scalars().all()
@@ -234,7 +263,7 @@ class VoipBackupContributor:
                     if include_secrets
                     else {}
                 ),
-                "settings": _settings_for(p.settings, include_secrets),
+                "settings": _settings_for(_without_import_state(p.settings), include_secrets),
             }
             for p in pbx_rows
         ]
@@ -306,15 +335,9 @@ class VoipBackupContributor:
                 for r in rg_rows
             ]
 
-        # --- Config templates (org-scoped via Site join) ---
-        ct_q = (
-            select(ConfigTemplate)
-            .join(Site, ConfigTemplate.site_id == Site.id)
-            .where(
-                Site.organization_id == organization_id,
-                Site.deleted_at.is_(None),
-                ConfigTemplate.deleted_at.is_(None),
-            )
+        # --- Config templates (org-scoped via the org's sites) ---
+        ct_q = select(ConfigTemplate).where(
+            ConfigTemplate.site_id.in_(org_sites), ConfigTemplate.deleted_at.is_(None)
         )
         if site_filter:
             ct_q = ct_q.where(ConfigTemplate.site_id == site_filter)
@@ -346,11 +369,65 @@ class VoipBackupContributor:
             for c in ct_rows
         ]
 
+        # --- Phones (org-scoped via the org's sites) ---
+        # A vault carries a phone's saved logins (its *_enc columns and the admin
+        # login in settings); a config snapshot drops them like every other secret.
+        # An open provisioning window is never carried.
+        phone_q = select(Phone).where(Phone.site_id.in_(org_sites), Phone.deleted_at.is_(None))
+        if site_filter:
+            phone_q = phone_q.where(Phone.site_id == site_filter)
+        phone_rows = (await session.execute(phone_q)).scalars().all()
+        phone_data = [
+            {
+                "id": str(ph.id),
+                "site_id": str(ph.site_id),
+                "pbx_id": str(ph.pbx_id) if ph.pbx_id else None,
+                "extension_id": str(ph.extension_id) if ph.extension_id else None,
+                "controller_id": str(ph.controller_id) if ph.controller_id else None,
+                "config_template_id": (
+                    str(ph.config_template_id) if ph.config_template_id else None
+                ),
+                "name": ph.name,
+                "description": ph.description,
+                "ip_address": ph.ip_address,
+                "mac_address": ph.mac_address,
+                "mac_review": ph.mac_review,
+                "vendor": ph.vendor,
+                "model": ph.model,
+                "firmware_version": ph.firmware_version,
+                "serial_number": ph.serial_number,
+                "lifecycle_state": ph.lifecycle_state,
+                "discovery_method": ph.discovery_method,
+                "subnet": ph.subnet,
+                "vlan_id": ph.vlan_id,
+                "location": ph.location,
+                "tags": ph.tags,
+                "use_ssl": ph.use_ssl,
+                "acknowledge_plaintext": ph.acknowledge_plaintext,
+                **(
+                    {f: _vault_dec(getattr(ph, f, None)) for f in _PHONE_SECRET_ENC_FIELDS}
+                    if include_secrets
+                    else {}
+                ),
+                "settings": _settings_for(ph.settings, include_secrets),
+            }
+            for ph in phone_rows
+        ]
+
+        if include_secrets:
+            # Encrypted values inside the blobs a vault keeps as stored: opened into
+            # the sealed payload, encrypted again under the target's key at restore.
+            for rec in [*pbx_data, *ext_data, *phone_data]:
+                open_record_secrets(rec, ("settings",))
+            for rec in ct_data:
+                open_record_secrets(rec, _TEMPLATE_FIELDS)
+
         data = {
             "pbx": pbx_data,
             "extensions": ext_data,
             "ring_groups": rg_data,
             "config_templates": ct_data,
+            "phones": phone_data,
         }
         counts = {k: len(v) for k, v in data.items()}
 
@@ -376,11 +453,12 @@ class VoipBackupContributor:
         dry_run: bool,
         options: dict[str, Any],
     ) -> RestoreResult:
-        from app.models.core import Site, User
+        from app.models.core import Controller, Site, User
         from app.modules.voip.models import (
             PBX,
             ConfigTemplate,
             Extension,
+            Phone,
             RingGroup,
         )
 
@@ -392,6 +470,10 @@ class VoipBackupContributor:
         overwrite = options.get("overwrite_existing", False)
         include_secrets = bool(options.get("include_secrets", False))
         data = payload.data
+        # Archives from before release gate 09 carry the call import's state.
+        for rec in data.get("pbx", []):
+            if isinstance(rec, dict) and "settings" in rec:
+                rec["settings"] = _without_import_state(rec["settings"])
 
         # Vault restore: the PBX *_enc fields arrived DECRYPTED in the passphrase-sealed
         # payload. Re-encrypt them under THIS instance's key before they touch the DB.
@@ -403,6 +485,17 @@ class VoipBackupContributor:
                     v = rec.get(f)
                     if isinstance(v, str) and v and not is_encrypted(v):
                         rec[f] = encrypt_credential(v)
+            for rec in data.get("phones", []):
+                if not isinstance(rec, dict):
+                    continue
+                for f in _PHONE_SECRET_ENC_FIELDS:
+                    v = rec.get(f)
+                    if isinstance(v, str) and v and not is_encrypted(v):
+                        rec[f] = encrypt_credential(v)
+            for key in ("pbx", "extensions", "config_templates", "phones"):
+                for rec in data.get(key, []):
+                    if isinstance(rec, dict):
+                        reseal_record_secrets(rec)
 
         # Pre-load the set of site ids that belong to this org — every
         # PBX / ConfigTemplate restore must reference one of these or
@@ -462,7 +555,7 @@ class VoipBackupContributor:
         )
 
         # --- Extensions (need a valid pbx_id; null dangling user_id) ---
-        await restore_records(
+        restored_ext_ids = await restore_records(
             session,
             model_cls=Extension,
             records=data.get("extensions", []),
@@ -488,7 +581,7 @@ class VoipBackupContributor:
         )
 
         # --- Config templates (org-scoped via site_id) ---
-        await restore_records(
+        restored_ct_ids = await restore_records(
             session,
             model_cls=ConfigTemplate,
             records=data.get("config_templates", []),
@@ -498,6 +591,79 @@ class VoipBackupContributor:
             overwrite=overwrite,
             reject_guards=[RejectGuard("site_id", org_site_ids, "cross-tenant")],
         )
+
+        # --- Phones last (a site of this org; other references are nulled if absent) ---
+        phones = [r for r in data.get("phones", []) if isinstance(r, dict)]
+        if phones:
+            # One live phone per MAC on the instance (ix_phones_mac_address). A phone
+            # whose MAC another live phone already holds is skipped with a warning:
+            # a failed row would roll back this contributor's whole restore.
+            macs = {
+                str(r["mac_address"])
+                for r in phones
+                if r.get("mac_address") and not r.get("mac_review")
+            }
+            holders: dict[str, str] = {}
+            if macs:
+                rows = await session.execute(
+                    select(Phone.id, Phone.mac_address).where(
+                        Phone.mac_address.in_(macs),
+                        Phone.deleted_at.is_(None),
+                        Phone.mac_review.is_(None),
+                    )
+                )
+                holders = {str(mac): str(pid) for pid, mac in rows.all()}
+            kept = []
+            for rec in phones:
+                holder = holders.get(str(rec.get("mac_address")))
+                if (
+                    holder is not None
+                    and holder != str(rec.get("id"))
+                    and not rec.get("mac_review")
+                ):
+                    result.warnings.append(
+                        f"phones {rec.get('id')}: another phone already has this MAC "
+                        "address — skipped."
+                    )
+                    continue
+                kept.append(rec)
+            org_controller_ids = (
+                {
+                    str(c)
+                    for c in (
+                        await session.execute(
+                            select(Controller.id).where(
+                                Controller.site_id.in_([UUID(s) for s in org_site_ids]),
+                                Controller.deleted_at.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                }
+                if org_site_ids
+                else set()
+            )
+            await restore_records(
+                session,
+                model_cls=Phone,
+                records=kept,
+                result=result,
+                resource="phones",
+                dry_run=dry_run,
+                overwrite=overwrite,
+                reject_guards=[RejectGuard("site_id", org_site_ids, "cross-tenant")],
+                nullable_fks=[
+                    NullableFK("pbx_id", restored_pbx_ids),
+                    NullableFK("extension_id", restored_ext_ids),
+                    NullableFK("controller_id", org_controller_ids),
+                    NullableFK("config_template_id", restored_ct_ids),
+                ],
+                # An archive never reopens an unsigned provisioning window; a config
+                # snapshot carries no phone secrets (belt-and-braces).
+                blocked_fields={"provisioning_open_until"}
+                | (set() if include_secrets else set(_PHONE_SECRET_ENC_FIELDS)),
+            )
 
         if not dry_run:
             await session.flush()

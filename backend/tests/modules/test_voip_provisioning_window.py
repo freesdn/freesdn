@@ -115,10 +115,12 @@ async def test_the_phones_own_fetch_does_not_reopen_the_window(db_session, tmp_p
 
 async def test_a_signed_url_works_at_any_time(db_session):
     await _phone(db_session)
-    sig = generate_provisioning_signature(MAC)
     for host in ("192.168.50.77", "203.0.113.5"):
+        sig = generate_provisioning_signature(MAC)
         ctx = await resolve_provisioning_request(_request(host, sig), db_session, MAC)
         assert ctx is not None and ctx.auth_method == "hmac"
+        # One fetch per URL (N2; claimed in the test Valkey).
+        assert await resolve_provisioning_request(_request(host, sig), db_session, MAC) is None
 
 
 async def _linked_phone(db: AsyncSession) -> tuple[Phone, ConfigTemplate]:

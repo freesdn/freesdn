@@ -74,7 +74,7 @@ describe('PortsTab table', () => {
     renderTab({ ports: [port(1, { port_name: 'Reception Phone 101 (desk)', tx_bytes: 2048, rx_bytes: 4096 })] });
     const table = screen.getByRole('table');
     expect(within(table).getByRole('columnheader', { name: /Traffic/ })).toBeInTheDocument();
-    expect(within(table).queryByRole('columnheader', { name: /TX Sum/ })).toBeNull();
+    expect(within(table).queryByRole('columnheader', { name: /TX sum/ })).toBeNull();
     const cell = within(table).getByText(/↑/).closest('td') as HTMLElement;
     expect(cell).toHaveTextContent(/↓/);
     const name = within(table).getByText('Reception Phone 101 (desk)');
@@ -93,7 +93,7 @@ describe('PortsTab table', () => {
     const onApplyProfile = vi.fn();
     renderTab({ onApplyProfile });
     await userEvent.setup().click(screen.getByRole('checkbox', { name: 'Select Port 2' }));
-    fireEvent.click(screen.getByRole('button', { name: /Apply Profile \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Apply profile \(1\)/ }));
     expect(onApplyProfile).toHaveBeenCalledWith(['p2']);
   });
 

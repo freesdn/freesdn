@@ -13,9 +13,9 @@
       "ch": "Can.",
       "cancel": "Cancelar",
       "save": "Guardar",
-      "saving": "Guardando...",
+      "saving": "Guardando…",
       "apply": "Aplicar",
-      "applying": "Aplicando..."
+      "applying": "Aplicando…"
     },
     "toast": {
       "errorTitle": "Error",
@@ -54,7 +54,7 @@
       "allStatusesPlaceholder": "Todos los estados",
       "allStatuses": "Todos los estados",
       "clearFilters": "Limpiar filtros",
-      "loading": "Cargando puntos de acceso...",
+      "loading": "Cargando puntos de acceso…",
       "emptyTitle": "No se encontraron puntos de acceso",
       "emptyDescription": "Ejecuta un descubrimiento para encontrar puntos de acceso en tu red.",
       "itemName": "puntos de acceso",
@@ -154,7 +154,7 @@
     "clients": {
       "title": "Clientes conectados",
       "description": "Dispositivos conectados actualmente a este punto de acceso",
-      "loading": "Cargando clientes...",
+      "loading": "Cargando clientes…",
       "emptyTitle": "No hay clientes conectados actualmente",
       "emptyDescription": "Los dispositivos conectados actualmente a este punto de acceso aparecerán aquí.",
       "colName": "Nombre",
@@ -241,7 +241,7 @@
       "dot11kDescription": "Proporciona a los clientes informes de AP vecinos para acelerar las decisiones de itinerancia",
       "dot11vTitle": "802.11v (administración de transición de BSS)",
       "dot11vDescription": "Permite que los AP sugieran mejores AP a los clientes para equilibrio de carga e itinerancia",
-      "applyingChanges": "Aplicando cambios..."
+      "applyingChanges": "Aplicando cambios…"
     },
     "renameDialog": {
       "title": "Renombrar punto de acceso",

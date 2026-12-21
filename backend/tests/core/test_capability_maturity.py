@@ -33,9 +33,18 @@ def test_danger_zone_capabilities_are_experimental():
         "automation",
         "access_control",
         "vpn",
-        "voip_freepbx_write",
     ):
         assert get_capability_maturity(cap).maturity is CapabilityMaturity.EXPERIMENTAL, cap
+
+
+def test_freepbx_writes_are_beta_until_the_phone_and_freepbx_16_checks():
+    # Owner decision 2026-12-08: BETA now, not STABLE. STABLE waits for hang-up and
+    # transfer on a real phone-to-phone call and the reads on a FreePBX 16; the note
+    # names both gaps until then.
+    info = get_capability_maturity("voip_freepbx_write")
+    assert info.maturity is CapabilityMaturity.BETA
+    assert "not yet covered: hang-up and transfer" in info.notes.lower()
+    assert "freepbx 16" in info.notes.lower()
 
 
 def test_verified_capabilities_are_beta():
@@ -75,7 +84,10 @@ def test_freepbx_write_note_agrees_with_the_adapter_record():
     from app.adapters.base import WriteMaturity
     from app.adapters.maturity import ADAPTER_MATURITY
 
-    assert ADAPTER_MATURITY["freepbx"].write_maturity is WriteMaturity.PARTIAL
+    # LIVE_VALIDATED since 2026-12-08: every offered write recorded on the lab PBX.
+    assert ADAPTER_MATURITY["freepbx"].write_maturity is WriteMaturity.LIVE_VALIDATED
     note = get_capability_maturity("voip_freepbx_write").notes.lower()
     assert "stubbed" not in note
     assert "not yet functional" not in note
+    assert "mocks only" not in note and "without a recorded cassette" not in note
+    assert "every write freesdn offers is recorded" in note

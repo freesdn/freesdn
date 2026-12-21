@@ -24,6 +24,7 @@ from celery import Task
 from pydantic import BaseModel, Field
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -561,7 +562,7 @@ def get_task_result(task_id: str) -> TaskResult | None:
             organization_id=progress.organization_id,
             status=progress.status,
             result=progress.result,
-            error=progress.error,
+            error=reply_text(progress.error),
             started_at=progress.started_at,
             completed_at=progress.completed_at,
             retries=progress.retries,

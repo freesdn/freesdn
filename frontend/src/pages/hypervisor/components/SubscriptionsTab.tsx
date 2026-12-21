@@ -17,6 +17,8 @@ import { ErrorState } from '@/components/ui/empty-state';
 import { Key, CheckCircle, XCircle, MinusCircle } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import type { HypervisorNode } from '@/lib/api';
+import { pveSubscriptionLevel } from './helpers';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface SubscriptionsTabProps {
   controllerId: string;
@@ -36,7 +38,7 @@ interface SubscriptionInfo {
 
 function statusBadge(status: string | undefined, t: TFunction) {
   const s = (status || '').toLowerCase();
-  if (s === 'active') return <Badge className="bg-green-600 text-white">{t('SubscriptionsTab.status.active')}</Badge>;
+  if (s === 'active') return <Badge className="bg-success text-success-foreground">{t('SubscriptionsTab.status.active')}</Badge>;
   if (s === 'expired' || s === 'invalid') return <Badge variant="destructive">{t('SubscriptionsTab.status.expired')}</Badge>;
   if (s === 'new' || s === 'notfound') return <Badge variant="secondary">{t('SubscriptionsTab.status.none')}</Badge>;
   return <Badge variant="secondary">{status || t('SubscriptionsTab.status.unknown')}</Badge>;
@@ -54,7 +56,8 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
   });
 
   const isLoading = nodeQueryResults.some((q) => q.isLoading);
-  const hasError = nodeQueryResults.some((q) => q.isError);
+  const failedRead = nodeQueryResults.find((q) => q.isError);
+  const hasError = !!failedRead;
 
   const subscriptions: (SubscriptionInfo & { _node: string })[] = [];
   for (let i = 0; i < nodes.length; i++) {
@@ -78,7 +81,7 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
   }
 
   if (hasError) {
-    return <ErrorState message={t('SubscriptionsTab.errors.fetchFailed')} />;
+    return <ErrorState message={getApiErrorMessage(failedRead?.error, t('SubscriptionsTab.errors.fetchFailed'))} onRetry={() => nodeQueryResults.forEach((q) => { if (q.isError) void q.refetch(); })} />;
   }
 
   return (
@@ -92,7 +95,7 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <CardContent noOffset className="flex items-center gap-3">
-            <CheckCircle className="h-8 w-8 text-green-500" />
+            <CheckCircle className="h-8 w-8 text-success" />
             <div>
               <p className="text-2xl font-bold">{active}</p>
               <p className="text-xs text-muted-foreground">{t('SubscriptionsTab.status.active')}</p>
@@ -101,7 +104,7 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
         </Card>
         <Card>
           <CardContent noOffset className="flex items-center gap-3">
-            <XCircle className="h-8 w-8 text-red-500" />
+            <XCircle className="h-8 w-8 text-destructive" />
             <div>
               <p className="text-2xl font-bold">{expired}</p>
               <p className="text-xs text-muted-foreground">{t('SubscriptionsTab.status.expired')}</p>
@@ -148,11 +151,11 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
                     <Badge variant="outline">{s._node}</Badge>
                   </TableCell>
                   <TableCell>{statusBadge(s.status, t)}</TableCell>
-                  <TableCell className="text-sm">{s.level || '--'}</TableCell>
-                  <TableCell className="text-sm">{s.productname || '--'}</TableCell>
-                  <TableCell className="font-mono text-xs">{s.serverid || '--'}</TableCell>
-                  <TableCell className="font-mono text-xs">{s.key ? `${s.key.slice(0, 8)}${'*'.repeat(Math.max(0, (s.key.length || 0) - 12))}${s.key.slice(-4)}` : '--'}</TableCell>
-                  <TableCell className="text-sm">{s.nextduedate || '--'}</TableCell>
+                  <TableCell className="text-sm">{pveSubscriptionLevel(s.level) ?? '-'}</TableCell>
+                  <TableCell className="text-sm">{s.productname || '-'}</TableCell>
+                  <TableCell className="font-mono text-xs">{s.serverid || '-'}</TableCell>
+                  <TableCell className="font-mono text-xs">{s.key ? `${s.key.slice(0, 8)}${'*'.repeat(Math.max(0, (s.key.length || 0) - 12))}${s.key.slice(-4)}` : '-'}</TableCell>
+                  <TableCell className="text-sm">{s.nextduedate || '-'}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

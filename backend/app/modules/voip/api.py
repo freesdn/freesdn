@@ -27,14 +27,22 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
+from app.core.url_secrets import reply_text
+
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import CurrentUser, require_min_role, require_permissions
+from app.core.dependencies import (
+    CurrentUser,
+    require_min_role,
+    require_permissions,
+    require_unsaved_probe,
+)
 from app.core.redaction import redact_list, redact_secrets
+from app.core.site_access import assert_can_probe_unsaved, reachable_site_ids
 from app.db import get_session
 from app.modules.voip.schemas import (
     BulkConnectRequest,
@@ -53,6 +61,7 @@ from app.modules.voip.schemas import (
     PBXCreate,
     PBXTestConnection,
     PBXUpdate,
+    PhoneBulkOperationResponse,
     PhoneConnectionTestRequest,
     PhoneConnectionTestResult,
     PhoneCreate,
@@ -69,6 +78,7 @@ from app.modules.voip.service import (
     DiscoveryScanNotFoundError,
     DuplicatePhoneMACError,
     PBXNotFoundError,
+    PBXRefusedError,
     PhoneNotFoundError,
     VoicemailNotFoundError,
     VoIPError,
@@ -133,9 +143,7 @@ def get_scoped_voip_service(
     return VoIPService(
         db=session,
         organization_id=_org_id(current_user),
-        accessible_site_ids=(
-            current_user.accessible_site_ids if current_user.is_site_limited else None
-        ),
+        accessible_site_ids=reachable_site_ids(current_user),
     )
 
 
@@ -147,9 +155,7 @@ def _set_org(service: VoIPService, user) -> VoIPService:
     """DEPRECATED: prefer :func:`get_scoped_voip_service`. Kept for transitional callers."""
     service.organization_id = _org_id(user)
     # bind per-user site grant alongside org.
-    service.accessible_site_ids = (
-        user.accessible_site_ids if getattr(user, "is_site_limited", False) else None
-    )
+    service.accessible_site_ids = reachable_site_ids(user)
     return service
 
 
@@ -450,7 +456,9 @@ async def create_phone(
             detail="Referenced site, PBX, extension, or template not found",
         )
     except DuplicatePhoneMACError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(str(exc))
+        ) from None
     from app.services.device_sync import trigger_device_registry_sync
 
     trigger_device_registry_sync("voip")
@@ -480,7 +488,9 @@ async def update_phone(
             detail="Phone not found",
         )
     except DuplicatePhoneMACError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(str(exc))
+        ) from None
 
 
 @phones_router.delete("/{phone_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -589,9 +599,7 @@ async def migrate_phone_to_site(
     scoped = VoIPService(
         db=session,
         organization_id=_org_id(current_user),
-        accessible_site_ids=(
-            current_user.accessible_site_ids if current_user.is_site_limited else None
-        ),
+        accessible_site_ids=reachable_site_ids(current_user),
     )
     try:
         # Moving a phone changes both sites: write access to each (26.11.3).
@@ -622,7 +630,7 @@ async def migrate_phone_to_site(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
-        raise HTTPException(status_code=400, detail=safe)
+        raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
 @phones_router.post("/{phone_id}/reboot")
@@ -646,7 +654,7 @@ async def reboot_phone_endpoint(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
-        raise HTTPException(status_code=400, detail=safe)
+        raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
 @phones_router.post("/{phone_id}/factory-reset")
@@ -678,7 +686,7 @@ async def factory_reset_phone_endpoint(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
-        raise HTTPException(status_code=400, detail=safe)
+        raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
 @phones_router.get("/{phone_id}/live-status")
@@ -704,7 +712,7 @@ async def get_phone_live_status(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
-        raise HTTPException(status_code=400, detail=safe)
+        raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
 class PushSipConfigRequest(BaseModel):
@@ -715,11 +723,20 @@ class PushSipConfigRequest(BaseModel):
     Yealink accept up to ~63 chars per spec; 256 leaves headroom for
     operator extensions). account_index gated to common phone-account
     range (most desk phones have 1-6 accounts; cap at 16).
+
+    Leave ``sip_password`` out to push FreePBX's own secret for the extension
+    (read from the PBX for this push only): FreePBX makes it and its API
+    cannot set one.
+
+    Account 1 carries the phone's own extension. ``extension_id`` with
+    ``account_index`` 2 to 6 puts another extension of the same PBX on a second
+    line of the phone (the phone row keeps its own binding).
     """
 
-    sip_password: str = Field(..., min_length=1, max_length=256)
+    sip_password: str | None = Field(default=None, min_length=1, max_length=256)
     account_index: int = Field(default=1, ge=1, le=16)
     dry_run: bool = False
+    extension_id: UUID | None = None
 
 
 @phones_router.post("/{phone_id}/push-sip-config")
@@ -731,10 +748,11 @@ async def push_sip_config_to_phone(
 ):
     """Push the bound FreePBX extension's SIP credentials down to the phone.
 
-    The SIP password is required because FreeSDN deliberately doesn't
-    cache SIP secrets — the FreePBX adapter redacts them on the read
-    path. With ``dry_run=true`` you get back the plan (with the
-    password redacted) without writing anything to the phone.
+    FreeSDN doesn't keep SIP secrets. Without ``sip_password`` it reads
+    FreePBX's own secret for the extension for this push only (the answer's
+    ``secret_source`` says ``pbx``); never stored or returned. With
+    ``dry_run=true`` you get back the plan (with the password redacted)
+    without writing anything to the phone.
     """
     _set_org(service, current_user)
     try:
@@ -743,6 +761,7 @@ async def push_sip_config_to_phone(
             sip_password=data.sip_password,
             account_index=data.account_index,
             dry_run=data.dry_run,
+            extension_id=data.extension_id,
         )
     except PhoneNotFoundError:
         raise HTTPException(status_code=404, detail="Phone not found")
@@ -753,7 +772,7 @@ async def push_sip_config_to_phone(
         import re as _re
 
         safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
-        raise HTTPException(status_code=400, detail=safe)
+        raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
 @phones_router.post("/auto-link")
@@ -865,7 +884,9 @@ async def provision_phone(
         return result
     except SharedPhoneMACError as exc:
         # Names the other phone so the operator knows which row to delete.
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(str(exc))
+        ) from None
     except ProvisioningError as exc:
         logger.error("Phone provisioning failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="Provisioning failed")
@@ -943,6 +964,8 @@ async def test_phone_connection(
         ip=ip,
         username=data.username,
         password=data.password,
+        use_ssl=bool(getattr(phone, "use_ssl", True)),
+        allow_plaintext=bool(getattr(phone, "acknowledge_plaintext", False)),
     )
 
     # Save the login only where it belongs to this phone: at its recorded
@@ -1001,10 +1024,12 @@ async def test_phone_connection(
 @phones_router.post("/test-connection", response_model=PhoneConnectionTestResult)
 async def test_phone_connection_adhoc(
     data: PhoneConnectionTestRequest,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("voip.manage_phones"))],
 ):
     """Test connectivity to a phone by IP (without a phone record)."""
     from app.modules.voip.discovery import test_phone_connection as _test_conn
+
+    assert_can_probe_unsaved(current_user)
 
     if not data.ip_address:
         raise HTTPException(status_code=400, detail="ip_address is required")
@@ -1544,7 +1569,10 @@ async def serve_phone_config(
     "MAC doesn't exist" from "MAC exists but you're not authorised".
     """
     from app.modules.voip.provisioning import ProvisioningService
-    from app.modules.voip.provisioning_auth import resolve_provisioning_request
+    from app.modules.voip.provisioning_auth import (
+        release_signature_claim,
+        resolve_provisioning_request,
+    )
 
     ctx = await resolve_provisioning_request(request, session, mac_address)
     if ctx is None:
@@ -1554,9 +1582,15 @@ async def serve_phone_config(
     # Bind the tenant context to the provisioning service so any
     # downstream queries are org-scoped.
     prov = ProvisioningService(session, organization_id=ctx.organization_id)
-    result = await prov.get_config_for_mac(ctx.mac)
+    # A fetch that serves nothing gives a signed URL's one use back (E75).
+    try:
+        result = await prov.get_config_for_mac(ctx.mac)
+    except Exception:
+        await release_signature_claim(ctx)
+        raise
 
     if result is None:
+        await release_signature_claim(ctx)
         raise HTTPException(status_code=404, detail="No config for this device")
 
     xml_content, content_type = result
@@ -1579,7 +1613,7 @@ async def get_fleet_dashboard(
     return await service.get_fleet_dashboard(site_id=site_id)
 
 
-@fleet_router.post("/bulk/reboot")
+@fleet_router.post("/bulk/reboot", response_model=PhoneBulkOperationResponse)
 async def bulk_reboot_phones(
     data: BulkOperationRequest,
     current_user: Annotated[CurrentUser, Depends(require_min_role("site_admin"))],
@@ -1669,7 +1703,10 @@ async def bulk_reboot_phones(
         except Exception as exc:
             failed += 1
             errors.append(
-                {"phone_id": str(phone_id), "error": f"Task dispatch failed ({type(exc).__name__})"}
+                {
+                    "phone_id": str(phone_id),
+                    "error": reply_text(f"Task dispatch failed ({type(exc).__name__})"),
+                }
             )
             await record_phone_action(
                 "reboot",
@@ -1679,7 +1716,7 @@ async def bulk_reboot_phones(
                 outcome="failed",
                 priority=EventPriority.HIGH,
                 bulk=True,
-                error=type(exc).__name__,
+                error=reply_text(type(exc).__name__),
             )
 
     return {
@@ -1771,7 +1808,7 @@ async def set_zero_touch(
     return ZeroTouchSetting(enabled=data.enabled)
 
 
-@fleet_router.post("/bulk/provision")
+@fleet_router.post("/bulk/provision", response_model=PhoneBulkOperationResponse)
 async def bulk_provision_phones(
     data: BulkProvisionRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
@@ -1884,6 +1921,8 @@ async def bulk_connect_phones(
                 ip=ip,
                 username=data.username,
                 password=data.password,
+                use_ssl=bool(getattr(phone, "use_ssl", True)),
+                allow_plaintext=bool(getattr(phone, "acknowledge_plaintext", False)),
             )
 
             # Save credentials on successful auth
@@ -1916,7 +1955,10 @@ async def bulk_connect_phones(
         except Exception as exc:
             failed += 1
             errors.append(
-                {"phone_id": str(phone_id), "error": f"Connection failed ({type(exc).__name__})"}
+                {
+                    "phone_id": str(phone_id),
+                    "error": reply_text(f"Connection failed ({type(exc).__name__})"),
+                }
             )
             results.append(
                 {
@@ -1925,7 +1967,7 @@ async def bulk_connect_phones(
                     or getattr(phone, "mac_address", str(phone_id)),
                     "ip_address": ip,
                     "status": "error",
-                    "error": f"Connection failed ({type(exc).__name__})",
+                    "error": reply_text(f"Connection failed ({type(exc).__name__})"),
                 }
             )
 
@@ -2165,7 +2207,9 @@ async def create_pbx(
         )
     except VoIPError as exc:
         # Our own message (a stored ciphertext offered as a credential).
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+        ) from None
 
 
 @pbx_router.patch("/{pbx_id}")
@@ -2190,7 +2234,9 @@ async def update_pbx(
         )
     except VoIPError as exc:
         # Our own message (credentials must be re-entered on a new target).
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+        ) from None
 
 
 @pbx_router.delete("/{pbx_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -2213,10 +2259,11 @@ async def delete_pbx(
 @pbx_router.post("/test-connection")
 async def test_pbx_connection(
     test_data: PBXTestConnection,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
+    current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("voip.manage_phones"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Test connectivity to a PBX system."""
+    assert_can_probe_unsaved(current_user)
     _set_org(service, current_user)
     return await service.test_pbx_connection(
         pbx_type=test_data.pbx_type,
@@ -2977,6 +3024,10 @@ async def originate_call(
         return result
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
+    except PBXRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+        )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
         raise HTTPException(
@@ -3013,6 +3064,10 @@ async def hangup_call(
         return await service.hangup_call(pbx_id, data.channel)
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
+    except PBXRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+        )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
         raise HTTPException(
@@ -3038,6 +3093,10 @@ async def transfer_call(
         )
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
+    except PBXRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+        )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
         raise HTTPException(
@@ -3103,6 +3162,10 @@ async def queue_add_member(
         )
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
+    except PBXRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+        )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
         raise HTTPException(
@@ -3123,6 +3186,10 @@ async def queue_remove_member(
         return await service.queue_remove_member(pbx_id, data.queue_name, data.interface)
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
+    except PBXRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+        )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
         raise HTTPException(

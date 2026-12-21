@@ -414,7 +414,7 @@ export function Sidebar({
 
         {/* Navigation */}
         <nav
-          aria-label="Main navigation"
+          aria-label={t('Sidebar.navAriaLabel')}
           className="flex-1 overflow-y-auto px-3 py-2 scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent"
         >
           {/* ── Dashboard · pinned home item, always visible at the top ── */}
@@ -463,7 +463,7 @@ export function Sidebar({
                     className="flex items-center gap-3 h-8 rounded-lg px-3 text-[13px] text-muted-foreground hover:bg-secondary hover:text-foreground transition-all"
                   >
                     <Clock className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
-                    <span className="truncate">{r.label}</span>
+                    <span title={r.label} className="truncate">{r.label}</span>
                   </NavLink>
                 ))}
               </div>
@@ -602,13 +602,12 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="ml-auto flex items-center gap-1 group/badge focus:outline-none"
-            onClick={(e) => e.preventDefault()}
+            className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center justify-center gap-1 group/badge rounded-full pointer-coarse:min-h-6 pointer-coarse:min-w-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title={t('Sidebar.badge.settings')}
             aria-label={t('Sidebar.badge.settings')}
           >
             {badgePill || (
-              <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground opacity-0 group-hover/badge:opacity-100 transition-opacity">
+              <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground opacity-0 group-hover/badge:opacity-100 group-focus-visible/badge:opacity-100 pointer-coarse:opacity-100 transition-opacity">
                 <SlidersHorizontal className="h-3 w-3" />
               </span>
             )}
@@ -696,6 +695,7 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
     ) : null;
 
   const Icon = item.icon;
+  const settingsMenu = !collapsed && hasBadgeSettings ? badgeWithSettings : null;
 
   const content = (
     <NavLink
@@ -707,6 +707,7 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
           ? 'bg-primary/15 text-primary'
           : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
         collapsed && 'justify-center px-0',
+        settingsMenu && 'pr-10',
       )}
     >
       {isActive && (
@@ -731,7 +732,7 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
       {!collapsed && (
         <span className="whitespace-nowrap text-[13px]">{item.name}</span>
       )}
-      {badgeWithSettings}
+      {!settingsMenu && badgeWithSettings}
     </NavLink>
   );
 
@@ -744,6 +745,17 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
           {badgePill}
         </TooltipContent>
       </Tooltip>
+    );
+  }
+
+  // The badge settings button sits beside the link, not inside it: a button inside a link is announced as part
+  // of the link and its click also follows the link.
+  if (settingsMenu) {
+    return (
+      <div className="relative">
+        {content}
+        {settingsMenu}
+      </div>
     );
   }
 

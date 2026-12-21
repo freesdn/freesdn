@@ -8,6 +8,7 @@
  * still owns ports/VLAN data + the bulk-assignment mutation; this component
  * owns only the matrix visibility toggle and the in-flight edits map.
  */
+import { distinctLabel } from '@/lib/distinctLabel';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Grid3X3, RefreshCw } from 'lucide-react';
@@ -212,11 +213,11 @@ export function VlansTab({ ports, switchVlans, vlanAssignPending, onApply }: Vla
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b">
-                    <th className="text-left p-2 sticky left-0 bg-background z-10 min-w-[120px]">{t('VlansTab.matrix.portColumn')}</th>
+                    <th className="text-left p-2 sticky left-0 bg-surface z-10 min-w-[120px]">{t('VlansTab.matrix.portColumn')}</th>
                     {(switchVlans || []).map((vlan) => (
                       <th key={vlan.vlan_id} className="p-2 text-center min-w-[60px]">
                         <div className="font-medium">{vlan.vlan_id}</div>
-                        <div className="text-xs text-muted-foreground font-normal truncate max-w-[60px]">{vlan.name}</div>
+                        <div title={vlan.name} className="text-xs text-muted-foreground font-normal truncate max-w-[60px]">{vlan.name}</div>
                       </th>
                     ))}
                   </tr>
@@ -224,9 +225,9 @@ export function VlansTab({ ports, switchVlans, vlanAssignPending, onApply }: Vla
                 <tbody>
                   {ports.map((port) => (
                     <tr key={port.port_index} className="border-b hover:bg-muted/50">
-                      <td className="p-2 sticky left-0 bg-background z-10 font-medium">
+                      <td className="p-2 sticky left-0 bg-surface z-10 font-medium">
                         {t('VlansTab.matrix.portRow', { index: port.port_index })}
-                        {port.port_name && <span className="text-muted-foreground ml-1 text-xs">({port.port_name})</span>}
+                        {distinctLabel(t('VlansTab.matrix.portRow', { index: port.port_index }), port.port_name) && <span className="text-muted-foreground ml-1 text-xs">({port.port_name})</span>}
                       </td>
                       {(switchVlans || []).map((vlan) => {
                         const key = `${port.port_index}:${vlan.vlan_id}`;

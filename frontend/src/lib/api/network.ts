@@ -10,7 +10,7 @@ import type {
   OUIVlanApplyRequest, OUIVlanApplyResult, CLIProfileApplyRequest, CLIProfileApplyResult,
   AccessPointSummary, AccessPointDetail, APRadio, APSsidOverride, APClient, APFirmwareInfo,
   PoEPortStatus, PoESwitchSummary, PoESchedule,
-  Vlan, VlanCreate, VlanUpdate, VlanListResponse,
+  Vlan, VlanCreate, VlanUpdate, VlanListResponse, VlanManagePreview, VlanManageRequest,
   WifiNetwork, WifiNetworkCreate, WifiNetworkUpdate, WifiNetworkListResponse,
   NetworkClient, NetworkClientUpdate, NetworkClientListResponse,
   NetworkDevice, NetworkDeviceListResponse,
@@ -391,6 +391,14 @@ export const networkApi = {
 
     delete: (id: string) =>
       api.delete(`/network/vlans/${id}`),
+
+    /** The step "manage this VLAN": which controller VLAN with this tag could be taken over (live read). */
+    managePreview: (id: string) =>
+      api.get<VlanManagePreview>(`/network/vlans/${encodeURIComponent(id)}/manage`),
+
+    /** Take over the chosen controller VLAN; nothing is sent to the controller, the record's next edit is. */
+    manage: (id: string, data: VlanManageRequest) =>
+      api.post<Vlan>(`/network/vlans/${encodeURIComponent(id)}/manage`, data),
   },
 
   // WiFi Networks

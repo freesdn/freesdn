@@ -7,7 +7,7 @@
  */
 
 import { motion, AnimatePresence } from 'framer-motion';
-import { formatDistanceToNow, isValid } from 'date-fns';
+import { isValid } from 'date-fns';
 import {
   Activity,
   Server,
@@ -23,6 +23,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { relativeTime } from '@/lib/relativeTime';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 export interface ActivityEvent {
   id: string;
@@ -86,6 +88,8 @@ export function ActivityFeed({
 }
 
 function ActivityItem({ event, index }: { event: ActivityEvent; index: number }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const config = eventConfig[event.type] || eventConfig.user_action;
   const Icon = config.icon;
   
@@ -112,7 +116,7 @@ function ActivityItem({ event, index }: { event: ActivityEvent; index: number })
         <div className="flex items-start justify-between gap-2">
           <p className="text-sm font-medium leading-tight">{event.title}</p>
           <time className="shrink-0 text-xs text-muted-foreground">
-            {isValid(timestamp) ? formatDistanceToNow(timestamp, { addSuffix: true }) : '—'}
+            {isValid(timestamp) ? relativeTime(timestamp, { style: 'long' }) : '-'}
           </time>
         </div>
         {event.description && (

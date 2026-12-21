@@ -77,6 +77,7 @@ import contextlib
 import logging
 from typing import Any, ClassVar
 
+from app.adapters.apply_context import count_device_read, in_apply_window
 from app.adapters.base import (
     AdapterManifest,
     AdapterResult,
@@ -96,6 +97,7 @@ from app.adapters.unifi.validators import (
     validate_port_idx,
     validate_site,
 )
+from app.adapters.vlan_tag import vlan_tag
 from app.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -141,6 +143,14 @@ def _is_adapter_read_only() -> bool:
     return is_adapter_read_only()
 
 
+def _is_object_id(value: str) -> bool:
+    try:
+        validate_object_id(value)
+    except AdapterError:
+        return False
+    return True
+
+
 def _enforce_read_only(*, force: bool, action: str) -> None:
     """Refuse a live UniFi write unless the caller passes the explicit ``force=True``
     intent flag — ALWAYS, not only while ADAPTER_READ_ONLY is set.
@@ -153,8 +163,14 @@ def _enforce_read_only(*, force: bool, action: str) -> None:
     that gate. The sanctioned staged-apply path always opts in with ``force=True``
     (AdapterStagingService.apply_change → applier), so it is unaffected. Centralised
     so the refusal message + behaviour stay in sync across all write methods.
+
+    An approved staged apply is that intent: the staging chokepoint opens its window
+    only after its own read-only and force gate. The members of a change group (a
+    VLAN distributed to controllers, a limb, the network VLAN and WiFi routes) call
+    the adapter without a flag of their own, so every UniFi write they made was
+    refused here although the operator had approved it (gate 10 follow-up).
     """
-    if not force:
+    if not force and not in_apply_window():
         reason = (
             "refused: ADAPTER_READ_ONLY is set — set it false AND pass force=true"
             if _is_adapter_read_only()
@@ -242,6 +258,42 @@ def _redact(payload: Any) -> Any:
     except Exception as exc:  # pragma: no cover — defensive
         logger.warning("UniFi redaction failed (returning empty list): %s", exc)
         return []
+
+
+# A zone update takes these keys and refuses every other stored one (lab Network 11.1.61:
+# attr_no_edit and cloud_template are "Unrecognized field"; without _id it is a 500).
+_ZONE_EDITABLE = frozenset({"_id", "name", "network_ids"})
+
+
+async def _whole_object(
+    client: UniFiClient,
+    read: str,
+    object_id: str,
+    change: dict[str, Any],
+    *,
+    keep: frozenset[str] | None = None,
+) -> dict[str, Any]:
+    """The stored object with ``change`` applied, for a v2 PUT.
+
+    Network 11's v2 PUT replaces the whole object: a one-field body is refused (static
+    DNS and firewall policies 400, zones 500; lab 2026-12-15), so a change is applied to
+    the object as stored. Read from the client, not the adapter: the adapter's reads are
+    redacted, and a masked value must never be written back.
+    """
+    answer = await getattr(client, read)()
+    rows = answer.get("data") if isinstance(answer, dict) else answer
+    current = next(
+        (r for r in rows or [] if isinstance(r, dict) and r.get("_id") == object_id), None
+    )
+    if current is None:
+        raise AdapterError(
+            f"UniFi object {object_id} is not on the controller; nothing was sent",
+            adapter_id="unifi",
+        )
+    merged = {**current, **change, "_id": object_id}
+    if keep is not None:
+        merged = {k: v for k, v in merged.items() if k in keep}
+    return merged
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -361,15 +413,15 @@ class UniFiAdapter(BaseAdapter):
         # override this without touching the client default.
         self._default_site = kwargs.get("site", "default")
 
+        self._client_settings: dict[str, Any] = {
+            "port": kwargs.get("port", 8443),
+            "site": self._default_site,
+            "use_ssl": kwargs.get("use_ssl", True),
+            "verify_ssl": kwargs.get("verify_ssl", False),
+            "is_unifi_os": kwargs.get("is_unifi_os"),
+        }
         self._api = UniFiClient(
-            host=host,
-            username=username,
-            password=password,
-            port=kwargs.get("port", 8443),
-            site=self._default_site,
-            use_ssl=kwargs.get("use_ssl", True),
-            verify_ssl=kwargs.get("verify_ssl", False),
-            is_unifi_os=kwargs.get("is_unifi_os"),
+            host=host, username=username, password=password, **self._client_settings
         )
 
     # ────────────────────────────────────────────────────────────────
@@ -435,8 +487,22 @@ class UniFiAdapter(BaseAdapter):
 
     async def connect(self) -> bool:
         """Connect and authenticate with the UniFi controller."""
+        if isinstance(self._api, UniFiClient) and self._api.closed:
+            # A disconnect closed this client (a group's preflight connects and
+            # disconnects); the write after it reused the adapter, and every call on
+            # the closed client failed (12-17 evening logic review, High). A new one,
+            # built as the first was, takes its place.
+            self._api = UniFiClient(
+                host=self.host,
+                username=self.username,
+                password=self.password,
+                **self._client_settings,
+            )
         try:
-            ok = await self._api.login()
+            # A login changes nothing on the controller: one that fails inside a staged
+            # apply that has sent no write leaves nothing unknown (``count_device_read``;
+            # SORT row 106). Every write of the client is counted (``UniFiClient._request``).
+            ok = await count_device_read(self._api.login())
             self._connected = bool(ok)
             if ok:
                 logger.info(
@@ -477,9 +543,10 @@ class UniFiAdapter(BaseAdapter):
         self._connected = False
 
     async def test_connection(self) -> AdapterResult:
-        """Test connection to the UniFi controller."""
+        """Test connection to the UniFi controller. An operator's test tries the login
+        even while a refused one backs off (``UniFiClient.login``)."""
         try:
-            ok = await self._api.login()
+            ok = await self._api.login(force=True)
             if not ok:
                 return AdapterResult.fail("Authentication failed")
             info_result = await self._api.get_sysinfo()
@@ -1157,10 +1224,15 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, policy_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         policy_id = validate_object_id(policy_id, label="policy_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            body = await _whole_object(c, "get_firewall_policies", policy_id, payload)
+            return await c.update_firewall_policy(policy_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_firewall_policy({policy_id})",
-            client_call=lambda c: c.update_firewall_policy(policy_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"policy_id": policy_id},
         )
@@ -1198,10 +1270,17 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, zone_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         zone_id = validate_object_id(zone_id, label="zone_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            body = await _whole_object(
+                c, "get_firewall_zones", zone_id, payload, keep=_ZONE_EDITABLE
+            )
+            return await c.update_firewall_zone(zone_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_firewall_zone({zone_id})",
-            client_call=lambda c: c.update_firewall_zone(zone_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"zone_id": zone_id},
         )
@@ -1236,10 +1315,16 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, rule_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         rule_id = validate_object_id(rule_id, label="rule_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            # A one-field NAT PUT is a 500; the whole stored rule is taken (lab 11.1.61).
+            body = await _whole_object(c, "get_nat_rules", rule_id, payload)
+            return await c.update_nat_rule(rule_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_nat_rule({rule_id})",
-            client_call=lambda c: c.update_nat_rule(rule_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"rule_id": rule_id},
         )
@@ -1388,10 +1473,15 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, record_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         record_id = validate_object_id(record_id, label="record_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            body = await _whole_object(c, "get_static_dns", record_id, payload)
+            return await c.update_static_dns(record_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_static_dns({record_id})",
-            client_call=lambda c: c.update_static_dns(record_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"record_id": record_id},
         )
@@ -2464,12 +2554,33 @@ class UniFiAdapter(BaseAdapter):
             return AdapterResult.fail(f"suppress_dhcp failed: {exc}")
 
     async def delete_vlan_interface(
-        self, vlan_id: int, *, force: bool = False, **_: Any
+        self, vlan_id: int | str, *, force: bool = False, **_: Any
     ) -> AdapterResult:
-        """Teardown → delete the VLAN's networkconf."""
+        """Teardown → delete the VLAN's networkconf.
+
+        ``vlan_id`` is a tag (the distribution engine) or the networkconf's own id
+        (the VLAN page sends the record's ``external_id``, which a sync or a create
+        stored). The id was read as a tag: ``int()`` of it raised, so the page's
+        delete of a UniFi VLAN always failed.
+        """
         try:
             _enforce_read_only(force=force, action=f"delete_vlan_interface(vlan_id={vlan_id})")
-            net = await self._find_network_by_vlan(int(vlan_id))
+            tag = vlan_tag(vlan_id)
+            key = str(vlan_id).strip()
+            if tag is None and not _is_object_id(key):
+                return AdapterResult.fail(
+                    f"UniFi VLAN delete: {key!r} is neither a VLAN tag (1 to 4094) nor a "
+                    "network id; nothing was deleted",
+                    error_code="INVALID_CONFIG",
+                )
+            if tag is not None:
+                net = await self._find_network_by_vlan(tag)
+            else:
+                self._api.site = self._default_site
+                nets = await self._api.get_networks()
+                net = next(
+                    (n for n in nets.get("data", []) or [] if str(n.get("_id")) == key), None
+                )
             if not net:
                 return AdapterResult.ok(data=[])
             self._api.site = self._default_site
@@ -2480,7 +2591,9 @@ class UniFiAdapter(BaseAdapter):
         except Exception as exc:  # noqa: BLE001
             return AdapterResult.fail(f"delete_vlan_interface failed: {exc}")
 
-    async def delete_vlan(self, vlan_id: int, *, force: bool = False, **_: Any) -> AdapterResult:  # type: ignore[override]
+    async def delete_vlan(  # type: ignore[override]
+        self, vlan_id: int | str, *, force: bool = False, **_: Any
+    ) -> AdapterResult:
         """Limb teardown → same as delete_vlan_interface on UniFi's unified model."""
         return await self.delete_vlan_interface(vlan_id, force=force)
 

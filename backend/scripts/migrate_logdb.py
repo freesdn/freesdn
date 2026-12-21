@@ -113,6 +113,68 @@ def _has_retention_policy(conn, schema: str, table: str) -> bool:
     return result.scalar()
 
 
+# Columns created too narrow: (schema, table, columns, rollups that read the table).
+# A VPN health check records the tunnel's running byte totals (BIGINT where FreeSDN
+# keeps the connection), and the log table kept them as INTEGER: from the first tunnel
+# past 2 GiB the row could not be stored, the LogDB transaction was lost, and every
+# health-check cycle with it. TimescaleDB changes no column type that a continuous
+# aggregate reads or that sits in a compressed chunk, so the rollups are dropped (step
+# 7 makes them again), the table's compressed chunks are decompressed (its compression
+# policy compresses them again), then the columns are widened.
+WIDEN_TO_BIGINT = [
+    ("vpn", "vpn_health_checks", ("rx_bytes", "tx_bytes"), ("vpn.health_checks_hourly",)),
+]
+
+
+def _widen_to_bigint(
+    engine, schema: str, table: str, columns: tuple[str, ...], rollups: tuple[str, ...]
+) -> bool:
+    """Widen ``columns`` to BIGINT in one transaction; True when it changed something.
+
+    A failure leaves the table as it was and the migration going: the API must still
+    start (the entrypoint stops on a failed LogDB migration)."""
+    with engine.connect() as conn:
+        if not _table_exists(conn, schema, table):
+            return False
+        types = dict(
+            conn.execute(
+                text(
+                    "SELECT column_name, data_type FROM information_schema.columns "
+                    "WHERE table_schema = :schema AND table_name = :table"
+                ),
+                {"schema": schema, "table": table},
+            ).all()
+        )
+    narrow = [c for c in columns if types.get(c) in ("smallint", "integer")]
+    if not narrow:
+        return False
+    try:
+        with engine.begin() as conn:
+            for rollup in rollups:
+                conn.execute(text(f"DROP MATERIALIZED VIEW IF EXISTS {rollup}"))
+            if _is_hypertable(conn, schema, table):
+                conn.execute(
+                    text(
+                        "SELECT decompress_chunk(format('%I.%I', chunk_schema, chunk_name)"
+                        "::regclass) FROM timescaledb_information.chunks "
+                        "WHERE hypertable_schema = :schema AND hypertable_name = :table "
+                        "AND is_compressed"
+                    ),
+                    {"schema": schema, "table": table},
+                )
+            alter = ", ".join(f"ALTER COLUMN {c} TYPE BIGINT" for c in narrow)
+            conn.execute(text(f"ALTER TABLE {schema}.{table} {alter}"))
+    except Exception as exc:
+        print(
+            f"[logdb] WARNING: could not widen {schema}.{table} ({', '.join(narrow)}) "
+            f"to BIGINT, left as it was: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    print(f"[logdb] Widened {schema}.{table} ({', '.join(narrow)}) to BIGINT")
+    return True
+
+
 def _table_exists(conn, schema: str, table: str) -> bool:
     """Check if a table exists in the given schema."""
     result = conn.execute(
@@ -161,8 +223,8 @@ def _create_logdb_tables(engine) -> None:
                 latency_ms    DOUBLE PRECISION,
                 status        VARCHAR(20) NOT NULL,
                 error_message TEXT,
-                rx_bytes      INTEGER NOT NULL DEFAULT 0,
-                tx_bytes      INTEGER NOT NULL DEFAULT 0,
+                rx_bytes      BIGINT NOT NULL DEFAULT 0,
+                tx_bytes      BIGINT NOT NULL DEFAULT 0,
                 peer_count    INTEGER NOT NULL DEFAULT 0,
                 -- PK MUST include the partition column 'time' for the
                 -- create_hypertable() conversion (TimescaleDB rule), else the
@@ -289,6 +351,8 @@ def main() -> None:
             # resolve in the separate LogDB instance.  The columns are kept
             # as plain UUID / typed columns without FK constraints.
             _create_logdb_tables(engine)
+            for schema, table, columns, rollups in WIDEN_TO_BIGINT:
+                _widen_to_bigint(engine, schema, table, columns, rollups)
 
             # 4. Convert to hypertables
             with engine.begin() as conn:

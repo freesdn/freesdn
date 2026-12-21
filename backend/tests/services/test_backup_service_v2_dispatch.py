@@ -18,6 +18,7 @@ DB live in the integration suite.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -96,10 +97,17 @@ class _FakeContributor:
 def clean_registry():
     """Each test gets a clean registry — bleed across tests would
     cause real CoreBackupContributor (registered by other tests' use
-    of BackupService) to interfere with the per-test mock setup."""
+    of BackupService) to interfere with the per-test mock setup.
+
+    Afterwards the next real BackupService registers the core collector again:
+    _make_service marks the registry as set up, and leaving that mark on an empty
+    registry made later tests run with no core collector at all."""
+    from app.services.backup import BackupService
+
     reset_registry_for_tests()
     yield get_registry()
     reset_registry_for_tests()
+    BackupService._contributors_initialized = False
 
 
 @pytest.fixture
@@ -926,3 +934,436 @@ async def test_record_insert_warning_excludes_private_exception_text():
     assert not restored and result.skipped["organizations"] == 1
     assert result.warnings and "insert failed" in result.warnings[0]
     assert marker not in json.dumps(asdict(result))
+
+
+# ── Gate 01: a partial archive says so ──
+
+
+@pytest.mark.asyncio
+async def test_the_manifest_and_the_row_name_the_omitted_module(clean_registry):
+    """The archive and the catalogue row both record which module is missing, so
+    retention and restore can tell a partial archive from a complete one."""
+    from app.modules.backup.models import BackupStatus
+
+    clean_registry.register(
+        _FakeContributor(contributor_id="voip", collect_raises=RuntimeError("PBX timeout"))
+    )
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    saved: dict[str, bytes] = {}
+
+    class _Backend:
+        async def save(self, backup_id, data, filename):
+            saved[f"/backups/{filename}"] = data
+            return f"/backups/{filename}"
+
+        async def load(self, path):
+            return saved[path]
+
+    class _Session:
+        def add(self, obj): pass
+        async def flush(self): pass
+        async def commit(self): pass
+        async def refresh(self, obj): pass
+        # Each contributor collects in its own savepoint.
+        def begin_nested(self): return contextlib.nullcontext()
+
+    svc = _make_service(_Session())
+    svc._resolve_storage = lambda *_a, **_kw: _coro((_Backend(), None))
+    backup = await svc.create_backup(
+        name="nightly", organization_id=uuid4(), passphrase="a-long-enough-passphrase"
+    )
+    assert backup.status == BackupStatus.COMPLETED
+    assert backup.omitted_contributors == ["voip"]
+
+    archive = await svc._assemble_backup_archive(
+        backup_id=uuid4(), organization_id=uuid4(), options={}
+    )
+    assert archive.manifest.omitted_contributors == ["voip"]
+    assert archive.model_dump()["manifest"]["omitted_contributors"] == ["voip"]
+
+
+@pytest.mark.asyncio
+async def test_a_complete_archive_keeps_the_manifest_shape_older_versions_read(
+    clean_registry, mock_session
+):
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    svc = _make_service(mock_session)
+    archive = await svc._assemble_backup_archive(
+        backup_id=uuid4(), organization_id=uuid4(), options={}
+    )
+    dumped = archive.model_dump(mode="json")
+    assert "omitted_contributors" not in dumped["manifest"]
+    # and an archive written before the field existed still reads, as complete
+    assert BackupArchive.model_validate(dumped).manifest.omitted_contributors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named_by", ["manifest", "catalogue row"])
+async def test_a_module_that_failed_to_collect_fails_the_restore_report(
+    clean_registry, mock_session, named_by
+):
+    """Before, the missing module was a quiet ``missing`` outside the failure count,
+    so the preview of a partial archive passed."""
+    from datetime import UTC, datetime
+
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    clean_registry.register(_FakeContributor(contributor_id="voip", depends_on=("core",)))
+    clean_registry.register(_FakeContributor(contributor_id="cameras", depends_on=("core",)))
+    manifest = BackupManifest(
+        backup_id=str(uuid4()),
+        created_at=datetime.now(UTC),
+        organization_id=str(uuid4()),
+        contributors=[ContributorEntry(id="core", schema_version="1.0.0")],
+        omitted_contributors=["voip"] if named_by == "manifest" else [],
+    )
+    archive = BackupArchive(manifest=manifest, contributors={"core": {}})
+    svc = _make_service(mock_session)
+    report = await svc._dispatch_restore_via_contributors(
+        archive,
+        organization_id=uuid4(),
+        dry_run=True,
+        restore_options={},
+        omitted_contributors=["voip"] if named_by == "catalogue row" else None,
+    )
+    by_id = {c["contributor_id"]: c for c in report["contributors"]}
+    assert by_id["voip"]["status"] == "missing" and by_id["voip"]["errors"]
+    assert "failed to collect" in by_id["voip"]["errors"][0]
+    # a module simply not in the archive (not installed then) is still no error
+    assert by_id["cameras"]["status"] == "missing" and not by_id["cameras"]["errors"]
+    assert report["summary"]["total_errors"] == 1
+
+
+@pytest.fixture
+def judged(monkeypatch):
+    """The completeness check, on as in the API and the Celery worker."""
+    import app.services.backup_contributors.completeness as completeness
+
+    monkeypatch.setattr(completeness, "_required", True)
+    monkeypatch.setattr(
+        completeness, "EXPECTED_CONTRIBUTORS", frozenset({"core", "voip", "cameras"})
+    )
+    return completeness
+
+
+@pytest.fixture
+def cold_worker(monkeypatch):
+    """A Celery prefork child: forked before the worker loaded its modules."""
+    from types import SimpleNamespace
+
+    import app.modules.loader as loader_mod
+
+    monkeypatch.setattr(loader_mod, "_in_worker_child", True)
+    monkeypatch.setattr(loader_mod.module_registry, "_modules", {})
+    state = SimpleNamespace(loads=0, fail=None)
+
+    def _hook_raises():
+        raise RuntimeError("camera contributor import failed")
+
+    class _Loader:
+        def discover_modules(self):
+            if state.fail:
+                raise state.fail
+            return ["voip", "cameras"]
+
+        async def load_all_modules(self):
+            state.loads += 1
+            voip = _FakeContributor(contributor_id="voip", collect_counts={"phones": 2})
+            modules = loader_mod.module_registry._modules
+            modules["voip"] = SimpleNamespace(id="voip", get_backup_contributor=lambda: voip)
+            # loaded, but its contributor hook raises: discovery logs it and moves on
+            modules["cameras"] = SimpleNamespace(id="cameras", get_backup_contributor=_hook_raises)
+
+    monkeypatch.setattr(loader_mod, "ModuleLoader", _Loader)
+    return state
+
+
+async def _assemble(svc, **options):
+    return await svc._assemble_backup_archive(
+        backup_id=uuid4(), organization_id=uuid4(), options=options
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cold_worker_loads_the_modules_and_records_what_it_lacks(
+    clean_registry, mock_session, judged, cold_worker
+):
+    """Before, a fresh worker child saw only the core contributor and stored an
+    archive without the module data as if it were complete."""
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    svc = _make_service(mock_session)
+    for _ in range(2):
+        archive = await _assemble(svc)
+        assert [entry.id for entry in archive.manifest.contributors] == ["core", "voip"]
+        # the module whose contributor hook raised makes the archive partial
+        assert archive.manifest.omitted_contributors == ["cameras"]
+        assert svc._collect_omissions == ["cameras (NotLoaded)"]
+    assert cold_worker.loads == 1
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_cannot_load_the_modules_stores_no_complete_archive(
+    clean_registry, mock_session, judged, cold_worker
+):
+    from app.services.backup import BackupRecoveryError
+
+    cold_worker.fail = OSError("modules directory unreadable")
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    svc = _make_service(mock_session)
+    archive = await _assemble(svc)
+    assert [entry.id for entry in archive.manifest.contributors] == ["core"]
+    assert archive.manifest.omitted_contributors == ["cameras", "voip"]
+    with pytest.raises(BackupRecoveryError):  # a full vault is never sealed partial
+        await _assemble(svc, include_secrets=True)
+    # nothing loaded, so the next backup tries again
+    cold_worker.fail = None
+    archive = await _assemble(svc)
+    assert [entry.id for entry in archive.manifest.contributors] == ["core", "voip"]
+    assert cold_worker.loads == 1
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_lacks_a_contributor_is_judged_anywhere(
+    clean_registry, mock_session, judged
+):
+    """The API process, a child forked after the worker loaded, a registry the device
+    sync filled: wherever a module is missing, the archive is partial."""
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    clean_registry.register(_FakeContributor(contributor_id="voip"))
+    svc = _make_service(mock_session)
+    archive = await _assemble(svc)
+    assert archive.manifest.omitted_contributors == ["cameras"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_check_off_a_test_registry_is_complete(
+    clean_registry, mock_session, monkeypatch
+):
+    import app.services.backup_contributors.completeness as completeness
+
+    monkeypatch.setattr(completeness, "_required", False)
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    archive = await _assemble(_make_service(mock_session))
+    assert archive.manifest.omitted_contributors == []
+
+
+@pytest.mark.asyncio
+async def test_outside_a_worker_the_modules_are_left_alone(monkeypatch):
+    import app.modules.loader as loader_mod
+
+    monkeypatch.setattr(loader_mod, "_in_worker_child", False)
+    monkeypatch.setattr(loader_mod, "ModuleLoader", None)  # would raise if used
+    assert await loader_mod.ensure_worker_modules_loaded() is False
+
+
+def test_the_worker_marks_its_children(monkeypatch):
+    import weakref
+
+    from celery.signals import worker_process_init, worker_ready
+
+    import app.modules.loader as loader_mod
+    from app.core.celery_app import mark_module_loading_child, on_worker_ready
+
+    def receivers(signal):
+        return [
+            ref() if isinstance(ref, weakref.ReferenceType) else ref
+            for _, ref in signal.receivers
+        ]
+
+    assert mark_module_loading_child in receivers(worker_process_init)
+    assert on_worker_ready in receivers(worker_ready)
+    monkeypatch.setattr(loader_mod, "_in_worker_child", False)
+    mark_module_loading_child()
+    assert loader_mod._in_worker_child is True
+
+
+def test_the_check_is_on_unless_a_test_turns_it_off():
+    """A real process judges every archive, whether or not its startup ran."""
+    import ast
+    import inspect
+
+    import app.services.backup_contributors.completeness as completeness
+
+    tree = ast.parse(inspect.getsource(completeness))
+    defaults = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and [getattr(t, "id", None) for t in node.targets] == ["_required"]
+        and isinstance(node.value, ast.Constant)
+    ]
+    assert defaults == [True]
+
+
+def test_the_expected_contributors_are_the_ones_the_modules_provide():
+    """A module that gains, loses or renames its backup contributor must change the
+    expected set, or every archive would be judged against the wrong list."""
+    from app.modules.loader import ModuleLoader
+    from app.modules.registry import ModuleRegistry
+    from app.services.backup_contributors.completeness import EXPECTED_CONTRIBUTORS
+
+    loader = ModuleLoader(registry=ModuleRegistry())
+    assert loader.discover_modules()
+    provided = {"core"}  # registered by BackupService itself
+    for module_class in loader._discovered.values():
+        contributor = module_class().get_backup_contributor()
+        if contributor is not None:
+            provided.add(contributor.contributor_id)
+    assert provided == EXPECTED_CONTRIBUTORS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected", [None, ["core"]])
+async def test_an_omission_with_no_contributor_here_fails_the_restore_report(
+    clean_registry, mock_session, selected
+):
+    """Before, an omitted module this instance has no contributor for, or one
+    recorded without a name, matched nothing and the preview passed."""
+    from datetime import UTC, datetime
+
+    clean_registry.register(_FakeContributor(contributor_id="core"))
+    manifest = BackupManifest(
+        backup_id=str(uuid4()),
+        created_at=datetime.now(UTC),
+        organization_id=str(uuid4()),
+        contributors=[ContributorEntry(id="core", schema_version="1.0.0")],
+        omitted_contributors=["not_installed"],
+    )
+    svc = _make_service(mock_session)
+    report = await svc._dispatch_restore_via_contributors(
+        BackupArchive(manifest=manifest, contributors={"core": {}}),
+        organization_id=uuid4(),
+        dry_run=True,
+        restore_options={},
+        selected_contributors=selected,
+        omitted_contributors=["unknown"],
+    )
+    by_id = {c["contributor_id"]: c for c in report["contributors"]}
+    # an omission without a name could be any module: always an error
+    assert by_id["unknown"]["status"] == "missing" and by_id["unknown"]["errors"]
+    if selected is None:
+        assert "failed to collect" in by_id["not_installed"]["errors"][0]
+        assert report["summary"]["total_errors"] == 2
+        assert report["summary"]["contributors_failed"] == 2
+    else:  # a named module left out of a selective restore is only skipped
+        assert by_id["not_installed"]["status"] == "skipped"
+        assert report["summary"]["total_errors"] == 1
+        assert report["summary"]["contributors_failed"] == 1
+
+
+class _ReadingContributor(_FakeContributor):
+    """Runs a statement on the real session before it answers."""
+
+    def __init__(self, *, sql: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._sql = sql
+
+    async def collect(self, session, organization_id, options):
+        from sqlalchemy import text
+
+        await session.execute(text(self._sql))
+        return await super().collect(session, organization_id, options)
+
+
+@pytest.mark.asyncio
+async def test_a_statement_error_in_one_contributor_leaves_the_others_their_data(
+    clean_registry,
+):
+    """Gate 01 follow-up: every contributor collects on one session, so a PostgreSQL
+    error in one aborted the transaction and each contributor after it failed with
+    "current transaction is aborted": one broken module emptied the archive."""
+    from sqlalchemy import text
+
+    from app.db.session import CelerySessionLocal
+
+    clean_registry.register(_ReadingContributor(contributor_id="alpha", sql="SELECT 1/0"))
+    clean_registry.register(
+        _ReadingContributor(
+            contributor_id="core",
+            depends_on=("alpha",),
+            sql="SELECT 1",
+            collect_data={"sites": [{"id": "s1"}]},
+        )
+    )
+    async with CelerySessionLocal() as session:
+        svc = _make_service(session)
+        archive = await _assemble(svc)
+        # The session is still usable once the archive is assembled.
+        assert (await session.execute(text("SELECT 2"))).scalar() == 2
+
+    assert [entry.id for entry in archive.manifest.contributors] == ["core"]
+    [omitted] = svc._collect_omissions
+    assert omitted.startswith("alpha (")
+
+
+@pytest.mark.asyncio
+async def test_a_backup_too_large_to_restore_fails_instead_of_completing(
+    clean_registry, monkeypatch
+):
+    """Gate 01 follow-up: a restore refuses an archive that inflates past the import
+    limit, yet a backup that large was stored as completed (and a pre-restore snapshot
+    that large was an undo point nothing could read back). It now fails, says why, and
+    nothing is stored."""
+    import app.services.backup as backup_module
+    from app.modules.backup.models import BackupStatus
+    from app.services.backup import BackupInputError
+
+    clean_registry.register(
+        _FakeContributor(contributor_id="core", collect_data={"sites": [{"id": "s" * 4000}]})
+    )
+    saved: dict[str, bytes] = {}
+    rows: list[Any] = []
+
+    class _Backend:
+        async def save(self, backup_id, data, filename):
+            saved[filename] = data
+            return f"/backups/{filename}"
+
+    class _Session:
+        def add(self, obj): rows.append(obj)
+        async def flush(self): pass
+        async def commit(self): pass
+        async def refresh(self, obj): pass
+        def begin_nested(self): return contextlib.nullcontext()
+
+    monkeypatch.setattr(backup_module, "MAX_BACKUP_IMPORT_BYTES", 3 * 1024)
+    svc = _make_service(_Session())
+    svc._resolve_storage = lambda *_a, **_kw: _coro((_Backend(), None))
+    with pytest.raises(BackupInputError, match="could never be restored"):
+        await svc.create_backup(name="too large", organization_id=uuid4())
+    [backup] = [row for row in rows if hasattr(row, "status")]
+    assert backup.status == BackupStatus.FAILED
+    assert "could never be restored" in backup.error_message
+    assert saved == {}
+
+
+@pytest.mark.asyncio
+async def test_a_vault_that_cannot_open_a_secret_names_it_in_the_refusal(
+    clean_registry, mock_session
+):
+    """Gate 01 follow-up: the refusal names the module, the record and the settings
+    path of the secret this instance cannot open, so the operator knows what to enter
+    again; it never carries the value."""
+    from app.services.backup import BackupRecoveryError
+    from app.services.backup_contributors.vault_settings import VaultSecretUnreadable
+
+    rid = uuid4()
+
+    class _Unreadable(_FakeContributor):
+        async def collect(self, session, organization_id, options):
+            raise VaultSecretUnreadable(rid, ["settings", "web_password"])
+
+    clean_registry.register(_FakeContributor(contributor_id="core", collect_data={}))
+    clean_registry.register(_Unreadable(contributor_id="voip", collect_data={}))
+    svc = _make_service(mock_session)
+    with pytest.raises(BackupRecoveryError) as caught:
+        await svc._assemble_backup_archive(
+            backup_id=uuid4(), organization_id=uuid4(), options={"include_secrets": True}
+        )
+    text = str(caught.value)
+    assert "in voip" in text
+    assert f"settings.web_password of record {rid}" in text
+    assert "enter that secret again" in text
+    # It reaches the operator whole (12-19 review: hidden as a possible credential).
+    from app.core.url_secrets import reply_text
+
+    assert reply_text(caught.value) == text

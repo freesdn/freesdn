@@ -26,6 +26,7 @@ from app.core.dependencies import (
 )
 from app.core.http_client import build_async_client
 from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import Credential, Device
 from app.models.core import Site
@@ -528,7 +529,7 @@ async def test_credential(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid target: {e}",
+            detail=reply_text(f"Invalid target: {e}"),
         )
 
     # TOCTOU / DNS-rebind pin — resolve and validate ONCE, then build
@@ -541,7 +542,7 @@ async def test_credential(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid target: {e}",
+            detail=reply_text(f"Invalid target: {e}"),
         )
 
     # this endpoint always sends a STORED credential's plaintext, so the
@@ -599,8 +600,10 @@ async def test_credential(
                         request_options["extensions"] = {"sni_hostname": original_url.host}
                 # Retain CA configuration while excluding ambient proxies.
                 verify_context = httpx.create_ssl_context(verify=verify_ssl, trust_env=True)
+                # The status is the answer, a redirect's too: one is reported,
+                # never followed, wherever it points (S13).
                 async with build_async_client(
-                    verify=verify_context, timeout=10, trust_env=False
+                    verify=verify_context, timeout=10, trust_env=False, observe_redirects=True
                 ) as client:
                     async with client.stream(
                         "GET",

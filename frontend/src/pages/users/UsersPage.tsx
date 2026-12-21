@@ -81,8 +81,12 @@ import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { usersApi, sitesApi, api, type UserAccount, type UserUpdatePayload } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
-import { escapeCell } from '@/lib/csv';
+import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { localDate } from '@/lib/localInput';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
 
@@ -90,6 +94,7 @@ type TFn = (key: string, options?: Record<string, unknown>) => string;
 const ROLE_LABEL_KEYS: Record<string, string> = {
   super_admin: 'roles.super_admin',
   org_admin: 'roles.org_admin',
+  site_admin: 'roles.site_admin',
   operator: 'roles.operator',
   viewer: 'roles.viewer',
   api_key: 'roles.api_key',
@@ -112,7 +117,7 @@ function formatRelativeTime(timestamp: string | null, t: TFn): string {
   if (minutes < 60) return t('UsersPage.time.minutesAgo', { n: minutes });
   if (hours < 24) return t('UsersPage.time.hoursAgo', { n: hours });
   if (days < 7) return t('UsersPage.time.daysAgo', { n: days });
-  return date.toLocaleDateString();
+  return formatDateTime(date, 'date');
 }
 
 /* ============================================================
@@ -391,7 +396,7 @@ function AddUserDialog({
               <FormItem>
                 <FormLabel>{t('UsersPage.addUser.fields.username')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="johndoe" autoComplete="off" {...field} />
+                  <Input placeholder={t('common:examplePlaceholders.username')} autoComplete="off" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -404,7 +409,7 @@ function AddUserDialog({
               <FormItem>
                 <FormLabel>{t('UsersPage.addUser.fields.fullName')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="John Doe" {...field} />
+                  <Input placeholder={t('common:examplePlaceholders.fullName')} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -454,11 +459,11 @@ function AddUserDialog({
           />
           {showOrgSelector && (
             <FormItem>
-              <FormLabel>{tc('profile.organization')}</FormLabel>
+              <FormLabel>{tc('UserProfile.profile.organization')}</FormLabel>
               <Select value={orgId} onValueChange={setOrgId}>
                 <FormControl>
                   <SelectTrigger>
-                    <SelectValue placeholder={tc('profile.organization')} />
+                    <SelectValue placeholder={tc('UserProfile.profile.organization')} />
                   </SelectTrigger>
                 </FormControl>
                 <SelectContent>
@@ -550,7 +555,7 @@ function EditUserDialog({
               <FormItem>
                 <FormLabel>{t('UsersPage.addUser.fields.username')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="johndoe" autoComplete="off" {...field} />
+                  <Input placeholder={t('common:examplePlaceholders.username')} autoComplete="off" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -563,7 +568,7 @@ function EditUserDialog({
               <FormItem>
                 <FormLabel>{t('UsersPage.addUser.fields.fullName')}</FormLabel>
                 <FormControl>
-                  <Input placeholder="John Doe" {...field} />
+                  <Input placeholder={t('common:examplePlaceholders.fullName')} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -617,11 +622,13 @@ function EditUserDialog({
    ============================================================ */
 
 export function UsersPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('users');
   const { t: tc } = useTranslation('common');
   const [searchQuery, setSearchQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [roleFilter, setRoleFilter] = useRememberedState<string>('roleFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [siteAccessUser, setSiteAccessUser] = useState<UserAccount | null>(null);
   // Account deletion is irreversible, so it is confirmed in an in-app dialog
   // that names exactly who is being deleted. The bulk path used the browser's
@@ -756,15 +763,7 @@ export function UsersPage() {
           .join(','),
       ),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `users-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`users-${localDate()}.csv`, lines.join('\n'));
   };
 
   // Bulk disable: loop the per-row update mutation, then a single summary toast.
@@ -826,8 +825,8 @@ export function UsersPage() {
             <User className="h-5 w-5 text-primary" />
           </div>
           <div className="min-w-0">
-            <div className="font-medium truncate">{u.full_name || u.username}</div>
-            <div className="text-sm text-muted-foreground truncate">{u.email}</div>
+            <div title={u.full_name || u.username} className="font-medium truncate">{u.full_name || u.username}</div>
+            <div title={u.email} className="text-sm text-muted-foreground truncate">{u.email}</div>
           </div>
         </div>
       ),
@@ -904,12 +903,12 @@ export function UsersPage() {
                   /auth/password/reset-request, which an admin cannot invoke on a
                   user's behalf). Wiring it would fake an action that can't run. */}
               {!u.is_active ? (
-                <DropdownMenuItem onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: true })}>
+                <DropdownMenuItem disabled={toggleActiveMutation.isPending} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: true })}>
                   <Unlock className="mr-2 h-4 w-4" />
                   {t('UsersPage.actions.enableAccount')}
                 </DropdownMenuItem>
               ) : (
-                <DropdownMenuItem onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: false })}>
+                <DropdownMenuItem disabled={toggleActiveMutation.isPending} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: false })}>
                   <Lock className="mr-2 h-4 w-4" />
                   {t('UsersPage.actions.disableAccount')}
                 </DropdownMenuItem>
@@ -938,7 +937,7 @@ export function UsersPage() {
           description={t('UsersPage.header.description')}
         />
         <ErrorState
-          message={error instanceof Error ? error.message : t('UsersPage.loadError')}
+          message={getApiErrorMessage(error, t('UsersPage.loadError'))}
           onRetry={() => refetch()}
         />
       </div>
@@ -1010,12 +1009,13 @@ export function UsersPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={filteredUsers.length}
           onChange={setSearchQuery}
           placeholder={t('UsersPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={roleFilter} onValueChange={setRoleFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.role')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('UsersPage.toolbar.allRoles')} />
           </SelectTrigger>
           <SelectContent>
@@ -1027,7 +1027,7 @@ export function UsersPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
             <SelectValue placeholder={t('UsersPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -1046,7 +1046,7 @@ export function UsersPage() {
 
       {/* Table */}
       <DataTable
-        data={filteredUsers}
+        data={filteredUsers} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable

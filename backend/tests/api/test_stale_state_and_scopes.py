@@ -201,14 +201,17 @@ def test_reorder_is_not_truncated_by_the_default_page_size() -> None:
     assert "limit=max(len(rule_ids), 100)" in _code(FirewallService.reorder_rules)
 
 
-def test_the_endpoint_iterates_what_it_is_given() -> None:
+def test_the_reorder_endpoint_is_retired_not_reordering() -> None:
     """
-    Premise. If the endpoint ever stopped iterating, the tuple would have been
-    harmless and this fix would be pointless.
+    The endpoint no longer reorders: the rule book is read-only since 27.01 (owner
+    decision, 2026-12-08; ``tests/modules/test_firewall_rule_book_read_only.py``). The
+    service keeps its fixed reorder for the upgrade path that removes the rule book.
     """
     from app.modules.firewall.api import reorder_rules
 
-    assert "for r in rules" in _code(reorder_rules)
+    code = _code(reorder_rules)
+    assert "_rule_book_read_only()" in code
+    assert "service.reorder_rules" not in code
 
 
 # ── 3. the NVMe disk path ────────────────────────────────────────

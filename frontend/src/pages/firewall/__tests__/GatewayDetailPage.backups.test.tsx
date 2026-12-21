@@ -17,7 +17,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   const getById = vi.fn(async (id: string) => ({ data: {
     id, name: 'Owned gateway', vendor: 'opnsense', host: 'gateway.example.test',
-    port: 443, is_online: true, capabilities: [], settings: {},
+    port: 443, is_online: true, settings: {},
   } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   return { ...actual, gatewayApi: new Proxy({ getById, getBackups: state.inventory,
@@ -109,10 +109,10 @@ describe('gateway backup inventory availability', () => {
     noWrites();
   });
 
-  it.each([0, 2048])('displays the normalized size of %s bytes', async (size) => {
+  it.each([[0, '0 B'], [2048, '2 KB']])('displays the normalized size of %s bytes', async (size, shown) => {
     state.inventory.mockResolvedValue({ data: { ...complete, backups: [{ ...row, size_bytes: size }] } });
     await show();
-    expect(await screen.findByText(`${size.toLocaleString()} B`)).toBeInTheDocument();
+    expect(await screen.findByText(shown)).toBeInTheDocument();
     noWrites();
   });
 

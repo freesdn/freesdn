@@ -32,12 +32,14 @@ import logging
 import re
 import socket
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
+
+from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +106,7 @@ class ScanConfig:
             23,
             80,
             443,
+            8006,  # Proxmox VE (the page sends a fixed list without it)
             8043,
             8088,
             29810,
@@ -598,10 +601,56 @@ class PortScanner:
 # =============================================================================
 
 
+async def identify_by_api(
+    get: Callable[[str], Awaitable[Any]], base: str, *, ports: set[int], title: str
+) -> tuple[str, str] | None:
+    """(vendor, device type) when a vendor's own unauthenticated API answers, else None.
+
+    Neither lab family names itself in its page or Server header (2026-12-09): two
+    Hikvision cameras (Server "webserver" or none, an empty title) and a Grandstream
+    GXP2170 (a generic web-app page), so discovery found them with no vendor and could
+    not match a driver. Each path is asked only when the ports or the page point at the
+    vendor, and no credential is sent, so no lockout counter moves.
+    """
+    if ports & {554, 8000}:
+        # Hikvision: the SDK activation state, XML in Hikvision's namespace (both lab
+        # firmware generations answer it without a login).
+        with contextlib.suppress(Exception):
+            resp = await get(f"{base}/SDK/activateStatus")
+            text = resp.text if resp.status_code == 200 else ""
+            if "<ActivateStatus" in text and "hikvision.com" in text:
+                return "hikvision", "camera" if 554 in ports else "nvr"
+    if "loading web application" in title.lower():
+        # Grandstream GXP phones: the admin lockout state, which the phone answers
+        # without a session (the adapter's client asks it before it logs in).
+        with contextlib.suppress(Exception):
+            resp = await get(f"{base}/cgi-bin/api-get_lockout")
+            data = resp.json() if resp.status_code == 200 else None
+            if (
+                isinstance(data, dict)
+                and data.get("response") in ("success", "error")
+                and "body" in data
+            ):
+                return "grandstream", "voip_phone"
+    return None
+
+
+# The device type of a product the scanner named by its page or Server header (the
+# controllers, cameras and phones are typed in _classify_device itself).
+_PRODUCT_TYPES = {
+    "openwrt": "router",
+    "proxmox": "hypervisor",
+    "truenas": "storage",
+    "freepbx": "pbx",
+}
+
+
 class ServiceProber:
     """Probes open ports to identify services and vendors."""
 
-    HTTP_PORTS = {80, 443, 8080, 8443, 8043, 8088}
+    HTTP_PORTS = {80, 443, 8006, 8080, 8443, 8043, 8088}
+    # Ports whose web service is HTTPS only (Proxmox 8006, the Omada controller 8043).
+    TLS_PORTS = {443, 8006, 8043, 8443}
 
     def __init__(self, config: ScanConfig):
         self.config = config
@@ -611,7 +660,7 @@ class ServiceProber:
         import httpx
 
         if use_ssl is None:
-            use_ssl = port in {443, 8443}
+            use_ssl = port in self.TLS_PORTS
 
         scheme = "https" if use_ssl else "http"
         authority = f"[{host}]" if ":" in host and not host.startswith("[") else host
@@ -637,7 +686,7 @@ class ServiceProber:
 
                     # Vendor hints in HTML body
                     text_lower = text.lower()
-                    for kw, vendor in [
+                    for kw, vendor in [  # whole words: FreeSDN's page says "unified"
                         ("omada", "omada_controller"),
                         ("hikvision", "hikvision"),
                         ("unifi", "unifi_controller"),
@@ -651,8 +700,13 @@ class ServiceProber:
                         ("synology", "synology"),
                         ("qnap", "qnap"),
                         ("grandstream", "grandstream"),
+                        ("luci", "openwrt"),  # OpenWrt's page sends the browser to LuCI
+                        ("openwrt", "openwrt"),
+                        ("proxmox", "proxmox"),
+                        ("truenas", "truenas"),
+                        ("freepbx", "freepbx"),
                     ]:
-                        if kw in text_lower:
+                        if re.search(rf"\b{kw}\b", text_lower):
                             result["likely_type"] = vendor
                             break
 
@@ -665,6 +719,7 @@ class ServiceProber:
                     ("mikrotik", "mikrotik"),
                     ("nginx", "generic_web"),
                     ("apache", "generic_web"),
+                    ("pve-api-daemon", "proxmox"),
                 ]:
                     if kw in server:
                         result.setdefault("likely_type", vendor)
@@ -719,8 +774,35 @@ class ServiceProber:
                 elif port == 554:
                     results[port] = await self.probe_rtsp(host, port)
             except Exception as e:
-                results[port] = {"error": str(e)}
+                results[port] = {"error": reply_text(str(e))}
+        await self._identify(host, open_ports, results)
         return results
+
+    async def _identify(
+        self, host: str, open_ports: list[int], results: dict[int, dict[str, Any]]
+    ) -> None:
+        """When no page named the vendor, ask the vendor's own API (identify_by_api)
+        on the first web port that answered; the finding goes on that port's entry."""
+        if any(r.get("likely_type") not in (None, "generic_web") for r in results.values()):
+            return
+        from app.core.discovery_http import DiscoveryProbe
+
+        for port in sorted(results):
+            info = results[port]
+            if info.get("service") != "http" or "status_code" not in info:
+                continue
+            found = None
+            with contextlib.suppress(Exception):
+                async with DiscoveryProbe(host) as client:
+                    found = await identify_by_api(
+                        client.get,
+                        str(info["url"]).rstrip("/"),
+                        ports=set(open_ports),
+                        title=str(info.get("title") or ""),
+                    )
+            if found:
+                info["likely_type"], info["identified_as"] = found
+                return
 
 
 # =============================================================================
@@ -1076,13 +1158,24 @@ class NetworkScanner:
                     ):
                         types.append("firewall")
 
+        # Products a page or header named that are not controllers
+        for port_info in services.values():
+            if isinstance(port_info, dict):
+                kind = _PRODUCT_TYPES.get(port_info.get("likely_type") or "")
+                if kind:
+                    types.append(kind)
+
         # Cameras
         if 554 in open_ports:
             types.append("camera")
             for port_info in services.values():
                 if isinstance(port_info, dict):
                     server = (port_info.get("server") or "").lower()
-                    if "hikvision" in server or "davinci" in server:
+                    if (
+                        "hikvision" in server
+                        or "davinci" in server
+                        or port_info.get("likely_type") == "hikvision"
+                    ):
                         types.append("hikvision_camera")
                     elif "dahua" in server:
                         types.append("dahua_camera")
@@ -1091,9 +1184,18 @@ class NetworkScanner:
         if 8000 in open_ports:
             types.append("nvr")
 
+        # IP phones their vendor's API identified (identify_by_api)
+        if any(
+            isinstance(i, dict) and i.get("identified_as") == "voip_phone"
+            for i in services.values()
+        ):
+            types.append("voip_phone")
+
         # Managed network device (SSH/Telnet + web)
         if (22 in open_ports or 23 in open_ports) and (80 in open_ports or 443 in open_ports):
-            if not any(t in types for t in ["camera", "omada_controller", "unifi_controller"]):
+            if not any(
+                t in types for t in ["camera", "omada_controller", "unifi_controller", "voip_phone"]
+            ):
                 types.append("managed_network_device")
 
         # Generic web device

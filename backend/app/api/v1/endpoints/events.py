@@ -10,7 +10,7 @@ REST API for querying event history and managing subscriptions.
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -25,114 +25,21 @@ from app.core.dependencies import (
     require_permissions,
 )
 from app.core.events import EventCategory
-from app.core.security_utils import validate_target_host
 from app.core.site_access import assert_can_access_site, site_ids_for_request
-from app.db import get_logdb_session, get_session
-from app.schemas.core import MessageResponse, PaginatedResponse
+from app.db import get_logdb_session
+from app.schemas.core import PaginatedResponse
 from app.services.event_service import EventService
 
 
 def _grant_for(current_user: CurrentUser) -> set[UUID] | None:
     """Granted site-id set for a site-limited caller, else ``None``.
 
-    site-grantevents / subscriptions carry a site dimension but were
+    site-grantevents carry a site dimension but were
     filtered by ``organization_id`` only, so a site-limited operator could read,
     replay, list, create, retarget, or delete events/subscriptions for SIBLING
     sites of the same org. ``None`` for super / org admin (guards no-op).
     """
     return site_ids_for_request(current_user)
-
-
-def _assert_requested_sites_granted(
-    current_user: CurrentUser,
-    site_ids: list[UUID] | None,
-    *,
-    site_ids_provided: bool = True,
-) -> None:
-    """a site-limited caller may only scope a subscription to
-    sites they were granted, and may NOT create or retarget an org-level
-    (no-site_ids) subscription.
-
-    Org-level subscriptions receive (and webhook-exfiltrate) events for EVERY
-    site in the org, including sibling sites the caller cannot access — so for a
-    site-limited caller a missing/null/empty ``site_ids`` must FAIL CLOSED, not
-    silently default to org-level. Org-level subscriptions are admin-only.
-
-    No-op for super / org admin (``is_site_limited`` False).
-
-    Args:
-        site_ids: the requested site scope (None when omitted or explicitly null).
-        site_ids_provided: True when the request actually carried a ``site_ids``
-            field (create: always; update: only when present in the body). When
-            False on an update, the existing scope is untouched, so a site-limited
-            caller is NOT forced to re-supply it — the stored value is already
-            grant-constrained from create time. Used to distinguish "field
-            omitted" (leave as-is) from "explicitly cleared to null/[]" (forbidden).
-    """
-    if not getattr(current_user, "is_site_limited", False):
-        return
-    if site_ids_provided and not site_ids:
-        # Site-limited caller tried to create or retarget to an org-level
-        # subscription (no/empty site scope). 404 shape (no existence oracle).
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Subscription not found",
-        )
-    for sid in site_ids or []:
-        assert_can_access_site(current_user, sid, detail="Subscription not found")
-
-
-def _validate_webhook_url(v: str | None) -> str | None:
-    """SSRF guard for subscription target_url.
-
-    Webhook subscriptions cause the backend to POST event payloads to
-    this URL on every match. Without an SSRF check an events:subscribe-
-    permitted user (org_admin+) could:
-      - Point target_url at AWS / GCP metadata service IP and have
-        the backend exfiltrate event data to internal endpoints
-      - Use 127.0.0.1 / private IPs to probe other services on the
-        FreeSDN host
-    Accept relative paths (rare but used for self-loop tests) and
-    https:// only (no plaintext http:// for outbound POSTs).
-    """
-    if v is None or v == "":
-        return v
-    if len(v) > 2048:
-        raise ValueError("target_url too long (max 2048 chars)")
-    if v.startswith("/"):
-        return v
-    if not v.startswith(("https://", "http://")):
-        raise ValueError("target_url must be a relative path or http(s):// URL")
-    # Extract host and run through the same loopback/metadata guard
-    # used by /controllers and /discovery endpoints.
-    from urllib.parse import urlparse
-
-    try:
-        parsed = urlparse(v)
-        host = parsed.hostname or ""
-    except Exception as exc:
-        raise ValueError(f"target_url malformed: {exc}") from exc
-    if not host:
-        raise ValueError("target_url missing host")
-    try:
-        validate_target_host(host)
-    except ValueError as exc:
-        raise ValueError(f"target_url SSRF check failed: {exc}") from exc
-    return v
-
-
-def _validate_target_config(v: dict | None) -> dict | None:
-    """Cap subscription target_config JSONB (32 keys / 4 KB per value)."""
-    if v is None:
-        return v
-    if len(v) > 32:
-        raise ValueError("target_config must contain at most 32 keys")
-    for key, val in v.items():
-        if not isinstance(key, str) or len(key) > 128:
-            raise ValueError("target_config keys must be strings <= 128 chars")
-        if isinstance(val, str) and len(val) > 4096:
-            raise ValueError(f"target_config['{key}'] exceeds 4096 chars")
-    return v
 
 
 router = APIRouter(tags=["events"])
@@ -197,68 +104,6 @@ class ReplayResponse(BaseModel):
     replayed_count: int
     start_time: datetime
     end_time: datetime
-
-
-class SubscriptionCreate(BaseModel):
-    """Create event subscription request."""
-
-    name: str = Field(min_length=1, max_length=255)
-    pattern: str = Field(min_length=1, max_length=255)
-    target_type: str = Field(min_length=1, max_length=50)
-    # target_url SSRF-validated below; cap site_ids to keep array
-    # bounded (sites per org are well under 200).
-    target_url: str | None = Field(None, max_length=2048)
-    target_config: dict = Field(default_factory=dict)
-    site_ids: list[UUID] | None = Field(None, max_length=200)
-
-    @field_validator("target_url")
-    @classmethod
-    def _v_url(cls, v: str | None) -> str | None:
-        return _validate_webhook_url(v)
-
-    @field_validator("target_config")
-    @classmethod
-    def _v_cfg(cls, v: dict) -> dict:
-        return _validate_target_config(v) or {}
-
-
-class SubscriptionUpdate(BaseModel):
-    """Update event subscription request."""
-
-    name: str | None = Field(None, min_length=1, max_length=255)
-    pattern: str | None = Field(None, min_length=1, max_length=255)
-    target_url: str | None = Field(None, max_length=2048)
-    target_config: dict | None = None
-    is_active: bool | None = None
-    site_ids: list[UUID] | None = Field(None, max_length=200)
-
-    @field_validator("target_url")
-    @classmethod
-    def _v_url(cls, v: str | None) -> str | None:
-        return _validate_webhook_url(v)
-
-    @field_validator("target_config")
-    @classmethod
-    def _v_cfg(cls, v: dict | None) -> dict | None:
-        return _validate_target_config(v)
-
-
-class SubscriptionResponse(BaseModel):
-    """Event subscription response."""
-
-    id: UUID
-    name: str
-    pattern: str
-    target_type: str
-    target_url: str | None
-    target_config: dict
-    organization_id: UUID | None
-    site_ids: list[str] | None
-    is_active: bool
-    last_triggered: datetime | None
-    trigger_count: int
-    created_at: datetime
-    updated_at: datetime
 
 
 # ===========================================
@@ -368,7 +213,7 @@ async def get_correlation_chain(
 @router.post("/replay", response_model=ReplayResponse)
 async def replay_events(
     request: ReplayRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_logdb_session),  # EventRecord -> LogDB
     current_user: CurrentUser = Depends(require_permissions("events:replay")),
 ) -> dict[str, Any]:
     """
@@ -435,179 +280,79 @@ async def replay_events(
 
 
 # ===========================================
-# Subscription Endpoints
-# (Defined BEFORE /{event_id} catch-all to
-# avoid "subscriptions" failing UUID parse)
+# Event subscriptions: retired in 27.01 (owner decision D2, 2026-12-11)
+# Saved with a target URL that nothing ever delivered to. Each route answers
+# 410 Gone and names what to use; the routes are removed in 27.02.
+# (Defined BEFORE /{event_id} catch-all to avoid "subscriptions" failing UUID parse)
 # ===========================================
 
+_SUBSCRIPTIONS_GONE: dict[int | str, dict[str, Any]] = {
+    status.HTTP_410_GONE: {"description": "Retired in 27.01; the detail names what to use."}
+}
 
-@router.get("/subscriptions", response_model=list[SubscriptionResponse])
-async def list_subscriptions(
-    is_active: bool | None = Query(None, description="Filter by active status"),
-    session: AsyncSession = Depends(get_session),
-    current_user: CurrentUser = Depends(get_current_active_user),
-) -> dict[str, Any]:
-    """List event subscriptions for the organization."""
-    service = EventService(session)
 
-    subscriptions = await service.get_subscriptions(
-        organization_id=org_scope_or_platform(current_user),
-        is_active=is_active,
-        accessible_site_ids=_grant_for(current_user),
+def _subscriptions_gone() -> NoReturn:
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail=(
+            "Event subscriptions were retired in 27.01 and are removed in 27.02: nothing "
+            "delivered to them. Use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules)."
+        ),
     )
 
-    return [
-        SubscriptionResponse(
-            id=s.id,
-            name=s.name,
-            pattern=s.pattern,
-            target_type=s.target_type,
-            target_url=s.target_url,
-            target_config=s.target_config,
-            organization_id=s.organization_id,
-            site_ids=s.site_ids,
-            is_active=s.is_active,
-            last_triggered=s.last_triggered,
-            trigger_count=s.trigger_count,
-            created_at=s.created_at,
-            updated_at=s.updated_at,
-        )
-        for s in subscriptions
-    ]
+
+@router.get(
+    "/subscriptions",
+    deprecated=True,
+    status_code=status.HTTP_410_GONE,
+    responses=_SUBSCRIPTIONS_GONE,
+)
+async def list_subscriptions(
+    current_user: CurrentUser = Depends(get_current_active_user),
+) -> None:
+    """Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules)."""
+    _subscriptions_gone()
 
 
 @router.post(
-    "/subscriptions", response_model=SubscriptionResponse, status_code=status.HTTP_201_CREATED
+    "/subscriptions",
+    deprecated=True,
+    status_code=status.HTTP_410_GONE,
+    responses=_SUBSCRIPTIONS_GONE,
 )
 async def create_subscription(
-    request: SubscriptionCreate,
-    session: AsyncSession = Depends(get_session),
     current_user: CurrentUser = Depends(require_permissions("events:subscribe")),
-) -> dict[str, Any]:
-    """
-    Create a new event subscription.
-
-    Subscriptions can deliver events to:
-    - **webhook**: HTTP POST to a URL
-    - **email**: Email notification
-    - **slack**: Slack webhook
-
-    Patterns support wildcards:
-    - `*` matches single segment (e.g., `device.*.created`)
-    - `#` matches any segments (e.g., `device.#`)
-    """
-    service = EventService(session)
-
-    # a site-limited caller may only scope a subscription to a
-    # non-empty subset of granted sites — otherwise it would receive (and
-    # webhook-exfiltrate) sibling-site events. Missing/empty site_ids (org-level,
-    # org-wide fanout) FAILS CLOSED for a site-limited caller (org-level subs are
-    # admin-only). No-op for super / org admin.
-    _assert_requested_sites_granted(current_user, request.site_ids)
-
-    subscription = await service.create_subscription(
-        name=request.name,
-        pattern=request.pattern,
-        target_type=request.target_type,
-        target_url=request.target_url,
-        target_config=request.target_config,
-        organization_id=org_scope_or_platform(current_user),
-        site_ids=request.site_ids,
-    )
-
-    await session.commit()
-
-    return SubscriptionResponse(
-        id=subscription.id,
-        name=subscription.name,
-        pattern=subscription.pattern,
-        target_type=subscription.target_type,
-        target_url=subscription.target_url,
-        target_config=subscription.target_config,
-        organization_id=subscription.organization_id,
-        site_ids=subscription.site_ids,
-        is_active=subscription.is_active,
-        last_triggered=subscription.last_triggered,
-        trigger_count=subscription.trigger_count,
-        created_at=subscription.created_at,
-        updated_at=subscription.updated_at,
-    )
+) -> None:
+    """Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules)."""
+    _subscriptions_gone()
 
 
-@router.patch("/subscriptions/{subscription_id}", response_model=SubscriptionResponse)
+@router.patch(
+    "/subscriptions/{subscription_id}",
+    deprecated=True,
+    status_code=status.HTTP_410_GONE,
+    responses=_SUBSCRIPTIONS_GONE,
+)
 async def update_subscription(
-    subscription_id: UUID,
-    request: SubscriptionUpdate,
-    session: AsyncSession = Depends(get_session),
+    subscription_id: str,
     current_user: CurrentUser = Depends(require_permissions("events:subscribe")),
-) -> dict[str, Any]:
-    """Update an event subscription."""
-    service = EventService(session)
-
-    updates = request.model_dump(exclude_unset=True)
-
-    # block retargeting a subscription to sibling sites (the new
-    # site_ids must all be granted) AND block clearing site_ids to null/[] (which
-    # would promote it to an org-level sub that fans out sibling-site events to a
-    # site-limited caller's webhook). Only enforce the clear-to-org-level rule
-    # when the body actually carried a ``site_ids`` field — an omitted field
-    # leaves the (already grant-constrained) stored scope untouched.
-    _assert_requested_sites_granted(
-        current_user,
-        request.site_ids,
-        site_ids_provided="site_ids" in updates,
-    )
-
-    subscription = await service.update_subscription(
-        subscription_id,
-        organization_id=org_scope_or_platform(current_user),
-        accessible_site_ids=_grant_for(current_user),
-        **updates,
-    )
-
-    if not subscription:
-        raise HTTPException(status_code=404, detail="Subscription not found")
-
-    await session.commit()
-
-    return SubscriptionResponse(
-        id=subscription.id,
-        name=subscription.name,
-        pattern=subscription.pattern,
-        target_type=subscription.target_type,
-        target_url=subscription.target_url,
-        target_config=subscription.target_config,
-        organization_id=subscription.organization_id,
-        site_ids=subscription.site_ids,
-        is_active=subscription.is_active,
-        last_triggered=subscription.last_triggered,
-        trigger_count=subscription.trigger_count,
-        created_at=subscription.created_at,
-        updated_at=subscription.updated_at,
-    )
+) -> None:
+    """Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules)."""
+    _subscriptions_gone()
 
 
-@router.delete("/subscriptions/{subscription_id}", response_model=MessageResponse)
+@router.delete(
+    "/subscriptions/{subscription_id}",
+    deprecated=True,
+    status_code=status.HTTP_410_GONE,
+    responses=_SUBSCRIPTIONS_GONE,
+)
 async def delete_subscription(
-    subscription_id: UUID,
-    session: AsyncSession = Depends(get_session),
+    subscription_id: str,
     current_user: CurrentUser = Depends(require_permissions("events:subscribe")),
-) -> dict[str, Any]:
-    """Delete an event subscription."""
-    service = EventService(session)
-
-    deleted = await service.delete_subscription(
-        subscription_id,
-        organization_id=org_scope_or_platform(current_user),
-        accessible_site_ids=_grant_for(current_user),
-    )
-
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Subscription not found")
-
-    await session.commit()
-
-    return MessageResponse(message="Subscription deleted successfully")
+) -> None:
+    """Retired: use webhooks (/api/v1/webhooks/) or alert rules (/api/v1/alert-rules/rules)."""
+    _subscriptions_gone()
 
 
 # ===========================================

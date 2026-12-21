@@ -11,6 +11,7 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import { Wifi, WifiOff, AlertTriangle, HelpCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { formatPercent } from '@/lib/number';
 
 interface DeviceStatusData {
   online: number;
@@ -27,10 +28,10 @@ interface DeviceStatusWidgetProps {
 // Recharts requires raw hex colors for chart cells; semantic equivalents documented inline
 // labelKey is a suffix translated at the render site (constant lives at module scope, can't call t())
 const statusConfig = [
-  { key: 'online', labelKey: 'status.online', color: '#10b981', icon: Wifi, tintClass: 'bg-success/10', iconClass: 'text-success' }, // success
-  { key: 'offline', labelKey: 'status.offline', color: '#ef4444', icon: WifiOff, tintClass: 'bg-destructive/10', iconClass: 'text-destructive' }, // destructive
-  { key: 'warning', labelKey: 'status.warning', color: '#f59e0b', icon: AlertTriangle, tintClass: 'bg-warning/10', iconClass: 'text-warning' }, // warning
-  { key: 'unknown', labelKey: 'status.unknown', color: '#6b7280', icon: HelpCircle, tintClass: 'bg-muted', iconClass: 'text-muted-foreground' }, // muted
+  { key: 'online', labelKey: 'status.online', color: 'hsl(var(--success))', icon: Wifi, tintClass: 'bg-success/10', iconClass: 'text-success' }, // success
+  { key: 'offline', labelKey: 'status.offline', color: 'hsl(var(--destructive))', icon: WifiOff, tintClass: 'bg-destructive/10', iconClass: 'text-destructive' }, // destructive
+  { key: 'warning', labelKey: 'status.warning', color: 'hsl(var(--warning))', icon: AlertTriangle, tintClass: 'bg-warning/10', iconClass: 'text-warning' }, // warning
+  { key: 'unknown', labelKey: 'status.unknown', color: 'hsl(var(--muted-foreground))', icon: HelpCircle, tintClass: 'bg-muted', iconClass: 'text-muted-foreground' }, // muted
 ] as const;
 
 export function DeviceStatusWidget({ data, className }: DeviceStatusWidgetProps) {
@@ -72,7 +73,7 @@ export function DeviceStatusWidget({ data, className }: DeviceStatusWidgetProps)
                   return (
                     <div className="rounded-lg border bg-popover px-3 py-2 text-sm shadow-md">
                       <p className="font-medium">{payload[0].name}</p>
-                      <p className="text-muted-foreground">{t('DeviceStatusWidget.tooltip.devices', { n: payload[0].value as number })}</p>
+                      <p className="text-muted-foreground">{t('DeviceStatusWidget.tooltip.devices', { count: payload[0].value as number, n: payload[0].value as number })}</p>
                     </div>
                   );
                 }
@@ -90,7 +91,7 @@ export function DeviceStatusWidget({ data, className }: DeviceStatusWidgetProps)
             animate={{ scale: 1 }}
             transition={{ delay: 0.3, type: 'spring' }}
           >
-            {onlinePercentage}%
+            {formatPercent(onlinePercentage)}
           </motion.span>
           <span className="text-xs text-muted-foreground">{t('DeviceStatusWidget.status.online')}</span>
         </div>

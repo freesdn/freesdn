@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2024-2026 FreeSDN
+"""One side of a site-to-site WireGuard tunnel, in FreeSDN's own shape.
+
+``POST /vpn/tunnels/{id}/generate-keys`` stores, for each side, that side's own
+private key (encrypted) and listen port, the other side's public key and endpoint
+(``host:port`` or none, for a side behind NAT that only dials out), the networks
+behind the other side, a keepalive and an optional MTU. The tunnel routes and
+``push-config`` hand it to the gateway's ``push_vpn_config`` with the private key
+decrypted and the tunnel's id (``app.services.vpn_orchestration.push_payload``).
+
+``tunnel_side`` checks such a config once, for every adapter: a side that cannot
+work is refused before anything is written. Each adapter then makes its own objects
+from the checked side, named ``s2s-<mark>`` so ``remove_vpn_config`` finds them.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import ipaddress
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+
+class TunnelSideError(ValueError):
+    """The side cannot work; the message says why (no key material in it)."""
+
+
+def tunnel_mark(tunnel_id: Any) -> str:
+    """The mark FreeSDN gives what it pushes for a site-to-site tunnel: ``fsdn`` and
+    the first 12 hex digits of the tunnel's id (a WireGuard name allows 64 characters
+    of ``[0-9a-zA-Z._-]``, too few for a template's name and the whole id)."""
+    digits = re.sub(r"[^0-9a-f]", "", str(tunnel_id or "").lower())
+    return f"fsdn{digits[:12]}" if len(digits) >= 12 else ""
+
+
+def side_name(tunnel_id: Any) -> str:
+    """What a gateway calls the objects it makes for one tunnel side ("" without an id)."""
+    mark = tunnel_mark(tunnel_id)
+    return f"s2s-{mark}" if mark else ""
+
+
+def wireguard_public_key(private_key: str) -> str:
+    """The public key of a base64 WireGuard private key; ValueError when it is not one."""
+    raw = _key_bytes(private_key)
+    if raw is None:
+        raise ValueError("not a WireGuard key")
+    public = X25519PrivateKey.from_private_bytes(raw).public_key()
+    return base64.b64encode(
+        public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    ).decode()
+
+
+def _key_bytes(value: Any) -> bytes | None:
+    try:
+        raw = base64.b64decode(str(value or ""), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return raw if len(raw) == 32 else None
+
+
+def _split_endpoint(value: Any) -> tuple[str, str]:
+    """``host:port`` (``[v6]:port``) as host and port; a bare host has no port."""
+    text = str(value or "").strip()
+    if text.startswith("[") and "]" in text:
+        host, _, rest = text[1:].partition("]")
+        return host, rest.removeprefix(":")
+    if text.count(":") == 1:
+        host, _, port = text.partition(":")
+        return host, port
+    return text, ""
+
+
+#: Added to a failed push that may have left part of the side on the device.
+UNSETTLED_SIDE = (
+    "; part of this side may be on the device, so check it before pushing the tunnel again"
+)
+
+
+def push_unsettled(exc: BaseException, *, made: bool) -> bool:
+    """True when a failed tunnel push may have changed the device: part of the side
+    was made and not removed again, or the failure is not a refusal by the rule the
+    write ledger counts writes with (``write_refused``): a connection that closed after
+    a write left (``CloseError``) was taken for a refusal here while the ledger counted
+    the write as possibly made."""
+    from app.adapters.apply_context import write_refused
+
+    return made or not write_refused(exc)
+
+
+def replaced_note(
+    box: str, replaced: list[str], *, complete: bool, applied: bool = True, clean: bool = True
+) -> tuple[str, bool]:
+    """What a failed push says about the side an earlier push of the same tunnel
+    made (``replaced``: what was removed of it), and whether that leaves the box
+    unsettled: removed only in part (``complete`` False), or removed from the
+    configuration and not applied (``applied`` False). Only a clean refusal of the
+    new side (``clean``) says the box has none now."""
+    if not replaced:
+        return "", False
+    if not complete:
+        return (
+            "; part of the side pushed before for this tunnel was removed "
+            f"({', '.join(replaced)}) and the rest may still be on this {box}"
+            + ("" if applied else "; nothing was applied, so all of it may still be running"),
+            True,
+        )
+    if not applied:
+        return (
+            "; the side pushed before for this tunnel was removed from the configuration, "
+            f"but this {box} did not apply that, so it may still be running",
+            True,
+        )
+    if not clean:
+        return "; the configuration pushed before for this tunnel was removed", False
+    return (
+        f"; the side pushed before for this tunnel was removed, so this {box} has none now",
+        False,
+    )
+
+
+def removal_unsettled(box: str, removed: list[str]) -> str:
+    """Why a failed removal leaves the tunnel's state on ``box`` unknown."""
+    if removed:
+        return (
+            f"; it removed {', '.join(removed)} first, so part of the tunnel may still be "
+            f"on this {box}: check it"
+        )
+    return f"; the answer was lost, so the tunnel may still be on this {box}: check it"
+
+
+@dataclass(frozen=True)
+class TunnelSide:
+    name: str  # s2s-<mark>: what the gateway's objects are called
+    private_key: str = field(repr=False)
+    public_key: str
+    listen_port: int
+    peer_public_key: str
+    peer_host: str  # "" when the other side only dials out
+    peer_port: str
+    networks: tuple[str, ...]  # behind the other side, as CIDRs
+    keepalive: int | None
+    mtu: int | None
+
+
+def is_tunnel_side(config: Any) -> bool:
+    """A push config in this shape (rather than a template's vendor sections)."""
+    return isinstance(config, dict) and "peer_public_key" in config
+
+
+def pushed_vpn_type(config: Any) -> str:
+    """The service a push of ``config`` writes on a gateway that has several (OPNsense):
+    its ``vpn_type``, lower case; a config without one is pushed as WireGuard. The undo
+    of that push removes and applies only this service."""
+    vpn_type = config.get("vpn_type") if isinstance(config, dict) else None
+    return str(vpn_type or "wireguard").lower()
+
+
+def tunnel_side(config: dict[str, Any]) -> TunnelSide:
+    """The checked side; TunnelSideError says why it cannot work."""
+    name = side_name(config.get("tunnel_id"))
+    if not name:
+        raise TunnelSideError("The push names no tunnel")
+    private_key = str(config.get("private_key") or "")
+    try:
+        public_key = wireguard_public_key(private_key)
+    except ValueError:
+        raise TunnelSideError(
+            "The tunnel's private key for this side is not a WireGuard key"
+        ) from None
+    peer_key = str(config.get("peer_public_key") or "")
+    if _key_bytes(peer_key) is None:
+        raise TunnelSideError("The other side's public key is not a WireGuard key")
+    keepalive, mtu = config.get("persistent_keepalive"), config.get("mtu")
+    try:
+        port = int(config.get("listen_port") or 0)
+        networks = tuple(
+            str(ipaddress.ip_network(str(n), strict=False)) for n in config.get("allowed_ips") or []
+        )
+        keepalive_n = None if keepalive in (None, "") else int(keepalive)
+        mtu_n = None if mtu in (None, "") else int(mtu)
+    except (TypeError, ValueError):
+        raise TunnelSideError(
+            "The tunnel's port, networks, keepalive or MTU are not valid"
+        ) from None
+    if not 0 < port < 65536 or not networks:
+        raise TunnelSideError("The tunnel has no listen port or no networks behind the other side")
+    host, peer_port = _split_endpoint(config.get("peer_endpoint"))
+    return TunnelSide(
+        name=name,
+        private_key=private_key,
+        public_key=public_key,
+        listen_port=port,
+        peer_public_key=peer_key,
+        peer_host=host,
+        peer_port=peer_port,
+        networks=networks,
+        keepalive=keepalive_n,
+        mtu=mtu_n,
+    )

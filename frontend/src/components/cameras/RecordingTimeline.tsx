@@ -19,10 +19,14 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { RECORDING_KIND_STYLE, UNKNOWN_RECORDING_STYLE, recordingKindStyle } from './recordingTypeColours';
+import { recorderClockNote } from '@/lib/recorderClockNote';
 import { Clock, ZoomIn, ZoomOut } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { camerasApi } from '@/lib/api';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -66,37 +70,6 @@ const RANGE_PRESETS: Record<TimeRangePreset, { labelKey: string; hours: number }
   '7d': { labelKey: 'ranges.7d', hours: 168 },
 };
 
-// Recording type → color
-const SEGMENT_COLORS: Record<string, string> = {
-  continuous: 'bg-emerald-500/70',
-  schedule: 'bg-emerald-500/70',
-  motion: 'bg-blue-500/70',
-  alarm: 'bg-amber-500/70',
-  event: 'bg-amber-500/70',
-  manual: 'bg-purple-500/70',
-};
-
-// Hikvision (and ISAPI) uppercase recording-type codes → normalized type.
-const HIK_TYPE_ALIASES: Record<string, string> = {
-  cmr: 'continuous', // CMR = continuous/scheduled
-  vmd: 'motion',     // VMD = video motion detection
-  alarm: 'alarm',
-  timing: 'continuous',
-  manual: 'manual',
-};
-
-/** Normalize an NVR recording-type code to one of our canonical buckets. */
-function normalizeRecordingType(type?: string): string | undefined {
-  if (!type) return undefined;
-  const lower = type.toLowerCase();
-  return HIK_TYPE_ALIASES[lower] || lower;
-}
-
-function getSegmentColor(type?: string): string {
-  const normalized = normalizeRecordingType(type);
-  if (!normalized) return 'bg-emerald-500/70';
-  return SEGMENT_COLORS[normalized] || 'bg-emerald-500/70';
-}
 
 /** Resolve a segment's end Date, deriving it from start_time + duration if needed. */
 function segmentEnd(seg: RecordingSegment): Date {
@@ -173,8 +146,11 @@ export function RecordingTimeline({
       );
       return data;
     },
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
+
+  // Segments arrive in FreeSDN's time already; the note says when the recorder's clock was allowed for.
+  const clockNote = recorderClockNote(recordingsData?.recorder_clock, t);
 
   const segments: RecordingSegment[] = useMemo(() => {
     const segs = recordingsData?.segments;
@@ -215,8 +191,8 @@ export function RecordingTimeline({
       const date = new Date(t);
       const pos = (t - timeRange.start.getTime()) / rangeMs;
       const label = rangeHours <= 24
-        ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : date.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        ? formatDateTime(date, 'timeShort')
+        : formatDateTime(date, 'dayTime');
       markers.push({ position: pos, label });
     }
     return markers;
@@ -353,7 +329,7 @@ export function RecordingTimeline({
             <Clock className="h-3.5 w-3.5 text-muted-foreground" />
             {playbackTime && (
               <span className="font-mono text-xs tabular-nums">
-                {playbackTime.toLocaleString([], {
+                {playbackTime.toLocaleString(formatLocale(), {
                   year: 'numeric', month: '2-digit', day: '2-digit',
                   hour: '2-digit', minute: '2-digit', second: '2-digit',
                 })}
@@ -366,7 +342,7 @@ export function RecordingTimeline({
               <button
                 type="button" onClick={zoomOut} disabled={presetIdx >= PRESET_KEYS.length - 1}
                 className="px-1.5 py-1 hover:bg-muted disabled:opacity-30 rounded-l-md"
-                title={t('RecordingTimeline.zoomOut')}
+                aria-label={t('RecordingTimeline.zoomOut')} title={t('RecordingTimeline.zoomOut')}
               >
                 <ZoomOut className="h-3.5 w-3.5" />
               </button>
@@ -376,16 +352,17 @@ export function RecordingTimeline({
               <button
                 type="button" onClick={zoomIn} disabled={presetIdx <= 0}
                 className="px-1.5 py-1 hover:bg-muted disabled:opacity-30 rounded-r-md"
-                title={t('RecordingTimeline.zoomIn')}
+                aria-label={t('RecordingTimeline.zoomIn')} title={t('RecordingTimeline.zoomIn')}
               >
                 <ZoomIn className="h-3.5 w-3.5" />
               </button>
             </div>
             {/* Legend */}
             <div className="hidden sm:flex items-center gap-2.5 text-[10px] text-muted-foreground">
-              <span className="flex items-center gap-1"><span className="h-2 w-3 rounded-sm bg-emerald-500/80" /> {t('RecordingTimeline.legend.continuous')}</span>
-              <span className="flex items-center gap-1"><span className="h-2 w-3 rounded-sm bg-blue-500/80" /> {t('RecordingTimeline.legend.motion')}</span>
-              <span className="flex items-center gap-1"><span className="h-2 w-3 rounded-sm bg-amber-500/80" /> {t('RecordingTimeline.legend.alarm')}</span>
+              {(Object.keys(RECORDING_KIND_STYLE) as (keyof typeof RECORDING_KIND_STYLE)[]).map((kind) => (
+                <span key={kind} className="flex items-center gap-1"><span className={cn('h-2 w-3 rounded-sm', RECORDING_KIND_STYLE[kind].swatch)} /> {t(`RecordingTimeline.legend.${kind}`)}</span>
+              ))}
+              <span className="flex items-center gap-1"><span className={cn('h-2 w-3 rounded-sm', UNKNOWN_RECORDING_STYLE.swatch)} /> {t('RecordingTimeline.legend.other')}</span>
             </div>
           </div>
         </div>
@@ -394,7 +371,7 @@ export function RecordingTimeline({
       {/* Timeline bar */}
       <div
         ref={timelineRef}
-        className="relative rounded-md border border-border bg-zinc-900/80 cursor-crosshair select-none overflow-hidden"
+        className="relative rounded-md border border-border bg-muted/60 cursor-crosshair select-none overflow-hidden"
         style={{ height }}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -404,7 +381,7 @@ export function RecordingTimeline({
         {/* Future zone (right of "now"), diagonal hatch marks un-recordable time. */}
         {nowPos < 1 && (
           <div
-            className="absolute inset-y-0 pointer-events-none bg-[repeating-linear-gradient(45deg,transparent,transparent_4px,rgba(255,255,255,0.05)_4px,rgba(255,255,255,0.05)_8px)]"
+            className="absolute inset-y-0 pointer-events-none bg-[repeating-linear-gradient(45deg,transparent,transparent_4px,hsl(var(--foreground)/0.06)_4px,hsl(var(--foreground)/0.06)_8px)]"
             style={{ left: `${nowPos * 100}%`, right: 0 }}
           />
         )}
@@ -428,7 +405,7 @@ export function RecordingTimeline({
               // the same instant) share start/end and would otherwise collide,
               // making one disappear from the timeline.
               key={`${seg.start_time}-${end.getTime()}-${seg.recording_type ?? ''}-${i}`}
-              className={cn('absolute inset-y-1 rounded-[2px]', getSegmentColor(seg.recording_type))}
+              className={cn('absolute inset-y-1 rounded-[2px]', recordingKindStyle(seg.recording_type).bar)}
               style={{
                 left: `${left * 100}%`,
                 width: `${Math.max(width * 100, 0.2)}%`,
@@ -444,7 +421,7 @@ export function RecordingTimeline({
             className="absolute top-0 bottom-0 border-l border-muted-foreground/25"
             style={{ left: `${marker.position * 100}%` }}
           >
-            <span className="absolute bottom-0.5 left-1 text-[9px] font-mono text-muted-foreground/70 whitespace-nowrap">
+            <span className="absolute bottom-0.5 left-1 text-[9px] font-mono text-muted-foreground whitespace-nowrap">
               {marker.label}
             </span>
           </div>
@@ -461,7 +438,7 @@ export function RecordingTimeline({
               className="absolute top-1 bg-popover border rounded px-1.5 py-0.5 text-[10px] pointer-events-none shadow-sm whitespace-nowrap z-30"
               style={{ left: hoverX, transform: 'translateX(-50%)' }}
             >
-              {hoverTime.toLocaleTimeString()}
+              {formatDateTime(hoverTime, 'time')}
             </div>
           </>
         )}
@@ -483,13 +460,13 @@ export function RecordingTimeline({
             className="absolute top-0 bottom-0 z-20"
             style={{ left: `${playheadPos * 100}%` }}
           >
-            <div className="absolute inset-y-0 -translate-x-1/2 w-0.5 bg-red-500 shadow-[0_0_4px_rgba(239,68,68,0.7)] pointer-events-none" />
+            <div className="absolute inset-y-0 -translate-x-1/2 w-0.5 bg-destructive shadow-[0_0_4px_hsl(var(--destructive)/0.7)] pointer-events-none" />
             {/* Grab handle, pointer-down to scrub the divider. Wider invisible hit
                 area around the triangle so it's easy to grab. */}
             <div
               role="slider"
-              aria-label="Playback position"
-              aria-valuetext={playheadTime ? playheadTime.toLocaleString() : undefined}
+              aria-label={t('RecordingTimeline.playbackPosition')}
+              aria-valuetext={playheadTime ? formatDateTime(playheadTime) : undefined}
               tabIndex={0}
               onPointerDown={startScrub}
               className={cn(
@@ -501,8 +478,8 @@ export function RecordingTimeline({
             </div>
             {/* Time-at-playhead chip (rich instance only, avoids clutter on stacked rows) */}
             {showControls && playheadTime && (
-              <div className="absolute top-0.5 left-0 -translate-x-1/2 rounded bg-red-500 px-1 py-0.5 text-[9px] font-mono leading-none text-white whitespace-nowrap pointer-events-none">
-                {playheadTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              <div className="absolute top-0.5 left-0 -translate-x-1/2 rounded bg-destructive px-1 py-0.5 text-[9px] font-mono leading-none text-destructive-foreground whitespace-nowrap pointer-events-none">
+                {formatDateTime(playheadTime, 'time')}
               </div>
             )}
           </div>
@@ -510,22 +487,23 @@ export function RecordingTimeline({
 
         {/* Empty / error state */}
         {isError ? (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-destructive/60">
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-destructive">
             {t('RecordingTimeline.errors.loadFailed')}
           </div>
         ) : recordingsData && recordingsData.supported === false ? (
           // Distinguish "this camera model can't be searched" from "no footage in
           // this window", otherwise a non-Hikvision camera looks like it simply
           // has no recordings.
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground/40">
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
             {t('RecordingTimeline.empty.notSupported')}
           </div>
         ) : segments.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground/40">
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
             {t('RecordingTimeline.empty.noRecordings')}
           </div>
         )}
       </div>
+      {clockNote && <p className="mt-1 text-[11px] text-muted-foreground">{clockNote}</p>}
     </div>
   );
 }

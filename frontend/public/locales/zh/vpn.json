@@ -46,13 +46,16 @@
     },
     "fields": {
       "hostname": "主机名",
-      "hostnameHelp": "此节点在您的 tailnet 中显示的名称。"
+      "hostnameHelp": "此节点在您的 tailnet 中显示的名称。",
+      "controlServer": "控制服务器（可选）",
+      "controlServerHelp": "仅用于自建控制服务器，例如 Headscale。留空则使用 Tailscale。填写后此节点将重新登录。",
+      "controlServerInvalid": "请输入带主机名的 http:// 或 https:// 地址，不含登录信息、查询或片段，例如 https://headscale.example.com"
     },
     "authKeyForm": {
       "authKeyLabel": "身份验证密钥",
       "authKeyHelpPrefix": "从以下位置生成身份验证密钥：",
       "authKeyHelpSuffix": "。使用可重用或一次性密钥。",
-      "authenticating": "正在验证...",
+      "authenticating": "正在验证…",
       "connect": "使用身份验证密钥连接"
     },
     "advanced": {
@@ -85,7 +88,7 @@
       }
     },
     "interactive": {
-      "generating": "正在生成登录 URL...",
+      "generating": "正在生成登录 URL…",
       "loginViaBrowser": "通过浏览器登录",
       "openUrlInstruction": "在浏览器中打开下面的 URL，以授权此节点加入您的 tailnet。",
       "openInBrowser": "在浏览器中打开",
@@ -94,7 +97,7 @@
     "configure": {
       "title": "配置",
       "description": "无需重新进行身份验证即可修改 Tailscale 代理设置。",
-      "applying": "正在应用...",
+      "applying": "正在应用…",
       "apply": "应用配置"
     },
     "authenticate": {
@@ -109,7 +112,7 @@
       "suffix": "。这允许在无需浏览器交互的情况下进行无头注册 · 非常适合生产环境部署。"
     },
     "loading": {
-      "title": "正在检查 Tailscale 状态...",
+      "title": "正在检查 Tailscale 状态…",
       "description": "正在查询 Tailscale 代理设置状态。"
     },
     "statusError": {
@@ -124,13 +127,13 @@
       "title": "启动 Tailscale 守护进程",
       "descriptionPrefix": "Tailscale 已安装，但",
       "descriptionSuffix": "守护进程未运行。启动它以开始身份验证流程。",
-      "starting": "正在启动守护进程...",
+      "starting": "正在启动守护进程…",
       "start": "启动 Tailscale 守护进程"
     },
     "disconnected": {
       "title": "Tailscale 已断开",
       "description": "此节点已与 tailnet 断开连接。重新连接后，它将使用已保存的名称、路由和设置恢复，无需重新登录。",
-      "reconnecting": "正在重新连接..."
+      "reconnecting": "正在重新连接…"
     },
     "unexpectedState": {
       "title": "意外状态",
@@ -191,19 +194,21 @@
       "error": "错误",
       "cancel": "取消",
       "delete": "删除",
-      "saving": "保存中...",
+      "saving": "保存中…",
       "ping": "Ping",
       "connected": "已连接",
       "offline": "离线",
       "online": "在线",
       "na": "不适用",
       "enabled": "已启用",
-      "disabled": "已禁用"
+      "disabled": "已禁用",
+      "unknown": "未知",
+      "checking": "正在检查…"
     },
     "reconnect": {
       "resetToast": "重连已重置",
       "resetFailed": "重置重连失败",
-      "retrying": "正在重连... 第 {{attempt}}/{{max}} 次尝试（{{seconds}}秒后重试）",
+      "retrying": "正在重连… 第 {{attempt}}/{{max}} 次尝试（{{seconds}}秒后重试）",
       "exhausted": "自动重连已耗尽",
       "reset": "重置"
     },
@@ -224,6 +229,7 @@
       "latency": "延迟：",
       "traffic": "流量：",
       "uptime": "在线时长：",
+      "tunnelReason": "隧道错误：",
       "disconnectConfirm": "断开 VPN 连接“{{name}}”？",
       "disconnect": "断开连接",
       "connect": "连接",
@@ -261,9 +267,9 @@
       "wgConfigContent": "WireGuard 配置",
       "wgConfigContentHelp": "粘贴完整的 wg-quick 配置（Interface + Peer）。连接所必需。PostUp/PreUp/PostDown/PreDown 将被拒绝。",
       "protocol": "协议",
-      "netbirdSettings": "Netbird 设置",
+      "netbirdSettings": "NetBird 设置",
       "setupKey": "设置密钥",
-      "setupKeyPlaceholder": "来自 Netbird 控制台的设置密钥",
+      "setupKeyPlaceholder": "来自 NetBird 控制台的设置密钥",
       "managementUrl": "管理 URL",
       "updateConnection": "更新连接",
       "createConnection": "创建连接"
@@ -275,7 +281,7 @@
       "title": "删除 VPN 连接",
       "confirmPrefix": "确定要删除",
       "confirmSuffix": "吗？此操作无法撤销。",
-      "deleting": "删除中..."
+      "deleting": "删除中…"
     },
     "tailscaleNode": {
       "tailscaleIp": "Tailscale IP",
@@ -307,7 +313,7 @@
       "tailscaleHostnameHelp": "提供访问此站点网络的 Tailscale 机器名称。",
       "wireguardInterface": "WireGuard 接口",
       "peerId": "对等节点 ID",
-      "peerIdPlaceholder": "此站点的 Netbird 对等节点 ID",
+      "peerIdPlaceholder": "此站点的 NetBird 对等节点 ID",
       "networkGroup": "网络组",
       "remoteSubnets": "远程子网",
       "remoteSubnetsHelp": "可通过此 VPN 连接访问的子网列表，以逗号分隔。",
@@ -330,7 +336,7 @@
       "topologyFullMesh": "全网状",
       "defaultSubnets": "默认子网",
       "defaultSubnetsHelp": "默认包含的 CIDR，以逗号分隔。",
-      "creating": "创建中...",
+      "creating": "创建中…",
       "createTemplate": "创建模板"
     },
     "toasts": {
@@ -363,7 +369,7 @@
       "tunnelStatusChangedGeneric": "一个 VPN 隧道的状态已变更。",
       "updated": "已更新",
       "reconnectStarted": "重连已开始",
-      "reconnectStartedNamed": "正在尝试重连 {{name}}...",
+      "reconnectStartedNamed": "正在尝试重连 {{name}}…",
       "reconnectStartedGeneric": "VPN 重连尝试已开始。",
       "reconnectFailed": "重连失败",
       "reconnectFailedNamed": "{{name}} 的所有重连尝试均已耗尽。",
@@ -378,7 +384,7 @@
     },
     "header": {
       "title": "VPN 管理",
-      "description": "通过 Tailscale、WireGuard、OpenVPN 和 Netbird 管理 VPN 隧道，实现远程站点访问"
+      "description": "通过 Tailscale、WireGuard、OpenVPN 和 NetBird 管理 VPN 隧道，实现远程站点访问"
     },
     "errors": {
       "someDataFailed": "部分数据加载失败。结果可能不完整。"
@@ -390,6 +396,8 @@
     "stats": {
       "activeConnections": "活动连接",
       "activeConnectionsDesc": "共 {{total}} 个已配置",
+      "tailscalePeers": "在线的 Tailscale 对等节点",
+      "netbirdPeers": "已连接的 NetBird 对等节点",
       "peersOnline": "{{count}} 个对等节点在线",
       "peersConnected": "{{count}} 个对等节点已连接",
       "onlinePeers": "在线对等节点",
@@ -399,7 +407,7 @@
     },
     "providers": {
       "tailscale": "Tailscale",
-      "netbird": "Netbird",
+      "netbird": "NetBird",
       "wireguard": "WireGuard",
       "openvpn": "OpenVPN",
       "meshVpn": "网状 VPN",
@@ -416,7 +424,7 @@
       "tailscaleIp": "Tailscale IP：",
       "tailnet": "Tailnet：",
       "magicDns": "Magic DNS：",
-      "netbirdNetwork": "Netbird 网络",
+      "netbirdNetwork": "NetBird 网络",
       "ip": "IP：",
       "fqdn": "FQDN：",
       "interface": "接口：",
@@ -438,7 +446,7 @@
       "heading": "VPN 连接",
       "subtitle": "创建、编辑和管理跨提供商的所有 VPN 连接。",
       "emptyTitle": "暂无 VPN 连接",
-      "emptyDescription": "添加 VPN 连接以管理 Tailscale、WireGuard、OpenVPN 或 Netbird 隧道，实现远程网络访问。",
+      "emptyDescription": "添加 VPN 连接以管理 Tailscale、WireGuard、OpenVPN 或 NetBird 隧道，实现远程网络访问。",
       "emptyAction": "创建连接"
     },
     "tabs": {
@@ -471,11 +479,11 @@
       "emptyDescription": "没有其他设备连接到您的 Tailscale 网络。在远程站点设备上安装 Tailscale 以启用安全的网状网络。"
     },
     "netbirdTab": {
-      "connectedNoPeersTitle": "Netbird 已连接 · 无对等节点",
-      "connectedNoPeersDescription": "您的 Netbird 客户端已连接，但没有可用的对等节点。将机器添加到您的 Netbird 网络中即可在此处看到它们。",
-      "notConnectedTitle": "Netbird 未连接",
-      "notConnectedDescription": "安装并连接 Netbird 以启用点对点网状网络。Netbird 提供基于 WireGuard 的连接和零配置网络。",
-      "getNetbird": "获取 Netbird"
+      "connectedNoPeersTitle": "NetBird 已连接 · 无对等节点",
+      "connectedNoPeersDescription": "您的 NetBird 客户端已连接，但没有可用的对等节点。将机器添加到您的 NetBird 网络中即可在此处看到它们。",
+      "notConnectedTitle": "NetBird 未连接",
+      "notConnectedDescription": "安装并连接 NetBird 以启用点对点网状网络。NetBird 提供基于 WireGuard 的连接和零配置网络。",
+      "getNetbird": "获取 NetBird"
     },
     "sitesTab": {
       "heading": "站点 VPN 配置",
@@ -490,7 +498,7 @@
       "subtitle": "所有 VPN 连接和隧道的实时事件日志。",
       "severityLabel": "严重程度：",
       "loadError": "加载 VPN 事件失败。",
-      "searchPlaceholder": "搜索事件...",
+      "searchPlaceholder": "搜索事件…",
       "emptyTitle": "暂无 VPN 事件",
       "emptyDescription": "未记录任何事件。VPN 连接状态变化时将显示事件。",
       "emptyDescriptionFiltered": "未记录严重程度为“{{severity}}”的事件。VPN 连接状态变化时将显示事件。"
@@ -546,7 +554,8 @@
       "disableBody": "FreeSDN 将停止对其进行健康检查。网关仍保留其配置，因此在你拆除隧道之前流量会继续传输。",
       "disableAction": "禁用隧道",
       "teardownBody": "FreeSDN 会立即要求两端网关删除此隧道的配置，然后删除该隧道。如果某个网关无法删除配置，隧道仍会在这里被删除，而配置会保留在该网关上，因此请在之后检查两端网关。",
-      "teardownAction": "拆除隧道"
+      "teardownAction": "拆除隧道",
+      "healthNotChecked": "未检查健康状态：FreeSDN 无法判断此隧道是否在传输流量。"
     },
     "conflictsTab": {
       "loadError": "加载路由冲突数据失败。",
@@ -558,12 +567,13 @@
       "colSourceA": "来源 A",
       "colSourceB": "来源 B",
       "colSeverity": "严重程度",
-      "colOverlapType": "重叠类型"
+      "colOverlapType": "重叠类型",
+      "itemName": "路由冲突"
     },
     "certsTab": {
       "loadError": "加载证书数据失败。",
       "heading": "证书到期跟踪",
-      "scanning": "扫描中...",
+      "scanning": "扫描中…",
       "scanCertificates": "扫描证书",
       "emptyTitle": "未找到证书",
       "emptyDescription": "运行证书扫描以发现并跟踪 VPN 证书的到期日期。",
@@ -572,7 +582,21 @@
       "colSubject": "主题",
       "colExpiresAt": "到期时间",
       "colDaysRemaining": "剩余天数",
-      "colSeverity": "严重程度"
+      "colSeverity": "严重程度",
+      "itemName": "证书"
+    },
+    "statusLabel": {
+      "connected": "已连接",
+      "active": "活动",
+      "online": "在线",
+      "disconnected": "已断开",
+      "offline": "离线",
+      "error": "错误",
+      "connecting": "连接中",
+      "idle": "空闲",
+      "pending": "待处理",
+      "provisioning": "配置中",
+      "disabled": "已禁用"
     }
   },
   "VPNTopologyTab": {

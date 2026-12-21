@@ -9,7 +9,7 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useSidebarStore } from '@/stores/sidebarStore';
 import { useAuthStore } from '@/stores/authStore';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -42,7 +42,7 @@ import {
   Sun,
   Video,
   VideoOff,
-  VolumeX,
+  EyeOff,
   Wifi,
   WifiOff,
   ZoomIn,
@@ -52,9 +52,12 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
+import { isNotFoundError, withJsonErrorBody } from '@/lib/api/errors';
+import { recorderClockWindow } from '@/lib/recorderClockNote';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Slider } from '@/components/ui/slider';
@@ -76,9 +79,22 @@ import HolidaySchedulePanel from '@/components/cameras/HolidaySchedulePanel';
 import PTZToursPanel from '@/components/cameras/PTZToursPanel';
 import { useCameraControlPermissions } from '@/components/cameras/cameraPermissions';
 import CameraHealthPanel from '@/components/cameras/CameraHealthPanel';
+import { CameraClockCard } from '@/components/cameras/CameraClockCard';
 import { CameraAccessPanel } from '@/components/cameras/CameraAccessPanel';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatSpan } from '@/lib/duration';
+import { formatBytes } from '@/lib/bytes';
+import { formatPercent } from '@/lib/number';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { humanizeValue } from '@/lib/statusText';
+import { Checkbox } from '@/components/ui/checkbox';
+import type { ImageSettingsResponse } from '@/lib/api/cameras';
+import { toLocalInput } from '@/lib/localInput';
+import { IMAGE_LEVELS, WDR_MODES, changedImageSettings, type ImageLevel, type WdrMode } from './imageLevels';
+import { CameraNotOffered } from '@/components/cameras/CameraNotOffered';
+import { isNotSupportedError, pollUntilFinal } from '@/lib/api/liveRead';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -107,6 +123,8 @@ interface CameraDetail {
   floor?: string;
   channel_id?: number;
   nvr_id?: string;
+  // The web API port (ISAPI, ONVIF) of a standalone camera; null: not known, the backend's default applies.
+  web_port?: number | null;
   site_id: string;
   last_seen?: string;
   motion_detection_enabled: boolean;
@@ -119,20 +137,8 @@ interface CameraDetail {
   updated_at?: string;
 }
 
-interface ImageSettings {
-  brightness: number;
-  contrast: number;
-  saturation: number;
-  sharpness: number;
-  hue: number;
-  wdr_enabled?: boolean;
-  wdr_level?: number;
-  noise_reduction_enabled?: boolean;
-  noise_reduction_level?: number;
-  ir_cut_filter?: string;
-  exposure_mode?: string;
-  backlight_mode?: string;
-}
+/** The API's image settings: every level and mode is null when the camera does not report it. */
+type ImageSettings = ImageSettingsResponse;
 
 interface PTZPreset {
   id: number;
@@ -175,13 +181,15 @@ export default function CameraDetailPage() {
     data: cameraRes,
     isLoading,
     isError,
+    error,
     refetch,
+    dataUpdatedAt: cameraUpdatedAt,
   } = useQuery({
     queryKey: ['camera', id],
     queryFn: () => camerasApi.getById(id!),
     // Never spend a request on a param that cannot be a camera id.
     enabled: idLooksValid,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const camera: CameraDetail | undefined = cameraRes?.data;
@@ -230,7 +238,6 @@ export default function CameraDetailPage() {
       const trail = st.recentRoutes?.length
         ? st.recentRoutes
         : (st.recentRoutesV2 ?? []).map((r) => r.path);
-      // eslint-disable-next-line no-console
       console.error(
         `[FreeSDN] /cameras/:id received a non-id param (${String(id)}). ` +
           `Arrived from: ${trail.find((p) => !p.includes('[object')) ?? 'unknown'}. ` +
@@ -252,6 +259,11 @@ export default function CameraDetailPage() {
   }
 
   // ── Error / Not Found ──────────────────────────────────
+  // Only a 404 means it does not exist; any other failure is a load error with a retry.
+  if (isError && !camera && !isNotFoundError(error)) {
+    return <ErrorState error={error} onRetry={() => void refetch()} />;
+  }
+
   if (isError || !camera) {
     return (
       <EmptyState
@@ -288,13 +300,14 @@ export default function CameraDetailPage() {
         actions={
           <div className="flex items-center gap-2">
             <StatusBadge status={camera.status} />
-            <Button variant="outline" onClick={() => navigate('/cameras')}>
+            <Button asChild variant="outline"><Link to="/cameras">
               <ArrowLeft className="h-4 w-4 mr-2" />
               {t('CameraDetailPage.header.back')}
-            </Button>
+            </Link></Button>
           </div>
         }
       />
+      <StaleReadBanner show={isError} updatedAt={cameraUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Tabs */}
       <Tabs value={activeTab} onValueChange={handleTabChange}>
@@ -395,7 +408,10 @@ export default function CameraDetailPage() {
         )}
 
         <TabsContent value="health" className="mt-4">
-          <CameraHealthPanel cameraId={camera.id} />
+          <div className="space-y-6">
+            <CameraHealthPanel cameraId={camera.id} />
+            {isHikvision && <CameraClockCard cameraId={camera.id} />}
+          </div>
         </TabsContent>
 
         {canManageAccess && (
@@ -413,10 +429,10 @@ export default function CameraDetailPage() {
 function StatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('cameras');
   const cfg: Record<string, { icon: typeof Wifi; label: string; cls: string }> = {
-    online: { icon: Wifi, label: t('CameraDetailPage.status.online'), cls: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-    offline: { icon: WifiOff, label: t('CameraDetailPage.status.offline'), cls: 'bg-red-500/10 text-red-500 border-red-500/20' },
-    recording: { icon: Circle, label: t('CameraDetailPage.status.recording'), cls: 'bg-blue-500/10 text-blue-500 border-blue-500/20 animate-pulse' },
-    error: { icon: WifiOff, label: t('CameraDetailPage.status.error'), cls: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
+    online: { icon: Wifi, label: t('CameraDetailPage.status.online'), cls: 'bg-success/10 text-success border-success/20' },
+    offline: { icon: WifiOff, label: t('CameraDetailPage.status.offline'), cls: 'bg-destructive/10 text-destructive border-destructive/20' },
+    recording: { icon: Circle, label: t('CameraDetailPage.status.recording'), cls: 'bg-info/10 text-info border-info/20 animate-pulse' },
+    error: { icon: WifiOff, label: t('CameraDetailPage.status.error'), cls: 'bg-warning/10 text-warning border-warning/20' },
     unknown: { icon: WifiOff, label: t('CameraDetailPage.status.unknown'), cls: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
   const c = cfg[status] || cfg.unknown;
@@ -433,6 +449,7 @@ function StatusBadge({ status }: { status: string }) {
 
 function OverviewTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   // stream_encryption_key on the camera is a boolean 'configured' flag, never the key
   // string. The editable input is always independent and starts blank.
@@ -446,8 +463,23 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
       queryClient.invalidateQueries({ queryKey: ['camera', camera.id] });
       toast({ title: t('CameraDetailPage.overview.encryption.savedToast') });
     },
-    onError: () => {
-      toast({ title: t('CameraDetailPage.overview.encryption.saveFailedToast'), variant: 'destructive' as any });
+    onError: (err) => {
+      toast({ title: t('CameraDetailPage.overview.encryption.saveFailedToast'), description: getApiErrorMessage(err), variant: 'destructive' as any });
+    },
+  });
+
+  // A standalone camera's web port (a camera behind an NVR is reached through the NVR's). Empty sends null.
+  const [webPort, setWebPort] = useState<number | null>(camera.web_port ?? null);
+  useEffect(() => setWebPort(camera.web_port ?? null), [camera.web_port]);
+  const webPortChanged = webPort !== (camera.web_port ?? null);
+  const webPortMut = useMutation({
+    mutationFn: (port: number | null) => camerasApi.update(camera.id, { web_port: port }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['camera', camera.id] });
+      toast({ title: t('CameraDetailPage.overview.webPort.savedToast') });
+    },
+    onError: (err) => {
+      toast({ title: t('CameraDetailPage.overview.webPort.saveFailedToast'), description: getApiErrorMessage(err), variant: 'destructive' as any });
     },
   });
 
@@ -471,12 +503,12 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
             <InfoRow label={t('CameraDetailPage.overview.fields.ipAddress')} value={camera.ip_address} mono />
             <InfoRow label={t('CameraDetailPage.overview.fields.port')} value={String(camera.port)} mono />
             <InfoRow label={t('CameraDetailPage.overview.fields.macAddress')} value={camera.mac_address} mono />
-            <InfoRow label={t('CameraDetailPage.overview.fields.vendor')} value={camera.vendor} />
+            <InfoRow label={t('CameraDetailPage.overview.fields.vendor')} value={vendorLabel(camera.vendor)} />
             <InfoRow label={t('CameraDetailPage.overview.fields.model')} value={camera.model} />
             <InfoRow label={t('CameraDetailPage.overview.fields.firmware')} value={camera.firmware_version} />
             <InfoRow label={t('CameraDetailPage.overview.fields.serialNumber')} value={camera.serial_number} mono />
-            <InfoRow label={t('CameraDetailPage.overview.fields.cameraType')} value={camera.camera_type?.replace('_', ' ')} />
-            <InfoRow label={t('CameraDetailPage.overview.fields.deviceType')} value={camera.device_type} />
+            <InfoRow label={t('CameraDetailPage.overview.fields.cameraType')} value={camera.camera_type ? t(`CameraDetailPage.cameraTypes.${camera.camera_type}`, { defaultValue: humanizeValue(camera.camera_type) }) : camera.camera_type} />
+            <InfoRow label={t('CameraDetailPage.overview.fields.deviceType')} value={camera.device_type ? vendorLabel(camera.device_type) : camera.device_type} />
             <InfoRow label={t('CameraDetailPage.overview.fields.location')} value={camera.location} />
             <InfoRow label={t('CameraDetailPage.overview.fields.floor')} value={camera.floor} />
             {camera.channel_id != null && (
@@ -484,11 +516,11 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
             )}
             <InfoRow
               label={t('CameraDetailPage.overview.fields.lastSeen')}
-              value={camera.last_seen ? new Date(camera.last_seen).toLocaleString() : undefined}
+              value={camera.last_seen ? formatDateTime(new Date(camera.last_seen)) : undefined}
             />
             <InfoRow
               label={t('CameraDetailPage.overview.fields.created')}
-              value={camera.created_at ? new Date(camera.created_at).toLocaleString() : undefined}
+              value={camera.created_at ? formatDateTime(new Date(camera.created_at)) : undefined}
             />
           </div>
         </CardContent>
@@ -509,11 +541,15 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.twoWayAudio')} enabled={camera.has_two_way_audio} />
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.infrared')} enabled={camera.has_ir} />
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.motionDetection')} enabled={camera.motion_detection_enabled} />
-            <CapabilityRow label={t('CameraDetailPage.overview.capabilities.recording')} enabled={camera.is_recording} />
+            {/* No sync sets a camera's recording state yet, so "No" here would be a guess. */}
+            <div className="flex items-center justify-between">
+              <span className="text-sm">{t('CameraDetailPage.overview.capabilities.recording')}</span>
+              <span className="text-xs text-muted-foreground">{t('CamerasPage.stats.recordingNotTracked')}</span>
+            </div>
           </CardContent>
         </Card>
 
-        {camera.resolution_width && camera.resolution_height && (
+        {!!camera.resolution_width && !!camera.resolution_height && (
           <Card>
             <CardHeader>
               <CardTitle className="text-base">{t('CameraDetailPage.overview.resolution')}</CardTitle>
@@ -535,13 +571,13 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
               {camera.rtsp_main_stream && (
                 <div>
                   <Label className="text-xs text-muted-foreground">{t('CameraDetailPage.overview.streamUrls.mainStream')}</Label>
-                  <code className="block truncate mt-0.5">{camera.rtsp_main_stream}</code>
+                  <code title={camera.rtsp_main_stream} className="block truncate mt-0.5">{camera.rtsp_main_stream}</code>
                 </div>
               )}
               {camera.rtsp_sub_stream && (
                 <div>
                   <Label className="text-xs text-muted-foreground">{t('CameraDetailPage.overview.streamUrls.subStream')}</Label>
-                  <code className="block truncate mt-0.5">{camera.rtsp_sub_stream}</code>
+                  <code title={camera.rtsp_sub_stream} className="block truncate mt-0.5">{camera.rtsp_sub_stream}</code>
                 </div>
               )}
             </CardContent>
@@ -572,7 +608,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                       value={encryptionKey}
                       onChange={(e) => setEncryptionKey(e.target.value)}
                       className="font-mono text-xs"
-                      autoComplete="off"
+                      autoComplete="new-password"
                     />
                     <Button
                       type="button"
@@ -580,8 +616,10 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                       size="sm"
                       onClick={() => setShowKey(!showKey)}
                       className="shrink-0"
+                      aria-label={showKey ? t('common:hideSecret') : t('common:showSecret')}
+                      aria-pressed={showKey}
                     >
-                      {showKey ? <VolumeX className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     </Button>
                   </div>
                 </div>
@@ -600,16 +638,26 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                   {t('CameraDetailPage.overview.encryption.saveKey')}
                 </Button>
                 {keyConfigured && (
-                  <Button
+                  <Button disabled={encKeyMut.isPending}
                     variant="outline"
                     size="sm"
-                    onClick={() => { setEncryptionKey(''); encKeyMut.mutate(''); }}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: t('CameraDetailPage.overview.encryption.removeConfirm.title'),
+                        description: t('CameraDetailPage.overview.encryption.removeConfirm.description'),
+                        confirmLabel: t('CameraDetailPage.overview.encryption.removeConfirm.action'),
+                        destructive: true,
+                      });
+                      if (!ok) return;
+                      setEncryptionKey('');
+                      encKeyMut.mutate('');
+                    }}
                   >
-                    {t('CameraDetailPage.overview.encryption.removeKey')}
+                    {encKeyMut.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('CameraDetailPage.overview.encryption.removeKey')}
                   </Button>
                 )}
                 {encKeyMut.isSuccess && !keyChanged && (
-                  <span className="text-xs text-green-600">{t('CameraDetailPage.overview.encryption.saved')}</span>
+                  <span className="text-xs text-success">{t('CameraDetailPage.overview.encryption.saved')}</span>
                 )}
               </div>
               {keyConfigured && (
@@ -622,16 +670,68 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
             </CardContent>
           </Card>
         )}
+
+        {!camera.nvr_id && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2">
+                <Settings className="h-4 w-4" />
+                {t('CameraDetailPage.overview.webPort.title')}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-xs text-muted-foreground">{t('CameraDetailPage.overview.webPort.description')}</p>
+              <form
+                className="space-y-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (webPortChanged) webPortMut.mutate(webPort);
+                }}
+              >
+                <Label htmlFor="camera-web-port" className="text-xs">{t('CameraDetailPage.overview.webPort.label')}</Label>
+                <div className="flex gap-2">
+                  <IntegerInput
+                    id="camera-web-port"
+                    min={1}
+                    max={65535}
+                    value={webPort}
+                    onValueChange={setWebPort}
+                    onClear={() => setWebPort(null)}
+                    placeholder={t('CameraDetailPage.overview.webPort.placeholder')}
+                    className="font-mono text-xs"
+                  />
+                  <Button type="submit" size="sm" className="shrink-0" disabled={!webPortChanged || webPortMut.isPending}>
+                    {webPortMut.isPending ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {t('CameraDetailPage.overview.webPort.save')}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        )}
       </div>
     </div>
   );
+}
+
+/** Hikvision / ONVIF image setting values ("close", "IrisFirst", "OFF") in the reader's language. */
+function useImageValue() {
+  const { t } = useTranslation('cameras');
+  return (value: string | null | undefined) =>
+    value
+      ? t(`CameraDetailPage.image.values.${value.toLowerCase()}`, { defaultValue: value })
+      : t('CameraDetailPage.image.notReported');
 }
 
 function InfoRow({ label, value, mono }: { label: string; value?: string | null; mono?: boolean }) {
   return (
     <div>
       <span className="text-muted-foreground">{label}</span>
-      <div className={cn('font-medium', mono && 'font-mono text-xs', !value && 'text-muted-foreground')}>
+      <div className={cn('font-medium break-words', mono && 'font-mono text-xs break-all', !value && 'text-muted-foreground')}>
         {value || '-'}
       </div>
     </div>
@@ -732,7 +832,7 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
   return (
     <Card>
       <CardContent className="p-0">
-        <div className="relative aspect-video bg-black rounded-lg overflow-hidden flex items-center justify-center">
+        <div className="relative aspect-video on-dark bg-black rounded-lg overflow-hidden flex items-center justify-center">
           {isOnline ? (
             <>
               {/* MJPEG stream via <img> · browsers render multipart/x-mixed-replace natively.
@@ -756,7 +856,7 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
                   <div className="text-center text-white/60">
                     <Loader2 className="h-10 w-10 mx-auto mb-3 animate-spin" />
                     <p className="text-sm">{t('CameraDetailPage.stream.connecting')}</p>
-                    <p className="text-xs text-white/40 mt-1">
+                    <p className="text-xs text-white/60 mt-1">
                       {quality === 'main'
                         ? t('CameraDetailPage.stream.mainStreamHd')
                         : t('CameraDetailPage.stream.subStreamSd')}
@@ -768,9 +868,9 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
               {/* Stream error */}
               {streamError && (
                 <div className="text-center text-white/60">
-                  <VideoOff className="h-16 w-16 mx-auto mb-4 text-red-400/60" />
+                  <VideoOff className="h-16 w-16 mx-auto mb-4 text-destructive/60" />
                   <p className="text-sm">{t('CameraDetailPage.stream.unavailable')}</p>
-                  <p className="text-xs text-white/40 mt-1 mb-3">{camera.ip_address}</p>
+                  <p className="text-xs text-white/60 mt-1 mb-3">{camera.ip_address}</p>
                   <Button
                     size="sm"
                     variant="outline"
@@ -787,18 +887,18 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
             <div className="text-center text-white/60">
               <VideoOff className="h-16 w-16 mx-auto mb-4" />
               <p className="text-sm">{t('CameraDetailPage.stream.offline')}</p>
-              <p className="text-xs text-white/40 mt-1">{t('CameraDetailPage.stream.unableToConnect')}</p>
+              <p className="text-xs text-white/60 mt-1">{t('CameraDetailPage.stream.unableToConnect')}</p>
             </div>
           )}
 
           {/* Timestamp overlay */}
           <div className="absolute top-3 left-3 bg-black/60 px-2 py-1 rounded text-xs text-white font-mono">
-            {camera.name} &middot; {new Date().toLocaleString()}
+            {camera.name} &middot; {formatDateTime(new Date())}
           </div>
 
           {/* Recording indicator */}
           {camera.is_recording && (
-            <div className="absolute top-3 right-3 flex items-center gap-2 bg-red-600/80 px-2 py-1 rounded">
+            <div className="absolute top-3 right-3 flex items-center gap-2 bg-destructive/80 px-2 py-1 rounded">
               <Circle className="h-2 w-2 fill-white text-white animate-pulse" />
               <span className="text-xs text-white font-medium">REC</span>
             </div>
@@ -842,7 +942,7 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
                 <TooltipProvider>
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <Button
+                      <Button aria-label={t('cameras:CameraDetailPage.stream.downloadSnapshot')}
                         variant="ghost"
                         size="icon"
                         className="text-white hover:bg-white/20 h-8 w-8"
@@ -876,8 +976,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
   const isOnline = camera.status === 'online' || camera.status === 'recording';
   // Moving and going to a preset are cameras.ptz; a viewer sees the pad
   // disabled with the reason instead of a "PTZ command failed" toast.
-  const { canPtz } = useCameraControlPermissions();
-  const canMove = isOnline && canPtz;
+  const { canPtz, liveBlocked } = useCameraControlPermissions();
+  // Read-only mode refuses moves and presets; Stop still goes through, so it only needs the permission.
+  const canMove = isOnline && canPtz && !liveBlocked;
+  const canStop = isOnline && canPtz;
 
   // Fetch presets
   const { data: presetsRes } = useQuery({
@@ -892,8 +994,8 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
   const ptzMutation = useMutation({
     mutationFn: ({ action, pSpeed, preset }: { action: string; pSpeed?: number; preset?: number }) =>
       camerasApi.ptzControl(camera.id, action, pSpeed ?? speed, preset),
-    onError: () => {
-      toast({ title: t('CameraDetailPage.ptz.commandFailed'), variant: 'destructive' as any });
+    onError: (err) => {
+      toast({ title: t('CameraDetailPage.ptz.commandFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any });
     },
   });
 
@@ -929,6 +1031,9 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
             {!canPtz && (
               <p className="text-xs text-muted-foreground">{t('CameraPermissions.needsPtz', { ns: 'common' })}</p>
             )}
+            {canPtz && liveBlocked && (
+              <p role="status" className="text-xs text-muted-foreground">{t('CameraPermissions.readOnlyLive', { ns: 'common' })}</p>
+            )}
             {/* Direction pad: always three columns, it is a compass */}
             <div className="flex justify-center">
               <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('CameraDetailPage.ptz.control')}>
@@ -938,7 +1043,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                   size="icon"
                   className="h-12 w-12"
                   disabled={!canMove}
-                  aria-label={t('CameraLiveViewModal.ptz.panUp', { ns: 'common' })}
+                  aria-label={t('CameraLiveViewModal.ptz.panUp', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panUp', { ns: 'common' })}
                   onMouseDown={() => handleMove('up')}
                   onMouseUp={handleStop}
                   onMouseLeave={handleStop}
@@ -951,7 +1056,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                   size="icon"
                   className="h-12 w-12"
                   disabled={!canMove}
-                  aria-label={t('CameraLiveViewModal.ptz.panLeft', { ns: 'common' })}
+                  aria-label={t('CameraLiveViewModal.ptz.panLeft', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panLeft', { ns: 'common' })}
                   onMouseDown={() => handleMove('left')}
                   onMouseUp={handleStop}
                   onMouseLeave={handleStop}
@@ -962,8 +1067,8 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                   variant="secondary"
                   size="icon"
                   className="h-12 w-12"
-                  disabled={!canMove}
-                  aria-label={t('PTZToursPanel.actions.stop', { ns: 'common' })}
+                  disabled={!canStop}
+                  aria-label={t('PTZToursPanel.actions.stop', { ns: 'common' })} title={t('PTZToursPanel.actions.stop', { ns: 'common' })}
                   onClick={handleStop}
                 >
                   <Square className="h-4 w-4" />
@@ -973,7 +1078,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                   size="icon"
                   className="h-12 w-12"
                   disabled={!canMove}
-                  aria-label={t('CameraLiveViewModal.ptz.panRight', { ns: 'common' })}
+                  aria-label={t('CameraLiveViewModal.ptz.panRight', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panRight', { ns: 'common' })}
                   onMouseDown={() => handleMove('right')}
                   onMouseUp={handleStop}
                   onMouseLeave={handleStop}
@@ -986,7 +1091,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                   size="icon"
                   className="h-12 w-12"
                   disabled={!canMove}
-                  aria-label={t('CameraLiveViewModal.ptz.panDown', { ns: 'common' })}
+                  aria-label={t('CameraLiveViewModal.ptz.panDown', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panDown', { ns: 'common' })}
                   onMouseDown={() => handleMove('down')}
                   onMouseUp={handleStop}
                   onMouseLeave={handleStop}
@@ -1004,7 +1109,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 size="icon"
                 className="h-10 w-10"
                 disabled={!canMove}
-                aria-label={t('CameraLiveViewModal.ptz.zoomOut', { ns: 'common' })}
+                aria-label={t('CameraLiveViewModal.ptz.zoomOut', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.zoomOut', { ns: 'common' })}
                 onMouseDown={() => handleMove('zoom_out')}
                 onMouseUp={handleStop}
                 onMouseLeave={handleStop}
@@ -1017,7 +1122,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 size="icon"
                 className="h-10 w-10"
                 disabled={!canMove}
-                aria-label={t('CameraLiveViewModal.ptz.zoomIn', { ns: 'common' })}
+                aria-label={t('CameraLiveViewModal.ptz.zoomIn', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.zoomIn', { ns: 'common' })}
                 onMouseDown={() => handleMove('zoom_in')}
                 onMouseUp={handleStop}
                 onMouseLeave={handleStop}
@@ -1032,9 +1137,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label className="text-sm">{t('CameraDetailPage.ptz.speed')}</Label>
-                <span className="text-sm text-muted-foreground font-mono">{speed}%</span>
+                <span className="text-sm text-muted-foreground font-mono">{formatPercent(speed)}</span>
               </div>
               <Slider
+                aria-label={t('CameraDetailPage.ptz.speed')}
                 value={[speed]}
                 min={1}
                 max={100}
@@ -1089,6 +1195,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
 
 function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
+  const imageValue = useImageValue();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [localSettings, setLocalSettings] = useState<ImageSettings | null>(null);
@@ -1097,6 +1204,8 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
   const {
     data: imgRes,
     isLoading,
+    isError,
+    error: imageError,
     refetch,
   } = useQuery({
     queryKey: ['camera-image-settings', camera.id],
@@ -1119,14 +1228,17 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
       setIsDirty(false);
       queryClient.invalidateQueries({ queryKey: ['camera-image-settings', camera.id] });
     },
-    onError: () => toast({ title: t('CameraDetailPage.image.saveFailedToast'), variant: 'destructive' as any }),
+    onError: (err) => toast({ title: t('CameraDetailPage.image.saveFailedToast'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
-  const handleChange = (key: keyof ImageSettings, value: number) => {
+  const handleChange = (key: ImageLevel, value: number) => {
     if (!localSettings) return;
     setLocalSettings({ ...localSettings, [key]: value });
     setIsDirty(true);
   };
+
+  const withLevel = (text: string, level: number | null | undefined) =>
+    level == null ? text : t('CameraDetailPage.image.withLevel', { value: text, level });
 
   const handleReset = () => {
     if (serverSettings) {
@@ -1137,12 +1249,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
 
   const handleSave = () => {
     if (!localSettings) return;
-    saveMutation.mutate({
-      brightness: localSettings.brightness,
-      contrast: localSettings.contrast,
-      saturation: localSettings.saturation,
-      sharpness: localSettings.sharpness,
-    });
+    saveMutation.mutate(changedImageSettings(localSettings, serverSettings));
   };
 
   if (isLoading) {
@@ -1158,13 +1265,24 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
     );
   }
 
+  // Image settings the camera does not offer (501): its answer, with no retry.
+  if (!localSettings && isError && isNotSupportedError(imageError)) {
+    return (
+      <Card>
+        <CardContent noOffset className="py-6">
+          <CameraNotOffered error={imageError} />
+        </CardContent>
+      </Card>
+    );
+  }
+
   if (!localSettings) {
     return (
       <Card>
         <CardContent noOffset className="py-12 text-center">
           <ImageIcon className="h-12 w-12 text-muted-foreground mx-auto mb-3" />
           <p className="text-muted-foreground">
-            {t('CameraDetailPage.image.unavailable')}
+            {isError ? t('CameraDetailPage.image.readFailed') : t('CameraDetailPage.image.unavailable')}
           </p>
           <Button variant="outline" className="mt-4" onClick={() => refetch()}>
             <RefreshCw className="h-4 w-4 mr-2" />
@@ -1196,61 +1314,67 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
-          <ImageSlider
-            label={t('CameraDetailPage.image.brightness')}
-            icon={<Sun className="h-4 w-4" />}
-            value={localSettings.brightness}
-            onChange={(v) => handleChange('brightness', v)}
-          />
-          <ImageSlider
-            label={t('CameraDetailPage.image.contrast')}
-            icon={<Circle className="h-4 w-4" />}
-            value={localSettings.contrast}
-            onChange={(v) => handleChange('contrast', v)}
-          />
-          <ImageSlider
-            label={t('CameraDetailPage.image.saturation')}
-            icon={<ImageIcon className="h-4 w-4" />}
-            value={localSettings.saturation}
-            onChange={(v) => handleChange('saturation', v)}
-          />
-          <ImageSlider
-            label={t('CameraDetailPage.image.sharpness')}
-            icon={<Settings className="h-4 w-4" />}
-            value={localSettings.sharpness}
-            onChange={(v) => handleChange('sharpness', v)}
-          />
-
-          {localSettings.hue !== undefined && (
+          {IMAGE_LEVELS.map((key) => (
             <ImageSlider
-              label={t('CameraDetailPage.image.hue')}
-              icon={<RotateCcw className="h-4 w-4" />}
-              value={localSettings.hue}
-              onChange={(v) => handleChange('hue', v)}
+              key={key}
+              label={t(`CameraDetailPage.image.${key}`)}
+              icon={IMAGE_LEVEL_ICONS[key]}
+              value={localSettings[key]}
+              onChange={(v) => handleChange(key, v)}
             />
-          )}
+          ))}
 
           <Separator />
 
           {/* Extra info */}
-          {localSettings.exposure_mode && (
-            <InfoRow label={t('CameraDetailPage.image.exposureMode')} value={localSettings.exposure_mode} />
-          )}
-          {localSettings.ir_cut_filter && (
-            <InfoRow label={t('CameraDetailPage.image.irCutFilter')} value={localSettings.ir_cut_filter} />
-          )}
-          {localSettings.backlight_mode && (
-            <InfoRow label={t('CameraDetailPage.image.backlight')} value={localSettings.backlight_mode} />
-          )}
-          {localSettings.wdr_enabled !== undefined && (
-            <InfoRow label={t('CameraDetailPage.image.wdr')} value={localSettings.wdr_enabled ? t('CameraDetailPage.common.enabled') : t('CameraDetailPage.common.disabled')} />
-          )}
-          {localSettings.noise_reduction_enabled !== undefined && (
+          {/* The camera's own words (Hikvision ISAPI), translated; an unknown value as sent, a missing one as not reported. */}
+          <InfoRow label={t('CameraDetailPage.image.exposureMode')} value={imageValue(localSettings.exposure_mode)} />
+          <InfoRow label={t('CameraDetailPage.image.irCutFilter')} value={imageValue(localSettings.ir_cut_filter_type)} />
+          <InfoRow label={t('CameraDetailPage.image.backlight')} value={imageValue(localSettings.backlight_mode)} />
+          {localSettings.wdr_mode != null ? (
+            // The camera reports a WDR mode (ffef2d6a2): on, off, or left to the camera, saved with the levels.
+            <div role="group" aria-labelledby={`wdr-label-${camera.id}`} className="space-y-2">
+              <span id={`wdr-label-${camera.id}`} className="text-muted-foreground">{t('CameraDetailPage.image.wdr')}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {WDR_MODES.map((mode: WdrMode) => (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    variant={localSettings.wdr_mode === mode ? 'default' : 'outline'}
+                    aria-pressed={localSettings.wdr_mode === mode}
+                    onClick={() => {
+                      if (localSettings.wdr_mode === mode) return;
+                      setLocalSettings({ ...localSettings, wdr_mode: mode });
+                      setIsDirty(true);
+                    }}
+                  >
+                    {t(`CameraDetailPage.image.wdrMode.${mode}`)}
+                  </Button>
+                ))}
+                {localSettings.wdr_mode === 'open' && localSettings.wdr_level != null && (
+                  <span className="text-xs text-muted-foreground">
+                    {t('CameraDetailPage.image.wdrLevel', { level: localSettings.wdr_level })}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">{t('CameraDetailPage.image.wdrHelp')}</p>
+            </div>
+          ) : (
             <InfoRow
-              label={t('CameraDetailPage.image.noiseReduction')}
-              value={localSettings.noise_reduction_enabled ? t('CameraDetailPage.common.enabled') : t('CameraDetailPage.common.disabled')}
+              label={t('CameraDetailPage.image.wdr')}
+              value={withLevel(
+                localSettings.wdr_enabled == null
+                  ? t('CameraDetailPage.image.notReported')
+                  : localSettings.wdr_enabled ? t('CameraDetailPage.common.enabled') : t('CameraDetailPage.common.disabled'),
+                localSettings.wdr_enabled ? localSettings.wdr_level : null,
+              )}
             />
           )}
+          <InfoRow
+            label={t('CameraDetailPage.image.noiseReduction')}
+            value={withLevel(imageValue(localSettings.noise_reduce_mode), localSettings.noise_reduce_level)}
+          />
 
           <Separator />
 
@@ -1285,7 +1409,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
             </p>
           )}
           {saveMutation.isSuccess && !isDirty && (
-            <p className="text-xs text-emerald-500 text-center">
+            <p className="text-xs text-success text-center">
               {t('CameraDetailPage.image.saveSuccess')}
             </p>
           )}
@@ -1295,6 +1419,15 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
   );
 }
 
+const IMAGE_LEVEL_ICONS: Record<ImageLevel, React.ReactNode> = {
+  brightness: <Sun className="h-4 w-4" />,
+  contrast: <Circle className="h-4 w-4" />,
+  saturation: <ImageIcon className="h-4 w-4" />,
+  sharpness: <Settings className="h-4 w-4" />,
+  hue: <RotateCcw className="h-4 w-4" />,
+};
+
+/** One image level; a level the camera does not report says so and offers no slider (there is no value to move from). */
 function ImageSlider({
   label,
   icon,
@@ -1305,11 +1438,12 @@ function ImageSlider({
 }: {
   label: string;
   icon: React.ReactNode;
-  value: number;
+  value: number | null | undefined;
   onChange: (v: number) => void;
   min?: number;
   max?: number;
 }) {
+  const { t } = useTranslation('cameras');
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
@@ -1317,15 +1451,22 @@ function ImageSlider({
           {icon}
           <span>{label}</span>
         </div>
-        <span className="text-sm font-mono text-muted-foreground w-8 text-right">{value}</span>
+        {value == null ? (
+          <span className="text-sm text-muted-foreground">{t('CameraDetailPage.image.notReported')}</span>
+        ) : (
+          <span className="text-sm font-mono text-muted-foreground w-8 text-right">{value}</span>
+        )}
       </div>
-      <Slider
-        value={[value]}
-        min={min}
-        max={max}
-        step={1}
-        onValueChange={([v]) => onChange(v)}
-      />
+      {value != null && (
+        <Slider
+          value={[value]}
+          min={min}
+          max={max}
+          step={1}
+          aria-label={label}
+          onValueChange={([v]) => onChange(v)}
+        />
+      )}
     </div>
   );
 }
@@ -1350,10 +1491,10 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
-  const { data: evidenceHolds } = useQuery({
+  const { data: evidenceHolds, error: evidenceHoldsError, refetch: refetchEvidenceHolds } = useQuery({
     queryKey: ['evidence', camera.id],
-    queryFn: () => evidenceApi.list(camera.id).then((r) => r.data.items),
-    refetchInterval: 10_000,
+    queryFn: () => evidenceApi.list(camera.id).then((r): EvidenceArchive[] => r.data.items),
+    refetchInterval: pollUntilFinal(10_000),
   });
   const holdMut = useMutation({
     mutationFn: () =>
@@ -1394,8 +1535,11 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   // GET /cameras/{id}/timeline), NOT the DB recordings table, FreeSDN doesn't
   // itself record, so that table is always empty. This mirrors RecordingTimeline.tsx;
   // querying getRecordings() here was the reason this list always showed "none".
-  const { data: timelineRes, isLoading } = useQuery({
+  // Both days picked, the last before the first: nothing to ask the NVR for ("YYYY-MM-DD" sorts as text).
+  const listRangeBad = !!startDate && !!endDate && endDate < startDate;
+  const { data: timelineRes, isLoading, error: timelineError, refetch: refetchTimeline } = useQuery({
     queryKey: ['camera-recordings-timeline', camera.id, startDate, endDate],
+    enabled: !listRangeBad,
     queryFn: async () => {
       const now = Date.now();
       const startISO = startDate
@@ -1429,12 +1573,11 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const prefillExport = useCallback((rec: any) => {
     if (rec.start_time) {
       const start = new Date(rec.start_time);
-      setExportStart(start.toISOString().slice(0, 16));
+      setExportStart(toLocalInput(start));
       if (rec.end_time) {
-        setExportEnd(new Date(rec.end_time).toISOString().slice(0, 16));
+        setExportEnd(toLocalInput(rec.end_time));
       } else if (rec.duration) {
-        const end = new Date(start.getTime() + rec.duration * 1000);
-        setExportEnd(end.toISOString().slice(0, 16));
+        setExportEnd(toLocalInput(start.getTime() + rec.duration * 1000));
       }
     }
   }, []);
@@ -1481,7 +1624,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
       clearTimeout(exportSuccessTimerRef.current);
       exportSuccessTimerRef.current = setTimeout(() => setExportSuccess(false), 5000);
     } catch (err: unknown) {
-      setExportError(getApiErrorMessage(err, t('CameraDetailPage.recordings.errors.exportFailed')));
+      setExportError(getApiErrorMessage(await withJsonErrorBody(err), t('CameraDetailPage.recordings.errors.exportFailed')));
     } finally {
       setExporting(false);
     }
@@ -1502,7 +1645,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">{t('CameraDetailPage.recordings.exportClip.start')}</label>
-              <Input
+              <Input aria-label={t('CameraDetailPage.recordings.exportClip.start')}
                 type="datetime-local"
                 value={exportStart}
                 onChange={(e) => { setExportStart(e.target.value); setExportError(null); }}
@@ -1511,7 +1654,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">{t('CameraDetailPage.recordings.exportClip.end')}</label>
-              <Input
+              <Input aria-label={t('CameraDetailPage.recordings.exportClip.end')}
                 type="datetime-local"
                 value={exportEnd}
                 onChange={(e) => { setExportEnd(e.target.value); setExportError(null); }}
@@ -1544,15 +1687,13 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
               className="gap-1.5"
               title={t('CameraDetailPage.recordings.evidence.holdHint')}
             >
-              <ShieldCheck className="h-4 w-4" />
+              {holdMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
               {t('CameraDetailPage.recordings.evidence.hold')}
             </Button>
             <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={exportWatermark}
-                onChange={(e) => setExportWatermark(e.target.checked)}
-                className="h-3.5 w-3.5 accent-primary"
+                onCheckedChange={(v) => setExportWatermark(v === true)}
               />
               {t('CameraDetailPage.recordings.exportClip.watermark')}
             </label>
@@ -1564,7 +1705,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
             <p className="text-xs text-destructive mt-2">{exportError}</p>
           )}
           {exportSuccess && (
-            <p className="text-xs text-green-600 mt-2">{t('CameraDetailPage.recordings.exportClip.downloadSuccess')}</p>
+            <p className="text-xs text-success mt-2">{t('CameraDetailPage.recordings.exportClip.downloadSuccess')}</p>
           )}
           {exportStart && exportEnd && !exportError && (
             <p className="text-xs text-muted-foreground mt-2">
@@ -1572,7 +1713,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                 const diffMs = new Date(exportEnd).getTime() - new Date(exportStart).getTime();
                 if (diffMs <= 0) return '-';
                 const mins = Math.round(diffMs / 60000);
-                return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+                return formatSpan(mins * 60);
               })()}
               {' '}{t('CameraDetailPage.recordings.exportClip.maxHours')}
             </p>
@@ -1589,7 +1730,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
               {t('CameraDetailPage.recordings.list.title')}
             </CardTitle>
             <div className="flex flex-wrap items-center gap-2">
-              <Input
+              <Input aria-label={t('CameraDetailPage.recordings.list.startDate')}
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
@@ -1597,7 +1738,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                 placeholder={t('CameraDetailPage.recordings.list.startDate')}
               />
               <span className="text-muted-foreground text-xs">{t('CameraDetailPage.recordings.list.to')}</span>
-              <Input
+              <Input aria-label={t('CameraDetailPage.recordings.list.endDate')}
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
@@ -1608,23 +1749,27 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
           </div>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
+          {listRangeBad ? (
+            <p role="alert" className="text-sm text-destructive">{t('CameraDetailPage.recordings.errors.endAfterStart')}</p>
+          ) : isLoading ? (
             <div className="space-y-2">
               {[0, 1, 2].map((i) => (
                 <Skeleton key={i} className="h-12 w-full" />
               ))}
             </div>
+          ) : timelineError ? (
+            <ErrorState variant="compact" error={timelineError} onRetry={() => void refetchTimeline()} />
           ) : recordings.length > 0 ? (
             <div className="divide-y rounded-lg border">
               {recordings.map((rec: any, idx: number) => (
                 <div key={rec.id || idx} className="flex items-center justify-between px-4 py-3">
                   <div>
                     <div className="text-sm font-medium">
-                      {rec.start_time ? new Date(rec.start_time).toLocaleString() : t('CameraDetailPage.recordings.list.unknown')}
+                      {rec.start_time ? formatDateTime(new Date(rec.start_time)) : t('CameraDetailPage.recordings.list.unknown')}
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      {t('CameraDetailPage.recordings.list.durationLabel')}: {rec.duration ? `${Math.round(rec.duration / 60)}m` : '-'}
-                      {rec.file_size ? ` · ${(rec.file_size / 1024 / 1024).toFixed(1)} MB` : ''}
+                      {t('CameraDetailPage.recordings.list.durationLabel')}: {rec.duration ? formatSpan(rec.duration, { smallest: 'second' }) : '-'}
+                      {rec.file_size ? ` · ${formatBytes(rec.file_size)}` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
@@ -1632,7 +1777,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8"
-                      title={t('CameraDetailPage.recordings.list.exportThisClip')}
+                      aria-label={t('CameraDetailPage.recordings.list.exportThisClip')} title={t('CameraDetailPage.recordings.list.exportThisClip')}
                       onClick={() => prefillExport(rec)}
                     >
                       <Download className="h-4 w-4" />
@@ -1656,6 +1801,20 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
       </Card>
 
       {/* ── Evidence Holds (legal hold / chain-of-custody) ── */}
+      {/* A failed read must not hide the holds: the card stays, with the error. */}
+      {!!evidenceHoldsError && !evidenceHolds && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4" />
+              {t('CameraDetailPage.recordings.evidence.title')}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ErrorState variant="compact" error={evidenceHoldsError} onRetry={() => void refetchEvidenceHolds()} />
+          </CardContent>
+        </Card>
+      )}
       {evidenceHolds && evidenceHolds.length > 0 && (
         <Card>
           <CardHeader className="pb-3">
@@ -1670,11 +1829,14 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                 <div key={h.id} className="flex items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0">
                     <div className="text-sm font-medium">
-                      {new Date(h.start_time).toLocaleString()} → {new Date(h.end_time).toLocaleTimeString()}
+                      {formatDateTime(new Date(h.start_time))} → {formatDateTime(new Date(h.end_time), 'time')}
                     </div>
+                    {recorderClockWindow(h.recorder_clock, t) && (
+                      <div className="text-xs text-muted-foreground">{recorderClockWindow(h.recorder_clock, t)}</div>
+                    )}
                     <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap mt-0.5">
                       {h.status === 'ready' ? (
-                        <span className="inline-flex items-center gap-1 text-green-600">
+                        <span className="inline-flex items-center gap-1 text-success">
                           <ShieldCheck className="h-3 w-3" />
                           {t('CameraDetailPage.recordings.evidence.statusReady')}
                         </span>
@@ -1689,7 +1851,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                           {t('CameraDetailPage.recordings.evidence.statusArchiving')}
                         </span>
                       )}
-                      {h.file_size ? <span>· {(h.file_size / 1024 / 1024).toFixed(1)} MB</span> : null}
+                      {h.file_size ? <span>· {formatBytes(h.file_size)}</span> : null}
                       {h.watermarked ? <span>· {t('CameraDetailPage.recordings.evidence.watermarked')}</span> : null}
                     </div>
                     {h.sha256 && (
@@ -1700,24 +1862,28 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {h.status === 'ready' && (
-                      <a href={evidenceApi.downloadUrl(h.id)} title={t('CameraDetailPage.recordings.evidence.download')}>
-                        <Button variant="ghost" size="icon" className="h-8 w-8">
+                      <Button asChild variant="ghost" size="icon" className="h-8 w-8">
+                        <a
+                          href={evidenceApi.downloadUrl(h.id)}
+                          title={t('CameraDetailPage.recordings.evidence.download')}
+                          aria-label={t('CameraDetailPage.recordings.evidence.download')}
+                        >
                           <Download className="h-4 w-4" />
-                        </Button>
-                      </a>
+                        </a>
+                      </Button>
                     )}
                     <Button
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-destructive"
-                      title={t('CameraDetailPage.recordings.evidence.release')}
+                      aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
                       disabled={deleteHoldMut.isPending}
                       onClick={async () => {
                         const ok = await confirm({
                           title: t('CameraDetailPage.recordings.evidence.confirmReleaseTitle'),
                           description: t('CameraDetailPage.recordings.evidence.confirmReleaseBody'),
                           items: [
-                            `${camera.name}: ${new Date(h.start_time).toLocaleString()} → ${new Date(h.end_time).toLocaleTimeString()}`,
+                            `${camera.name}: ${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}`,
                           ],
                           confirmLabel: t('CameraDetailPage.recordings.evidence.releaseAction'),
                           destructive: true,

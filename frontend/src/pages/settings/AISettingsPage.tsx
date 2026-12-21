@@ -46,6 +46,10 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatSpan, formatUnit } from '@/lib/duration';
+import { formatDecimal } from '@/lib/number';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -270,6 +274,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
           </div>
           <div className="flex items-center gap-2">
             <Switch
+              aria-label={t('common:enableNamed', { name: meta.label })}
               checked={isEnabled}
               onCheckedChange={handleToggle}
               disabled={updateMutation.isPending}
@@ -278,7 +283,9 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
               href={meta.docsUrl}
               target="_blank"
               rel="noreferrer"
-              className="text-muted-foreground hover:text-foreground"
+              aria-label={t('AISettingsPage.actions.openProviderDocs', { name: meta.label })}
+              title={t('AISettingsPage.actions.openProviderDocs', { name: meta.label })}
+              className="-m-1.5 rounded-md p-1.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ExternalLink className="h-4 w-4" />
             </a>
@@ -294,6 +301,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
             <Input
               id={`${config.provider}-key`}
               type="password"
+              autoComplete="new-password"
               placeholder={config.api_key_set ? '••••••••••••••••' : t('AISettingsPage.fields.apiKeyPlaceholder')}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
@@ -365,16 +373,16 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
           <Alert
             className={
               testResult.success
-                ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950/30'
-                : 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/30'
+                ? 'border-success/30 bg-success/10'
+                : 'border-destructive/30 bg-destructive/10'
             }
           >
             {testResult.success ? (
-              <CheckCircle className="h-4 w-4 text-green-600" />
+              <CheckCircle className="h-4 w-4 text-success" />
             ) : (
-              <XCircle className="h-4 w-4 text-red-600" />
+              <XCircle className="h-4 w-4 text-destructive" />
             )}
-            <AlertDescription className={testResult.success ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300'}>
+            <AlertDescription className={testResult.success ? 'text-success' : 'text-destructive'}>
               {testResult.success
                 ? t('AISettingsPage.test.success')
                 : testResult.error ?? t('AISettingsPage.test.failed')}
@@ -411,7 +419,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
             {testLoading ? (
               <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
             ) : testResult?.success ? (
-              <CheckCircle className="mr-2 h-3.5 w-3.5 text-green-600" />
+              <CheckCircle className="mr-2 h-3.5 w-3.5 text-success" />
             ) : (
               <></>
             )}
@@ -435,9 +443,9 @@ const POLICY_OPTIONS = [
 ];
 
 function formatLatency(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+  if (ms < 1000) return formatUnit(ms, 'millisecond');
+  if (ms < 60000) return formatUnit(ms / 1000, 'second', 1);
+  return formatSpan(ms / 1000, { smallest: 'second' });
 }
 
 function GovernancePanel() {
@@ -454,7 +462,7 @@ function GovernancePanel() {
     queryFn: () => api.get('/ai/governance/usage').then((r) => r.data),
   });
 
-  const [logPage, setLogPage] = useState(0);
+  const [logPage, setLogPage] = useRememberedState<number>('logPage', 0);
   const logsPageSize = 20;
 
   const { data: logsData } = useQuery<{ logs: LLMCallLogEntry[]; total: number }>({
@@ -502,7 +510,7 @@ function GovernancePanel() {
 
   const percentage = usage?.percentage_used ?? 0;
   const barColor =
-    percentage >= 80 ? 'bg-red-500' : percentage >= 50 ? 'bg-yellow-500' : 'bg-green-500';
+    percentage >= 80 ? 'bg-destructive' : percentage >= 50 ? 'bg-warning' : 'bg-success';
 
   if (isLoading) return null;
   if (isError) {
@@ -546,7 +554,7 @@ function GovernancePanel() {
               onValueChange={(v) => policyMutation.mutate({ llm_org_policy: v })}
               disabled={!targetProvider || policyMutation.isPending}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('AISettingsPage.governance.orgPolicy')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -564,7 +572,7 @@ function GovernancePanel() {
           <div className="space-y-1.5">
             <Label>{t('AISettingsPage.governance.monthlyBudget')}</Label>
             <div className="flex gap-2">
-              <Input
+              <Input aria-label={t('AISettingsPage.governance.monthlyBudget')}
                 type="number"
                 value={budget}
                 onChange={(e) => setBudget(e.target.value)}
@@ -588,7 +596,7 @@ function GovernancePanel() {
               <div className="flex justify-between text-sm">
                 <span>{t('AISettingsPage.governance.tokenUsage')}</span>
                 <span className="font-mono">
-                  {(usage.tokens_used_this_month ?? 0).toLocaleString()} / {(usage.monthly_token_budget ?? 0).toLocaleString()}
+                  {(usage.tokens_used_this_month ?? 0).toLocaleString(formatLocale())} / {(usage.monthly_token_budget ?? 0).toLocaleString(formatLocale())}
                 </span>
               </div>
               <div className="h-2 rounded-full bg-muted">
@@ -599,8 +607,8 @@ function GovernancePanel() {
               </div>
               <p className="text-xs text-muted-foreground">
                 {t('AISettingsPage.governance.usageSummary', {
-                  percent: percentage.toFixed(1),
-                  remaining: (usage.budget_remaining ?? 0).toLocaleString(),
+                  percent: formatDecimal(percentage, 1),
+                  remaining: (usage.budget_remaining ?? 0).toLocaleString(formatLocale()),
                 })}
               </p>
             </div>
@@ -634,7 +642,7 @@ function GovernancePanel() {
                   {logsData.logs.map((log) => (
                     <tr key={log.id} className="border-b last:border-0">
                       <td className="py-1.5 pr-3 text-xs text-muted-foreground">
-                        {new Date(log.created_at).toLocaleString()}
+                        {formatDateTime(new Date(log.created_at))}
                       </td>
                       <td className="py-1.5 pr-3">
                         <Badge variant="outline" className="text-xs">{log.operation}</Badge>
@@ -646,9 +654,9 @@ function GovernancePanel() {
                       <td className="py-1.5 pr-3 font-mono text-xs">{formatLatency(log.latency_ms)}</td>
                       <td className="py-1.5">
                         {log.success ? (
-                          <CheckCircle className="h-3.5 w-3.5 text-green-600" />
+                          <CheckCircle className="h-3.5 w-3.5 text-success" />
                         ) : (
-                          <XCircle className="h-3.5 w-3.5 text-red-600" />
+                          <XCircle className="h-3.5 w-3.5 text-destructive" />
                         )}
                       </td>
                     </tr>

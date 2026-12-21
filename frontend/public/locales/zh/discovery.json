@@ -6,7 +6,7 @@
     },
     "status": {
       "live": "实时",
-      "connecting": "连接中..."
+      "connecting": "连接中…"
     },
     "tabs": {
       "network": "网络扫描",
@@ -20,16 +20,16 @@
       "startDiscovery": "启动发现失败"
     },
     "ws": {
-      "discovering": "正在发现 {{target}}...",
+      "discovering": "正在发现 {{target}}…",
       "devices": "设备",
-      "inProgress": "进行中...",
+      "inProgress": "进行中…",
       "discoveryFailed": "发现失败"
     },
     "networkScan": {
       "title": "网络扫描",
       "description": "输入 IP 地址、CIDR 子网或范围以扫描您的网络",
       "targetsPlaceholder": "例如 192.168.1.0/24、10.0.0.1-50",
-      "fillFromSite": "从站点填充...",
+      "fillFromSite": "从站点填充…",
       "scan": "扫描",
       "cancel": "取消",
       "wizard": "向导",
@@ -38,7 +38,7 @@
       "ports": "端口："
     },
     "scanProgress": {
-      "scanning": "扫描中..."
+      "scanning": "扫描中…"
     },
     "results": {
       "discovered": "已发现",
@@ -46,7 +46,7 @@
       "status": "状态",
       "duration": "耗时",
       "devicesTitle": "已发现设备 ({{count}})",
-      "searchPlaceholder": "搜索结果...",
+      "searchPlaceholder": "搜索结果…",
       "select": "选择",
       "selectedOne": "已选择 {{count}} 个设备",
       "selectedOther": "已选择 {{count}} 个设备",
@@ -68,8 +68,8 @@
       "title": "控制器发现",
       "description": "从已注册的控制器发现设备（Omada、Hikvision、OPNsense、pfSense、MikroTik）",
       "allControllers": "所有控制器",
-      "searchPlaceholder": "搜索控制器...",
-      "discovering": "发现中...",
+      "searchPlaceholder": "搜索控制器…",
+      "discovering": "发现中…",
       "startDiscovery": "开始发现",
       "refresh": "刷新"
     },
@@ -95,7 +95,7 @@
       "description": "向远程代理派发扫描任务，进行 L2/L3 操作系统级探测，包括 ARP、NDP、LLDP、CDP 和被动监听。提供最完整的设备发现。",
       "targetPlaceholder": "例如 192.168.1.0/24",
       "agentLabel": "代理",
-      "agentPlaceholder": "选择一个在线代理...",
+      "agentPlaceholder": "选择一个在线代理…",
       "noAgentsTitle": "没有在线代理",
       "noAgentsDescription": "代理扫描需要一个在线代理。请为该站点安装并连接代理后重试。",
       "dispatch": "派发代理扫描",

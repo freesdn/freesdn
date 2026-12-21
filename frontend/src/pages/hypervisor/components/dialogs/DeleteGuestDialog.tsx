@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
+import { Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { hypervisorApi, type BulkVMTarget, type BulkActionResult } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { newHypervisorRequestId, reviewedGuestDigest } from '@/lib/api/hypervisor';
 import { useUIStore } from '@/stores';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -78,6 +80,7 @@ export function DeleteGuestDialog({ controllerId, targets, onClose }: {
       {(reviewFailed || controllerChanged) && <p role="alert">{t('DeleteGuestDialog.reviewFailed')}</p>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {mutation.isError && <p role="alert">{t('HypervisorPage.toast.operationResponseLost')}</p>}
+      {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
       {receipts && <div role="status"><p>{t('DeleteGuestDialog.accepted')}</p>{receipts.map((r) => <p key={r.request_id ?? r.vmid}>
         {r.vmid}: {r.status ?? t('DeleteGuestDialog.notAccepted')} {r.change_id} {r.error}
       </p>)}</div>}
@@ -86,7 +89,7 @@ export function DeleteGuestDialog({ controllerId, targets, onClose }: {
       <DialogFooter>
         <Button variant="outline" disabled={mutation.isPending} onClick={onClose}>{t('HypervisorPage.actions.cancel')}</Button>
         <Button variant="destructive" disabled={!review?.length || reviewFailed || controllerChanged || readOnly || typed !== 'DELETE' || mutation.isPending || receipts !== null}
-          onClick={() => mutation.mutate()}>{t('DeleteGuestDialog.submit')}</Button>
+          onClick={() => mutation.mutate()}>{mutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('DeleteGuestDialog.submit')}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

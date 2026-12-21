@@ -14,6 +14,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Trans, useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import type { TFunction } from 'i18next';
 import {
   HardDrive,
@@ -54,24 +55,36 @@ import { useSiteStore } from '@/stores/siteStore';
 import { controllersApi } from '@/lib/api';
 import type { StorageInventory, StoragePool, StorageDisk, StorageDataset, StorageSnapshot } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { relativeTime } from '@/lib/relativeTime';
 import { AddTrueNASDialog } from './AddTrueNASDialog';
+import { candidateDisks } from './poolCreate';
 import {
   SnapshotDatasetDialog,
   CreateDatasetDialog,
+  CreatePoolDialog,
   ScrubPoolDialog,
   DeleteSnapshotDialog,
 } from './StorageWriteActions';
 import { PendingChangesBadge } from '@/components/gateways/PendingChangesBadge';
 import { PendingChangesDrawer } from '@/components/gateways/PendingChangesDrawer';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { formatMeasure } from '@/lib/number';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 // ─── helpers ─────────────────────────────────────────────────────────────
+/** A snapshot's creation time in the reader's locale; a value that is not a date (some pools report text) as is. */
+function snapshotTime(value: string | null | undefined): string {
+  if (!value) return '-';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : formatDateTime(d);
+}
+
 function formatBytes(n: number, decimals = 1): string {
   if (!n || n <= 0) return '0 B';
-  const k = 1024;
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(k)), units.length - 1);
-  return `${(n / Math.pow(k, i)).toFixed(decimals)} ${units[i]}`;
+  return formatByteSize(n, { decimals, fixed: true, iec: true });
 }
 
 function formatUptime(t: TFunction, seconds: number): string {
@@ -81,18 +94,6 @@ function formatUptime(t: TFunction, seconds: number): string {
   if (d > 0) return t('time.uptimeDays', { d, h });
   const m = Math.floor((seconds % 3600) / 60);
   return h > 0 ? t('time.uptimeHours', { h, m }) : t('time.uptimeMinutes', { m });
-}
-
-function timeAgo(t: TFunction, ms: number | null): string {
-  if (!ms) return '';
-  const diff = Date.now() - ms;
-  if (diff < 0) return t('time.justNow');
-  const days = Math.floor(diff / 86_400_000);
-  if (days > 0) return t('time.daysAgo', { count: days });
-  const hrs = Math.floor(diff / 3_600_000);
-  if (hrs > 0) return t('time.hoursAgo', { count: hrs });
-  const min = Math.floor(diff / 60_000);
-  return min > 0 ? t('time.minutesAgo', { count: min }) : t('time.justNow');
 }
 
 function tempColor(t: number | null): string {
@@ -179,7 +180,7 @@ export default function StoragePage() {
     queryFn: async () => (await controllersApi.getStorage(activeId!)).data,
     enabled: !!activeId,
     retry: false,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const invErrorDetail = getApiErrorMessage(invError, t('errors.unreachable'));
@@ -232,6 +233,7 @@ export default function StoragePage() {
             <div className="flex flex-wrap gap-2">
               {devices.map((d) => (
                 <button
+                  aria-pressed={d.id === activeId}
                   key={d.id}
                   type="button"
                   onClick={() => setSelectedId(d.id)}
@@ -292,6 +294,8 @@ function StorageDashboard({
   controllerId: string;
   onStaged: () => void;
 }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('storage');
   const health = HEALTH_META[inv.health.status] ?? HEALTH_META.ok;
 
@@ -305,6 +309,9 @@ function StorageDashboard({
   const [createDatasetPool, setCreateDatasetPool] = useState<string | null>(null);
   const [scrubTarget, setScrubTarget] = useState<StoragePool | null>(null);
   const [deleteSnap, setDeleteSnap] = useState<StorageSnapshot | null>(null);
+  const [createPoolOpen, setCreatePoolOpen] = useState(false);
+  // Disks no pool on the page names (TrueNAS leaves its boot pool out, so the boot disks count; apply re-checks).
+  const freeDisks = candidateDisks(inv.disks).length;
   const primaryPool = inv.pools[0]?.name ?? 'tank';
 
   const totalSize = inv.pools.reduce((a, p) => a + p.size, 0);
@@ -371,23 +378,23 @@ function StorageDashboard({
       {/* Hero: capacity ring + appliance identity + system facts */}
       <Card className="overflow-hidden">
         <CardContent className="p-5 sm:p-6">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-center gap-5">
+          <div className="flex flex-col gap-6 min-[1400px]:flex-row min-[1400px]:items-center min-[1400px]:justify-between">
+            <div className="flex min-w-0 items-center gap-5">
               <HealthRing value={usedPct} tone={fillTone(usedPct)} size="lg" label={t('capacity.used')} />
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-xl font-semibold tracking-tight truncate">
+                  <h2 title={inv.system.hostname || inv.name} className="text-xl font-semibold tracking-tight truncate">
                     {inv.system.hostname || inv.name}
                   </h2>
                   {inv.system.version && (
                     <Badge variant="outline" className="text-xs font-normal">{inv.system.version}</Badge>
                   )}
                 </div>
-                <div className="text-sm text-muted-foreground truncate">
+                <div className="text-sm text-muted-foreground truncate" title={[inv.host, inv.system.product].filter(Boolean).join(' · ')}>
                   {inv.host}
                   {inv.system.product ? ` · ${inv.system.product}` : ''}
                 </div>
-                <div className={cn('inline-flex items-center gap-1.5 text-sm font-medium', health.cls)}>
+                <div className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm font-medium', health.cls)}>
                   <health.Icon className="h-4 w-4" />
                   {t(health.labelKey)}
                   <span className="text-muted-foreground font-normal">
@@ -402,7 +409,7 @@ function StorageDashboard({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 lg:shrink-0">
+            <div className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-[repeat(4,minmax(0,auto))] sm:justify-between min-[1400px]:justify-normal">
               <Fact Icon={Cpu} label={t('facts.model')} value={inv.system.product || '-'} />
               <Fact Icon={MemoryStick} label={t('facts.memory')} value={formatBytes(inv.system.physmem)} />
               <Fact Icon={Clock} label={t('facts.uptime')} value={formatUptime(t, inv.system.uptime_seconds)} />
@@ -422,9 +429,9 @@ function StorageDashboard({
                 <meta.Icon className="h-4 w-4 mt-0.5 shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold uppercase text-xs tracking-wide">{a.level}</span>
-                    {a.klass && <span className="text-xs opacity-70">{a.klass}</span>}
-                    {a.at_ms && <span className="text-xs opacity-60">· {timeAgo(t, a.at_ms)}</span>}
+                    <span className="font-semibold uppercase text-xs tracking-wide">{statusText(t, a.level)}</span>
+                    {a.klass && <span className="text-xs">{a.klass}</span>}
+                    {a.at_ms && <span className="text-xs">· {relativeTime(a.at_ms) ?? ''}</span>}
                   </div>
                   <div className="break-words">{a.message}</div>
                 </div>
@@ -443,15 +450,26 @@ function StorageDashboard({
         title={t('sections.pools')}
         badge={`${inv.pools.length}`}
         action={
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!canWrite}
-            title={writeDisabledReason}
-            onClick={() => setCreateDatasetPool(primaryPool)}
-          >
-            <Layers className="mr-2 h-4 w-4" /> {t('actions.newDataset')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canWrite || freeDisks === 0}
+              title={writeDisabledReason ?? (freeDisks === 0 ? t('actions.noFreeDisks') : undefined)}
+              onClick={() => setCreatePoolOpen(true)}
+            >
+              <HardDrive className="mr-2 h-4 w-4" /> {t('actions.newPool')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canWrite || inv.pools.length === 0}
+              title={writeDisabledReason ?? (inv.pools.length === 0 ? t('actions.noPoolYet') : undefined)}
+              onClick={() => setCreateDatasetPool(primaryPool)}
+            >
+              <Layers className="mr-2 h-4 w-4" /> {t('actions.newDataset')}
+            </Button>
+          </div>
         }
       >
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -484,7 +502,7 @@ function StorageDashboard({
               >
                 <span className={cn('h-2 w-2 rounded-full', running ? 'bg-success' : 'bg-muted-foreground/40')} />
                 <span className="font-medium">{SERVICE_LABELS[svc] ?? svc}</span>
-                <span className="text-xs opacity-60">{running ? t('services.running') : t('services.stopped')}</span>
+                <span className="text-xs">{running ? t('services.running') : t('services.stopped')}</span>
               </div>
             );
           })}
@@ -500,6 +518,7 @@ function StorageDashboard({
         <DataTable
           data={inv.disks}
           columns={diskColumns(t)}
+          itemName={t('sections.disksItemName')}
           getRowId={(d) => d.name}
           searchable
           paginated={inv.disks.length > 50}
@@ -558,6 +577,13 @@ function StorageDashboard({
         open={!!snapshotTarget}
         onOpenChange={(o) => !o && setSnapshotTarget(null)}
         onStaged={() => { setSnapshotTarget(null); onStaged(); }}
+      />
+      <CreatePoolDialog
+        controllerId={controllerId}
+        disks={inv.disks}
+        open={createPoolOpen}
+        onOpenChange={setCreatePoolOpen}
+        onStaged={() => { setCreatePoolOpen(false); onStaged(); }}
       />
       <CreateDatasetDialog
         controllerId={controllerId}
@@ -619,7 +645,7 @@ const diskColumns = (t: TFunction): DataTableColumn<StorageDisk>[] => [
     headerClassName: 'text-right',
     cell: (d) => (
       <span className={tempColor(d.temperature_c)}>
-        {d.temperature_c != null ? `${d.temperature_c.toFixed(0)}°C` : '-'}
+        {formatMeasure(d.temperature_c, '°C', 0)}
       </span>
     ),
   },
@@ -630,7 +656,7 @@ const diskColumns = (t: TFunction): DataTableColumn<StorageDisk>[] => [
     cell: (d) => {
       if (!d.zfs_status) return <span className="text-xs text-muted-foreground">{t('disks.unassigned')}</span>;
       const ok = d.zfs_status === 'ONLINE';
-      return <span className={cn('text-xs font-medium', ok ? 'text-success' : 'text-destructive')}>{d.zfs_status}</span>;
+      return <span className={cn('text-xs font-medium', ok ? 'text-success' : 'text-destructive')}>{statusText(t, d.zfs_status)}</span>;
     },
   },
   {
@@ -771,7 +797,7 @@ function snapshotColumns(
       id: 'created',
       header: t('snapshots.created'),
       accessorFn: (sn) => sn.created_at ?? '',
-      cell: (sn) => <span className="text-xs text-muted-foreground">{sn.created_at ?? '-'}</span>,
+      cell: (sn) => <span className="text-xs text-muted-foreground">{snapshotTime(sn.created_at)}</span>,
     },
     {
       id: 'actions',
@@ -797,7 +823,7 @@ function snapshotColumns(
 // ─── small building blocks ───────────────────────────────────────────────
 function Fact({ Icon, label, value }: { Icon: LucideIcon; label: string; value: string }) {
   return (
-    <div className="flex items-start gap-2.5">
+    <div className="flex min-w-0 items-start gap-2.5">
       <Icon className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
       <div className="min-w-0">
         <div className="text-xs text-muted-foreground">{label}</div>
@@ -850,6 +876,8 @@ function PoolCard({
   onScrub: () => void;
   onNewDataset: () => void;
 }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('storage');
   const scrub = p.scrub;
   const scrubClean = scrub && (scrub.errors ?? 0) === 0 && scrub.state === 'FINISHED';
@@ -860,10 +888,10 @@ function PoolCard({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Database className="h-4 w-4 text-muted-foreground shrink-0" />
-            <span className="font-semibold truncate">{p.name}</span>
+            <span title={p.name} className="font-semibold truncate">{p.name}</span>
             {!p.is_decrypted && <Lock className="h-3.5 w-3.5 text-warning shrink-0" />}
           </div>
-          <Badge variant={p.healthy ? 'success' : 'destructive'}>{p.status}</Badge>
+          <Badge variant={p.healthy ? 'success' : 'destructive'}>{statusText(t, p.status)}</Badge>
         </div>
 
         <div className="flex items-center gap-4">
@@ -876,7 +904,7 @@ function PoolCard({
                 values={{ used: formatBytes(p.allocated), free: formatBytes(p.free) }}
                 components={{ strong: <span className="text-foreground font-medium" /> }}
               />
-              <div className="opacity-70">{t('pool.ofTotal', { total: formatBytes(p.size) })}</div>
+              <div className="text-muted-foreground">{t('pool.ofTotal', { total: formatBytes(p.size) })}</div>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1">
@@ -894,7 +922,7 @@ function PoolCard({
           {scrub && scrub.state ? (
             <span className={scrubClean ? 'text-success' : 'text-warning'}>
               {t('pool.scrubState', { state: scrubStateLabel(t, scrub.state) })}
-              {scrub.finished_at_ms ? ` ${timeAgo(t, scrub.finished_at_ms)}` : ''}
+              {scrub.finished_at_ms ? ` ${relativeTime(scrub.finished_at_ms) ?? ''}` : ''}
               {scrub.errors != null ? ` · ${t('pool.scrubErrors', { count: scrub.errors })}` : ''}
             </span>
           ) : (

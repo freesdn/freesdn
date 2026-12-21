@@ -34,6 +34,8 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_opnsense_firewall import search_rows
+from app.services.vpn_orchestration import staged_start_of_a_tunnel_service
 
 # (feature, operation) → bound client method name. Same dispatch shape
 # Omada / OPNsense-firewall use.
@@ -48,6 +50,9 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
     """Live reads + staged start/stop/restart for OPNsense services."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -60,7 +65,7 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": items,
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -110,6 +115,20 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
                 # row directly; this is the last-resort path-segment
                 # gate before the OPNsense client.
                 validate_id(str(target_id), label="service_name")
+                if staged_start_of_a_tunnel_service(c.feature, target_id):
+                    # Starting OpenVPN or WireGuard applies what a tunnel's unsettled write
+                    # left saved on the box (A4, follow-up of G10-20). The apply asked before
+                    # the claim; this asks again for a hold that began meanwhile.
+                    from app.services.vpn_orchestration import (
+                        VPNOrchestrationService,
+                        side_identity,
+                    )
+
+                    reason = await VPNOrchestrationService(self.db).held_for_a_vpn_write(
+                        ctrl.id, side_identity(ctrl)
+                    )
+                    if reason is not None:
+                        raise HTTPException(409, detail=reason)
                 return await method(target_id, force=True)
             finally:
                 await client.close()  # Item 14

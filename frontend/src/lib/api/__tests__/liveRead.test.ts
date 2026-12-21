@@ -17,6 +17,7 @@ import {
   deviceBusyRetryDelay,
   isDeviceBusyError,
   isDeviceBusyReason,
+  isNotSupportedError,
   liveReadRetryDelay,
   readLiveFreshness,
   retryWhenDeviceBusy,
@@ -114,6 +115,29 @@ describe('retrying a busy device', () => {
     expect(retry(0, ordinary)).toBe(true);
     expect(retry(1, ordinary)).toBe(false);
     expect(retryWhenDeviceBusy()(0, ordinary)).toBe(false);
+  });
+
+  it('does not ask again after a 501 (the gateway has no such read)', async () => {
+    const unsupported = await failWith(501, {
+      error: { code: 501, type: 'capability_not_supported', message: 'This gateway does not support this read' },
+    });
+    expect(isNotSupportedError(unsupported)).toBe(true);
+    expect(retryWhenDeviceBusy(1)(0, unsupported)).toBe(false);
+    expect(isNotSupportedError(new Error('x'))).toBe(false);
+  });
+
+  it('does not ask again after a 4xx that cannot change, and does after a timeout or a rate limit', async () => {
+    // Until 2026-12-08 a 403, 404 or 422 was asked again after 2 s, so "not found" and "no access" came late.
+    for (const status of [400, 401, 403, 404, 409, 422]) {
+      const final = await failWith(status, { error: { code: status, message: 'no' } });
+      expect(retryWhenDeviceBusy(1)(0, final), String(status)).toBe(false);
+    }
+    for (const status of [408, 429, 500, 502, 504]) {
+      const passing = await failWith(status, { error: { code: status, message: 'later' } });
+      expect(retryWhenDeviceBusy(1)(0, passing), String(status)).toBe(true);
+    }
+    // A failure with no answer at all (network down) is still asked again.
+    expect(retryWhenDeviceBusy(1)(0, new Error('Network Error'))).toBe(true);
   });
 
   it('waits Retry-After for a busy device and backs off for anything else', async () => {

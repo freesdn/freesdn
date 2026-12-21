@@ -24,12 +24,14 @@ from app.tasks import backup as backup_tasks
 
 def _backup(*, status: str = "completed",
             age_days: int = 5,
-            org_id: Any = None) -> SimpleNamespace:
+            org_id: Any = None,
+            vault: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid4(),
         organization_id=org_id or uuid4(),
         status=status,
         completed_at=datetime.now(UTC) - timedelta(days=age_days),
+        include_secrets=vault,
     )
 
 
@@ -38,35 +40,50 @@ def _org() -> SimpleNamespace:
 
 
 class _FakeSessionCtx:
-    """async-with session that returns canned rows.
+    """async-with session that answers the task's queries from canned rows.
 
-    First execute() → orgs list, subsequent → per-org backup lookup,
-    walking the orgs in order. Matches the task's own access pattern.
+    The organization list; then each backup lookup by the organization it names and
+    the kind it asks for: a vault (``include_secrets IS true``), an archive (``IS NOT
+    true``), or either where it names neither. The newest such backup answers.
     """
 
     def __init__(self, orgs: list[Any], backup_for_org: dict[Any, Any]) -> None:
         self._orgs = orgs
-        self._backup_for_org = backup_for_org
-        self._call = 0
+        self._backups = {
+            org_id: (found if isinstance(found, list) else [found] if found else [])
+            for org_id, found in backup_for_org.items()
+        }
+        self.closed = False
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *_exc):
+        self.closed = True
         return None
 
-    async def execute(self, _query):
-        self._call += 1
+    async def close(self):
+        self.closed = True
+
+    async def execute(self, query):
         result = MagicMock()
-        if self._call == 1:
+        entity = query.column_descriptions[0].get("entity")
+        if getattr(entity, "__name__", "") == "Organization":
             scalars = MagicMock()
             scalars.all.return_value = self._orgs
             result.scalars.return_value = scalars
-        else:
-            org = self._orgs[self._call - 2] if self._call - 2 < len(self._orgs) else None
-            result.scalar_one_or_none.return_value = (
-                self._backup_for_org.get(org.id) if org else None
-            )
+            return result
+        params = query.compile().params.values()
+        org = next((o for o in self._orgs if any(v == o.id for v in params)), None)
+        rows = list(self._backups.get(org.id, [])) if org else []
+        text = str(query)
+        if "include_secrets IS NOT true" in text:
+            rows = [b for b in rows if not b.include_secrets]
+        elif "include_secrets IS true" in text:
+            rows = [b for b in rows if b.include_secrets]
+        newest = max(rows, key=lambda b: b.completed_at, default=None)
+        result.scalar_one_or_none.return_value = newest
+        result.first.return_value = newest
         return result
 
 
@@ -82,11 +99,16 @@ def patched(monkeypatch):
     return monkeypatch, emitted
 
 
-def _patch_session(monkeypatch, orgs: list[Any], backups: dict[Any, Any]) -> None:
-    monkeypatch.setattr(
-        backup_tasks, "AsyncSessionLocal",
-        lambda: _FakeSessionCtx(orgs, backups),
-    )
+def _patch_session(monkeypatch, orgs: list[Any], backups: dict[Any, Any]) -> list[Any]:
+    """Every session the task opens, in order."""
+    made: list[Any] = []
+
+    def _factory() -> _FakeSessionCtx:
+        made.append(_FakeSessionCtx(orgs, backups))
+        return made[-1]
+
+    monkeypatch.setattr(backup_tasks, "AsyncSessionLocal", _factory)
+    return made
 
 
 def _patch_service(monkeypatch, restore_side_effect) -> MagicMock:
@@ -381,3 +403,110 @@ async def test_validation_failure_event_and_result_exclude_private_text(patched,
     assert marker not in json.dumps(result)
     assert marker not in json.dumps(emitted, default=str)
     assert marker not in caplog.text
+
+
+# ── which copy is checked, what is counted, one session per dry run (B21) ──────
+
+
+async def test_a_vault_newer_than_an_archive_does_not_skip_the_archive(patched) -> None:
+    """The newest completed backup alone was taken: a vault from yesterday skipped the
+    organization although last week's archive could be checked (baseline B21)."""
+    monkeypatch, emitted = patched
+    org = _org()
+    archive = _backup(org_id=org.id, age_days=5)
+    vault = _backup(org_id=org.id, age_days=1, vault=True)
+    _patch_session(monkeypatch, [org], {org.id: [archive, vault]})
+    svc = _patch_service(monkeypatch, restore_side_effect=None)
+    svc.restore_from_backup = AsyncMock(
+        return_value=SimpleNamespace(id=uuid4(), status="completed")
+    )
+
+    result = await backup_tasks._validate_restore_async()
+
+    assert svc.restore_from_backup.await_count == 1
+    assert svc.restore_from_backup.await_args.kwargs["backup_id"] == archive.id
+    (row,) = result["results"]
+    assert (row["status"], row["backup_id"]) == ("ok", str(archive.id))
+    assert row["vault"]["backup_id"] == str(vault.id)
+    assert row["vault"]["checked"] is False
+    assert (result["ok"], result["skipped"], result["vaults_unchecked"]) == (1, 0, 1)
+    assert emitted == []
+
+
+async def test_an_org_whose_only_recent_copy_is_a_vault_is_counted_as_skipped(
+    patched,
+) -> None:
+    """The skipped rows were in the results and in no count."""
+    monkeypatch, emitted = patched
+    org = _org()
+    vault = _backup(org_id=org.id, age_days=2, vault=True)
+    _patch_session(monkeypatch, [org], {org.id: [vault]})
+    svc = _patch_service(monkeypatch, restore_side_effect=AssertionError("never dry-run"))
+
+    result = await backup_tasks._validate_restore_async()
+
+    assert svc.restore_from_backup.await_count == 0
+    (row,) = result["results"]
+    assert (row["status"], row["reason"]) == ("skipped", "vault_requires_passphrase")
+    assert (result["skipped"], result["vaults_unchecked"], result["warn"]) == (1, 1, 0)
+    assert emitted == []
+
+
+async def test_an_old_vault_does_not_hide_that_no_recent_backup_exists(patched) -> None:
+    """A vault from three months ago, newer than a stale archive, read as skipped, not
+    as the warning that no backup is recent."""
+    monkeypatch, _emitted = patched
+    org = _org()
+    stale = _backup(org_id=org.id, age_days=120)
+    old_vault = _backup(org_id=org.id, age_days=90, vault=True)
+    _patch_session(monkeypatch, [org], {org.id: [stale, old_vault]})
+    _patch_service(monkeypatch, restore_side_effect=AssertionError("nothing is recent"))
+
+    result = await backup_tasks._validate_restore_async()
+
+    (row,) = result["results"]
+    assert (row["status"], row["reason"]) == ("warn", "no_recent_completed_backup")
+    assert row["vault"]["backup_id"] == str(old_vault.id)
+    assert (result["warn"], result["skipped"]) == (1, 0)
+
+
+async def test_each_dry_run_runs_in_a_session_of_its_own(patched) -> None:
+    """A dry run the per-org timeout cut off can leave its connection mid-statement, and
+    the next organization's dry run went on with the same session (baseline B21)."""
+    import asyncio as _asyncio
+
+    import app.services.backup as svc_mod
+
+    monkeypatch, _emitted = patched
+    org_hung, org_ok = _org(), _org()
+    made = _patch_session(
+        monkeypatch,
+        [org_hung, org_ok],
+        {org_hung.id: _backup(org_id=org_hung.id), org_ok.id: _backup(org_id=org_ok.id)},
+    )
+    monkeypatch.setattr(backup_tasks, "_PER_ORG_VALIDATE_TIMEOUT_SECONDS", 0.1)
+    given: list[Any] = []
+    job = SimpleNamespace(id=uuid4(), status="completed")
+
+    def _service(session: Any) -> MagicMock:
+        given.append(session)
+        hangs = len(given) == 1
+        svc = MagicMock()
+
+        async def _restore(**_kw: Any) -> Any:
+            if hangs:
+                await _asyncio.sleep(2.0)
+            return job
+
+        svc.restore_from_backup = _restore
+        return svc
+
+    monkeypatch.setattr(svc_mod, "BackupService", _service)
+
+    result = await backup_tasks._validate_restore_async()
+
+    assert (result["timeout"], result["ok"]) == (1, 1)
+    listing = made[0]
+    assert len(given) == 2 and given[0] is not given[1]
+    assert all(session is not listing for session in given)
+    assert all(session.closed for session in given)

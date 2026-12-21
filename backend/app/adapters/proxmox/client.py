@@ -27,12 +27,18 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
 from app.adapters import io_policy
-from app.adapters.apply_context import FORCE_DOES_NOT_LIFT_READ_ONLY, read_only_refuses_write
+from app.adapters.apply_context import (
+    FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_read,
+    count_device_write,
+    http_answer_verdict,
+    read_only_refuses_write,
+)
 from app.adapters.exceptions import AdapterError, AdapterOutcomeUnknownError, AdapterReadOnlyError
 from app.adapters.http_utils import CircuitBreaker
 from app.adapters.proxmox.constants import (
@@ -43,6 +49,7 @@ from app.adapters.proxmox.constants import (
     RATE_LIMIT_CONCURRENT,
 )
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -329,8 +336,46 @@ class _ReachabilityTracker:
 # UX for non-idempotent writes that fail.
 _IDEMPOTENT_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 _TRANSIENT_RETRY_CODES: frozenset[int] = frozenset({502, 503, 504})
+# The codes Proxmox's API server itself answers a refused call with (its JSON
+# envelope says why). 502-504 come from proxies and always count as failures.
+_PROXMOX_REFUSAL_CODES: frozenset[int] = frozenset({500, 501})
 _MAX_TRANSIENT_RETRIES = 3
 _RETRY_BASE_DELAY = 0.25  # seconds; jittered exponential
+
+# Proxmox names a refused permission in its HTTP status line, as "403 Permission check
+# failed (/nodes/pve1, Sys.Syslog)"; a check any one of several privileges passes lists
+# them with "|" ("Sys.Audit|Sys.Modify"). Other refusals ("(user != root@pam)") name none.
+_PERMISSION_CHECK_RE = re.compile(r"^Permission check failed \((?P<detail>.*)\)\s*$")
+_PRIVILEGES_RE = re.compile(r"^[A-Z][A-Za-z]*\.[A-Za-z.]+(?:\|[A-Z][A-Za-z]*\.[A-Za-z.]+)*$")
+
+
+def _missing_privilege(resp: httpx.Response) -> tuple[str, str] | None:
+    """``(acl_path, privileges)`` from Proxmox's 403 status line, when it names them."""
+    if resp.status_code != 403:
+        return None
+    match = _PERMISSION_CHECK_RE.match(resp.reason_phrase or "")
+    if match is None:
+        return None
+    acl_path, sep, privileges = match.group("detail").rpartition(", ")
+    if not sep or not acl_path.startswith("/") or not _PRIVILEGES_RE.match(privileges):
+        return None
+    return acl_path, privileges
+
+
+# Proxmox's own optimistic lock (PVE::Tools::assert_if_modified): a write carrying a
+# ``digest`` that no longer matches the stored configuration is refused under the
+# configuration lock, before anything is written, with HTTP 500 and this message.
+# A definite refusal, not a server failure after dispatch (lab PVE 9.3.1, a firewall
+# rule deletion with a stale digest, 2026-12-08).
+_DIGEST_REFUSAL = "detected modified configuration - file changed by other user? Try again."
+
+
+def _digest_refused(resp: httpx.Response, body: Any) -> bool:
+    message = body.get("message") if isinstance(body, dict) else None
+    return (
+        resp.status_code == 500 and isinstance(message, str) and message.strip() == _DIGEST_REFUSAL
+    )
+
 
 _connection_cache = _ConnectionCache(ttl=30)
 # cooldown reduced from 60s to 10s so a transient packet
@@ -440,12 +485,34 @@ class ProxmoxApiError(Exception):
     ``__str__`` strips URLs / ticket fragments embedded by
     httpx so a logged error or an HTTPException detail doesn't leak
     the controller's internal address or auth material.
+
+    The client's own error for an answer it read or a request it never sent
+    (``client_error``): a write it ends is refused in the staged apply's ledger. A
+    write that may have been made raises ``AdapterOutcomeUnknownError`` instead.
     """
 
-    def __init__(self, message: str, status_code: int = 0, errors: dict | None = None):
+    client_error: ClassVar[bool] = True
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 0,
+        errors: dict | None = None,
+        *,
+        missing_privilege: str | None = None,
+        acl_path: str | None = None,
+        digest_mismatch: bool = False,
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.errors = errors or {}
+        # Set when Proxmox refused for want of a privilege (``Sys.Syslog``, or
+        # ``Sys.Audit|Sys.Modify`` when any one would do) on ``acl_path``.
+        self.missing_privilege = missing_privilege
+        self.acl_path = acl_path
+        # Set when Proxmox refused a write whose digest no longer matched: nothing
+        # was written.
+        self.digest_mismatch = digest_mismatch
 
     def __str__(self) -> str:
         return _redact_error_text(super().__str__())
@@ -506,7 +573,7 @@ class ProxmoxClient:
     @property
     def base_url(self) -> str:
         scheme = "https" if self.config.use_ssl else "http"
-        return f"{scheme}://{self.config.host}:{self.config.port}{API_BASE}"
+        return f"{scheme}://{url_host(self.config.host)}:{self.config.port}{API_BASE}"
 
     @classmethod
     def get_cached(
@@ -759,6 +826,28 @@ class ProxmoxClient:
         force: bool = False,
         include_peer: bool = False,
     ) -> Any:
+        """``_request_uncounted``, each write counted for the staged apply that sends
+        it (``count_device_write``), and a read that fails before the apply sent any
+        write marked as such (``count_device_read``): Proxmox writes were not counted,
+        so an apply that failed after the node took one of its writes was recorded
+        failed (row 142)."""
+        send = self._request_uncounted(
+            method, path, params, data, force=force, include_peer=include_peer
+        )
+        if method.upper() in _WRITE_METHODS:
+            return await count_device_write(send)
+        return await count_device_read(send)
+
+    async def _request_uncounted(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+        *,
+        force: bool = False,
+        include_peer: bool = False,
+    ) -> Any:
         """Execute an API request with concurrency limiting + safety gates."""
         method_upper = method.upper()
 
@@ -924,29 +1013,52 @@ class ProxmoxClient:
             # rejected. Don't trip the breaker on 4xx (only 5xx counts
             # as a controller-health failure).
             errors: dict = {}
+            # Proxmox answers a refused call (Ceph not installed, an endpoint
+            # PVE 9 removed, a guest that does not exist) with HTTP 500 and its
+            # own JSON envelope, at once. That is the API working: counting it
+            # opened the breaker after five such reads (a dashboard asking a
+            # cluster without Ceph for its Ceph state) and every read of the
+            # cluster then failed for 60 s (lab PVE 9.3.1, 2026-12-07).
+            proxmox_answered = False
+            body: Any = None
             try:
                 body = resp.json()
+                proxmox_answered = isinstance(body, dict) and bool(
+                    {"data", "message", "errors"} & body.keys()
+                )
                 errors = body.get("errors", {})
                 msg = (
                     ", ".join(f"{k}: {v}" for k, v in errors.items()) if errors else resp.text[:200]
                 )
             except Exception:
                 msg = resp.text[:200]
-            if resp.status_code >= 500:
+            if resp.status_code >= 500 and not (
+                proxmox_answered and resp.status_code in _PROXMOX_REFUSAL_CODES
+            ):
                 self._circuit.record_failure()
             _record_request_metric(method_upper, f"http_{resp.status_code}")
             _record_error(f"http_{resp.status_code}")
             # A server/proxy failure may occur after dispatch. It is not proof
             # that a mutation was rejected, and must never invite a blind replay.
-            if method_upper in _WRITE_METHODS and resp.status_code >= 500:
+            # Proxmox's digest refusal is the one 5xx that is: see _DIGEST_REFUSAL.
+            digest_mismatch = _digest_refused(resp, body)
+            if method_upper in _WRITE_METHODS and resp.status_code >= 500 and not digest_mismatch:
                 raise AdapterOutcomeUnknownError(
                     "Proxmox server failed after write dispatch; reconcile before retrying",
                     adapter_id="proxmox",
                 )
+            denied = _missing_privilege(resp)
+            if denied is not None:
+                msg = f"Permission check failed ({denied[0]}, {denied[1]})"
+            if digest_mismatch:
+                msg = "configuration changed since it was read (digest check)"
             raise ProxmoxApiError(
                 f"API error {resp.status_code}: {_redact_error_text(msg)}",
                 status_code=resp.status_code,
                 errors=errors,
+                acl_path=denied[0] if denied else None,
+                missing_privilege=denied[1] if denied else None,
+                digest_mismatch=digest_mismatch,
             )
 
         # A successful HTTP status without a valid API envelope is not an
@@ -1002,6 +1114,21 @@ class ProxmoxClient:
         await asyncio.sleep(delay + jitter)
 
     async def post_multipart(
+        self,
+        path: str,
+        *,
+        files: dict[str, Any],
+        data: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> httpx.Response:
+        """``_post_multipart_uncounted``, counted for the staged apply that sends it
+        (``count_device_write``): a 4xx it returns is a refusal (row 142)."""
+        return await count_device_write(
+            self._post_multipart_uncounted(path, files=files, data=data, force=force),
+            lambda resp: http_answer_verdict(resp.status_code),
+        )
+
+    async def _post_multipart_uncounted(
         self,
         path: str,
         *,

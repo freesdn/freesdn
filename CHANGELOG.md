@@ -9,6 +9,87 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.1] - 2026-12-20 - First public beta
+
+The first public beta of FreeSDN 27.01. It closes about 1,500 bugs found since
+26.12.0, so new installs get it: `main`, the `beta/27.01` branch and the
+`v27.01.0-beta.1` tag all point at it; each later beta moves `main` and
+`beta/27.01` forward. It is a beta: **back up your data before upgrading**,
+and report what you find.
+
+27.01 is about proof on real gear: most adapters' writes were exercised
+against real devices in a lab (changed, read back on the device and put
+back), and the labels on each adapter now say what was proven and what was
+not.
+
+### Upgrade notes
+
+- **Database migrations 037 to 077** run on the first start. Take a backup
+  first: going back to 26.12.0 means restoring it.
+- **The /actions API area and event subscriptions are retired** and answer
+  410 Gone, naming the route to use instead; the routes go in 27.02.
+- **UniFi Protect is hidden in 27.01.** Its code stays; it returns once it is
+  proven on real gear.
+- **Read-only mode now also blocks live actions**: camera pan, tilt, zoom,
+  presets, patrols and two-way audio, and FreePBX originate, hang-up and
+  transfer. Stopping a pan or a patrol is still allowed.
+
+### Adapters: what was proven on real gear
+
+- **Core writes proven on real gear:** pfSense, TrueNAS and FreePBX.
+- **Writes partly proven** (each adapter's page lists which): OPNsense,
+  MikroTik RouterOS, OpenWrt, Omada, UniFi Network, Proxmox VE, Hikvision,
+  ONVIF cameras and Grandstream phones. The rest of their writes are gated and
+  tested without real-device proof yet, and say so.
+- **OPNsense 26.7** removed the rollback savepoint FreeSDN relied on before
+  loading firewall rules; rule loads now go through FreeSDN's own lockout
+  guard and put back what was running if the load fails.
+
+### New
+
+- **Gateways:** WireGuard and OpenVPN on pfSense, MikroTik and OPNsense from
+  the gateway page, including site-to-site WireGuard tunnels; MikroTik IPsec
+  (read, and staged proposal writes), diagnostics, logs, ARP and IP services;
+  editing and moving firewall rules; OPNsense source NAT, traffic shaper and
+  static routes; OpenWrt source NAT and static routes; the VPN page says why a
+  tunnel is not coming up; Tailscale can log in to a control server such as
+  Headscale.
+- **Hypervisors and storage:** Proxmox VE 9 HA rules (read and write); node
+  reboot and shutdown confirmed from the cluster; TrueNAS pool creation from
+  unused disks, staged.
+- **Cameras:** the recorder's measured clock error is allowed for on playback
+  and shown; a Hikvision camera's NTP server can be set; ONVIF motion
+  sensitivity; standalone cameras keep their own web port; a camera says which
+  PTZ controls it offers.
+- **VoIP:** Grandstream phones' accounts 2 to 6.
+- **Management:** site groups; an administrator can reset a user's MFA; bulk
+  operations say how each device went; paused automation rules show as
+  paused, and the rule form edits targets and adds actions.
+
+### Security updates
+
+- **Go 1.27.5** for every Go component, from 1.27.4 (net/http, mime/multipart
+  and encoding/json advisories), and **github.com/pkg/sftp 1.13.13** in the
+  Tailscale and NetBird clients.
+- Image findings with no upstream fix were reviewed: 30 FFmpeg 9.1
+  advisories published in December (26 are in filters FreeSDN's FFmpeg build
+  does not contain; the other four are not reachable as FreeSDN runs FFmpeg),
+  and dpkg, Kerberos KDC and SQLite findings in the database images, which
+  nothing there reaches.
+
+### Fixed
+
+About 1,500 fixes since 26.12.0, across every adapter, staged changes,
+read-only mode, alerts, notifications, backups, VPN, automation, the agent
+and the web interface. Among them: a staged change waits for an older change
+to the same object; an edit made from a row that changed since is refused
+instead of overwriting the newer value; a rollback removes only what the
+change created; an anomaly alert rule judges a device against its own
+history once it has enough of it; a controller saved by a name that does not
+resolve is refused; and a notification provider left without an organization
+when its organization was deleted is marked for a super administrator to
+confirm or remove.
+
 ## [26.12.0] - 2026-12-04 - Security maintenance
 
 A security maintenance release: firewall rules written from a gateway page

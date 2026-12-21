@@ -136,7 +136,7 @@ async def _call_create_task(
         # No live socket, so anything that gets PAST the gate stops here with a
         # DIFFERENT 409. That is how these tests tell "refused" from "accepted"
         # without a DB or a WebSocket.
-        return SimpleNamespace(get_connection_for_site=lambda _site: None)
+        return SimpleNamespace(find_connection=lambda *_a, **_k: None)
 
     _RecordingAgentService.created = []
     # These tests are about the confirmation gate; read-only mode, which also

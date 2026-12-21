@@ -48,6 +48,25 @@ _TAG_OID = 0x06
 _TAG_SEQUENCE = 0x30
 _TAG_PDU_V1_TRAP = 0xA4
 _TAG_PDU_V2_TRAP = 0xA7
+# SNMP application types (RFC 2578). Before 27.01 they fell through to hex, so a
+# real trap's sysUpTime read "009730" and its agent address "0afa000e" (lab CHR,
+# 2026-12-10).
+_TAG_IP_ADDRESS = 0x40
+_TAG_UNSIGNED = frozenset({0x41, 0x42, 0x43, 0x46})  # Counter32, Gauge32, TimeTicks, Counter64
+
+#: snmpTrapOID.0: a v2c trap's identity. snmpTrapEnterprise.0: its optional enterprise.
+_SNMP_TRAP_OID = "1.3.6.1.6.3.1.1.4.1.0"
+_SNMP_TRAP_ENTERPRISE = "1.3.6.1.6.3.1.1.4.3.0"
+#: The generic traps by v1 number; v2c names them 1.3.6.1.6.3.1.1.5.<number + 1>.
+_GENERIC_TRAPS = (
+    "coldStart",
+    "warmStart",
+    "linkDown",
+    "linkUp",
+    "authenticationFailure",
+    "egpNeighborLoss",
+)
+_GENERIC_TRAP_OID_PREFIX = "1.3.6.1.6.3.1.1.5."
 
 
 def _decode_length(data: bytes, offset: int) -> tuple[int, int]:
@@ -111,6 +130,10 @@ def _decode_value(data: bytes, offset: int) -> tuple[Any, int]:
 
     if tag == _TAG_INTEGER:
         value: Any = int.from_bytes(raw, "big", signed=True)
+    elif tag in _TAG_UNSIGNED:
+        value = int.from_bytes(raw, "big", signed=False)
+    elif tag == _TAG_IP_ADDRESS and len(raw) == 4:
+        value = str(ipaddress.IPv4Address(raw))
     elif tag == _TAG_OCTET_STRING:
         try:
             value = raw.decode("utf-8", errors="replace")
@@ -164,8 +187,25 @@ def _extract_community(data: bytes) -> bytes | None:
         return None
 
 
+def _trap_name(trap_oid: str) -> str:
+    """``linkUp`` for 1.3.6.1.6.3.1.1.5.4; any other trap OID as it is."""
+    if trap_oid.startswith(_GENERIC_TRAP_OID_PREFIX):
+        number = trap_oid[len(_GENERIC_TRAP_OID_PREFIX) :]
+        if number.isdigit() and 1 <= int(number) <= len(_GENERIC_TRAPS):
+            return _GENERIC_TRAPS[int(number) - 1]
+    return trap_oid
+
+
 def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
-    """Parse SNMPv1 or v2c trap PDU."""
+    """Parse SNMPv1 or v2c trap PDU.
+
+    The row says which trap it is, as the edge agent's relayed traps already did:
+    ``trap_type`` is the v2c snmpTrapOID (or ``generic:N/specific:M`` for v1), the
+    message names the well-known traps (``linkDown``), and ``varbinds`` is the same
+    ``{oid: value}`` map the agent sends and the Log Explorer reads. Before 27.01
+    every trap said "SNMP trap from <ip>" with ``trap_type`` "v2c", and the
+    varbinds were a list the page could not show (lab CHR, 2026-12-10).
+    """
     try:
         offset = 0
         if data[offset] != _TAG_SEQUENCE:
@@ -173,9 +213,10 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
         offset += 1
         _, offset = _decode_length(data, offset)
 
-        # Version (INTEGER)
+        # Version (INTEGER): 0 = v1, 1 = v2c
         offset += 1  # tag
         length, offset = _decode_length(data, offset)
+        version_number = int.from_bytes(data[offset : offset + length], "big")
         offset += length
 
         # Community (OCTET STRING) — intentionally SKIPPED, never
@@ -194,9 +235,10 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
         offset += 1
         _, offset = _decode_length(data, offset)
 
-        varbinds: list[dict] = []
+        varbinds: dict[str, Any] = {}
         enterprise_oid = ""
-        trap_type = "generic"
+        trap_type = ""
+        trap_name = ""
 
         if pdu_tag == _TAG_PDU_V1_TRAP:
             # Enterprise OID
@@ -208,12 +250,16 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
             # 32 bytes. Fields are: agent-addr (NetworkAddress) +
             # generic-trap (INTEGER) + specific-trap (INTEGER) +
             # time-stamp (TimeTicks).
-            for _ in range(4):
-                offset = _skip_ber_field(data, offset)
-                if offset >= len(data):
-                    break
+            offset = _skip_ber_field(data, offset)  # agent-addr
+            generic, offset = _decode_value(data, offset)
+            specific, offset = _decode_value(data, offset)
+            offset = _skip_ber_field(data, offset)  # time-stamp
+            trap_type = f"generic:{generic}/specific:{specific}"
+            if isinstance(generic, int) and 0 <= generic < len(_GENERIC_TRAPS):
+                trap_name = _GENERIC_TRAPS[generic]
+            elif generic == 6:
+                trap_name = f"enterprise-specific {specific}"
         elif pdu_tag == _TAG_PDU_V2_TRAP:
-            trap_type = "v2c"
             # v2c PDU prefix: request-id INTEGER, error-status INTEGER,
             # error-index INTEGER (all to be skipped before the varbind
             # list).
@@ -239,18 +285,30 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
                 offset += oid_len
                 # Value
                 val, offset = _decode_value(data, offset)
-                varbinds.append({"oid": oid, "value": val})
+                varbinds[oid] = val
 
+        if pdu_tag == _TAG_PDU_V2_TRAP:
+            trap_oid = varbinds.get(_SNMP_TRAP_OID)
+            if isinstance(trap_oid, str) and trap_oid:
+                trap_type = trap_oid
+                trap_name = _trap_name(trap_oid)
+            enterprise = varbinds.get(_SNMP_TRAP_ENTERPRISE)
+            if isinstance(enterprise, str) and enterprise:
+                enterprise_oid = enterprise
+
+        version = "v1" if version_number == 0 else "v2c"
+        what = f"{version} trap {trap_name}" if trap_name else f"{version} trap"
         return {
             "source_type": "snmp_trap",
             "source_ip": source_ip,
-            "enterprise_oid": enterprise_oid or None,
-            "trap_type": trap_type,
+            "enterprise_oid": enterprise_oid[:200] or None,
+            # the column is String(50); the agent path clips the same way
+            "trap_type": trap_type[:50] or None,
             "varbinds": varbinds,
             # the community is redacted (and not decoded above) — it
             # is a device credential and this message is returned by /collector/logs
             # + /logs/{id} to any collector.logs.read holder (operator/site_admin).
-            "message": f"SNMP trap from {source_ip} (community=<redacted>)",
+            "message": f"SNMP {what} from {source_ip} (community=<redacted>)",
             "timestamp": datetime.now(UTC),
         }
     except Exception as exc:

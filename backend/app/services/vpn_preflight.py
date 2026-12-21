@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
 from app.models.vpn import SiteVPNConfiguration, VPNStatus
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,7 @@ class VPNPreflightService:
                 result.error = f"{config.vpn_type} tunnel not healthy"
         except Exception as exc:
             result.reachable = False
-            result.error = str(exc)[:200]
+            result.error = reply_text(str(exc))[:200]
 
         # If provider says OK but we have a health_check_ip, verify with ping
         if result.reachable and config.health_check_ip:
@@ -103,7 +104,7 @@ class VPNPreflightService:
                     result.reachable = False
                     result.error = f"Health check IP {config.health_check_ip} unreachable"
             except Exception as exc:
-                result.error = str(exc)[:200]
+                result.error = reply_text(str(exc))[:200]
 
         return result
 
@@ -196,7 +197,7 @@ class VPNPreflightService:
                     device_type=getattr(d, "device_type", "unknown"),
                     ip=getattr(d, "ip_address", None) or getattr(d, "host", None),
                     reachable=False,
-                    error=f"VPN to site is down: {vpn_result.error}",
+                    error=reply_text(f"VPN to site is down: {vpn_result.error}"),
                 )
                 for d in devices
             ]
@@ -241,7 +242,7 @@ class VPNPreflightService:
                 except TimeoutError:
                     dr.error = "Ping timeout"
                 except Exception as exc:
-                    dr.error = str(exc)[:100]
+                    dr.error = reply_text(str(exc))[:100]
             return dr
 
         try:
@@ -309,14 +310,18 @@ class VPNPreflightService:
 
     @staticmethod
     def _validate_ping_target(target: str) -> None:
-        """Reject hostnames and dangerous IP ranges to prevent SSRF."""
+        """Reject hostnames and the addresses no tunnel's far side has, as every health
+        check does (``is_ssrf_blocked_ip``: loopback, link-local and cloud metadata,
+        multicast, reserved, unspecified)."""
         import ipaddress
 
+        from app.core.security_utils import is_ssrf_blocked_ip
+
         try:
-            addr = ipaddress.ip_address(target)
+            ipaddress.ip_address(target)
         except ValueError:
             raise ValueError(f"Invalid IP address for ping target: {target!r}")
-        if addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast:
+        if is_ssrf_blocked_ip(target):
             raise ValueError(f"Ping target {target} is in a restricted IP range")
 
     async def _ping(self, target: str, timeout: float = 3.0) -> float | None:

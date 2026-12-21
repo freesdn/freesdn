@@ -14,6 +14,10 @@ applies to QoS policy.
   vendor-agnostic despite the historical name).
 - Apply uses the existing dispatcher in ``gateway_vpn.apply_change``
   and the dual-gate (``ADAPTER_READ_ONLY=false`` AND ``force=true``).
+- Each staged pipe, queue or rule write records the configuration history
+  entry from just before it; ``opnsense.shaper.apply`` loads through the
+  client's lockout guard with the entry of the first shaper write since the
+  last shaper load (``SHAPER_HISTORY``, apart from the rule loads' history).
 
 Supported features::
 
@@ -35,8 +39,14 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.opnsense.client import ConfigRestorePoint
 from app.adapters.validation import validate_id
-from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_opnsense_firewall import (
+    SHAPER_HISTORY,
+    OpnsenseLoadHistory,
+    search_rows,
+    write_with_restore_point,
+)
 
 # (feature, operation) → bound client method name.
 _APPLY: dict[tuple[str, str], str] = {
@@ -57,10 +67,14 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
-class GatewayOpnsenseShaperService(GatewayServiceBase):
+class GatewayOpnsenseShaperService(OpnsenseLoadHistory):
     """Live reads + staged writes for OPNsense traffic shaper config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
+    HISTORY = SHAPER_HISTORY
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -73,7 +87,7 @@ class GatewayOpnsenseShaperService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": items,
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -86,7 +100,7 @@ class GatewayOpnsenseShaperService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": items,
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -99,7 +113,7 @@ class GatewayOpnsenseShaperService(GatewayServiceBase):
             await client.close()  # Item 14
         return {
             "controller_id": controller_id,
-            "items": items,
+            "items": search_rows(items),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -144,7 +158,9 @@ class GatewayOpnsenseShaperService(GatewayServiceBase):
                     "opnsense.shaper.rule",
                 ):
                     if c.operation == "create":
-                        return await method(payload, force=True)
+                        return await write_with_restore_point(
+                            client, lambda: method(payload, force=True)
+                        )
                     if c.operation == "update":
                         if not target_id:
                             raise HTTPException(
@@ -153,7 +169,9 @@ class GatewayOpnsenseShaperService(GatewayServiceBase):
                             )
                         # Defense-in-depth: re-validate at apply time.
                         validate_id(str(target_id), label="target_id")
-                        return await method(target_id, payload, force=True)
+                        return await write_with_restore_point(
+                            client, lambda: method(target_id, payload, force=True)
+                        )
                     if c.operation == "delete":
                         if not target_id:
                             raise HTTPException(
@@ -161,10 +179,16 @@ class GatewayOpnsenseShaperService(GatewayServiceBase):
                                 detail=(f"delete on {c.feature} requires target_id"),
                             )
                         validate_id(str(target_id), label="target_id")
-                        return await method(target_id, force=True)
+                        return await write_with_restore_point(
+                            client, lambda: method(target_id, force=True)
+                        )
                 if c.feature == "opnsense.shaper.apply":
-                    # No payload, no target — just commit.
-                    return await method(force=True)
+                    # Through the client's lockout guard, with the configuration from
+                    # before the first staged shaper write since the last shaper load.
+                    async def _load(restore_to: ConfigRestorePoint | None) -> Any:
+                        return await method(force=True, restore_to=restore_to)
+
+                    return await self._guarded_load(c.controller_id, _load)
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
             finally:
                 await client.close()  # Item 14

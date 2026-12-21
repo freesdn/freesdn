@@ -568,6 +568,9 @@ def test_every_ffmpeg_patch_is_applied_shipped_pinned_and_checked(native):
         pinned = (recipe / "verified-inputs.sha256").read_text(encoding="utf-8").split()
         lock = json.loads((recipe / "source-lock.json").read_text(encoding="utf-8"))
         backports = {b["file"]: b for b in lock["backports"]}
+        # FreeSDN's own patches: no upstream commit, so each one says why it exists.
+        local = {p["file"]: p for p in lock.get("local_patches", [])}
+        assert not backports.keys() & local.keys(), recipe
         for name in patches:
             assert f"patch -p1 --forward --batch --fuzz=0 < ../{name}" in build, (recipe, name)
             assert f"/build/{name}" in package, (recipe, name)
@@ -575,9 +578,14 @@ def test_every_ffmpeg_patch_is_applied_shipped_pinned_and_checked(native):
             assert name in native.RECIPE_FILES, name
             if name != "posix-ioctl.patch":
                 digest = hashlib.sha256((recipe / name).read_bytes()).hexdigest()
-                assert backports[name]["sha256"] == digest, (recipe, name)
-                assert re.fullmatch(r"[0-9a-f]{40}", backports[name]["upstream_commit"]), name
-        assert sorted(backports) == [p for p in patches if p != "posix-ioctl.patch"], recipe
+                entry = backports.get(name) or local[name]
+                assert entry["sha256"] == digest, (recipe, name)
+                if name in backports:
+                    assert re.fullmatch(r"[0-9a-f]{40}", entry["upstream_commit"]), name
+                else:
+                    assert len(entry["reason"].strip()) > 20, name
+        patched = sorted([*backports, *local])
+        assert patched == [p for p in patches if p != "posix-ioctl.patch"], recipe
         # With --batch alone, patch(1) silently REVERSES a patch the source already
         # contains and exits 0: upgrading FFmpeg would undo the upstream fix.
         invocations = [line for line in build.splitlines() if line.startswith("patch ")]

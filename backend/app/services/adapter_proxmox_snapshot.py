@@ -41,6 +41,7 @@ from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import ProxmoxAdapter
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
@@ -63,6 +64,10 @@ class GatewayProxmoxSnapshotService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox VM/CT snapshots."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     # ── Adapter resolution ───────────────────────────────────────────
 
@@ -90,7 +95,7 @@ class GatewayProxmoxSnapshotService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         return {
             "controller_id": controller_id,
             "node": node,

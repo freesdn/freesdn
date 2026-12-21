@@ -37,23 +37,59 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Awaitable, Callable, Collection
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from app.adapters.apply_context import answered_as_refused, undoing_own_writes
 from app.adapters.backup_inventory import validate_backup_metadata
 from app.adapters.base import (
+    OUTCOME_UNKNOWN,
+    UNUSABLE_ID,
     AdapterManifest,
     AdapterResult,
     BaseAdapter,
     DeviceTypeCapabilities,
     DiscoveredDevice,
+    answer_lost,
+    same_addresses,
 )
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
+    AdapterError,
+    AdapterOutcomeUnknownError,
 )
-from app.adapters.opnsense import aggregate_inventory, device_summary_reads, plugin_reads
-from app.adapters.opnsense.client import OPNsenseAPIError, OPNsenseClient, _validate_backup_filename
+from app.adapters.opnsense import (
+    aggregate_inventory,
+    device_summary_reads,
+    ipsec_reads,
+    plugin_reads,
+    vlan_l3,
+)
+from app.adapters.opnsense.client import (
+    ConfigRestorePoint,
+    FirewallLockoutReverted,
+    FirewallRestoreFailed,
+    FirewallRollbackPending,
+    FirewallSavepointError,
+    IdsOffError,
+    NotAppliedError,
+    NotInEffectError,
+    OPNsenseAPIError,
+    OPNsenseClient,
+    OPNsenseNotFoundError,
+    OPNsenseRefusedError,
+    OPNsenseUnusableIdError,
+    ServiceLockedError,
+    SourceNatModeError,
+    StaticMapNotFoundError,
+    _cut_short,
+    _holds_item,
+    _validate_backup_filename,
+)
+from app.adapters.opnsense.dhcp26 import StaticMapFieldError
 from app.adapters.opnsense.models import (
     AliasType,
     DHCPLeaseStatus,
@@ -84,15 +120,602 @@ from app.adapters.opnsense.models import (
     NormalizedWireGuardPeer,
     NormalizedWireGuardServer,
     ServiceStatus,
+    TrafficShaperDirection,
 )
 from app.adapters.opnsense.system_health_reads import firmware_info, gateway_health, system_info
-from app.adapters.required_reads import gather_required_reads
+from app.adapters.required_reads import RequiredReadUnavailableError, gather_required_reads
 from app.adapters.trust_inventory import inventory_rows, inventory_settings, public_metadata
 from app.adapters.vlan_tag import vlan_tag
+from app.adapters.wireguard_link import (
+    UNSETTLED_SIDE,
+    TunnelSideError,
+    is_tunnel_side,
+    push_unsettled,
+    pushed_vpn_type,
+    removal_unsettled,
+    replaced_note,
+    tunnel_mark,
+    tunnel_side,
+)
 from app.core.redaction import redact_secrets
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 
 logger = logging.getLogger(__name__)
+
+
+class IncompleteSearchError(ValueError):
+    """A search a removal relies on did not answer every row."""
+
+
+def _named(row: dict[str, Any], key: str) -> bool:
+    """Whether ``row`` holds a name in ``key``: a non-empty string."""
+    value = row.get(key)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _ovpn_mark(tunnel_id: Any) -> str:
+    """What a pushed OpenVPN instance's description carries: the tunnel's id in
+    FreeSDN's mark ("" without an id)."""
+    tunnel_id = str(tunnel_id or "").strip()
+    return f"[FreeSDN tunnel {tunnel_id}]" if tunnel_id else ""
+
+
+_ANY_OVPN_MARK = re.compile(r"\[FreeSDN tunnel [^\]]*\]")
+
+
+def _ovpn_owner(description: str, mark: str) -> bool | None:
+    """What an OpenVPN instance's description says of whether it is the instance the
+    push gave ``mark`` (the push appends its mark). False when it carries no ``mark``;
+    None when it carries ``mark`` and another tunnel's mark as well, wherever each is,
+    or ``mark`` not at its end (an operator's edit); True when it ends with ``mark`` and
+    carries no other. Text proves nothing on its own: anyone can write the mark (an
+    unrelated instance described "Replacement for [FreeSDN tunnel A]"), and the side's
+    own description can be edited ("... [FreeSDN tunnel A] [FreeSDN tunnel B]" was
+    read as B's while A's instance ran it). The removal takes
+    an instance as the side's by the id its push made, never by this alone."""
+    if not mark or mark not in description:
+        return False
+    if any(found != mark for found in _ANY_OVPN_MARK.findall(description)):
+        return None
+    return True if description.rstrip().endswith(mark) else None
+
+
+def _listing_gap(raw: Any, what: str) -> str | None:
+    """Why the listing ``raw`` cannot be read as every row there is, or None: no row
+    list, a row that is not an object, no ``total``, a ``total`` that is not a count,
+    or one other than the number of rows answered. A removal decides presence and
+    absence from it, so it checks this before either (a
+    ``total`` of 1.0 passed; none, -1, or fewer than the rows). Every listing
+    a removal reads is unpaged, and OPNsense sends each with its ``total`` (the lab's
+    recordings: every WireGuard and OpenVPN search and status listing)."""
+    rows = raw.get("rows") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return f"the {what} answered without its rows"
+    if not all(isinstance(row, dict) for row in rows):
+        return f"the {what} answered a row that is not an object"
+    if "total" not in raw:
+        return f"the {what} answered without its total"
+    total = raw["total"]
+    if isinstance(total, str) and total.strip().isascii() and total.strip().isdigit():
+        total = int(total)
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        return f"the {what} answered a total that is not a count"
+    if total > len(rows):
+        return f"the {what} answered {len(rows)} of {total} rows"
+    if total < len(rows):
+        return f"the {what} answered more rows ({len(rows)}) than its total ({total})"
+    # The page and its size, as the inventory reads check them: an answer for another
+    # page (``"current": 2`` with no rows and a total of 0) read as "none left".
+    # Every listing a removal reads, as the lab recorded it, is page
+    # 1 with a ``rowCount`` of its rows and no verdict.
+    current = raw.get("current")
+    if type(current) is not int or current != 1:  # noqa: E721
+        return f"the {what} answered another page than the first"
+    size = raw.get("rowCount")
+    if type(size) is not int or (size != -1 and size < len(rows)):  # noqa: E721
+        return f"the {what} answered a page size that does not hold its rows"
+    for key in ("result", "status"):
+        said = raw.get(key)
+        if said is not None and str(said).strip().lower() not in ("ok", "done"):
+            return f"the {what} answered {key} {str(said).strip()[:30]!r} with its rows"
+    return None
+
+
+def _search_failure(exc: BaseException) -> str:
+    """An incomplete search says why; an adapter error only by its type name."""
+    return str(exc) if isinstance(exc, IncompleteSearchError) else type(exc).__name__
+
+
+def _firewall_failure(exc: Exception) -> str:
+    """What a failed rule write tells the user.
+
+    Only the exception's class name, as everywhere in this adapter, except the
+    savepoint and lockout errors: their messages hold no device data and say
+    whether the old rules come back (or came back) and what to do if not.
+    """
+    if isinstance(
+        exc,
+        (
+            FirewallSavepointError,
+            FirewallRollbackPending,
+            FirewallLockoutReverted,
+            FirewallRestoreFailed,
+        ),
+    ):
+        return str(exc)
+    return type(exc).__name__
+
+
+def _first(row: dict[str, Any], *names: str) -> str:
+    """The first of ``names`` that ``row`` holds a value for, as text; "" if none."""
+    for name in names:
+        value = row.get(name)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def _rule_failed(exc: Exception) -> AdapterResult:
+    """A failed rule write: OPNsense refusing it and saying why, or having no
+    rule with that id, as ``_failed`` names them (409 / 404); anything else as
+    ``_firewall_failure`` tells it."""
+    if isinstance(exc, (OPNsenseRefusedError, OPNsenseNotFoundError)):
+        return _failed(exc)
+    return AdapterResult.fail(_firewall_failure(exc))
+
+
+def _nat_failed(exc: Exception) -> AdapterResult:
+    """A failed NAT or traffic shaper write: the guard's own text (see ``_firewall_failure``),
+    anything else (the source NAT mode check included) as every other read and
+    write here reports it."""
+    if isinstance(
+        exc,
+        (
+            FirewallSavepointError,
+            FirewallRollbackPending,
+            FirewallLockoutReverted,
+            FirewallRestoreFailed,
+        ),
+    ):
+        return AdapterResult.fail(str(exc))
+    return _failed(exc)
+
+
+# The mark on what a site-to-site push makes (the name the tests use).
+_tunnel_tag = tunnel_mark
+
+
+def _tag_wireguard(cfg: Any, tag: str) -> Any:
+    """``cfg`` (a WireGuard server or peer in OPNsense's shape) named ``<name>-<tag>``,
+    cut to fit 64 characters; just ``tag`` when it has no name."""
+    if not tag or not isinstance(cfg, dict) or not cfg:
+        return cfg
+    name = str(cfg.get("name") or "").strip()
+    return {**cfg, "name": f"{name[: 63 - len(tag)]}-{tag}" if name else tag}
+
+
+_IDS_IPS_MODES = frozenset({"netmap", "divert"})
+# How long a start may take to show as running: the lab's 26.7 shows Suricata
+# running as soon as start answers; the reads are a margin, not a wait.
+_IDS_SETTLE_READS = 3
+_IDS_SETTLE_S = 2.0
+
+# What FreeSDN writes before a VLAN's name in the description of a VLAN it made
+# (OPNsense keeps no other text per VLAN); at most 255 characters in all.
+_LIMB_MARK = "[FreeSdn:limb] "
+_VLAN_DESCR_MAX = 255
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    """An API answer as a dict (OPNsense answers some actions with a list or text)."""
+    return value if isinstance(value, dict) else {}
+
+
+def _selected(options: Any) -> list[str]:
+    """The chosen keys of an OPNsense getItem option list (``{"vtnet0": {"selected": 1}}``)."""
+    if not isinstance(options, dict):
+        return [str(options)] if options not in (None, "") else []
+    return [
+        str(key)
+        for key, option in options.items()
+        if isinstance(option, dict) and str(option.get("selected")) in ("1", "True", "true")
+    ]
+
+
+def _selected_option(raw: Any) -> str:
+    """An OPNsense OptionField as ``get`` returns it (``{key: {value, selected}}``)
+    or as a plain string: the selected key, "" for none."""
+    if isinstance(raw, dict):
+        for key, option in raw.items():
+            if isinstance(option, dict) and str(option.get("selected", "0")) == "1":
+                return str(key)
+        return ""
+    return "" if raw is None else str(raw)
+
+
+def _selected_keys(raw: Any) -> list[str]:
+    """The selected keys of a multi-select field (``wan``, not ``WAN``)."""
+    if isinstance(raw, dict):
+        return [
+            str(key)
+            for key, option in raw.items()
+            if isinstance(option, dict) and str(option.get("selected", "0")) == "1"
+        ]
+    if isinstance(raw, str):
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    return []
+
+
+# A shaper rule's ``direction`` as OPNsense stores it: ``in``, ``out`` or blank
+# for both; the inverse of the gateway API's mapping (``gateway_bodies``).
+_SHAPER_DIRECTION_READ = {
+    "in": TrafficShaperDirection.DOWNLOAD,
+    "out": TrafficShaperDirection.UPLOAD,
+}
+
+
+def _shaper_refusal(body: dict[str, Any], kind: str) -> AdapterResult | None:
+    """What OPNsense's TrafficShaper model requires of a new pipe, queue or
+    rule, refused before the call instead of as a validation error: a pipe and
+    a queue need a description, a queue its pipe, a rule a pipe or queue."""
+    needs = {
+        "pipe": (("description", "a description"),),
+        "queue": (("pipe", "its pipe"), ("description", "a description")),
+        "rule": (("target", "a pipe or queue as its target"),),
+    }[kind]
+    for key, what in needs:
+        if not str(body.get(key) or "").strip():
+            return AdapterResult.fail(
+                f"a shaper {kind} on OPNsense needs {what}", error_code="INVALID_CONFIG"
+            )
+    return None
+
+
+_NO_SUCH_API = (
+    "This OPNsense has no such API (a plugin that is not installed, or an "
+    "OPNsense version without it)"
+)
+_CUT_SHORT = (
+    "OPNsense ended its answer early: OPNsense 26.7 cuts answers longer than "
+    "64 KB (a known 26.7 issue)"
+)
+
+
+def _no_dhcp_server(interface: str) -> AdapterResult:
+    """A DHCP scope write where neither Dnsmasq nor Kea DHCP is on (an ISC box)."""
+    return AdapterResult.fail(
+        "Neither Dnsmasq nor Kea DHCP is switched on on this OPNsense (or their state "
+        f"could not be read), so the DHCP scope for {interface} was not changed: FreeSDN "
+        "manages DHCP through those two, and ISC DHCP has no API for its settings. Switch "
+        "one on under Services > Dnsmasq DNS & DHCP or Services > Kea DHCP first.",
+        error_code="CONFLICT",
+    )
+
+
+def _not_routed(exc: BaseException) -> bool:
+    """OPNsense's 404 "Endpoint not found": no such API on this box."""
+    return isinstance(exc, OPNsenseAPIError) and exc.status_code == 404
+
+
+def _nothing_routed(exc: BaseException) -> bool:
+    """Every part of a required-reads aggregate said "no such API" (the plugin
+    is not installed). One part missing beside parts that answer is a broken
+    read, not a missing plugin."""
+    if not isinstance(exc, RequiredReadUnavailableError) or not exc.failures:
+        return False
+    return len(exc.failures) == exc.total and all(
+        _not_routed(part)
+        if isinstance(part, BaseException)
+        else isinstance(part, AdapterResult) and part.error_code == "NOT_SUPPORTED"
+        for part in exc.failures
+    )
+
+
+def _trust_failed(exc: BaseException) -> AdapterResult:
+    """A failed trust or ACME read: a plugin that is not installed is
+    NOT_SUPPORTED; anything else stays generic (no device text, no key
+    material)."""
+    if _not_routed(exc):
+        return AdapterResult.fail(_NO_SUCH_API, error_code="NOT_SUPPORTED")
+    return AdapterResult.fail(
+        "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
+    )
+
+
+def _failed(exc: BaseException) -> AdapterResult:
+    """A failed OPNsense call, named: a path this OPNsense does not route (404
+    "Endpoint not found") is NOT_SUPPORTED (a 501 on the page); an answer the
+    box cut short says so; anything else keeps its error type, as before."""
+    if isinstance(exc, (NotInEffectError, OPNsenseRefusedError, ServiceLockedError)):
+        # Refused before anything was written (source NAT mode, WireGuard off,
+        # a static map no DHCP server would use, a locked service to stop), or
+        # OPNsense itself refused and said why (an alias a rule still uses):
+        # that text, and a 409 on the gateway page as in the staged path.
+        return AdapterResult.fail(str(exc), error_code="CONFLICT")
+    if isinstance(exc, NotAppliedError):
+        # OPNsense took the change and its apply step said why it failed: that
+        # text, a 502 on the page.
+        return AdapterResult.fail(str(exc))
+    if isinstance(exc, StaticMapFieldError):
+        return AdapterResult.fail(str(exc), error_code="INVALID_CONFIG")
+    if isinstance(exc, (StaticMapNotFoundError, OPNsenseNotFoundError)):
+        # A 404 of its own: the id is unknown, the API is there.
+        return AdapterResult.fail(str(exc), error_code="NOT_FOUND")
+    if _not_routed(exc) or _nothing_routed(exc):
+        return AdapterResult.fail(_NO_SUCH_API, error_code="NOT_SUPPORTED")
+    if exc.__cause__ is not None and _cut_short(exc.__cause__):
+        return AdapterResult.fail(_CUT_SHORT)
+    return AdapterResult.fail(type(exc).__name__)
+
+
+def wireguard_server_with_keys(server: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """``server`` (an OPNsense WireGuard instance body) and its public key, with a
+    new key pair when it names no private key.
+
+    OPNsense needs the pair (its GUI has a Generate button) and refuses an
+    instance without one ("A value is required"). It is made at apply time, by
+    the gateway route and the staged route alike: the private key goes to the
+    firewall only, never into a staged change, the audit or a reply; the public
+    key comes back for the peers."""
+    body = dict(server)
+    public_key = body.get("pubkey")
+    if not body.get("privkey"):
+        from app.services.vpn_integration import WireGuardService
+
+        body["privkey"], public_key = WireGuardService.generate_keypair()
+        body["pubkey"] = public_key
+    return body, public_key
+
+
+_AS_NUMBER = re.compile(r"AS\d+")
+_IN_PARENS = re.compile(r"\((.+)\)")
+
+
+def _traceroute_hop(row: dict[str, Any]) -> dict[str, Any]:
+    """One hop of a 26.x traceroute as FreeSDN reports it.
+
+    OPNsense's ``traceroute.py`` runs ``traceroute -a`` and takes each line's second
+    word as ``[ASnnn]``, cutting its first and last character. When the AS lookup
+    gives nothing for a hop, traceroute prints no such word, and the row comes out
+    shifted: the hop's name, cut, as its AS and ``(address)`` as its host (lab, 26.7:
+    ``"AS": "04-191-248-1.lightspeed.miamfl.sbcglobal.ne"``). Only what is certain
+    is kept: the address and the times; the name and AS are unknown."""
+    as_word = str(row.get("AS") or "")
+    address = row.get("address") or None
+    name = row.get("host") or None
+    probes = row.get("probes") or None
+    if as_word and not _AS_NUMBER.fullmatch(as_word):
+        found = _IN_PARENS.fullmatch(str(name or ""))
+        if found:
+            address = found.group(1)
+        elif name:
+            # Without a name the address was cut and the first time took its place.
+            address = None
+            probes = f"{name} {probes or ''}".strip()
+        name, as_word = None, ""
+    return {
+        "hop": int(row["ttl"]) if str(row.get("ttl", "")).isdigit() else None,
+        "address": address,
+        "host": name,
+        "as": as_word or None,
+        "probes": probes,
+    }
+
+
+def _held(reply: Any, key: str, what: str, uuid: str) -> AdapterResult:
+    """A read of one item by its id. For an id the box does not hold every MVC
+    getter answers ``[]`` (lab 26.7), which passed as a successful, empty item."""
+    if _holds_item(reply, key):
+        return AdapterResult.ok(data=reply)
+    return AdapterResult.fail(
+        f"OPNsense holds no {what} with the id {uuid}.", error_code="NOT_FOUND"
+    )
+
+
+def _flat_item(item: dict[str, Any]) -> dict[str, Any]:
+    """An MVC getter's item with each option field (``{key: {"value": ...,
+    "selected": 1}}``) reduced to its chosen key(s), comma-joined, as the search
+    rows give them (``"proto": "udp"``)."""
+    flat: dict[str, Any] = {}
+    for field, value in item.items():
+        is_options = isinstance(value, dict) and all(
+            isinstance(option, dict) and "selected" in option for option in value.values()
+        )
+        flat[field] = ",".join(k for k in _selected(value) if k) if is_options else value
+    return flat
+
+
+def _selected(value: Any) -> list[str]:
+    """The chosen keys of an OPNsense option field (``{key: {"selected": 1}}``),
+    or a plain value as one key."""
+    if isinstance(value, dict):
+        return [
+            str(k)
+            for k, v in value.items()
+            if isinstance(v, dict) and str(v.get("selected", "0")) in ("1", "True", "true")
+        ]
+    return [str(value)] if value not in (None, "") else []
+
+
+def _flag(value: Any) -> bool:
+    return str(value).strip() in ("1", "True", "true", "yes")
+
+
+def _ha_settings(raw: Any) -> dict[str, Any]:
+    """HA (hasync) settings for the gateway page, from the 26.x model or the older
+    module's fields; never the remote password."""
+    s = raw.get("hasync", raw) if isinstance(raw, dict) else {}
+    if not isinstance(s, dict):
+        return {}
+    interface = next(iter(_selected(s.get("pfsyncinterface"))), "")
+    settings: dict[str, Any] = {
+        "disable_preempt": _flag(s.get("disablepreempt")),
+        "disconnect_dialup": _flag(s.get("disconnectppps")),
+        "pfsync_enabled": _flag(s["pfsyncenabled"]) if "pfsyncenabled" in s else bool(interface),
+        "pfsync_interface": interface,
+        "pfsync_peer": str(s.get("pfsyncpeerip") or ""),
+        "pfsync_version": next(iter(_selected(s.get("pfsyncversion"))), ""),
+        "pfsync_defer": _flag(s.get("pfsyncdefer")),
+        "sync_config_to_ip": str(s.get("synchronizetoip") or ""),
+        "remote_user": str(s.get("username") or s.get("remoteusername") or ""),
+        "verify_peer": _flag(s.get("verifypeer")),
+    }
+    items = _selected(s.get("syncitems"))
+    if items:
+        settings["sync_items"] = ", ".join(item for item in items if item)
+    # The older module: one "synchronize<x>" flag per section.
+    for key, value in s.items():
+        if key.startswith("synchronize") and key != "synchronizetoip":
+            settings[f"sync_{key.removeprefix('synchronize')}"] = _flag(value)
+    return {k: v for k, v in settings.items() if v is not None}
+
+
+def _pf_info(raw: Any) -> dict[str, Any]:
+    """States in use and the state limit, from ``pf_statistics/info`` and
+    ``/memory`` (the page reads ``states``)."""
+    info = raw.get("info") if isinstance(raw, dict) else None
+    info = info.get("info") if isinstance(info, dict) else None
+    table = info.get("state-table") if isinstance(info, dict) else None
+    entries = table.get("current-entries") if isinstance(table, dict) else None
+    states = entries.get("total") if isinstance(entries, dict) else None
+    if type(states) is not int:
+        raise ValueError("OPNsense reported no state table counters")
+    memory = raw.get("memory") if isinstance(raw, dict) else None
+    memory = memory.get("memory") if isinstance(memory, dict) else None
+    out: dict[str, Any] = {"states": states}
+    if isinstance(memory, dict) and type(memory.get("states")) is int:
+        out["limit"] = memory["states"]
+    for name in ("searches", "inserts", "removals"):
+        counter = table.get(name) if isinstance(table, dict) else None
+        if isinstance(counter, dict) and "total" in counter:
+            out[name] = counter["total"]
+    return out
+
+
+def _temperature(raw: Any) -> dict[str, Any] | None:
+    """The hottest sensor of ``systemTemperature`` (a list of sensors); None when
+    the box lists none (a VM)."""
+    rows = raw if isinstance(raw, list) else []
+    sensors = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            value = float(str(row.get("temperature", "")).strip())
+        except ValueError:
+            continue
+        sensors.append({"device": str(row.get("device", "")), "temperature": value})
+    if not sensors:
+        return None
+    return {"current": max(s["temperature"] for s in sensors), "unit": "C", "sensors": sensors}
+
+
+def _wireguard_peers(raw: Any) -> Any:
+    """``service/show`` records as the page's handshake rows (peers only); the
+    older ``showhandshake`` answer passes through unchanged."""
+    if not (isinstance(raw, dict) and isinstance(raw.get("rows"), list)):
+        return raw
+    peers = []
+    for row in raw["rows"]:
+        if not isinstance(row, dict) or row.get("type") != "peer":
+            continue
+        handshake = row.get("latest-handshake")
+        peers.append(
+            {
+                "peer": str(row.get("name") or row.get("public-key") or ""),
+                "public_key": str(row.get("public-key") or ""),
+                "interface": str(row.get("ifname") or row.get("if") or ""),
+                "endpoint": str(row.get("endpoint") or ""),
+                "latest_handshake": int(handshake) if str(handshake or "").isdigit() else None,
+                "transfer_rx": row.get("transfer-rx"),
+                "transfer_tx": row.get("transfer-tx"),
+                "status": str(row.get("peer-status") or ""),
+            }
+        )
+    return {"handshakes": peers, "count": len(peers)}
+
+
+def _lease_end(expire: Any) -> str | None:
+    """An epoch lease end (Dnsmasq, Kea) as an ISO time; 0 means none."""
+    if type(expire) is int and expire > 0:
+        return datetime.fromtimestamp(expire, UTC).isoformat()
+    return None
+
+
+def _dynamic_lease(row: dict[str, Any]) -> dict[str, Any]:
+    """A Dnsmasq or Kea lease (26.x) as the page's lease row."""
+    hostname = str(row.get("hostname") or "")
+    state = row.get("state", 0)
+    live = state in (0, "0", None)  # Kea: 1 declined, 2 expired-reclaimed
+    return NormalizedDHCPLease(
+        ip_address=str(row.get("address") or ""),
+        mac_address=str(row.get("hwaddr") or ""),
+        hostname="" if hostname == "*" else hostname,
+        interface=str(row.get("if_name") or row.get("if") or ""),
+        interface_name=str(row.get("if_descr") or ""),
+        status=DHCPLeaseStatus.ACTIVE if live else DHCPLeaseStatus.EXPIRED,
+        ends=_lease_end(row.get("expire")),
+        binding_state="active" if live else str(state),
+        manufacturer=str(row["mac_info"]) if row.get("mac_info") else None,
+        raw=row,
+    ).model_dump()
+
+
+def _dnsmasq_static(row: dict[str, Any]) -> dict[str, Any] | None:
+    """A Dnsmasq host with a hardware address or client id is a DHCP static
+    map; one without is a DNS-only host entry (left out)."""
+    if not (row.get("hwaddr") or row.get("client_id")):
+        return None
+    return NormalizedDHCPStaticMapping(
+        uuid=str(row.get("uuid") or ""),
+        mac_address=str(row.get("hwaddr") or ""),
+        ip_address=str(row.get("ip") or ""),
+        hostname=str(row.get("host") or ""),
+        description=str(row.get("descr") or ""),
+        domain=str(row["domain"]) if row.get("domain") else None,
+        raw=row,
+    ).model_dump()
+
+
+def _kea_static(row: dict[str, Any]) -> dict[str, Any]:
+    return NormalizedDHCPStaticMapping(
+        uuid=str(row.get("uuid") or ""),
+        mac_address=str(row.get("hw_address") or ""),
+        ip_address=str(row.get("ip_address") or ""),
+        hostname=str(row.get("hostname") or ""),
+        description=str(row.get("description") or ""),
+        raw=row,
+    ).model_dump()
+
+
+def _disk_usage(raw: Any) -> dict[str, Any]:
+    """``systemDisk`` (``{"devices": [{mountpoint, used_pct, blocks, ...}]}``) as
+    the root file system's use, the shape the pfSense read answers, plus every
+    mounted device."""
+    rows = raw.get("devices") if isinstance(raw, dict) else None
+    devices = [
+        {
+            "device": str(row.get("device") or ""),
+            "mountpoint": str(row.get("mountpoint") or ""),
+            "type": str(row.get("type") or ""),
+            "size": str(row.get("blocks") or ""),
+            "used": str(row.get("used") or ""),
+            "available": str(row.get("available") or ""),
+            "used_percent": row["used_pct"],
+        }
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and type(row.get("used_pct")) is int
+    ]
+    root = next((d for d in devices if d["mountpoint"] == "/"), None)
+    if root is None:
+        raise ValueError("OPNsense reported no root file system")
+    return {
+        "used_percent": root["used_percent"],
+        "total": root["size"],
+        "used": root["used"],
+        "available": root["available"],
+        "devices": devices,
+    }
 
 
 class OPNsenseAdapter(BaseAdapter):
@@ -274,6 +897,33 @@ class OPNsenseAdapter(BaseAdapter):
             return raw[key]
         return []
 
+    @staticmethod
+    def _all_rows(raw: Any, what: str, key: str | None = None) -> list[dict]:
+        """Every row of a search a removal relies on: an answer without its row list,
+        or one that holds fewer rows than its ``total``, is not taken for "none
+        left" (an undo then reported a tunnel removed while part of it stayed).
+        ``key``: the field the removal recognises a row by, which every row needs.
+        A row's ``uuid`` is text, not blank, without spaces around it: the name the
+        removal compares and deletes by. ``" u1 "`` was compared as it came while the
+        running listing's ``u1`` was stripped: the side's saved instance was missed and
+        its running one applied away."""
+        gap = _listing_gap(raw, f"{what} search")
+        if gap:
+            raise IncompleteSearchError(gap)
+        rows: list[dict] = raw["rows"]
+        if not all(
+            isinstance(row.get("uuid"), str) and row["uuid"] and row["uuid"] == row["uuid"].strip()
+            for row in rows
+        ):
+            # A row it cannot name is one it could not remove.
+            raise IncompleteSearchError(f"the {what} search answered a row without its uuid")
+        if len({row["uuid"] for row in rows}) != len(rows):
+            # Two rows under one id: not a listing of what is saved.
+            raise IncompleteSearchError(f"the {what} search answered one uuid twice")
+        if key and not all(isinstance(row.get(key), str) for row in rows):
+            raise IncompleteSearchError(f"the {what} search answered a row without its {key}")
+        return rows
+
     # ═══════════════════════════════════════════════════════════════════════
     # BaseAdapter — required methods
     # ═══════════════════════════════════════════════════════════════════════
@@ -359,13 +1009,21 @@ class OPNsenseAdapter(BaseAdapter):
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
         """OPNsense is itself the managed device — returns a single entry."""
+        # 26.7's system status holds only notices and its firmware status has the
+        # version under ``product`` (lab), so every OPNsense was found as its IP
+        # address, "OPNsense unknown", firmware "unknown".
         try:
-            status, fw = await asyncio.gather(
+            status, fw, information = await asyncio.gather(
                 self._api.get_system_status(),
                 self._api.get_firmware_status(),
+                self._api.get_system_information(),
             )
-            hostname = status.get("name", self.host)
-            version = fw.get("product_version", "unknown")
+            hostname = _first(_as_dict(information), "name") or self.host
+            version = (
+                _as_dict(_as_dict(fw).get("product")).get("product_version")
+                or _as_dict(fw).get("product_version")
+                or "unknown"
+            )
             return [
                 DiscoveredDevice(
                     device_type="firewall",
@@ -399,25 +1057,41 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_device_info(self, device_id: str) -> AdapterResult:
+        # The host name is in system_information: /api/core/system/status holds only
+        # notices ({"metadata": {...}} on 26.7), so "hostname" was always None.
+        # The version is ``product.product_version`` in the firmware status (lab
+        # 26.7; the top level has only product, status, status_msg), so "version"
+        # was always None too. The firmware status itself is not passed on: its
+        # product block holds a business edition's license (``product_license``),
+        # the last update check and the mirror; ``firmware_info`` keeps what a page
+        # needs, as ``get_firmware_info`` does.
         try:
-            status, fw = await asyncio.gather(
+            status, fw, information = await asyncio.gather(
                 self._api.get_system_status(),
                 self._api.get_firmware_status(),
+                self._api.get_system_information(),
             )
+            product = _as_dict(_as_dict(fw).get("product"))
+            try:
+                firmware: dict[str, Any] | None = firmware_info(fw)
+            except (ValueError, KeyError, TypeError):
+                firmware = None
             return AdapterResult.ok(
                 data={
-                    "hostname": status.get("name"),
-                    "version": fw.get("product_version"),
-                    "firmware": fw,
+                    "hostname": _first(_as_dict(information), "name") or None,
+                    "version": product.get("product_version")
+                    or _as_dict(fw).get("product_version")
+                    or None,
+                    "firmware": firmware,
                     "system": status,
                 }
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # System — normalised
@@ -434,7 +1108,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=system_info(information, clock, firmware))
         except Exception as exc:
             logger.warning("OPNsense system information unavailable: %s", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_firmware_info(self) -> AdapterResult:
         """Read firmware status without initiating an update check or a write."""
@@ -442,7 +1116,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=firmware_info(await self._api.get_firmware_status()))
         except Exception as exc:
             logger.warning("OPNsense firmware information unavailable: %s", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_system_resources(self) -> AdapterResult:
         """CPU/memory/disk from the activity endpoint."""
@@ -451,7 +1125,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=data)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def reboot_device(self, device_id: str = "") -> AdapterResult:
         try:
@@ -459,7 +1133,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message="Reboot initiated")
         except Exception as exc:
             logger.exception("OPNsense reboot_device failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def halt_device(self, device_id: str = "") -> AdapterResult:
         try:
@@ -467,7 +1141,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message="Halt initiated")
         except Exception as exc:
             logger.exception("OPNsense halt_device failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Firmware — extended
@@ -479,7 +1153,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=data, message="Firmware check started")
         except Exception as exc:
             logger.exception("OPNsense firmware_check failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def firmware_update(self) -> AdapterResult:
         try:
@@ -487,31 +1161,36 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=data, message="Firmware update started")
         except Exception as exc:
             logger.exception("OPNsense firmware_update failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def firmware_upgrade_status(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.firmware_upgrade_status())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_firmware_changelog(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_firmware_changelog())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_installed_packages(self) -> AdapterResult:
-        """Return installed system packages from firmware/info."""
+        """The installed system packages from firmware/info.
+
+        firmware/info lists the whole package catalogue, installed or not (lab,
+        26.7: 945 packages, 175 installed), and the gateway page's "Installed
+        packages" showed all of them; only the installed ones are kept, as for
+        plugins."""
         try:
             raw = await self._api.get_installed_packages()
             # OPNsense /api/core/firmware/info returns {package: [...], plugin: [...], ...}
             pkgs = raw.get("package", []) if isinstance(raw, dict) else []
             packages = []
             for p in pkgs:
-                if not isinstance(p, dict):
+                if not isinstance(p, dict) or p.get("installed") != "1":
                     continue
                 packages.append(
                     {
@@ -528,7 +1207,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"packages": packages, "count": len(packages)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_installed_plugins(self) -> AdapterResult:
         """Return installed plugins from firmware/info."""
@@ -554,7 +1233,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"plugins": plugins, "count": len(plugins)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Configuration Backup / Restore
@@ -602,6 +1281,8 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.delete_backup(filename, force=self._direct_write_force)
             status = result.get("status") if isinstance(result, dict) else None
             if status == "not_found":
+                # Nothing was deleted: a refusal, not a write the device took.
+                answered_as_refused()
                 return AdapterResult.fail("Backup not found", error_code="NOT_FOUND")
             if status == "deleted":
                 return AdapterResult.ok(
@@ -622,16 +1303,41 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.revert_backup(filename, force=self._direct_write_force)
             status = result.get("status") if isinstance(result, dict) else None
             if status == "not_found":
+                # Nothing was reverted: a refusal, not a write the device took.
+                answered_as_refused()
                 return AdapterResult.fail("Backup not found", error_code="NOT_FOUND")
             if status == "reverted":
+                # revertBackup writes the entry back as config.xml and saves it,
+                # nothing more (OPNsense's own history page does the same): on the
+                # lab's 26.7 an alias the reverted configuration lacks stayed in pf.
                 return AdapterResult.ok(
-                    data={"status": "reverted", "filename": filename}, message="Backup reverted"
+                    data={"status": "reverted", "filename": filename, "services_reloaded": False},
+                    message=(
+                        f"OPNsense's configuration is now {filename}; the one before stays in "
+                        "its history. OPNsense does not reload its services on a revert: they "
+                        "run on the previous settings until each is applied again or the "
+                        "firewall restarts."
+                    ),
                 )
         except Exception:
             logger.warning("OPNsense backup revert could not be confirmed")
         return AdapterResult.fail(
             "Backup operation could not be confirmed", error_code="BACKUP_REVERT_FAILED"
         )
+
+    async def download_backup(self, filename: str) -> AdapterResult:
+        """One configuration history entry's config.xml, for the configuration
+        comparison (see the client)."""
+        try:
+            filename = self._validate_filename(filename)
+        except ValueError:
+            return AdapterResult.fail("Invalid backup filename", error_code="INVALID_CONFIG")
+        try:
+            return AdapterResult.ok(data=await self._api.download_backup(filename))
+        except Exception:
+            # Full configuration bodies contain credentials: no diagnostics.
+            logger.warning("OPNsense configuration history entry download failed")
+            return AdapterResult.fail("Backup download failed", error_code="DOWNLOAD_FAILED")
 
     async def download_config(self) -> AdapterResult:
         """Download running configuration (XML)."""
@@ -645,48 +1351,36 @@ class OPNsenseAdapter(BaseAdapter):
     # ── Enterprise three-state config overrides ──────────────────────────
 
     async def get_running_config(self, device_id: str) -> dict[str, Any]:
-        """Aggregate running config for drift detection."""
-        try:
-            import asyncio
+        """Aggregate running config for drift detection.
 
-            (
-                fw_rules,
-                aliases,
-                nat,
-                pf,
-                dhcp,
-                static,
-                dns,
-                ifaces,
-                gw,
-                services,
-            ) = await asyncio.gather(
-                self._api.get_firewall_rules(),
-                self._api.get_aliases(),
-                self._api.get_nat_rules(),
-                self._api.get_port_forwards(),
-                self._api.get_dhcp_leases(),
-                self._api.get_dhcp_static_mappings(),
-                self._api.get_dns_overrides(),
-                self._api.get_interfaces(),
-                self._api.get_gateway_status(),
-                self._api.get_services(),
-            )
-            return {
-                "firewall_rules": fw_rules,
-                "aliases": aliases,
-                "nat_rules": nat,
-                "port_forwards": pf,
-                "dhcp_leases": dhcp,
-                "dhcp_static": static,
-                "dns_overrides": dns,
-                "interfaces": ifaces,
-                "gateways": gw,
-                "services": services,
-            }
-        except Exception as exc:
-            logger.warning("get_running_config failed: %s", exc)
-            return {}
+        A read whose endpoint this OPNsense does not have (404) is left out
+        (26.7 has no ISC DHCP API: its leases and static maps are Dnsmasq's and
+        Kea's, read in their place). Any other failure still gives {} rather
+        than a partial configuration that would read as drift."""
+        import asyncio
+
+        reads = {
+            "firewall_rules": self._api.get_firewall_rules,
+            "aliases": self._api.get_aliases,
+            "nat_rules": self._api.get_nat_rules,
+            "port_forwards": self._api.get_port_forwards,
+            "dhcp_leases": self._api.get_dhcp_leases_any,
+            "dhcp_static": self._api.get_dhcp_static_mappings_any,
+            "dns_overrides": self._api.get_dns_overrides,
+            "interfaces": self._api.get_interfaces,
+            "gateways": self._api.get_gateway_status,
+            "services": self._api.get_services,
+        }
+        answers = await asyncio.gather(*(read() for read in reads.values()), return_exceptions=True)
+        config: dict[str, Any] = {}
+        for key, answer in zip(reads, answers, strict=True):
+            if isinstance(answer, OPNsenseAPIError) and answer.status_code == 404:
+                continue
+            if isinstance(answer, BaseException):
+                logger.warning("get_running_config failed on %s: %s", key, type(answer).__name__)
+                return {}
+            config[key] = answer
+        return config
 
     async def normalize_config(self, config: dict[str, Any]) -> dict[str, Any]:
         """Strip volatile keys from running config for drift comparison."""
@@ -845,14 +1539,14 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"interfaces": interfaces})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_interface_statistics(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_interface_statistics())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_arp_table(self) -> AdapterResult:
         """Return list of NormalizedARPEntry."""
@@ -887,14 +1581,14 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"arp_entries": entries, "count": len(entries)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_ndp_table(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_ndp_table())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def flush_arp(self) -> AdapterResult:
         # flush_arp is a write-shaped diagnostic — POSTs to the
@@ -902,17 +1596,21 @@ class OPNsenseAdapter(BaseAdapter):
         # through.
         try:
             result = await self._api.flush_arp(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="ARP cache flushed")
+            count = len(result.get("deleted") or []) if isinstance(result, dict) else 0
+            return AdapterResult.ok(
+                data=result,
+                message=f"ARP cache flushed ({count} {'entry' if count == 1 else 'entries'} removed)",
+            )
         except Exception as exc:
             logger.exception("OPNsense flush_arp failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_vip_status(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_vip_status())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Firewall Rules (CRUD)
@@ -958,14 +1656,20 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     def _normalize_mvc_rules(self, rows: list[dict]) -> list[dict]:
-        """Normalise rows returned by /api/firewall/filter/searchRule."""
+        """Normalise rows returned by /api/firewall/filter/searchRule.
+
+        26.x's search also lists the rules OPNsense makes itself and its old rules
+        page's: ``automatic`` and ``editable`` say which (``rule_refs``)."""
+        from app.adapters.opnsense.rule_refs import marks
+
         rules = []
         for row in rows:
             rules.append(
                 NormalizedFirewallRule(
+                    **marks(row),
                     uuid=row.get("uuid", ""),
                     sequence=int(row["sequence"]) if row.get("sequence") else None,
                     enabled=str(row.get("enabled", "1")) == "1",
@@ -1138,6 +1842,8 @@ class OPNsenseAdapter(BaseAdapter):
 
             rule = NormalizedFirewallRule(
                 uuid=_txt(rule_el, "associated-rule-id", f"legacy-{idx}"),
+                # A config.xml rule: OPNsense's rules API cannot change it.
+                editable=False,
                 sequence=idx,
                 enabled=enabled,
                 action=action,
@@ -1168,11 +1874,10 @@ class OPNsenseAdapter(BaseAdapter):
 
     async def get_firewall_rule(self, uuid: str) -> AdapterResult:
         try:
-            data = await self._api.get_firewall_rule(uuid)
-            return AdapterResult.ok(data=data)
+            return _held(await self._api.get_firewall_rule(uuid), "rule", "rule", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_firewall_rule(self, rule: dict[str, Any]) -> AdapterResult:
         # Direct-route entry point: threads ``self._direct_write_force``
@@ -1182,52 +1887,98 @@ class OPNsenseAdapter(BaseAdapter):
         # with force=True (it does NOT use this method). Validators in item 9
         # are not added here because ``rule`` is a dict body, not a path value.
         try:
+            restore_to = await self._restore_point()
             result = await self._api.add_firewall_rule(rule, force=self._direct_write_force)
-            await self._api.apply_firewall_changes(force=self._direct_write_force)
+            await self._api.apply_firewall_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Rule created and applied")
         except Exception as exc:
             logger.exception("OPNsense create_firewall_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _rule_failed(exc)
+
+    def _unchangeable(self, ref: str, kind: str) -> AdapterResult | None:
+        """A refusal (409, nothing written) for a rule OPNsense's API cannot change:
+        an automatic or old-page rule, an anti-lockout port forward (``rule_refs``)."""
+        from app.adapters.opnsense.rule_refs import unchangeable_reason
+
+        reason = unchangeable_reason(ref, kind)
+        return AdapterResult.fail(reason, error_code="CONFLICT") if reason else None
 
     async def update_firewall_rule(self, uuid: str, rule: dict[str, Any]) -> AdapterResult:
+        if (refused := self._unchangeable(uuid, "Rule")) is not None:
+            return refused
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_firewall_rule(
                 uuid, rule, force=self._direct_write_force
             )
-            await self._api.apply_firewall_changes(force=self._direct_write_force)
+            await self._api.apply_firewall_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Rule updated and applied")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_firewall_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _rule_failed(exc)
 
     async def delete_firewall_rule(self, uuid: str) -> AdapterResult:
+        if (refused := self._unchangeable(uuid, "Rule")) is not None:
+            return refused
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.delete_firewall_rule(uuid, force=self._direct_write_force)
-            await self._api.apply_firewall_changes(force=self._direct_write_force)
+            await self._api.apply_firewall_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Rule deleted and applied")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_firewall_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _rule_failed(exc)
 
     async def toggle_firewall_rule(self, uuid: str, enabled: bool) -> AdapterResult:
+        if (refused := self._unchangeable(uuid, "Rule")) is not None:
+            return refused
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.toggle_firewall_rule(
                 uuid, enabled, force=self._direct_write_force
             )
-            await self._api.apply_firewall_changes(force=self._direct_write_force)
-            return AdapterResult.ok(data=result)
+            await self._api.apply_firewall_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
+            # Said what happened, as the other rule writes do (it answered a bare "OK").
+            state = "enabled" if enabled else "disabled"
+            return AdapterResult.ok(data=result, message=f"Rule {state} and applied")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense toggle_firewall_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _rule_failed(exc)
+
+    async def _restore_point(self) -> ConfigRestorePoint | None:
+        """OPNsense's configuration history entry from before a rule write: what
+        ``apply_firewall_changes`` puts back if the new rules lock FreeSDN out.
+        None when the API key may not read the history (or there is none):
+        OPNsense 26.1 then rolls back to a savepoint as before, and 26.7, which
+        has no savepoint, keeps the change saved but does not load it."""
+        try:
+            return await self._api.config_restore_point()
+        except OPNsenseAPIError as exc:
+            if isinstance(exc, FirewallSavepointError) or exc.status_code in (403, 404):
+                logger.warning(
+                    "OPNsense %s: no configuration history to restore a rule change from (%s)",
+                    self.host,
+                    type(exc).__name__,
+                )
+                return None
+            raise
 
     async def apply_firewall_changes(self) -> AdapterResult:
         """Apply pending firewall changes (reconfigure filter)."""
@@ -1236,14 +1987,17 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message="Firewall changes applied")
         except Exception as exc:
             logger.exception("OPNsense apply_firewall_changes failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _rule_failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Aliases (CRUD)
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_aliases(self, search: str = "") -> AdapterResult:
-        """Return list of NormalizedAlias."""
+        """Return list of NormalizedAlias; OPNsense's built-in aliases (bogons,
+        ``__lan_network``...) say ``automatic`` and not ``editable`` (``rule_refs``)."""
+        from app.adapters.opnsense.rule_refs import alias_marks
+
         try:
             raw = await self._api.get_aliases(search)
             aliases = []
@@ -1258,6 +2012,7 @@ class OPNsenseAdapter(BaseAdapter):
                 )
                 aliases.append(
                     NormalizedAlias(
+                        **alias_marks(row),
                         uuid=row.get("uuid", ""),
                         name=row.get("name", ""),
                         alias_type=AliasType(row["type"])
@@ -1275,7 +2030,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"aliases": aliases, "count": len(aliases)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_alias(
         self,
@@ -1294,7 +2049,30 @@ class OPNsenseAdapter(BaseAdapter):
         """
         try:
             if alias is None:
-                # Distribution engine path — build the payload
+                # Distribution engine path. An alias of this name with these entries
+                # is reported (a retried distribution meets the one it made; an undo
+                # leaves it); one with other entries is refused, nothing changed.
+                listed = await self._api.get_aliases(name)
+                same_name = [r for r in listed.get("rows") or [] if r.get("name") == name]
+                if same_name:
+                    there = same_name[0]
+                    if str(there.get("enabled", "1")) != "0" and same_addresses(
+                        there.get("content"), members or []
+                    ):
+                        return AdapterResult.ok(
+                            data={
+                                "name": name,
+                                "uuid": there.get("uuid"),
+                                "members": members or [],
+                                "already_existed": True,
+                            },
+                            message=f"Alias '{name}' was already there; nothing changed",
+                        )
+                    return AdapterResult.fail(
+                        f"The firewall already has an alias named '{name}' with other "
+                        "entries; nothing was changed",
+                        error_code="ALIAS_EXISTS",
+                    )
                 alias = {
                     "name": name,
                     "type": type or "network",
@@ -1302,25 +2080,60 @@ class OPNsenseAdapter(BaseAdapter):
                     "description": description,
                 }
             result = await self._api.add_alias(alias, force=self._direct_write_force)
-            await self._api.apply_alias_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_alias_changes, "its aliases")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Alias created")
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
             logger.exception("OPNsense create_alias failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def _loaded(self, reload: Any, what: str) -> AdapterResult | None:
+        """None once OPNsense confirms loading ``what`` (``reload``: the client's
+                ``apply_*_changes``) after a change to it was saved. A reload it refused or
+                left unclear is an unknown outcome, neither done nor refused: the
+                configuration holds the change and the box may not use it until ``what`` loads.
+        A connection or login
+                failure still raises, as before."""
+        try:
+            await reload(force=self._direct_write_force)
+        except (AdapterConnectionError, AdapterAuthenticationError):
+            raise
+        except AdapterError as exc:
+            return AdapterResult.fail(
+                f"OPNsense saved the change and did not confirm loading {what} ({exc}); "
+                "the box may not use the change until it reloads them",
+                error_code=OUTCOME_UNKNOWN,
+            )
+        return None
+
+    @staticmethod
+    def _builtin_alias(ref: Any) -> AdapterResult | None:
+        """A refusal (409, nothing written) for a built-in alias (``rule_refs``)."""
+        from app.adapters.opnsense.rule_refs import builtin_alias_reason
+
+        reason = builtin_alias_reason(ref)
+        return AdapterResult.fail(reason, error_code="CONFLICT") if reason else None
 
     async def update_alias(self, uuid: str, alias: dict[str, Any]) -> AdapterResult:
+        if (refused := self._builtin_alias(uuid)) is not None:
+            return refused
         try:
             self._validate_uuid(uuid)
             result = await self._api.update_alias(uuid, alias, force=self._direct_write_force)
-            await self._api.apply_alias_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_alias_changes, "its aliases")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Alias updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_alias failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_alias(
         self,
@@ -1334,16 +2147,25 @@ class OPNsenseAdapter(BaseAdapter):
         The gateway service calls with ``uuid``; the distribution
         engine may call with ``name``.
         """
+        if (refused := self._builtin_alias(uuid or name)) is not None:
+            return refused
         try:
             target_uuid = uuid
             if not target_uuid and name:
-                # Find alias by name
-                aliases_result = await self.get_aliases()
-                if aliases_result.success and aliases_result.data:
-                    for a in aliases_result.data.get("aliases", []):
-                        if isinstance(a, dict) and a.get("name") == name:
-                            target_uuid = a.get("uuid")
-                            break
+                # The alias named so, from a listing read whole: a listing that failed,
+                # or came back short, is not "not found" (the removal said the alias was
+                # gone and a rollback finished with it on the box).
+                # OPNsense searches the phrase in several
+                # fields; the name is matched exactly.
+                rows = self._all_rows(await self._api.get_aliases(name), "alias", "name")
+                named = [row for row in rows if row["name"] == name]
+                if len(named) > 1:
+                    return AdapterResult.fail(
+                        f"OPNsense lists {len(named)} aliases named '{name}'; nothing was deleted",
+                        error_code="AMBIGUOUS_ALIAS",
+                    )
+                if named:
+                    target_uuid = named[0]["uuid"]
             if not target_uuid:
                 if name:
                     return AdapterResult.ok(
@@ -1360,16 +2182,25 @@ class OPNsenseAdapter(BaseAdapter):
             # regardless — the lookup may return junk on a malformed
             # controller response.
             self._validate_uuid(target_uuid)
-            result = await self._api.delete_alias(target_uuid, force=self._direct_write_force)
-            await self._api.apply_alias_changes(force=self._direct_write_force)
+            try:
+                result = await self._api.delete_alias(target_uuid, force=self._direct_write_force)
+            except AdapterOutcomeUnknownError as exc:
+                # OPNsense did not say the alias is gone (``pending``, a 5xx): it may
+                # be. Not a refusal, so a rollback reads it neither as still there nor
+                # as removed.
+                return AdapterResult.fail(str(exc), error_code=OUTCOME_UNKNOWN)
+            if (
+                unloaded := await self._loaded(self._api.apply_alias_changes, "its aliases")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Alias deleted")
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_alias failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT — Source NAT (CRUD)
@@ -1380,85 +2211,115 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=await self._api.get_nat_rules())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_source_nat_rule(self, uuid: str) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_source_nat_rule(uuid))
+            reply = await self._api.get_source_nat_rule(uuid)
+            return _held(reply, "rule", "source NAT rule", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    # A NAT change loads with the same ``filter reload`` as a rule change and can
+    # cut FreeSDN off the same way: each write first notes the configuration
+    # history entry to put back (``_restore_point``), and the load takes it.
 
     async def create_source_nat_rule(self, rule: dict[str, Any]) -> AdapterResult:
         try:
+            restore_to = await self._restore_point()
             result = await self._api.add_source_nat_rule(rule, force=self._direct_write_force)
-            await self._api.apply_source_nat_changes(force=self._direct_write_force)
+            await self._api.apply_source_nat_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Source NAT rule created")
+        except SourceNatModeError as exc:
+            # A refusal before anything was written, not a fault.
+            logger.warning("OPNsense %s: source NAT rule refused: %s", self.host, exc)
+            return _nat_failed(exc)
         except Exception as exc:
             logger.exception("OPNsense create_source_nat_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def update_source_nat_rule(self, uuid: str, rule: dict[str, Any]) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_source_nat_rule(
                 uuid, rule, force=self._direct_write_force
             )
-            await self._api.apply_source_nat_changes(force=self._direct_write_force)
+            await self._api.apply_source_nat_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Source NAT rule updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        except SourceNatModeError as exc:
+            logger.warning("OPNsense %s: source NAT rule refused: %s", self.host, exc)
+            return _nat_failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_source_nat_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def delete_source_nat_rule(self, uuid: str) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.delete_source_nat_rule(uuid, force=self._direct_write_force)
-            await self._api.apply_source_nat_changes(force=self._direct_write_force)
+            await self._api.apply_source_nat_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Source NAT rule deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_source_nat_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT — Port Forwards / Destination NAT (CRUD)
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_port_forwards(self) -> AdapterResult:
+        """Port forwards; 26.x's search also lists the anti-lockout rules OPNsense
+        makes itself (``automatic``, not ``editable``: ``rule_refs``)."""
+        from app.adapters.opnsense.rule_refs import marks
+
         try:
             raw = await self._api.get_port_forward_rules()
             forwards = []
             for row in self._rows(raw):
+                # d_nat's search flattens the nested model: "source.network",
+                # "destination.port" ...; the legacy names (``disabled``,
+                # ``descr``, ``local-port``) are the model's own.
+                disabled = _first(row, "disabled")
                 forwards.append(
                     NormalizedPortForward(
+                        **marks(row),
                         uuid=row.get("uuid", ""),
-                        enabled=str(row.get("enabled", "1")) == "1",
-                        interface=row.get("interface", ""),
-                        protocol=row.get("protocol", "tcp"),
-                        source_net=row.get("source_net", ""),
-                        source_port=row.get("source_port", ""),
-                        destination_net=row.get("destination_net", ""),
-                        destination_port=row.get("destination_port", ""),
-                        target_ip=row.get("target", ""),
-                        target_port=row.get("local_port", row.get("target_port", "")),
-                        description=row.get("description", ""),
-                        log=str(row.get("log", "0")) == "1",
+                        enabled=disabled != "1"
+                        if disabled
+                        else str(row.get("enabled", "1")) == "1",
+                        interface=_first(row, "interface"),
+                        protocol=_first(row, "protocol") or "tcp",
+                        source_net=_first(row, "source.network", "source_net"),
+                        source_port=_first(row, "source.port", "source_port"),
+                        destination_net=_first(row, "destination.network", "destination_net"),
+                        destination_port=_first(row, "destination.port", "destination_port"),
+                        target_ip=_first(row, "target"),
+                        target_port=_first(row, "local-port", "local_port", "target_port"),
+                        description=_first(row, "descr", "description"),
+                        log=_first(row, "log") == "1",
                         raw=row,
                     ).model_dump()
                 )
             return AdapterResult.ok(data={"port_forwards": forwards, "count": len(forwards)})
         except OPNsenseAPIError as exc:
-            # Classic Port Forward (rdr) rules are NOT exposed via the MVC API on
-            # current OPNsense (no /api/firewall/dnat controller — 404 verified on
-            # 26.1.10); they live in config.xml. Outbound NAT (source_nat) and 1:1
-            # NAT DO have MVC endpoints and work. Degrade gracefully to an empty
-            # list with a note rather than failing the whole firewall read, so the
-            # dashboard still loads. (Reading rdr rules from config.xml is a
-            # possible future enhancement.)
+            # An OPNsense without the d_nat controller keeps its port forwards in
+            # config.xml only. (FreeSDN called ``/api/firewall/dnat`` until
+            # 27.01, a 404 on every version, which this branch took for "no
+            # API": 26.7 answers under ``d_nat``.) Degrade to an empty list with
+            # a note rather than failing the whole firewall read.
             if getattr(exc, "status_code", None) == 404:
                 logger.info(
                     "OPNsense port-forward MVC endpoint unavailable (404) — classic "
@@ -1469,65 +2330,117 @@ class OPNsenseAdapter(BaseAdapter):
                         "port_forwards": [],
                         "count": 0,
                         "note": "Port-forward listing is not available via the OPNsense "
-                        "API on this version (no dnat MVC endpoint).",
+                        "API on this version (no d_nat endpoint).",
                     }
                 )
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_port_forward_rule(self, uuid: str) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_port_forward_rule(uuid))
+            reply = await self._api.get_port_forward_rule(uuid)
+            return _held(reply, "rule", "port forward", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_port_forward(self, rule: dict[str, Any]) -> AdapterResult:
         try:
+            restore_to = await self._restore_point()
             result = await self._api.add_port_forward_rule(rule, force=self._direct_write_force)
-            await self._api.apply_port_forward_changes(force=self._direct_write_force)
+            await self._api.apply_port_forward_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Port forward created")
         except Exception as exc:
             logger.exception("OPNsense create_port_forward failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def update_port_forward(self, uuid: str, rule: dict[str, Any]) -> AdapterResult:
+        if (refused := self._unchangeable(uuid, "Port forward")) is not None:
+            return refused
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_port_forward_rule(
                 uuid, rule, force=self._direct_write_force
             )
-            await self._api.apply_port_forward_changes(force=self._direct_write_force)
+            await self._api.apply_port_forward_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Port forward updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_port_forward failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def delete_port_forward(self, uuid: str) -> AdapterResult:
+        if (refused := self._unchangeable(uuid, "Port forward")) is not None:
+            return refused
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.delete_port_forward_rule(uuid, force=self._direct_write_force)
-            await self._api.apply_port_forward_changes(force=self._direct_write_force)
+            await self._api.apply_port_forward_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Port forward deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_port_forward failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # DHCP (CRUD)
     # ═══════════════════════════════════════════════════════════════════════
 
+    async def _dhcp_rows_26(
+        self, dnsmasq_path: str, kea_path: str
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Rows of a Dnsmasq and a Kea search: a 26.x box has both in core and
+        serves DHCP from either. A part this box does not route is left out; any
+        other failure, or both missing, is the read's failure (never "none")."""
+        page = {"current": 1, "rowCount": -1}
+        answers = await asyncio.gather(
+            self._api.post(dnsmasq_path, page),
+            self._api.post(kea_path, page),
+            return_exceptions=True,
+        )
+        failed = [a for a in answers if isinstance(a, BaseException)]
+        for exc in failed:
+            if isinstance(exc, asyncio.CancelledError) or not _not_routed(exc):
+                raise exc
+        if len(failed) == len(answers):
+            raise failed[0]
+        dnsmasq, kea = (
+            [r for r in self._rows(a) if isinstance(r, dict)] if isinstance(a, dict) else []
+            for a in answers
+        )
+        return dnsmasq, kea
+
     async def get_dhcp_leases(self) -> AdapterResult:
-        """Return list of NormalizedDHCPLease."""
+        """Return list of NormalizedDHCPLease.
+
+        ISC DHCP's lease search first (core up to 25.7, the os-isc-dhcp plugin
+        since 26.1; with service control, its only MVC API). A stock 26.x has no
+        ISC DHCP (404): its leases come from Dnsmasq (the 26.x default) and Kea.
+        """
         try:
-            raw = await self._api.get_dhcp_leases()
+            try:
+                raw = await self._api.get_dhcp_leases()
+            except OPNsenseAPIError as exc:
+                if not _not_routed(exc):
+                    raise
+                dnsmasq, kea = await self._dhcp_rows_26(
+                    "/api/dnsmasq/leases/search", "/api/kea/leases4/search"
+                )
+                leases = [_dynamic_lease(r) for r in dnsmasq + kea]
+                return AdapterResult.ok(data={"leases": leases, "count": len(leases)})
             leases = []
             rows = raw if isinstance(raw, list) else self._rows(raw)
             for row in rows:
@@ -1554,42 +2467,43 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"leases": leases, "count": len(leases)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_dhcp_static_mappings(self) -> AdapterResult:
-        """Return list of NormalizedDHCPStaticMapping."""
+        """Return list of NormalizedDHCPStaticMapping.
+
+        The Dnsmasq hosts that carry a hardware address and the Kea v4
+        reservations. ISC DHCP's static maps have no API on any OPNsense (the
+        search this asked first is a 404 everywhere; see the client's
+        ``add_dhcp_static_mapping``).
+        """
         try:
-            raw = await self._api.get_dhcp_static_mappings()
-            mappings = []
-            rows = raw if isinstance(raw, list) else self._rows(raw)
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                mappings.append(
-                    NormalizedDHCPStaticMapping(
-                        uuid=row.get("uuid", ""),
-                        mac_address=row.get("mac", ""),
-                        ip_address=row.get("ipaddr", ""),
-                        hostname=row.get("hostname", ""),
-                        description=row.get("descr", row.get("description", "")),
-                        raw=row,
-                    ).model_dump()
-                )
+            hosts, reservations = await self._dhcp_rows_26(
+                "/api/dnsmasq/settings/searchHost", "/api/kea/dhcpv4/searchReservation"
+            )
+            found = [_dnsmasq_static(r) for r in hosts] + [_kea_static(r) for r in reservations]
+            mappings = [m for m in found if m is not None]
             return AdapterResult.ok(data={"static_mappings": mappings, "count": len(mappings)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_dhcp_static_mapping(self, mapping: dict[str, Any]) -> AdapterResult:
         try:
             result = await self._api.add_dhcp_static_mapping(
                 mapping, force=self._direct_write_force
             )
-            await self._api.apply_dhcp_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dhcp_changes, "its DHCP servers")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Static mapping created")
+        except (NotInEffectError, StaticMapFieldError) as exc:
+            logger.warning("OPNsense %s: static mapping refused: %s", self.host, exc)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense create_dhcp_static_mapping failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_dhcp_static_mapping(self, uuid: str, mapping: dict[str, Any]) -> AdapterResult:
         try:
@@ -1597,13 +2511,19 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.update_dhcp_static_mapping(
                 uuid, mapping, force=self._direct_write_force
             )
-            await self._api.apply_dhcp_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dhcp_changes, "its DHCP servers")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Static mapping updated")
+        except (NotInEffectError, StaticMapFieldError, StaticMapNotFoundError) as exc:
+            logger.warning("OPNsense %s: static mapping refused: %s", self.host, exc)
+            return _failed(exc)
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_dhcp_static_mapping failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_dhcp_static_mapping(self, uuid: str) -> AdapterResult:
         try:
@@ -1611,13 +2531,19 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.delete_dhcp_static_mapping(
                 uuid, force=self._direct_write_force
             )
-            await self._api.apply_dhcp_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dhcp_changes, "its DHCP servers")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Static mapping deleted")
+        except StaticMapNotFoundError as exc:
+            logger.warning("OPNsense %s: static mapping not found: %s", self.host, exc)
+            return _failed(exc)
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_dhcp_static_mapping failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # DNS — Unbound (host + domain overrides)
@@ -1644,23 +2570,26 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"overrides": overrides, "count": len(overrides)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_dns_override(self, uuid: str) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_dns_override(uuid))
+            return _held(await self._api.get_dns_override(uuid), "host", "host override", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_dns_override(self, override: dict[str, Any]) -> AdapterResult:
         try:
             result = await self._api.add_dns_override(override, force=self._direct_write_force)
-            await self._api.apply_dns_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dns_changes, "DNS (Unbound)")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="DNS override created")
         except Exception as exc:
             logger.exception("OPNsense create_dns_override failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_dns_override(self, uuid: str, override: dict[str, Any]) -> AdapterResult:
         try:
@@ -1668,25 +2597,31 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.update_dns_override(
                 uuid, override, force=self._direct_write_force
             )
-            await self._api.apply_dns_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dns_changes, "DNS (Unbound)")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="DNS override updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_dns_override failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_dns_override(self, uuid: str) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
             result = await self._api.delete_dns_override(uuid, force=self._direct_write_force)
-            await self._api.apply_dns_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dns_changes, "DNS (Unbound)")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="DNS override deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_dns_override failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_dns_domain_overrides(self) -> AdapterResult:
         """Return list of NormalizedDNSDomainOverride."""
@@ -1698,7 +2633,11 @@ class OPNsenseAdapter(BaseAdapter):
                     NormalizedDNSDomainOverride(
                         uuid=row.get("uuid", ""),
                         domain=row.get("domain", ""),
-                        server=row.get("server", ""),
+                        # Query Forwarding keeps the port apart; the page and the
+                        # write body use Unbound's ``server@port``.
+                        server=f"{row.get('server', '')}@{row['port']}"
+                        if row.get("port")
+                        else row.get("server", ""),
                         description=row.get("description", ""),
                         enabled=str(row.get("enabled", "1")) == "1",
                         raw=row,
@@ -1707,18 +2646,21 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"domain_overrides": overrides, "count": len(overrides)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_dns_domain_override(self, override: dict[str, Any]) -> AdapterResult:
         try:
             result = await self._api.add_dns_domain_override(
                 override, force=self._direct_write_force
             )
-            await self._api.apply_dns_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dns_changes, "DNS (Unbound)")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Domain override created")
         except Exception as exc:
             logger.exception("OPNsense create_dns_domain_override failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_dns_domain_override(
         self, uuid: str, override: dict[str, Any]
@@ -1728,13 +2670,16 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.update_dns_domain_override(
                 uuid, override, force=self._direct_write_force
             )
-            await self._api.apply_dns_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dns_changes, "DNS (Unbound)")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Domain override updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_dns_domain_override failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_dns_domain_override(self, uuid: str) -> AdapterResult:
         try:
@@ -1742,20 +2687,23 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.delete_dns_domain_override(
                 uuid, force=self._direct_write_force
             )
-            await self._api.apply_dns_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_dns_changes, "DNS (Unbound)")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Domain override deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_dns_domain_override failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_unbound_status(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_unbound_status())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN — WireGuard (CRUD)
@@ -1783,7 +2731,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense get_wireguard_status failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_wireguard_servers(self) -> AdapterResult:
         """Return list of NormalizedWireGuardServer.
@@ -1813,23 +2761,32 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"servers": servers, "count": len(servers)})
         except Exception as exc:
             logger.exception("OPNsense get_wireguard_servers failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_wireguard_server(self, uuid: str) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_wireguard_server(uuid))
+            # getServer carries the private key (privkey): masked, as on every read.
+            reply = redact_secrets(await self._api.get_wireguard_server(uuid))
+            return _held(reply, "server", "WireGuard server", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_wireguard_server(self, server: dict[str, Any]) -> AdapterResult:
         try:
-            result = await self._api.add_wireguard_server(server, force=self._direct_write_force)
+            body, public_key = wireguard_server_with_keys(server)
+            result = await self._api.add_wireguard_server(body, force=self._direct_write_force)
             await self._api.apply_wireguard_changes(force=self._direct_write_force)
+            if isinstance(result, dict):
+                result = {k: v for k, v in result.items() if k != "privkey"}
+                result["public_key"] = public_key
             return AdapterResult.ok(data=result, message="WireGuard server created")
+        except NotInEffectError as exc:
+            logger.warning("OPNsense %s: WireGuard server refused: %s", self.host, exc)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense create_wireguard_server failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_wireguard_server(self, uuid: str, server: dict[str, Any]) -> AdapterResult:
         try:
@@ -1840,10 +2797,13 @@ class OPNsenseAdapter(BaseAdapter):
             await self._api.apply_wireguard_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="WireGuard server updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        except NotInEffectError as exc:
+            logger.warning("OPNsense %s: WireGuard server refused: %s", self.host, exc)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_wireguard_server failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_wireguard_server(self, uuid: str) -> AdapterResult:
         try:
@@ -1852,10 +2812,10 @@ class OPNsenseAdapter(BaseAdapter):
             await self._api.apply_wireguard_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="WireGuard server deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_wireguard_server failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_wireguard_peers(self) -> AdapterResult:
         """Return list of NormalizedWireGuardPeer.
@@ -1896,23 +2856,26 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"peers": peers, "count": len(peers)})
         except Exception as exc:
             logger.exception("OPNsense get_wireguard_peers failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_wireguard_peer(self, uuid: str) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_wireguard_peer(uuid))
+            return _held(await self._api.get_wireguard_peer(uuid), "client", "WireGuard peer", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_wireguard_peer(self, peer: dict[str, Any]) -> AdapterResult:
         try:
             result = await self._api.add_wireguard_peer(peer, force=self._direct_write_force)
             await self._api.apply_wireguard_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="WireGuard peer created")
+        except NotInEffectError as exc:
+            logger.warning("OPNsense %s: WireGuard peer refused: %s", self.host, exc)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense create_wireguard_peer failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_wireguard_peer(self, uuid: str, peer: dict[str, Any]) -> AdapterResult:
         try:
@@ -1923,10 +2886,13 @@ class OPNsenseAdapter(BaseAdapter):
             await self._api.apply_wireguard_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="WireGuard peer updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        except NotInEffectError as exc:
+            logger.warning("OPNsense %s: WireGuard peer refused: %s", self.host, exc)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_wireguard_peer failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_wireguard_peer(self, uuid: str) -> AdapterResult:
         try:
@@ -1935,17 +2901,19 @@ class OPNsenseAdapter(BaseAdapter):
             await self._api.apply_wireguard_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="WireGuard peer deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_wireguard_peer failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_wireguard_handshakes(self) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_wireguard_handshakes())
+            return AdapterResult.ok(
+                data=_wireguard_peers(await self._api.get_wireguard_handshakes())
+            )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN — OpenVPN (CRUD)
@@ -1972,23 +2940,35 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_openvpn_instance(self, uuid: str) -> AdapterResult:
+        """The instance, flat: 26.7's getter nests it under ``instance`` with each
+        option field as a choice list (``{"udp": {"selected": 1}, ...}``), which the
+        brain's OpenVPN import read as missing (it took udp and 1194 whatever the
+        instance was; recorded on the lab box)."""
         try:
-            return AdapterResult.ok(data=await self._api.get_openvpn_instance(uuid))
+            reply = await self._api.get_openvpn_instance(uuid)
+            held = _held(reply, "instance", "OpenVPN instance", uuid)
+            if not held.success:
+                return held
+            return AdapterResult.ok(data=_flat_item(reply["instance"]))
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_openvpn_instance(self, instance: dict[str, Any]) -> AdapterResult:
         try:
-            result = await self._api.add_openvpn_instance(instance, force=self._direct_write_force)
+            # An EMPTY vpnid makes OPNsense pick the first free one (its VPNIdField,
+            # legacy servers' ids reserved); a body without it is refused ("A value is
+            # required", lab 26.7).
+            body = {"vpnid": "", **instance}
+            result = await self._api.add_openvpn_instance(body, force=self._direct_write_force)
             await self._api.apply_openvpn_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="OpenVPN instance created")
         except Exception as exc:
             logger.exception("OPNsense create_openvpn_instance failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_openvpn_instance(self, uuid: str, instance: dict[str, Any]) -> AdapterResult:
         try:
@@ -1999,10 +2979,10 @@ class OPNsenseAdapter(BaseAdapter):
             await self._api.apply_openvpn_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="OpenVPN instance updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_openvpn_instance failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_openvpn_instance(self, uuid: str) -> AdapterResult:
         try:
@@ -2011,17 +2991,17 @@ class OPNsenseAdapter(BaseAdapter):
             await self._api.apply_openvpn_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="OpenVPN instance deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_openvpn_instance failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_openvpn_sessions(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_openvpn_sessions())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def kill_openvpn_session(self, session_id: str) -> AdapterResult:
         try:
@@ -2041,14 +3021,62 @@ class OPNsenseAdapter(BaseAdapter):
                 from fastapi import HTTPException
 
                 raise HTTPException(400, detail="invalid openvpn_session_id format")
-            result = await self._api.kill_openvpn_session(
-                session_id,
-                force=self._direct_write_force,
+            # The page sends the session row's ``id`` (``<server>_<address:port>``,
+            # OPNsense's searchSessions) or its common name; killSession needs the
+            # server and the client apart, so the row is looked up first.
+            rows = self._rows(await self._api.get_openvpn_sessions())
+            found = [
+                r
+                for r in rows
+                if isinstance(r, dict)
+                and r.get("is_client")
+                and session_id
+                in (str(r.get("id")), str(r.get("real_address")), str(r.get("common_name")))
+            ]
+            if not found:
+                return AdapterResult.fail(
+                    f"No OpenVPN client {session_id} is connected to this OPNsense; "
+                    "nothing was ended.",
+                    error_code="NOT_FOUND",
+                )
+            if len(found) > 1:
+                return AdapterResult.fail(
+                    f"{len(found)} OpenVPN sessions match {session_id}; end one by its "
+                    "session (server and address). Nothing was ended.",
+                    error_code="CONFLICT",
+                )
+            row = found[0]
+            address = str(row.get("real_address") or "")
+            server_id = str(row.get("id") or "").split("_", 1)[0]
+            common_name = str(row.get("common_name") or "")
+            by = "address"
+            try:
+                result = await self._api.kill_openvpn_session(
+                    server_id, address, force=self._direct_write_force
+                )
+            except OPNsenseNotFoundError:
+                # OpenVPN does not match every address OPNsense lists (lab 26.7:
+                # ``udp6:127.0.0.1:6475`` is not found), so OPNsense's own sessions
+                # page then ends the session by the client's common name; so does
+                # FreeSDN. That ends every session of that name on this server.
+                if not common_name:
+                    raise
+                by = "common_name"
+                result = await self._api.kill_openvpn_session(
+                    server_id, common_name, force=self._direct_write_force
+                )
+            who = common_name or address
+            return AdapterResult.ok(
+                data={**result, "server_id": server_id, "address": address, "by": by},
+                message=(
+                    f"Ended the OpenVPN session of {who} ({address}). A client set to "
+                    "reconnect comes back; revoke its certificate or disable its user to "
+                    "keep it out."
+                ),
             )
-            return AdapterResult.ok(data=result, message="OpenVPN session killed")
         except Exception as exc:
             logger.exception("OPNsense kill_openvpn_session failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN — Aggregate (convenience)
@@ -2073,32 +3101,53 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN — IPsec
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_ipsec_tunnels(self) -> AdapterResult:
+        """The legacy tunnel table's phase 1 and 2 rows, then each IPsec
+        Connection and its children (``ipsec_reads``), with whether each is up."""
         try:
-            import asyncio
-
-            phase1_raw, phase2_raw = await asyncio.gather(
+            (
+                phase1_raw,
+                phase2_raw,
+                connections_raw,
+                children_raw,
+                sessions_raw,
+            ) = await asyncio.gather(
                 self._api.get_ipsec_tunnels(),
                 self._api.get_ipsec_phase2(),
+                self._api.get_ipsec_connections(),
+                self._api.get_ipsec_children(),
+                self._api.get_ipsec_sessions(),
             )
             # Unwrap paginated search results to plain lists
             phase1 = self._rows(phase1_raw) if isinstance(phase1_raw, dict) else phase1_raw
             phase2 = self._rows(phase2_raw) if isinstance(phase2_raw, dict) else phase2_raw
+            connections = aggregate_inventory.complete_rows(connections_raw, identity="uuid")
+            children = aggregate_inventory.complete_rows(children_raw, identity="uuid")
+            up = ipsec_reads.connected(aggregate_inventory.complete_rows(sessions_raw))
+            installed: set[str] = set()
+            for row in connections:
+                if row["uuid"] in up:
+                    child_sessions = await self._api.get_ipsec_child_sessions(row["uuid"])
+                    installed |= ipsec_reads.installed(
+                        aggregate_inventory.complete_rows(child_sessions)
+                    )
             return AdapterResult.ok(
                 data={
-                    "phase1": phase1 if isinstance(phase1, list) else [],
-                    "phase2": phase2 if isinstance(phase2, list) else [],
+                    "phase1": (phase1 if isinstance(phase1, list) else [])
+                    + ipsec_reads.connection_rows(connections, up),
+                    "phase2": (phase2 if isinstance(phase2, list) else [])
+                    + ipsec_reads.child_rows(children, installed),
                 }
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_ipsec_status(self) -> AdapterResult:
         try:
@@ -2107,7 +3156,7 @@ class OPNsenseAdapter(BaseAdapter):
                 self._api.get_ipsec_spd(),
             )
             # Unwrap paginated search results to plain lists
-            sad = aggregate_inventory.complete_rows(sad_raw)
+            sad = aggregate_inventory.sad_rows(sad_raw)
             spd = aggregate_inventory.complete_rows(spd_raw)
             return AdapterResult.ok(
                 data={
@@ -2117,7 +3166,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def connect_ipsec_tunnel(self, uuid: str) -> AdapterResult:
         try:
@@ -2125,10 +3174,10 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.connect_ipsec_tunnel(uuid, force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="IPsec tunnel connecting")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense connect_ipsec_tunnel failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def disconnect_ipsec_tunnel(self, uuid: str) -> AdapterResult:
         try:
@@ -2136,10 +3185,10 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.disconnect_ipsec_tunnel(uuid, force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="IPsec tunnel disconnecting")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense disconnect_ipsec_tunnel failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def apply_ipsec_changes(self) -> AdapterResult:
         try:
@@ -2147,7 +3196,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message="IPsec reconfigured")
         except Exception as exc:
             logger.exception("OPNsense apply_ipsec_changes failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN Orchestration — push / remove tunnel config
@@ -2168,9 +3217,11 @@ class OPNsenseAdapter(BaseAdapter):
 
         ``device_id`` is unused for OPNsense (it's the firewall itself).
         """
-        vpn_type = (config.get("vpn_type") or "wireguard").lower()
+        vpn_type = pushed_vpn_type(config)
 
         try:
+            if vpn_type == "wireguard" and is_tunnel_side(config):
+                return await self._push_wireguard_link(config)
             if vpn_type == "wireguard":
                 return await self._push_wireguard(config)
             elif vpn_type == "openvpn":
@@ -2188,15 +3239,28 @@ class OPNsenseAdapter(BaseAdapter):
                 )
         except Exception as exc:
             logger.exception("Failed to push VPN config")
+            if push_unsettled(exc, made=False):
+                unsettled = AdapterResult.fail(
+                    f"{type(exc).__name__}; the answer was lost, so the tunnel may be on "
+                    "this OPNsense: check it",
+                    error_code=OUTCOME_UNKNOWN,
+                )
+                if isinstance(exc, OPNsenseUnusableIdError):
+                    # Kept with the change: its removal must not look for the instance
+                    # by its description.
+                    unsettled.data = {UNUSABLE_ID: True}
+                return unsettled
             return AdapterResult.fail(
                 type(exc).__name__,
                 error_code="VPN_PUSH_FAILED",
             )
 
     async def _push_wireguard(self, config: dict[str, Any]) -> AdapterResult:
-        """Create WireGuard server and/or peer from tunnel config."""
-        server_cfg = config.get("server", {})
-        peer_cfg = config.get("peer", {})
+        """Create WireGuard server and/or peer from tunnel config, each named with
+        the tunnel's mark so ``remove_vpn_config`` finds them again."""
+        tag = _tunnel_tag(config.get("tunnel_id"))
+        server_cfg = _tag_wireguard(config.get("server", {}), tag)
+        peer_cfg = _tag_wireguard(config.get("peer", {}), tag)
         if not server_cfg and not peer_cfg:
             # Tunnel templates are free-form, so a config with neither section is
             # common. This used to fall through to "WireGuard tunnel configured"
@@ -2209,6 +3273,7 @@ class OPNsenseAdapter(BaseAdapter):
         results: dict[str, Any] = {}
         errors: list[str] = []
         any_succeeded = False
+        unknown = False  # a create whose answer was lost: it may be on the box
 
         if server_cfg:
             try:
@@ -2218,11 +3283,27 @@ class OPNsenseAdapter(BaseAdapter):
                 )
                 results["server"] = srv_result
                 any_succeeded = True
+            except NotInEffectError as exc:
+                logger.warning("OPNsense %s: WireGuard server refused: %s", self.host, exc)
+                errors.append(f"Server creation failed: {exc}")
             except Exception as exc:
                 logger.exception("WireGuard server creation failed")
+                if push_unsettled(exc, made=False):
+                    # The server may be on the box: nothing more is made on top of it
+                    # (no peer, no apply) until someone has looked.
+                    failed = AdapterResult.fail(
+                        f"Server creation failed: {type(exc).__name__}; no peer was made and "
+                        "nothing was applied" + UNSETTLED_SIDE,
+                        error_code=OUTCOME_UNKNOWN,
+                    )
+                    failed.data = results
+                    return failed
                 errors.append(f"Server creation failed: {type(exc).__name__}")
 
-        if peer_cfg:
+        # A requested part refused: nothing more is made, and nothing applied (a
+        # server without its peer, or a peer without its server, put a half-made side
+        # in effect). What was made is named for its removal.
+        if peer_cfg and not errors:
             try:
                 peer_result = await self._api.add_wireguard_peer(
                     peer_cfg,
@@ -2230,13 +3311,38 @@ class OPNsenseAdapter(BaseAdapter):
                 )
                 results["peer"] = peer_result
                 any_succeeded = True
+            except NotInEffectError as exc:
+                logger.warning("OPNsense %s: WireGuard peer refused: %s", self.host, exc)
+                errors.append(f"Peer creation failed: {exc}")
             except Exception as exc:
                 logger.exception("WireGuard peer creation failed")
                 errors.append(f"Peer creation failed: {type(exc).__name__}")
+                unknown = unknown or push_unsettled(exc, made=False)
 
-        # Only apply changes if at least one operation succeeded
-        if any_succeeded:
-            await self._api.apply_wireguard_changes(force=self._direct_write_force)
+        if unknown:
+            # The peer may be on the box beside what was made: nothing is applied (that
+            # would put a half-made side in effect) until someone has looked.
+            failed = AdapterResult.fail(
+                "; ".join(errors) + "; nothing was applied" + UNSETTLED_SIDE,
+                error_code=OUTCOME_UNKNOWN,
+                message=("Created before the failure: " + ", ".join(results)) if results else None,
+            )
+            failed.data = results
+            return failed
+
+        # Applied only when every requested part was made.
+        if any_succeeded and not errors:
+            try:
+                await self._api.apply_wireguard_changes(force=self._direct_write_force)
+            except Exception as exc:
+                logger.exception("OPNsense %s: applying the WireGuard changes failed", self.host)
+                failed = AdapterResult.fail(
+                    f"OPNsense saved {', '.join(results)}, then applying it failed "
+                    f"({type(exc).__name__})" + UNSETTLED_SIDE,
+                    error_code=OUTCOME_UNKNOWN,
+                )
+                failed.data = results
+                return failed
 
         if errors:
             # Any requested part that failed leaves the tunnel incomplete, even
@@ -2244,14 +3350,143 @@ class OPNsenseAdapter(BaseAdapter):
             # come back as success, and orchestration marked the tunnel active.
             # ``data`` names what was created, so it can be found and removed.
             failed = AdapterResult.fail(
-                "; ".join(errors),
-                error_code="WIREGUARD_PUSH_PARTIAL" if any_succeeded else "WIREGUARD_PUSH_FAILED",
+                "; ".join(errors) + ("; nothing was applied" if any_succeeded else ""),
+                error_code="WIREGUARD_PUSH_PARTIAL"
+                if any_succeeded
+                else (OUTCOME_UNKNOWN if unknown else "WIREGUARD_PUSH_FAILED"),
                 message=("Created before the failure: " + ", ".join(results)) if results else None,
             )
             failed.data = results
             return failed
 
         return AdapterResult.ok(data=results, message="WireGuard tunnel configured")
+
+    async def _push_wireguard_link(self, config: dict[str, Any]) -> AdapterResult:
+        """One side of a site-to-site WireGuard tunnel (``app.adapters.wireguard_link``),
+        made as an instance and a peer whose ``servers`` names it (on 26.7 that ties
+        them: the instance then lists the peer), both named with the tunnel's mark so
+        ``remove_vpn_config`` finds them. When OPNsense refuses the peer, the
+        instance made for it is deleted again.
+
+        A push replaces the side an earlier push made for the same tunnel (after
+        generate-keys made new keys, or a retry): otherwise a second instance on the
+        same port and a second peer would sit beside the first. WireGuard being off is
+        checked before the earlier side goes, and a failure after it went says so."""
+        try:
+            side = tunnel_side(config)
+        except TunnelSideError as exc:
+            return AdapterResult.fail(f"{exc}, so nothing was pushed", error_code="INVALID_CONFIG")
+        name = side.name
+        replaced: list[str] = []
+        replace_done = False  # the earlier side, if any, is gone in full
+        made = False  # part of this side is on the box and was not removed again
+        unsettled = False
+        apply_sent = False  # the apply that would take this side in effect was sent
+
+        try:
+            await self._api.refuse_wireguard_off()
+            await self._remove_wireguard_link(name, replaced)
+            replace_done = True
+            server = await self._api.add_wireguard_server(
+                {
+                    "enabled": "1",
+                    "name": name,
+                    "privkey": side.private_key,
+                    "pubkey": side.public_key,
+                    "port": str(side.listen_port),
+                    "mtu": "" if side.mtu is None else str(side.mtu),
+                },
+                force=self._direct_write_force,
+            )
+            server_uuid = str(_as_dict(server).get("uuid") or "")
+            made = True
+            try:
+                peer = await self._api.add_wireguard_peer(
+                    {
+                        "enabled": "1",
+                        "name": name,
+                        "pubkey": side.peer_public_key,
+                        "tunneladdress": ",".join(side.networks),
+                        "serveraddress": side.peer_host,
+                        "serverport": side.peer_port,
+                        "keepalive": "" if side.keepalive is None else str(side.keepalive),
+                        "servers": server_uuid,
+                    },
+                    force=self._direct_write_force,
+                )
+            except Exception:
+                if server_uuid:
+                    try:
+                        # The server this push made goes again: the apply then made
+                        # nothing (``undoing_own_writes``).
+                        with undoing_own_writes(1):
+                            await self._api.delete_wireguard_server(
+                                server_uuid, force=self._direct_write_force
+                            )
+                        made = False
+                    except Exception:  # noqa: BLE001 - the side stays half made: said below
+                        pass
+                raise
+            apply_sent = True
+            await self._api.apply_wireguard_changes(force=self._direct_write_force)
+        except NotInEffectError as exc:
+            logger.warning("OPNsense %s: WireGuard tunnel refused: %s", self.host, exc)
+            unsettled = push_unsettled(exc, made=made)
+            if not replaced and not unsettled:
+                return AdapterResult.fail(str(exc), error_code="WIREGUARD_PUSH_FAILED")
+            failure = f"OPNsense did not take the tunnel ({type(exc).__name__})"
+        except Exception as exc:
+            logger.exception("OPNsense %s: WireGuard tunnel push failed", self.host)
+            unsettled = push_unsettled(exc, made=made)
+            failure = f"OPNsense did not take the tunnel ({type(exc).__name__})"
+        else:
+            return AdapterResult.ok(
+                data={
+                    "server": server_uuid,
+                    "peer": str(_as_dict(peer).get("uuid") or ""),
+                    "name": name,
+                    "public_key": side.public_key,
+                    "replaced": replaced,
+                },
+                message=f"WireGuard tunnel {name} configured"
+                + (", replacing the side pushed before" if replaced else "")
+                + f": listening on {side.listen_port}",
+            )
+        applied = True
+        if replaced and (apply_sent or unsettled):
+            # The apply was sent and did not come back done, or part of the new side
+            # may be on the box: nothing more is sent (an apply would put that part in
+            # effect), and the removed side may still be running.
+            applied = False
+        elif replaced and not replace_done:
+            # The earlier side was removed only in part: an apply would put that part
+            # in effect. Nothing more is sent.
+            applied = False
+        elif replaced:
+            try:  # the box drops the removed side too
+                await self._api.apply_wireguard_changes(force=self._direct_write_force)
+            except Exception:  # noqa: BLE001 - said below
+                applied = False
+        note, unsure = replaced_note(
+            "OPNsense", replaced, complete=replace_done, applied=applied, clean=not unsettled
+        )
+        failure += note
+        if unsettled or unsure:
+            return AdapterResult.fail(failure + UNSETTLED_SIDE, error_code=OUTCOME_UNKNOWN)
+        return AdapterResult.fail(failure, error_code="WIREGUARD_PUSH_FAILED")
+
+    async def _remove_wireguard_link(self, name: str, removed: list[str]) -> None:
+        """Delete the peers, then the instances, named ``name`` (one tunnel side),
+        adding each to ``removed`` as it goes."""
+        for kind in ("peer", "server"):
+            listed = await getattr(self._api, f"get_wireguard_{kind}s")()
+            for row in self._all_rows(listed, f"WireGuard {kind}", "name"):
+                uuid = str(row.get("uuid") or "")
+                if uuid and row.get("name") == name:
+                    await getattr(self._api, f"delete_wireguard_{kind}")(
+                        uuid, force=self._direct_write_force
+                    )
+                    removed.append(f"wg_{kind}:{uuid}")
 
     async def _push_openvpn(self, config: dict[str, Any]) -> AdapterResult:
         """Create OpenVPN instance from tunnel config."""
@@ -2261,12 +3496,29 @@ class OPNsenseAdapter(BaseAdapter):
                 "No OpenVPN instance config provided",
                 error_code="MISSING_CONFIG",
             )
+        mark = _ovpn_mark(config.get("tunnel_id"))
+        if mark:
+            # The tunnel's id in the description: remove_vpn_config finds it there.
+            instance_cfg = {
+                **instance_cfg,
+                "description": f"{instance_cfg.get('description') or ''} {mark}".strip(),
+            }
 
         result = await self._api.add_openvpn_instance(
             instance_cfg,
             force=self._direct_write_force,
         )
-        await self._api.apply_openvpn_changes(force=self._direct_write_force)
+        try:
+            await self._api.apply_openvpn_changes(force=self._direct_write_force)
+        except Exception as exc:
+            logger.exception("OPNsense %s: applying the OpenVPN instance failed", self.host)
+            failed = AdapterResult.fail(
+                f"OPNsense saved the OpenVPN instance, then applying it failed "
+                f"({type(exc).__name__}); it may be running: check this OPNsense",
+                error_code=OUTCOME_UNKNOWN,
+            )
+            failed.data = result
+            return failed
 
         return AdapterResult.ok(
             data=result,
@@ -2277,6 +3529,10 @@ class OPNsenseAdapter(BaseAdapter):
         self,
         device_id: str,
         tunnel_id: str,
+        vpn_type: str | None = None,
+        *,
+        made: Collection[str] = (),
+        made_wireguard: Collection[str] | None = None,
     ) -> AdapterResult:
         """
         Remove VPN tunnel config from OPNsense.
@@ -2291,69 +3547,335 @@ class OPNsenseAdapter(BaseAdapter):
             Device identifier (unused for OPNsense — it IS the device).
         tunnel_id : str
             FreeSDN VPN tunnel UUID to search for and remove.
+        vpn_type : str | None
+            Only the service a push of this type writes (the undo of that push,
+            ``pushed_vpn_type``); None, every service (a teardown).
+        made : Collection[str]
+            The ids FreeSDN's pushes of this side gave what they made (an OpenVPN
+            instance's uuid, a WireGuard instance's and peer's, from the push's answer
+            or its ledger row). A saved instance with one of them is the side's
+            whatever its description says now, and so is a running one no longer
+            saved: an OpenVPN instance is never taken as the side's by its
+            description alone. The undo of a WireGuard push
+            (``vpn_type`` given) removes the WireGuard objects it names only.
+        made_wireguard : Collection[str] | None
+            For a teardown: the ids every WireGuard push of this side recorded for the
+            instance and peer it made, or None when one of them recorded none. Given,
+            the teardown removes those objects only, still carrying the tunnel's mark:
+            an operator's copy keeping the name was removed with the side.
+            One carrying the mark that no push recorded is left, as an error
+            of the removal.
+
+        With nothing of the tunnel saved on WireGuard or OpenVPN, that service is
+        applied only when it runs the side by its name (``AdapterBase.remove_vpn_config``).
         """
+        if not str(tunnel_id or "").strip():
+            # Every name and description holds the empty string.
+            return AdapterResult.fail(
+                "No tunnel id to find the tunnel by; nothing was removed",
+                error_code="INVALID_IDENTIFIER",
+            )
+        if vpn_type is not None and vpn_type.lower() not in ("wireguard", "openvpn"):
+            # No service of that type is pushed here, so none is removed: an undo
+            # asked for one must not read as done.
+            return AdapterResult.fail(
+                f"VPN type '{vpn_type}' is not pushed to OPNsense; nothing was removed",
+                error_code="UNSUPPORTED_VPN_TYPE",
+            )
+        wireguard = vpn_type is None or vpn_type.lower() == "wireguard"
+        openvpn = vpn_type is None or vpn_type.lower() == "openvpn"
+        from app.adapters.opnsense.client import _UNSTORABLE_ID
+
+        if any(
+            not (isinstance(i, str) and i and i == i.strip()) or _UNSTORABLE_ID.search(i)
+            for i in (*made, *(made_wireguard or ()))
+        ):
+            # An id written otherwise than OPNsense names an instance proves nothing, as
+            # in a create's answer: trimmed, ``" u1 "`` took ``u1``, another instance,
+            # for the side's; nor does one the ledger could
+            # have changed when it stored it (a NUL, a lone surrogate, U+FFFD:).
+            return AdapterResult.fail(
+                "OPNsense did not remove the tunnel: an id its push recorded is not "
+                "written as OPNsense names an instance, so FreeSDN cannot tell which is "
+                "the side's; nothing was removed. Check the gateway",
+                error_code="UNCLEAR_PUSH_ID",
+            )
+        made_ids = set(made)
         removed: list[str] = []
         errors: list[str] = []
+        unknown = False  # a delete whose answer was lost: it may be gone or not
+
+        def _partly(why: str) -> AdapterResult:
+            # Part of the tunnel went, or its state is unknown: never a clean answer.
+            failed = AdapterResult.fail(
+                f"OPNsense did not remove the tunnel ({why})"
+                + removal_unsettled("OPNsense", removed),
+                error_code=OUTCOME_UNKNOWN,
+            )
+            failed.data = {"removed": removed, "tunnel_id": tunnel_id}
+            return failed
 
         try:
-            # ── WireGuard servers ────────────────────────────────────
-            try:
-                wg_servers = await self._api.get_wireguard_servers()
-                for row in self._rows(wg_servers):
-                    desc = str(row.get("name", "")) + str(row.get("tunneladdress", ""))
-                    if tunnel_id in desc or tunnel_id in str(row.get("uuid", "")):
-                        uuid = row.get("uuid", "")
-                        if uuid:
-                            await self._api.delete_wireguard_server(
-                                uuid,
-                                force=self._direct_write_force,
+            # What push_vpn_config made carries the tunnel's mark: a WireGuard name
+            # ending in ``-<tag>``, an OpenVPN description holding the tunnel id.
+            # Before, push used the template's names as they were and this search
+            # for the tunnel id found nothing: deleting a tunnel (or undoing a
+            # failed push) answered "may already be removed" and left it on the
+            # firewall. Only the mark counts: an instance or peer that merely holds
+            # the tunnel's id in its name or uuid ("Replacement for <id>") is not the
+            # push's, and no push ever named one that way (G10-12).
+            tag = _tunnel_tag(tunnel_id)
+            mark = _ovpn_mark(tunnel_id)
+
+            def ours(row: dict[str, Any]) -> bool:
+                return pushed_name(row.get("name"))
+
+            def pushed_name(name: Any) -> bool:
+                # The name push_vpn_config gave a WireGuard instance or peer.
+                return (
+                    bool(tag)
+                    and isinstance(name, str)
+                    and (name == tag or name.endswith(f"-{tag}"))
+                )
+
+            if wireguard and vpn_type is not None and not made_ids:
+                # The undo of a push removes what that push made, by the ids its
+                # answer gave them: by the tunnel's tag it removed an earlier push's
+                # peer too. Without them it cannot tell,
+                # and applying WireGuard for a side still running would put someone
+                # else's saved change in effect (joint): nothing is done.
+                return AdapterResult.fail(
+                    "OPNsense did not undo the push: its answer names nothing it "
+                    "made, so FreeSDN cannot tell the push's WireGuard instance and "
+                    "peer from an earlier one's; nothing was removed. Check the gateway",
+                    error_code="UNCLEAR_PUSH_ID",
+                )
+            if wireguard:
+                # Both saved searches are read whole before either kind is deleted: judged
+                # apart, a complete peer search deleted the side's peer and applied
+                # WireGuard while the server search was incomplete.
+                wg_rows: dict[str, list[dict[str, Any]]] = {}
+                for label, what, fetch in (
+                    ("server", "WireGuard instance", self._api.get_wireguard_servers),
+                    ("peer", "WireGuard peer", self._api.get_wireguard_peers),
+                ):
+                    try:
+                        wg_rows[label] = self._all_rows(await fetch(), what, "name")
+                    except Exception as exc:
+                        # A search sends no write: its timeout or lost answer leaves
+                        # nothing of the removal unknown. Taken as a lost write, a
+                        # removal that had deleted nothing yet was recorded as an
+                        # unknown outcome (gate 10, tracked Medium).
+                        logger.exception("WireGuard %s search failed", label)
+                        errors.append(f"WireGuard {label} search: {_search_failure(exc)}")
+                # The undo of a push removes the objects its answer named
+                # (``old-<tag>`` beside the ``s2s-<tag>`` it replaced stays). A
+                # teardown whose pushes all recorded theirs removes those
+                # (by the mark alone, an operator's copy keeping the name went
+                # with the side); without them, what carries the mark.
+                undo = vpn_type is not None
+                recorded: set[str] | None = (
+                    made_ids if undo else (set(made_wireguard) if made_wireguard else None)
+                )
+
+                def taken(row: dict[str, Any]) -> bool:
+                    # An id the push's answer gave is the push's only while the object
+                    # still carries the tunnel's mark: a wrong id in an answer named an
+                    # unrelated object, and the undo deleted it.
+                    if recorded is not None:
+                        return str(row.get("uuid") or "") in recorded and ours(row)
+                    return ours(row)
+
+                def misnamed(row: dict[str, Any]) -> bool:
+                    return (
+                        recorded is not None
+                        and str(row.get("uuid") or "") in recorded
+                        and not ours(row)
+                    )
+
+                def unrecorded(row: dict[str, Any]) -> bool:
+                    # A teardown's: the mark without a recorded id cannot tell the
+                    # side's object from a copy of it.
+                    return (
+                        not undo
+                        and recorded is not None
+                        and ours(row)
+                        and str(row.get("uuid") or "") not in recorded
+                    )
+
+                if len(wg_rows) == 2:
+                    for label, delete in (
+                        ("server", self._api.delete_wireguard_server),
+                        ("peer", self._api.delete_wireguard_peer),
+                    ):
+                        try:
+                            for row in wg_rows[label]:
+                                if misnamed(row):
+                                    errors.append(
+                                        f"WireGuard {label} {row.get('uuid')}: the push's "
+                                        "answer named it, and it does not carry this "
+                                        "tunnel's mark; it was not removed"
+                                    )
+                                    continue
+                                if unrecorded(row):
+                                    errors.append(
+                                        f"WireGuard {label} {row.get('uuid')}: it carries "
+                                        "this tunnel's mark, and no push of the side made "
+                                        "it; it was not removed. Check the gateway"
+                                    )
+                                    continue
+                                if taken(row):
+                                    uuid = row.get("uuid", "")
+                                    if uuid:
+                                        await delete(uuid, force=self._direct_write_force)
+                                        removed.append(f"wg_{label}:{uuid}")
+                        except Exception as exc:
+                            logger.exception("WireGuard %s removal failed", label)
+                            errors.append(f"WireGuard {label} search: {_search_failure(exc)}")
+                            unknown = unknown or answer_lost(exc)
+
+                # Apply WireGuard's changes when anything was removed, or when it
+                # still runs a side the saved configuration no longer has: an earlier
+                # removal deleted it, then its apply failed. 26.7 lists a running
+                # instance as an ``interface`` row named in ``ifname``, and each of
+                # its peers as a ``peer`` row named in ``name`` (its ``ifname`` is its
+                # instance's): a row is told apart by its own name only
+                # (an unnamed peer passed by its instance's name).
+                def wg_side(row: dict[str, Any], _rows: list[dict[str, Any]]) -> bool | None:
+                    key = {"interface": "ifname", "peer": "name"}.get(str(row.get("type")))
+                    name = row.get(key) if key else None
+                    if not isinstance(name, str) or not name.strip():
+                        return None
+                    return pushed_name(name)
+
+                # Never while a WireGuard search or removal failed: a side removed
+                # in part (its server gone, its peer still saved) was applied before
+                # the removal said it was unsettled. The
+                # running side stays as it was, for the operator.
+                if not any(e.startswith("WireGuard") for e in errors) and (
+                    any(r.startswith("wg_") for r in removed)
+                    or await self._apply_unsaved(
+                        "WireGuard", self._api.get_wireguard_handshakes, wg_side, errors
+                    )
+                ):
+                    await self._api.apply_wireguard_changes(force=self._direct_write_force)
+
+            if openvpn:
+                # ── OpenVPN instances ────────────────────────────────────
+                saved_ovpn: set[str] = set()
+                searching = True
+                try:
+                    ovpn_instances = await self._api.get_openvpn_instances()
+                    searching = False
+                    for row in self._all_rows(ovpn_instances, "OpenVPN instance", "description"):
+                        saved_ovpn.add(str(row["uuid"]))
+                        description = row.get("description")
+                        # With the ids the push made, those instances only: anyone can
+                        # write the tunnel's mark, and an operator's replacement
+                        # described "Replacement for [FreeSDN tunnel ...]" was deleted
+                        # with the side. A push recorded before
+                        # its ids were is still found by its mark, at the end of its
+                        # description as a push writes it, never by the tunnel's id
+                        # anywhere in it: another tunnel's instance described
+                        # "Replacement for <id>" went with a WireGuard-only tunnel.
+                        # One whose description cannot tell (the mark edited, or
+                        # beside another tunnel's) was taken before; skipped, the
+                        # teardown said done and it stayed:
+                        # it is an error of the removal, for the operator.
+                        owner = (
+                            str(row["uuid"]) in made_ids
+                            if made_ids
+                            else _ovpn_owner(
+                                description if isinstance(description, str) else "", mark
                             )
-                            removed.append(f"wg_server:{uuid}")
-            except Exception as exc:
-                logger.exception("WireGuard server search failed")
-                errors.append(f"WireGuard server search: {type(exc).__name__}")
-
-            # ── WireGuard peers ──────────────────────────────────────
-            try:
-                wg_peers = await self._api.get_wireguard_peers()
-                for row in self._rows(wg_peers):
-                    desc = str(row.get("name", "")) + str(row.get("tunneladdress", ""))
-                    if tunnel_id in desc or tunnel_id in str(row.get("uuid", "")):
-                        uuid = row.get("uuid", "")
-                        if uuid:
-                            await self._api.delete_wireguard_peer(
-                                uuid,
-                                force=self._direct_write_force,
+                        )
+                        if owner is None:
+                            errors.append(
+                                f"OpenVPN instance {row['uuid']}: its description carries "
+                                "this tunnel's mark, edited or beside another tunnel's, so "
+                                "FreeSDN cannot tell it is the side's; check the gateway"
                             )
-                            removed.append(f"wg_peer:{uuid}")
-            except Exception as exc:
-                logger.exception("WireGuard peer search failed")
-                errors.append(f"WireGuard peer search: {type(exc).__name__}")
+                            continue
+                        if owner:
+                            uuid = row.get("uuid", "")
+                            if uuid:
+                                await self._api.delete_openvpn_instance(
+                                    uuid,
+                                    force=self._direct_write_force,
+                                )
+                                removed.append(f"ovpn:{uuid}")
+                except Exception as exc:
+                    logger.exception("OpenVPN instance search failed")
+                    errors.append(f"OpenVPN instance search: {_search_failure(exc)}")
+                    # Only a delete's lost answer leaves the removal unknown; the
+                    # search before them sends no write.
+                    unknown = unknown or (not searching and answer_lost(exc))
 
-            # Apply WireGuard changes if anything was removed
-            if any(r.startswith("wg_") for r in removed):
-                await self._api.apply_wireguard_changes(force=self._direct_write_force)
+                # Apply OpenVPN's changes in the same two cases. A running instance
+                # whose id is a saved instance's is that instance, which is not the
+                # side (the side's own was deleted above): carrying the push's mark as
+                # well, it tells two stories, and FreeSDN cannot tell. One no longer
+                # saved is the side's by the id the push made (``made``); its
+                # description can only say that it is not (no mark of this tunnel's,
+                # ``_ovpn_owner``), never that it is: anyone can write the mark.
+                # Without the id, one that carries the mark, or no
+                # description at all, cannot be told apart, and neither can a row
+                # without a usable id: it may be the side's own, its description
+                # edited. A client's session (``is_client``,
+                # id ``<instance>_<address>``) is its instance's.
+                def ovpn_instance(row: dict[str, Any]) -> bool | None:
+                    description = row.get("description")
+                    owner = (
+                        _ovpn_owner(description or "", mark)
+                        if description is None or isinstance(description, str)
+                        else None
+                    )
+                    # As written: a running row naming ``" u1 "`` trimmed proved that
+                    # ``u1`` ran, and OpenVPN was applied.
+                    raw_id = row.get("id")
+                    row_id = raw_id if isinstance(raw_id, str) and raw_id == raw_id.strip() else ""
+                    if not row_id:
+                        return None
+                    if row_id in saved_ovpn:
+                        return False if owner is False else None
+                    if row_id and row_id in made_ids:
+                        return True
+                    if owner is False:
+                        return False if _named(row, "description") else None
+                    return None
 
-            # ── OpenVPN instances ────────────────────────────────────
-            try:
-                ovpn_instances = await self._api.get_openvpn_instances()
-                for row in self._rows(ovpn_instances):
-                    desc = str(row.get("description", "")) + str(row.get("role", ""))
-                    if tunnel_id in desc or tunnel_id in str(row.get("uuid", "")):
-                        uuid = row.get("uuid", "")
-                        if uuid:
-                            await self._api.delete_openvpn_instance(
-                                uuid,
-                                force=self._direct_write_force,
-                            )
-                            removed.append(f"ovpn:{uuid}")
-            except Exception as exc:
-                logger.exception("OpenVPN instance search failed")
-                errors.append(f"OpenVPN instance search: {type(exc).__name__}")
+                def ovpn_side(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool | None:
+                    if not row.get("is_client"):
+                        return ovpn_instance(row)
+                    parent = str(row.get("id") or "").partition("_")[0]
+                    if not parent:
+                        return None
+                    if parent in saved_ovpn:
+                        return False
+                    instance = next(
+                        (
+                            r
+                            for r in rows
+                            if not r.get("is_client") and str(r.get("id") or "") == parent
+                        ),
+                        None,
+                    )
+                    return None if instance is None else ovpn_instance(instance)
 
-            # Apply OpenVPN changes if anything was removed
-            if any(r.startswith("ovpn:") for r in removed):
-                await self._api.apply_openvpn_changes(force=self._direct_write_force)
+                # Never while an OpenVPN search or removal failed (one of two
+                # instances deleted, the other refused), as for WireGuard.
+                if not any(e.startswith("OpenVPN") for e in errors) and (
+                    any(r.startswith("ovpn:") for r in removed)
+                    or await self._apply_unsaved(
+                        "OpenVPN", self._api.get_openvpn_sessions, ovpn_side, errors
+                    )
+                ):
+                    await self._api.apply_openvpn_changes(force=self._direct_write_force)
+
+            if errors and (removed or unknown):
+                # Removed in part (a server gone, its peer still there), or a delete
+                # whose answer was lost: an undo must not count this as done.
+                return _partly("; ".join(errors))
 
             if removed:
                 return AdapterResult.ok(
@@ -2377,14 +3899,57 @@ class OPNsenseAdapter(BaseAdapter):
                 data={"removed": [], "tunnel_id": tunnel_id},
                 message="No matching VPN resources found — may already be removed",
             )
-        except (AdapterConnectionError, AdapterAuthenticationError):
+        except (AdapterConnectionError, AdapterAuthenticationError) as exc:
+            if removed:
+                return _partly(type(exc).__name__)
             raise
         except Exception as exc:
             logger.exception("Failed to remove VPN config")
+            if removed or answer_lost(exc):
+                # Deleted, then applying it failed; or the answer was lost.
+                return _partly(type(exc).__name__)
             return AdapterResult.fail(
                 type(exc).__name__,
                 error_code="VPN_REMOVE_FAILED",
             )
+
+    @staticmethod
+    async def _apply_unsaved(
+        what: str,
+        read: Callable[[], Awaitable[Any]],
+        side: Callable[[dict[str, Any], list[dict[str, Any]]], bool | None],
+        errors: list[str],
+    ) -> bool:
+        """Whether to apply ``what`` with nothing of the tunnel saved there: only when
+        it runs the side by its name. Applying puts every saved change of the service
+        into effect, someone else's too: a running state that cannot tell is an error
+        of the removal, and nothing is applied (no record of
+        FreeSDN's says enough to apply a whole service on a guess).
+
+        ``side``: whether a running row is the tunnel's side (True), another's (False)
+        or cannot be told apart (None); it gets the whole listing too. The listing is
+        checked complete before anything is decided from it; a read that fails, a
+        listing that is not complete and a row that cannot be told apart each say so,
+        and that nothing was applied."""
+        try:
+            answer = await read()
+        except Exception as exc:
+            logger.exception("%s running state read failed", what)
+            why = f"it could not be read ({_search_failure(exc)})"
+        else:
+            gap = _listing_gap(answer, "listing")
+            if gap:
+                why = gap
+            else:
+                rows: list[dict[str, Any]] = answer["rows"]
+                verdicts = [side(row, rows) for row in rows]
+                if True in verdicts:
+                    return True
+                if None not in verdicts:
+                    return False
+                why = "it runs a side FreeSDN cannot tell apart from this tunnel's"
+        errors.append(f"{what} running state: {why}; nothing was applied. Check the gateway")
+        return False
 
     # ═══════════════════════════════════════════════════════════════════════
     # Routing — Static Routes (CRUD) + Kernel Table
@@ -2402,30 +3967,36 @@ class OPNsenseAdapter(BaseAdapter):
                         network=row.get("network", ""),
                         gateway=row.get("gateway", ""),
                         description=row.get("descr", row.get("description", "")),
-                        enabled=str(row.get("disabled", "0")) != "1",
+                        # 26.7 answers ``enabled``; 26.1 and older ``disabled``.
+                        enabled=str(row["enabled"]) != "0"
+                        if "enabled" in row
+                        else str(row.get("disabled", "0")) != "1",
                         raw=row,
                     ).model_dump()
                 )
             return AdapterResult.ok(data={"routes": routes, "count": len(routes)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_static_route(self, uuid: str) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_static_route(uuid))
+            return _held(await self._api.get_static_route(uuid), "route", "static route", uuid)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_static_route(self, route: dict[str, Any]) -> AdapterResult:
         try:
             result = await self._api.add_static_route(route, force=self._direct_write_force)
-            await self._api.apply_route_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_route_changes, "its routes")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Static route created")
         except Exception as exc:
             logger.exception("OPNsense create_static_route failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def update_static_route(self, uuid: str, route: dict[str, Any]) -> AdapterResult:
         try:
@@ -2433,25 +4004,31 @@ class OPNsenseAdapter(BaseAdapter):
             result = await self._api.update_static_route(
                 uuid, route, force=self._direct_write_force
             )
-            await self._api.apply_route_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_route_changes, "its routes")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Static route updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_static_route failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def delete_static_route(self, uuid: str) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
             result = await self._api.delete_static_route(uuid, force=self._direct_write_force)
-            await self._api.apply_route_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_route_changes, "its routes")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(data=result, message="Static route deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_static_route failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_routing_table(self) -> AdapterResult:
         """Kernel routing table (NormalizedRoutingTable)."""
@@ -2482,7 +4059,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"routing_table": entries, "count": len(entries)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Gateway
@@ -2497,7 +4074,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=gateway_health(status, routing))
         except Exception as exc:
             logger.warning("OPNsense gateway health unavailable: %s", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Services
@@ -2529,7 +4106,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"services": services, "count": len(services)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def start_service(self, name: str) -> AdapterResult:
         try:
@@ -2540,7 +4117,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message=f"Service {name} started")
         except Exception as exc:
             logger.exception("OPNsense start_service failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def stop_service(self, name: str) -> AdapterResult:
         try:
@@ -2551,7 +4128,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message=f"Service {name} stopped")
         except Exception as exc:
             logger.exception("OPNsense stop_service failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def restart_service(self, name: str) -> AdapterResult:
         try:
@@ -2562,7 +4139,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message=f"Service {name} restarted")
         except Exception as exc:
             logger.exception("OPNsense restart_service failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # IDS / IPS — Suricata
@@ -2597,27 +4174,83 @@ class OPNsenseAdapter(BaseAdapter):
             raw = await self._api.get_ids_settings()
             ids_data = raw.get("ids", raw) if isinstance(raw, dict) else {}
             general = ids_data.get("general", ids_data)
+            # IDS model (OPNsense core stable/26.7): IPS is a capture ``mode``
+            # (netmap or divert; pcap only detects), not an ``ips`` flag; the
+            # matcher is ``MPMAlgo`` and promiscuous mode ``promisc``. Older
+            # names are still read. Interfaces are keys (``wan``), which a
+            # write needs, not labels.
+            mode = _selected_option(general.get("mode"))
             settings = NormalizedIDSSettings(
                 enabled=str(general.get("enabled", "0")) == "1",
-                ips_mode=str(general.get("ips", "0")) == "1",
-                interfaces=self._parse_opnsense_multi_select(general.get("interfaces", "")),
-                pattern_matcher=general.get("pattern_matcher", ""),
-                promiscuous_mode=str(general.get("promiscmode", "0")) == "1",
+                ips_mode=mode in _IDS_IPS_MODES or str(general.get("ips", "0")) == "1",
+                interfaces=_selected_keys(general.get("interfaces", "")),
+                pattern_matcher=_selected_option(
+                    general.get("MPMAlgo", general.get("pattern_matcher", ""))
+                ),
+                promiscuous_mode=str(general.get("promisc", general.get("promiscmode", "0")))
+                == "1",
                 home_networks=self._parse_opnsense_multi_select(general.get("homenet", "")),
             )
             return AdapterResult.ok(data=settings.model_dump())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def _current_ids_mode(self) -> str:
+        raw = await self._api.get_ids_settings()
+        ids_data = raw.get("ids", raw) if isinstance(raw, dict) else {}
+        general = ids_data.get("general", ids_data) if isinstance(ids_data, dict) else {}
+        return _selected_option(general.get("mode")) if isinstance(general, dict) else ""
 
     async def update_ids_settings(self, settings: dict[str, Any]) -> AdapterResult:
+        """``settings`` in OPNsense's shape, ``{"ids": {"general": {...}}}``
+        (``vendor_body(..., "ids_settings")``). ``mode: "ips"`` keeps the IPS
+        capture mode the firewall uses (netmap or divert), netmap otherwise."""
+        ids = settings.get("ids") if isinstance(settings, dict) else None
+        general = ids.get("general") if isinstance(ids, dict) else None
+        if not isinstance(general, dict):
+            # The API's shape posted here was ignored by OPNsense (it reads
+            # only ``ids``): refuse instead of answering "updated".
+            return AdapterResult.fail(
+                "OPNsense IDS settings go under ids.general", error_code="INVALID_CONFIG"
+            )
         try:
+            if general.get("mode") == "ips":
+                current = await self._current_ids_mode()
+                mode = current if current in _IDS_IPS_MODES else "netmap"
+                settings = {**settings, "ids": {**ids, "general": {**general, "mode": mode}}}
             result = await self._api.update_ids_settings(settings, force=self._direct_write_force)
             await self._api.apply_ids_changes(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="IDS settings updated")
+            # "stopped" is IDS turned on with Suricata not running: the apply
+            # started it and it did not come up (a rule or interface it rejects).
+            state = await self._ids_state(until=lambda s: s != "stopped")
+            if state == "stopped":
+                return AdapterResult.fail(
+                    "OPNsense saved and applied the IDS settings, but Suricata is not "
+                    "running. OPNsense logs why under Services > Intrusion Detection > "
+                    "Log File."
+                )
+            return AdapterResult.ok(
+                data={**result, "status": state} if isinstance(result, dict) else result,
+                message="IDS settings updated",
+            )
         except Exception as exc:
             logger.exception("OPNsense update_ids_settings failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def _ids_state(self, until: Callable[[str], bool] | None = None) -> str:
+        """IDS's state as OPNsense reports it: "running", "stopped" (turned on, not
+        running) or "disabled" (turned off). With ``until``, reads again a few times
+        until it holds."""
+        state = ""
+        for attempt in range(_IDS_SETTLE_READS if until else 1):
+            if attempt:
+                await asyncio.sleep(_IDS_SETTLE_S)
+            raw = await self._api.get_ids_status()
+            state = str(raw.get("status") or "").strip() if isinstance(raw, dict) else ""
+            if until is None or until(state):
+                break
+        return state
 
     async def get_ids_alerts(self, limit: int = 500) -> AdapterResult:
         """Return list of NormalizedIDSAlert.
@@ -2655,79 +4288,200 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"alerts": alerts, "count": len(alerts)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_ids_rulesets(self) -> AdapterResult:
+        """The rulesets OPNsense offers (``ids/settings/listRulesets``), as the IDS tab's
+        rows: ``name`` (its file), ``description``, ``enabled`` and ``downloaded`` (when
+        its file was last fetched; empty before the first download).
+
+        It read ``getRulesetproperties``, the ruleset-properties settings (``{"properties":
+        []}`` on the lab 26.7 box, 2026-12-07), so the tab never listed the 68 rulesets the
+        box offers.
+        """
         try:
-            return AdapterResult.ok(data=await self._api.get_ids_rulesets())
+            rows = await self._api.list_ids_rulesets()
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        rulesets = [
+            {
+                "name": str(row.get("filename") or ""),
+                "description": str(row.get("description") or ""),
+                "enabled": str(row.get("enabled")) == "1",
+                "downloaded": str(row.get("modified_local") or ""),
+                "documentation_url": str(row.get("documentation_url") or ""),
+            }
+            for row in rows
+        ]
+        return AdapterResult.ok(data={"rulesets": rulesets, "count": len(rulesets)})
 
     async def get_ids_rules(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_ids_rules())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
-    async def toggle_ids_rule(self, sid: str, enabled: bool) -> AdapterResult:
+    async def toggle_ids_rule(self, sid: str, enabled: bool | None = None) -> AdapterResult:
         try:
             from app.adapters.validation import validate_id
 
             validate_id(sid, label="ids_sid")
+            # An unknown SID raises (OPNsense answers an empty list, nothing changed).
             result = await self._api.toggle_ids_rule(sid, enabled, force=self._direct_write_force)
-            return AdapterResult.ok(data=result)
+            # toggleRule only edits the config; Suricata keeps the old rule set
+            # until the rules are reloaded (the GUI's Apply on the Rules tab).
+            # Direct writes take effect at once, like the firewall rule writes.
+            try:
+                await self._api.reload_ids_rules(force=self._direct_write_force)
+            except NotAppliedError:
+                # Lab 26.7: the reload is `installRules.py && pkill -USR2 suricata`;
+                # with Suricata not running (IDS turned off, the default) the signal
+                # fails ("Error (1)") although the change is saved. OPNsense installs
+                # the rules again whenever IDS is applied, so it takes effect then.
+                state = await self._ids_state()
+                if state == "running":
+                    raise
+                done = {True: "turned on", False: "turned off", None: "changed"}[enabled]
+                why = "IDS is turned off" if state == "disabled" else "Suricata is not running"
+                return AdapterResult.ok(
+                    data={**_as_dict(result), "reloaded": False, "status": state},
+                    message=(
+                        f"IDS rule {sid} {done} in OPNsense's settings. {why}, so nothing "
+                        "was reloaded: the rule takes effect when IDS is next applied."
+                    ),
+                )
+            return AdapterResult.ok(
+                data={**_as_dict(result), "reloaded": True},
+                message="IDS rule changed and rules reloaded",
+            )
         except Exception as exc:
             logger.exception("OPNsense toggle_ids_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
-    async def drop_ids_alert_log(self) -> AdapterResult:
+    async def drop_ids_alert_log(self, filename: str = "eve.json") -> AdapterResult:
+        """Empty the current alert log (``eve.json``) or delete a rotated one."""
         try:
-            result = await self._api.drop_ids_alert_log(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="IDS alert log cleared")
+            result = await self._api.drop_ids_alert_log(filename, force=self._direct_write_force)
+        except ValueError as exc:
+            return AdapterResult.fail(str(exc), error_code="INVALID_CONFIG")
         except Exception as exc:
             logger.exception("OPNsense drop_ids_alert_log failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        if not result.get("dropped"):
+            return AdapterResult.ok(
+                data={**result, "already_absent": True},
+                message="There is no IDS alert log to clear",
+            )
+        return AdapterResult.ok(data=result, message="IDS alert log cleared")
 
     async def get_ids_status(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_ids_status())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    # Start, stop and restart answer "OK" whatever happened (the lab's 26.7: a
+    # start with IDS turned off leaves Suricata stopped), so the state is read
+    # before and after and the answer is what OPNsense then reports.
 
     async def start_ids(self) -> AdapterResult:
         try:
-            result = await self._api.start_ids(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="IDS started")
+            state = await self._ids_state()
+            if state == "disabled":
+                raise IdsOffError()
+            if state == "running":
+                return AdapterResult.ok(
+                    data={"status": state, "already_running": True},
+                    message="IDS was already running",
+                )
+            await self._api.start_ids(force=self._direct_write_force)
+            return await self._ids_came_up("started")
         except Exception as exc:
             logger.exception("OPNsense start_ids failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def stop_ids(self) -> AdapterResult:
         try:
-            result = await self._api.stop_ids(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="IDS stopped")
+            state = await self._ids_state()
+            if state in ("disabled", "stopped"):
+                return AdapterResult.ok(
+                    data={"status": state, "already_stopped": True},
+                    message=(
+                        "IDS is turned off in its settings and was not running"
+                        if state == "disabled"
+                        else "IDS was not running"
+                    ),
+                )
+            await self._api.stop_ids(force=self._direct_write_force)
+            state = await self._ids_state(until=lambda s: s != "running")
+            if state == "running":
+                return AdapterResult.fail("OPNsense did not stop Suricata: it is still running.")
+            return AdapterResult.ok(data={"status": state}, message="IDS stopped")
         except Exception as exc:
             logger.exception("OPNsense stop_ids failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def restart_ids(self) -> AdapterResult:
         try:
-            result = await self._api.restart_ids(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="IDS restarted")
+            if await self._ids_state() == "disabled":
+                raise IdsOffError()
+            await self._api.restart_ids(force=self._direct_write_force)
+            return await self._ids_came_up("restarted")
         except Exception as exc:
             logger.exception("OPNsense restart_ids failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def _ids_came_up(self, done: str) -> AdapterResult:
+        state = await self._ids_state(until=lambda s: s == "running")
+        if state != "running":
+            return AdapterResult.fail(
+                f"OPNsense answered the request, but Suricata is {state or 'not running'}. "
+                "OPNsense logs why under Services > Intrusion Detection > Log File."
+            )
+        return AdapterResult.ok(data={"status": state}, message=f"IDS {done}")
 
     async def update_ids_rules(self) -> AdapterResult:
+        """Download the enabled rulesets and install them (the GUI's "Download & Update
+        Rules"). OPNsense waits for the download, so this reports the rulesets as it
+        then shows them: each enabled ruleset with the date its file was downloaded."""
         try:
             result = await self._api.update_ids_rules_download(force=self._direct_write_force)
-            return AdapterResult.ok(data=result, message="IDS rules update started")
+            rows = await self._api.list_ids_rulesets()
         except Exception as exc:
             logger.exception("OPNsense update_ids_rules failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        rulesets = [
+            {
+                "filename": str(r.get("filename") or ""),
+                "description": str(r.get("description") or ""),
+                "downloaded": r.get("modified_local") or None,
+            }
+            for r in rows
+            if str(r.get("enabled")) == "1"
+        ]
+        data = {"status": str(_as_dict(result).get("status") or "").strip(), "rulesets": rulesets}
+        if not rulesets:
+            return AdapterResult.ok(
+                data=data,
+                message="No IDS ruleset is enabled on OPNsense, so there was nothing to download",
+            )
+        # Lab 26.7: the action ignores errors, so a ruleset OPNsense never managed to
+        # download has no date even after an "OK".
+        missing = [r["filename"] for r in rulesets if not r["downloaded"]]
+        if missing:
+            return AdapterResult.fail(
+                f"OPNsense did not download {', '.join(missing)}; its log "
+                "(System > Log Files > General) says why"
+            )
+        count = len(rulesets)
+        return AdapterResult.ok(
+            data=data,
+            message=f"IDS rules updated: {count} ruleset{'s' if count != 1 else ''} "
+            "downloaded and installed",
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Traffic Shaper (CRUD)
@@ -2745,7 +4499,8 @@ class OPNsenseAdapter(BaseAdapter):
                         description=row.get("description", ""),
                         enabled=str(row.get("enabled", "1")) == "1",
                         bandwidth=int(row["bandwidth"]) if row.get("bandwidth") else None,
-                        bandwidth_metric=row.get("bandwidth_Metric", "Kbit"),
+                        # TrafficShaper model field (was read as bandwidth_Metric).
+                        bandwidth_metric=row.get("bandwidthMetric") or "Kbit",
                         queue_size=int(row["queue"]) if row.get("queue") else None,
                         mask=row.get("mask", ""),
                         delay_ms=int(row["delay"]) if row.get("delay") else None,
@@ -2755,40 +4510,51 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"pipes": pipes, "count": len(pipes)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_shaper_pipe(self, pipe: dict[str, Any]) -> AdapterResult:
+        if refusal := _shaper_refusal(pipe, "pipe"):
+            return refusal
         try:
+            restore_to = await self._restore_point()
             result = await self._api.add_shaper_pipe(pipe, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper pipe created")
         except Exception as exc:
             logger.exception("OPNsense create_shaper_pipe failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def update_shaper_pipe(self, uuid: str, pipe: dict[str, Any]) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_shaper_pipe(uuid, pipe, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper pipe updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_shaper_pipe failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def delete_shaper_pipe(self, uuid: str) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.delete_shaper_pipe(uuid, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper pipe deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_shaper_pipe failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def get_shaper_queues(self) -> AdapterResult:
         """List traffic shaper queues."""
@@ -2810,61 +4576,92 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"queues": queues, "count": len(queues)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_shaper_queue(self, queue: dict[str, Any]) -> AdapterResult:
+        if refusal := _shaper_refusal(queue, "queue"):
+            return refusal
         try:
+            restore_to = await self._restore_point()
             result = await self._api.add_shaper_queue(queue, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper queue created")
         except Exception as exc:
             logger.exception("OPNsense create_shaper_queue failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def update_shaper_queue(self, uuid: str, queue: dict[str, Any]) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_shaper_queue(
                 uuid, queue, force=self._direct_write_force
             )
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper queue updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_shaper_queue failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def delete_shaper_queue(self, uuid: str) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.delete_shaper_queue(uuid, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper queue deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_shaper_queue failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
+
+    async def _shaper_queue_ids(self) -> set[str]:
+        """The queue uuids, to tell a rule's queue target from a pipe target."""
+        try:
+            raw = await self._api.get_shaper_queues()
+        except Exception:
+            logger.warning("OPNsense shaper queues unreadable; rule targets read as pipes")
+            return set()
+        return {str(row.get("uuid")) for row in self._rows(raw) if row.get("uuid")}
 
     async def get_shaper_rules(self) -> AdapterResult:
         """List traffic shaper rules."""
         try:
             raw = await self._api.get_shaper_rules()
+            queue_ids = await self._shaper_queue_ids()
             rules = []
             for row in self._rows(raw):
+                # ``target`` is a pipe or a queue (one relation field).
+                target = str(row.get("target") or "")
                 rules.append(
                     NormalizedTrafficRule(
                         uuid=row.get("uuid", ""),
                         description=row.get("description", ""),
                         enabled=str(row.get("enabled", "1")) == "1",
+                        # Was never read, so every rule read "both" and the
+                        # edit dialog offered the wrong direction (UI agent,
+                        # 2026-12-07).
+                        direction=_SHAPER_DIRECTION_READ.get(
+                            str(row.get("direction") or "").lower(),
+                            TrafficShaperDirection.BOTH,
+                        ),
                         interface=row.get("interface", ""),
-                        protocol=row.get("protocol", ""),
+                        protocol=row.get("proto", ""),
                         source=row.get("source", ""),
                         source_port=row.get("src_port", ""),
                         destination=row.get("destination", ""),
                         destination_port=row.get("dst_port", ""),
-                        target_pipe=row.get("target", ""),
+                        target_pipe="" if target in queue_ids else target,
+                        target_queue=target if target in queue_ids else "",
                         sequence=int(row["sequence"]) if row.get("sequence") else None,
                         raw=row,
                     ).model_dump()
@@ -2872,219 +4669,189 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"rules": rules, "count": len(rules)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def create_shaper_rule(self, rule: dict[str, Any]) -> AdapterResult:
+        if refusal := _shaper_refusal(rule, "rule"):
+            return refusal
         try:
+            restore_to = await self._restore_point()
             result = await self._api.add_shaper_rule(rule, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper rule created")
         except Exception as exc:
             logger.exception("OPNsense create_shaper_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def update_shaper_rule(self, uuid: str, rule: dict[str, Any]) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_shaper_rule(uuid, rule, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper rule updated")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_shaper_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     async def delete_shaper_rule(self, uuid: str) -> AdapterResult:
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.delete_shaper_rule(uuid, force=self._direct_write_force)
-            await self._api.apply_shaper_changes(force=self._direct_write_force)
+            await self._api.apply_shaper_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Shaper rule deleted")
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_shaper_rule failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _nat_failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Diagnostics
     # ═══════════════════════════════════════════════════════════════════════
 
     async def run_ping(self, host: str, count: int = 3) -> AdapterResult:
-        """
-        Run a ping diagnostic against a target host.
-
-        OPNsense executes the ping server-side and returns results.
-        If the initial response contains a job UUID, polls until
-        completion (max 30 s).
-        """
+        """Ping ``host`` from the firewall (``count`` clamped to 1-10); see the
+        client's ``ping`` for how 26.x runs it."""
         try:
             self._validate_host(host)
-            count = max(1, min(count, 10))  # clamp 1-10
-            data = await self._api.ping(host, count)
-
-            # If OPNsense returned a job UUID, poll for completion
-            if isinstance(data, dict) and data.get("uuid") and not data.get("output"):
-                job_uuid = data["uuid"]
-                data = await self._poll_diagnostic_job(
-                    f"/api/diagnostics/interface/getPingStatus/{job_uuid}",
-                )
-
-            # Normalise into structured result
-            return AdapterResult.ok(
-                data=self._parse_ping_output(data, host),
-            )
+            count = max(1, min(count, 10))
+            row = await self._api.ping(host, count)
+            error = str(row.get("last_error") or "")
+            if error and not row.get("send"):
+                return AdapterResult.fail(f"Ping to {host} failed: {error}")
+            if not row:
+                return AdapterResult.fail(f"OPNsense gave no ping result for {host}")
+            return AdapterResult.ok(data=self._ping_result(row, host))
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
-        except TimeoutError:
-            return AdapterResult.fail(
-                f"Ping to {host} timed out",
-                error_code="DIAGNOSTIC_TIMEOUT",
-            )
+            return _failed(exc)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
-            return AdapterResult.fail(f"Ping operation failed: {exc}")
-
-    async def run_traceroute(self, host: str) -> AdapterResult:
-        """
-        Run a traceroute diagnostic against a target host.
-
-        OPNsense executes the traceroute server-side. If the initial
-        response contains a job UUID, polls until completion (max 60 s).
-        """
-        try:
-            self._validate_host(host)
-            data = await self._api.traceroute(host)
-
-            # If OPNsense returned a job UUID, poll for completion
-            if isinstance(data, dict) and data.get("uuid") and not data.get("output"):
-                job_uuid = data["uuid"]
-                data = await self._poll_diagnostic_job(
-                    f"/api/diagnostics/interface/getRouteStatus/{job_uuid}",
-                    max_wait=60.0,
-                )
-
-            return AdapterResult.ok(data=data)
-        except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
-        except TimeoutError:
-            return AdapterResult.fail(
-                f"Traceroute to {host} timed out",
-                error_code="DIAGNOSTIC_TIMEOUT",
-            )
-        except (AdapterConnectionError, AdapterAuthenticationError):
-            raise
-        except Exception as exc:
-            return AdapterResult.fail(f"Traceroute operation failed: {exc}")
-
-    async def _poll_diagnostic_job(
-        self,
-        status_url: str,
-        *,
-        max_wait: float = 30.0,
-        poll_interval: float = 1.0,
-    ) -> dict[str, Any]:
-        """Poll an OPNsense diagnostic job until completion or timeout."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + max_wait
-        while loop.time() < deadline:
-            result = await self._api.get(status_url)
-            if isinstance(result, dict):
-                status = result.get("status", "")
-                if status in ("done", "completed", ""):
-                    return result
-                if status == "error":
-                    return result
-            await asyncio.sleep(poll_interval)
-        raise TimeoutError(f"Diagnostic job timed out after {max_wait}s")
+            logger.warning("OPNsense ping to %s failed: %s", host, exc)
+            return _failed(exc)
 
     @staticmethod
-    def _parse_ping_output(
-        data: dict[str, Any] | str,
-        target: str,
-    ) -> dict[str, Any]:
-        """Parse raw ping output into a structured dict."""
-        if isinstance(data, str):
-            data = {"output": data}
-        if not isinstance(data, dict):
-            return {"target": target, "raw_output": str(data)}
+    def _ping_result(row: dict[str, Any], target: str) -> dict[str, Any]:
+        """A ping job's row (26.x ``searchJobs``) as FreeSDN reports a ping."""
 
-        raw = data.get("output", "") or str(data)
-        result: dict[str, Any] = {"target": target, "raw_output": raw}
+        def number(key: str) -> float | None:
+            value = str(row.get(key) if row.get(key) is not None else "").rstrip("%")
+            try:
+                return float(value)
+            except ValueError:
+                return None
 
-        # Try to extract statistics from standard ping output
-        # "3 packets transmitted, 3 packets received, 0% packet loss"
-        import re
+        sent, received = row.get("send"), row.get("received")
+        return {
+            "target": target,
+            "packets_sent": sent if isinstance(sent, int) else None,
+            "packets_received": received if isinstance(received, int) else None,
+            "loss_pct": number("loss"),
+            "min_ms": number("min"),
+            "avg_ms": number("avg"),
+            "max_ms": number("max"),
+            "stddev_ms": number("std-dev"),
+            "error": row.get("last_error") or None,
+        }
 
-        m = re.search(
-            r"(\d+) packets transmitted, (\d+) (?:packets )?received.*?(\d+(?:\.\d+)?)% packet loss",
-            raw,
-        )
-        if m:
-            result["packets_sent"] = int(m.group(1))
-            result["packets_received"] = int(m.group(2))
-            result["loss_pct"] = float(m.group(3))
-
-        # "min/avg/max/stddev = 1.234/2.345/3.456/0.567 ms"
-        m2 = re.search(
-            r"min/avg/max/(?:std-dev|stddev) = ([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)",
-            raw,
-        )
-        if m2:
-            result["min_ms"] = float(m2.group(1))
-            result["avg_ms"] = float(m2.group(2))
-            result["max_ms"] = float(m2.group(3))
-            result["stddev_ms"] = float(m2.group(4))
-
-        return result
+    async def run_traceroute(self, host: str) -> AdapterResult:
+        """Trace the route to ``host`` from the firewall: its hops in order, or why
+        there are none (OPNsense's own words, e.g. an unknown host)."""
+        try:
+            self._validate_host(host)
+            reply = await self._api.traceroute(host)
+            response = reply.get("response") if isinstance(reply, dict) else None
+            if not isinstance(response, dict):
+                return AdapterResult.fail(f"OPNsense gave no traceroute for {host}")
+            notice = str(response.get("notice") or "").strip()
+            rows = [r for r in response.get("rows") or [] if isinstance(r, dict)]
+            if not rows:
+                return AdapterResult.fail(
+                    f"Traceroute to {host} failed: {notice or 'no hops answered'}"
+                )
+            hops = [_traceroute_hop(r) for r in rows]
+            return AdapterResult.ok(data={"target": host, "hops": hops, "notice": notice})
+        except ValueError as exc:
+            return _failed(exc)
+        except (AdapterConnectionError, AdapterAuthenticationError):
+            raise
+        except Exception as exc:
+            logger.warning("OPNsense traceroute to %s failed: %s", host, exc)
+            return _failed(exc)
 
     async def run_dns_lookup(self, hostname: str) -> AdapterResult:
+        from app.adapters.opnsense.diagnostic_reads import dns_answer
+
         try:
             self._validate_host(hostname)
-            data = await self._api.dns_lookup(hostname)
-            return AdapterResult.ok(data=data)
+            raw = await self._api.dns_lookup(hostname)
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception:
             return AdapterResult.fail("DNS lookup operation failed")
+        data, reason = dns_answer(hostname, raw)
+        if data is None:
+            return AdapterResult.fail(reason or "DNS lookup operation failed")
+        return AdapterResult.ok(data=data)
 
     async def get_connections(self) -> AdapterResult:
-        """Active PF state table."""
+        """The PF state table, as the diagnostics page's connection rows."""
+        from app.adapters.opnsense.diagnostic_reads import STATE_ROWS, connections
+
         try:
-            return AdapterResult.ok(data=await self._api.get_connections())
+            raw = await self._api.get_connections(limit=STATE_ROWS)
+            return AdapterResult.ok(data=connections(raw, STATE_ROWS))
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_pf_info(self) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_pf_info())
+            return AdapterResult.ok(data=_pf_info(await self._api.get_pf_info()))
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_pf_statistics(self) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_pf_statistics())
+            raw = await self._api.get_pf_statistics()
+            info = raw.get("info") if isinstance(raw, dict) else None
+            if not isinstance(info, dict):
+                raise ValueError("OPNsense reported no pf statistics")
+            return AdapterResult.ok(data=info)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_temperature(self) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_temperature())
+            reading = _temperature(await self._api.get_temperature())
+            if reading is None:
+                # A VM (the lab box) has no sensor: answered [] (a 501, not "0 C").
+                return AdapterResult.fail(
+                    "This OPNsense reports no temperature sensor", error_code="NOT_SUPPORTED"
+                )
+            return AdapterResult.ok(data=reading)
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_disk_usage(self) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_disk_usage())
+            return AdapterResult.ok(data=_disk_usage(await self._api.get_disk_usage()))
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Logs
@@ -3101,7 +4868,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=await self._api.get_system_log(bounded))
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_firewall_log(self, limit: int = 100) -> AdapterResult:
         bounded = max(1, min(int(limit), 5000))
@@ -3109,14 +4876,14 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data=await self._api.get_firewall_log(bounded))
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_traffic_stats(self) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_traffic_stats())
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Cron (scheduled jobs)
@@ -3153,23 +4920,51 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"cron_jobs": cron_jobs, "count": len(cron_jobs)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Tailscale VPN
     # ═══════════════════════════════════════════════════════════════════════
 
+    async def _optional_plugin_read(self, path: str) -> Any:
+        """A part of a plugin read the rest stands without (the mesh status): None when
+        it cannot be read, so the settings and the service still show."""
+        try:
+            return await self._api.get(path)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.info("OPNsense optional plugin read failed (%s)", type(exc).__name__)
+            return None
+
     async def get_tailscale_status(self) -> AdapterResult:
-        """Read and validate the documented tailscale status contract."""
+        """os-tailscale: settings, service and the tailnet (``tailscale status --json``)."""
         try:
             components = await gather_required_reads(
                 self._api.get("/api/tailscale/settings/get"),
                 self._api.get("/api/tailscale/service/status"),
             )
-            return AdapterResult.ok(data={"tailscale": plugin_reads.tailscale(*components)})
+            tailnet = await self._optional_plugin_read("/api/tailscale/status/status")
+            return AdapterResult.ok(
+                data={"tailscale": plugin_reads.tailscale(*components, tailnet)}
+            )
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def get_netbird_status(self) -> AdapterResult:
+        """os-netbird: settings, service and the mesh (``netbird status --json``). Never
+        ``authentication/get``, which holds the setup key."""
+        try:
+            components = await gather_required_reads(
+                self._api.get("/api/netbird/settings/get"),
+                self._api.get("/api/netbird/service/status"),
+            )
+            mesh = await self._optional_plugin_read("/api/netbird/status/status")
+            return AdapterResult.ok(data={"netbird": plugin_reads.netbird(*components, mesh)})
+        except Exception as exc:
+            logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VLAN / LAGG / Virtual IP Devices
@@ -3187,10 +4982,14 @@ class OPNsenseAdapter(BaseAdapter):
             for r in rows:
                 if not isinstance(r, dict):
                     continue
+                # Lab 26.7: once the VLAN is assigned, the search row shows its device
+                # with the interface's description ("vlan01 [GUESTS]"); getItem and
+                # every other API say "vlan01". A device name has no spaces.
+                device = str(r.get("vlanif") or "").strip().split(" ", 1)[0]
                 vlans.append(
                     {
                         "uuid": r.get("uuid", ""),
-                        "device": r.get("vlanif", ""),
+                        "device": device,
                         "parent": r.get("if", ""),
                         "parent_label": r.get("%if", ""),
                         "tag": int(r["tag"]) if r.get("tag") else 0,
@@ -3202,7 +5001,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"vlans": vlans, "count": len(vlans)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_lagg_devices(self) -> AdapterResult:
         """Return LAGG (link aggregation) configurations from OPNsense."""
@@ -3231,7 +5030,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"laggs": laggs, "count": len(laggs)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_virtual_ips(self) -> AdapterResult:
         """Return Virtual IP (CARP / IP Alias) configurations from OPNsense."""
@@ -3260,7 +5059,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"virtual_ips": vips, "count": len(vips)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Dashboard / Aggregate
@@ -3291,7 +5090,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # HAProxy — Load Balancer
@@ -3331,7 +5130,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"servers": servers, "count": len(servers)})
         except Exception as exc:
             logger.warning("OPNsense HAProxy read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_haproxy_backends(self) -> AdapterResult:
         """Return HAProxy backend pools."""
@@ -3379,7 +5178,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"backends": backends, "count": len(backends)})
         except Exception as exc:
             logger.warning("OPNsense HAProxy read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_haproxy_frontends(self) -> AdapterResult:
         """Return HAProxy frontend listeners."""
@@ -3429,7 +5228,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"frontends": frontends, "count": len(frontends)})
         except Exception as exc:
             logger.warning("OPNsense HAProxy read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_haproxy_acls(self) -> AdapterResult:
         """Return HAProxy ACL conditions."""
@@ -3467,7 +5266,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"acls": acls, "count": len(acls)})
         except Exception as exc:
             logger.warning("OPNsense HAProxy read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_haproxy_actions(self) -> AdapterResult:
         """Return HAProxy rule actions (use_backend, redirect, etc.)."""
@@ -3508,7 +5307,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"actions": actions, "count": len(actions)})
         except Exception as exc:
             logger.warning("OPNsense HAProxy read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_haproxy_status(self) -> AdapterResult:
         """Return aggregated HAProxy configuration overview."""
@@ -3542,7 +5341,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Certificate Management (Trust store)
@@ -3667,10 +5466,8 @@ class OPNsenseAdapter(BaseAdapter):
                 )
             cas = [public_metadata(row, tuple(row)) for row in cas]
             return AdapterResult.ok(data={"certificate_authorities": cas, "count": len(cas)})
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_certificate_revocation_lists(self) -> AdapterResult:
         """Read configured CRL summaries; CA rows without a CRL are not lists."""
@@ -3685,10 +5482,8 @@ class OPNsenseAdapter(BaseAdapter):
                 if "crl_descr" in row
             ]
             return AdapterResult.ok({"crls": crls, "count": len(crls)})
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_trust_overview(self) -> AdapterResult:
         """Require all trust inventories; a failed component is never empty."""
@@ -3720,10 +5515,8 @@ class OPNsenseAdapter(BaseAdapter):
                     }
                 }
             )
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # ACME / Let's Encrypt Client
@@ -3761,10 +5554,8 @@ class OPNsenseAdapter(BaseAdapter):
                 )
             certs = [public_metadata(row, tuple(row)) for row in certs]
             return AdapterResult.ok(data={"acme_certificates": certs, "count": len(certs)})
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_acme_accounts(self) -> AdapterResult:
         """Return ACME registration accounts (e.g. Let's Encrypt accounts)."""
@@ -3792,10 +5583,8 @@ class OPNsenseAdapter(BaseAdapter):
                 )
             accounts = [public_metadata(row, tuple(row)) for row in accounts]
             return AdapterResult.ok(data={"acme_accounts": accounts, "count": len(accounts)})
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_acme_validations(self) -> AdapterResult:
         """Return ACME domain validation methods."""
@@ -3824,10 +5613,8 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(
                 data={"acme_validations": validations, "count": len(validations)}
             )
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_acme_actions(self) -> AdapterResult:
         """Return ACME automation actions (run after cert issuance)."""
@@ -3853,10 +5640,8 @@ class OPNsenseAdapter(BaseAdapter):
                 )
             actions = [public_metadata(row, tuple(row)) for row in actions]
             return AdapterResult.ok(data={"acme_actions": actions, "count": len(actions)})
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_acme_settings(self) -> AdapterResult:
         """Read the documented nested settings, without exposing account secrets."""
@@ -3898,10 +5683,8 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(
                 {"acme_settings": inventory_settings(AdapterResult.ok({"acme_settings": public}))}
             )
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     async def get_acme_overview(self) -> AdapterResult:
         """Require every ACME component; plugin absence is not an empty inventory."""
@@ -3917,6 +5700,10 @@ class OPNsenseAdapter(BaseAdapter):
             for result in results:
                 if isinstance(result, asyncio.CancelledError):
                     raise result
+            if all(
+                isinstance(r, AdapterResult) and r.error_code == "NOT_SUPPORTED" for r in results
+            ):
+                return AdapterResult.fail(_NO_SUCH_API, error_code="NOT_SUPPORTED")
             settings = inventory_settings(results[0])
             certs, accounts, validations, actions = [
                 inventory_rows(result, key)
@@ -3939,10 +5726,8 @@ class OPNsenseAdapter(BaseAdapter):
                     }
                 }
             )
-        except Exception:
-            return AdapterResult.fail(
-                "Trust/ACME inventory could not be retrieved", error_code="TRUST_INVENTORY_FAILED"
-            )
+        except Exception as exc:
+            return _trust_failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Syslog Forwarding
@@ -3980,7 +5765,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_syslog_stats(self) -> AdapterResult:
         """Return syslog statistics."""
@@ -3989,7 +5774,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"syslog_stats": raw if isinstance(raw, dict) else {}})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Dynamic DNS
@@ -4027,7 +5812,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"dyndns_accounts": accounts, "count": len(accounts)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Captive Portal
@@ -4063,16 +5848,25 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"captive_portal_zones": zones, "count": len(zones)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_captive_portal_sessions(self) -> AdapterResult:
-        """Return active captive portal sessions."""
+        """Return active captive portal sessions.
+
+        ``session/search`` lists every zone's sessions as a paged search (lab 26.7,
+        2026-12-07). ``session/list`` answers a bare list, and only zone 0's: read as
+        a search reply, it always showed none. It stays as the fallback for a
+        firewall without ``search``.
+        """
         try:
-            raw = await self._api.post(
-                "/api/captiveportal/session/list",
+            raw = await self._api.post_first(
                 {"current": 1, "rowCount": -1},
+                "/api/captiveportal/session/search",
+                "/api/captiveportal/session/list",
             )
-            rows = self._rows(raw) if isinstance(raw, dict) else []
+            rows = (
+                raw if isinstance(raw, list) else self._rows(raw) if isinstance(raw, dict) else []
+            )
             sessions = []
             for r in rows:
                 if not isinstance(r, dict):
@@ -4096,7 +5890,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # High Availability / Config Sync
@@ -4105,38 +5899,15 @@ class OPNsenseAdapter(BaseAdapter):
     async def get_ha_status(self) -> AdapterResult:
         """Return high-availability / CARP failover status."""
         try:
-            # hasync is a core OPNsense module for HA configuration
-            raw = await self._api.get("/api/hasync/settings/get")
-            settings = {}
-            if isinstance(raw, dict):
-                s = raw.get("hasync", raw)
-                settings = {
-                    "enabled": s.get("disablepreempt", "0") != "1",
-                    "disable_preempt": s.get("disablepreempt", "0") == "1",
-                    "disconnect_dialup": s.get("disconnectppps", "0") == "1",
-                    "pfsync_enabled": s.get("pfsyncenabled", "0") == "1",
-                    "pfsync_interface": s.get("pfsyncinterface", ""),
-                    "pfsync_peer": s.get("pfsyncpeerip", ""),
-                    "sync_interface": s.get("synchronizeinterface", ""),
-                    "remote_system": s.get("remotesystem", ""),
-                    "remote_user": s.get("remoteusername", ""),
-                    "sync_config_to_ip": s.get("synchronizetoip", ""),
-                    "sync_rules": s.get("synchronizerules", "0") == "1",
-                    "sync_schedules": s.get("synchronizeschedules", "0") == "1",
-                    "sync_aliases": s.get("synchronizealiases", "0") == "1",
-                    "sync_nat": s.get("synchronizenat", "0") == "1",
-                    "sync_dhcpd": s.get("synchronizedhcpd", "0") == "1",
-                    "sync_openvpn": s.get("synchronizeopenvpn", "0") == "1",
-                    "sync_ipsec": s.get("synchronizeipsec", "0") == "1",
-                    "sync_static_routes": s.get("synchronizestaticroutes", "0") == "1",
-                    "sync_users": s.get("synchronizeusers", "0") == "1",
-                    "sync_auth_servers": s.get("synchronizeauthservers", "0") == "1",
-                    "sync_vlans": s.get("synchronizevirtualip", "0") == "1",
-                }
+            # 26.x: the core "hasync" model (/api/core/hasync/get); the older HA
+            # module answered /api/hasync/settings/get. Select fields answer their
+            # options with "selected". The sync password is never read out.
+            raw = await self._api.get_first("/api/core/hasync/get", "/api/hasync/settings/get")
+            settings = _ha_settings(raw)
             return AdapterResult.ok(data={"ha_settings": settings})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Kea DHCP (DHCPv4 + DHCPv6 + Reservations)
@@ -4167,7 +5938,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"kea_dhcpv4_subnets": subnets, "count": len(subnets)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_kea_dhcpv4_reservations(self) -> AdapterResult:
         """Return Kea DHCPv4 static reservations."""
@@ -4196,7 +5967,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_kea_dhcpv4_leases(self) -> AdapterResult:
         """Return Kea DHCPv4 active leases."""
@@ -4225,14 +5996,15 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"kea_leases": leases, "count": len(leases)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_kea_dhcpv6_subnets(self) -> AdapterResult:
         """Return Kea DHCPv6 subnet configurations."""
         try:
-            raw = await self._api.post(
-                "/api/kea/dhcpv6/searchSubnet6",
+            raw = await self._api.post_first(
                 {"current": 1, "rowCount": -1},
+                "/api/kea/dhcpv6/searchSubnet",
+                "/api/kea/dhcpv6/searchSubnet6",
             )
             rows = self._rows(raw) if isinstance(raw, dict) else []
             subnets = []
@@ -4252,17 +6024,23 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"kea_dhcpv6_subnets": subnets, "count": len(subnets)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # 1:1 NAT (Binat / OneToOne)
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_onetoone_nat_rules(self) -> AdapterResult:
-        """Return 1:1 NAT (binat) rules from OPNsense."""
+        """Return 1:1 NAT (binat) rules from OPNsense.
+
+        1:1 NAT is the ``onetoone`` node of Firewall/Filter behind its own
+        controller (``OneToOneController``, OPNsense core stable/26.7); this
+        read used the source NAT controller and showed outbound rules as 1:1.
+        The external address is ``external``; ``source_net`` is the inside one.
+        """
         try:
             raw = await self._api.post(
-                "/api/firewall/source_nat/searchRule",
+                "/api/firewall/one_to_one/searchRule",
                 {"current": 1, "rowCount": -1},
             )
             rows = self._rows(raw) if isinstance(raw, dict) else []
@@ -4275,11 +6053,12 @@ class OPNsenseAdapter(BaseAdapter):
                         "uuid": r.get("uuid", ""),
                         "enabled": self._safe(r, "enabled", False),
                         "interface": r.get("interface", ""),
-                        "source_net": r.get("source_net", r.get("source", {}).get("net", "")),
-                        "destination_net": r.get(
-                            "destination_net", r.get("destination", {}).get("net", "")
-                        ),
-                        "target": r.get("target", ""),
+                        "type": r.get("type", ""),
+                        "external": r.get("external", ""),
+                        "internal": r.get("source_net", ""),
+                        "source_net": r.get("source_net", ""),
+                        "destination": r.get("destination_net", ""),
+                        "destination_net": r.get("destination_net", ""),
                         "nat_reflection": r.get("natreflection", ""),
                         "description": r.get("description", ""),
                         "log": self._safe(r, "log", False),
@@ -4288,7 +6067,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"onetoone_nat_rules": rules, "count": len(rules)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Network Bridges
@@ -4297,9 +6076,10 @@ class OPNsenseAdapter(BaseAdapter):
     async def get_bridges(self) -> AdapterResult:
         """Return bridge interface configurations."""
         try:
-            raw = await self._api.post(
-                "/api/interfaces/bridge_settings/searchBridge",
+            raw = await self._api.post_first(
                 {"current": 1, "rowCount": -1},
+                "/api/interfaces/bridge_settings/searchItem",
+                "/api/interfaces/bridge_settings/searchBridge",
             )
             rows = self._rows(raw) if isinstance(raw, dict) else []
             bridges = []
@@ -4323,7 +6103,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"bridges": bridges, "count": len(bridges)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # DHCP Relay
@@ -4359,7 +6139,7 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Web Proxy / Squid (os-squid)
@@ -4375,7 +6155,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"proxy": plugin_reads.proxy(*components)})
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     async def get_proxy_blacklists(self) -> AdapterResult:
         """Return web proxy remote ACL/blacklist entries."""
@@ -4401,7 +6181,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"proxy_blacklists": lists, "count": len(lists)})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # CrowdSec (os-crowdsec)
@@ -4418,7 +6198,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"crowdsec": plugin_reads.crowdsec(*components)})
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Telegraf (os-telegraf)
@@ -4435,7 +6215,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"telegraf": plugin_reads.telegraf(*components)})
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Monit (os-monit)
@@ -4453,7 +6233,7 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"monit": plugin_reads.monit(*components)})
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NetFlow / sFlow (built-in netflow module)
@@ -4469,32 +6249,35 @@ class OPNsenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"netflow": plugin_reads.netflow(*components)})
         except Exception as exc:
             logger.warning("OPNsense aggregate read unavailable (%s)", type(exc).__name__)
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Health-check probe (used by poller / sync engine)
     # ═══════════════════════════════════════════════════════════════════════
 
     async def health_check(self) -> AdapterResult:
-        """Quick reachability + basic health check for the polling loop."""
-        try:
-            import asyncio
+        """Quick reachability + basic health check for the polling loop.
 
-            status, gw = await asyncio.gather(
-                self._api.get_system_status(),
+        Host name from system_information, uptime from system_time: the system status
+        answer this used to read holds only notices, so both were always empty.
+        """
+        try:
+            information, clock, gw = await asyncio.gather(
+                self._api.get_system_information(),
+                self._api.get_system_time(),
                 self._api.get_gateway_status(),
             )
             return AdapterResult.ok(
                 data={
                     "reachable": True,
-                    "hostname": status.get("name", ""),
-                    "uptime": status.get("uptime", ""),
+                    "hostname": _first(_as_dict(information), "name"),
+                    "uptime": _first(_as_dict(clock), "uptime"),
                     "gateways": gw,
                 }
             )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # VLAN Interface CRUD  (Orchestration)
@@ -4506,27 +6289,34 @@ class OPNsenseAdapter(BaseAdapter):
         Looks for the LAN interface device name.  Falls back to the
         first non-WAN physical interface.
         """
+        # get_interfaces answers {"interfaces": [...]}; this used to expect a bare
+        # list, so detection never found anything. is_lan is a substring test on
+        # the description ("VLAN 20" matches), so the interface OPNsense calls
+        # "lan" comes first and a VLAN is never a parent.
         try:
             result = await self.get_interfaces()
             if not result.success:
                 return None
-            interfaces = result.data if isinstance(result.data, list) else []
-            # First pass: find LAN interface
+            data = result.data
+            listed = data.get("interfaces") if isinstance(data, dict) else data
+            interfaces = [
+                i
+                for i in (listed if isinstance(listed, list) else [])
+                if isinstance(i, dict)
+                and i.get("device")
+                and i.get("link_type") != "vlan"
+                and not i.get("vlan_id")
+            ]
             for iface in interfaces:
-                if not isinstance(iface, dict):
-                    continue
-                if iface.get("is_lan") and iface.get("device"):
-                    return iface["device"]
-            # Second pass: first non-WAN physical interface
+                names = {str(iface.get(k) or "").strip().lower() for k in ("identifier", "name")}
+                if "lan" in names:
+                    return str(iface["device"])
             for iface in interfaces:
-                if not isinstance(iface, dict):
-                    continue
-                if (
-                    iface.get("link_type") == "ethernet"
-                    and not iface.get("is_wan")
-                    and iface.get("device")
-                ):
-                    return iface["device"]
+                if iface.get("is_lan") and not iface.get("is_wan"):
+                    return str(iface["device"])
+            for iface in interfaces:
+                if iface.get("link_type") == "ethernet" and not iface.get("is_wan"):
+                    return str(iface["device"])
             return None
         except Exception:
             return None
@@ -4597,6 +6387,15 @@ class OPNsenseAdapter(BaseAdapter):
 
             # Check for existing VLAN with this tag to avoid duplicates
             existing = await self.get_vlan_devices()
+            if gateway_ip:
+                # A routed VLAN (the distribution engine's brain step). OPNsense's
+                # API cannot give an interface an address (vlan_l3), so FreeSDN uses
+                # the routed VLAN the operator built, or refuses before writing
+                # anything. Lab 26.7: this used to create the bare VLAN device and
+                # answer "created" with the gateway, which no interface had.
+                return await self._routed_vlan(
+                    vlan_id, resolved_parent, gateway_ip, subnet, name, existing
+                )
             if existing.success and existing.data:
                 for v in existing.data.get("vlans", []):
                     if v.get("tag") == vlan_id and v.get("parent") == resolved_parent:
@@ -4629,25 +6428,95 @@ class OPNsenseAdapter(BaseAdapter):
                     f"VLAN creation returned no UUID: {result}",
                     error_code="NO_UUID",
                 )
-            # Apply to make OPNsense create the vlanXXX device
-            await self._api.apply_vlan_changes(force=self._direct_write_force)
+            # Apply to make OPNsense create the device. OPNsense names it (26.7:
+            # "vlan01", the next free number), not FreeSDN, so read the name back.
+            if (
+                unloaded := await self._loaded(self._api.apply_vlan_changes, "its VLANs")
+            ) is not None:
+                return unloaded
+            device = await self._vlan_device_name(uuid)
             return AdapterResult.ok(
                 data={
                     "uuid": uuid,
                     "tag": vlan_id,
                     "parent": resolved_parent,
-                    "device": f"vlan{vlan_id}",
+                    "device": device,
                     "name": name,
-                    "subnet": subnet,
-                    "gateway_ip": gateway_ip,
                 },
-                message=f"Created VLAN {vlan_id} on {resolved_parent}",
+                message=f"Created VLAN {vlan_id} on {resolved_parent}"
+                + (f" as {device}" if device else ""),
             )
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def _vlan_device_name(self, uuid: str) -> str | None:
+        """The device OPNsense made for the VLAN ``uuid`` (its ``vlanif``), or None."""
+        listed = await self.get_vlan_devices()
+        for v in (listed.data or {}).get("vlans", []) if listed.success else []:
+            if isinstance(v, dict) and v.get("uuid") == uuid and v.get("device"):
+                return str(v["device"])
+        return None
+
+    async def _routed_vlan(
+        self,
+        vlan_id: int,
+        parent: str,
+        gateway_ip: str,
+        subnet: str,
+        name: str,
+        existing: AdapterResult,
+    ) -> AdapterResult:
+        """VLAN ``vlan_id`` on ``parent`` as an assigned interface that carries
+        ``gateway_ip``: found and reported as already there (so undoing the
+        distribution leaves it in place), or a refusal naming what OPNsense still
+        needs. Writes nothing."""
+        if not existing.success:
+            return AdapterResult.fail(
+                "Could not list the VLANs to find this one", error_code="VLAN_LOOKUP_FAILED"
+            )
+        vlan = next(
+            (
+                v
+                for v in (existing.data or {}).get("vlans", [])
+                if isinstance(v, dict) and v.get("tag") == vlan_id and v.get("parent") == parent
+            ),
+            None,
+        )
+        device = str(vlan.get("device") or "") if vlan else ""
+        interface = (
+            vlan_l3.interface_named(device, await self._api.get_interfaces()) if device else None
+        )
+        if vlan and interface is not None and vlan_l3.carries(interface, gateway_ip):
+            identifier = vlan_l3.assigned(interface)
+            return AdapterResult.ok(
+                data={
+                    "uuid": vlan.get("uuid", ""),
+                    "tag": vlan_id,
+                    "parent": parent,
+                    "device": device,
+                    "interface": identifier,
+                    "name": name,
+                    "subnet": subnet,
+                    "gateway_ip": gateway_ip,
+                    "already_existed": True,
+                },
+                message=f"VLAN {vlan_id} is already routed on {parent}: {identifier} "
+                f"({device}) has {gateway_ip}",
+            )
+        return AdapterResult.fail(
+            vlan_l3.manual_steps(
+                tag=vlan_id,
+                parent=parent,
+                gateway_ip=gateway_ip,
+                subnet=subnet,
+                vlan_device=device or None,
+                interface=interface,
+            ),
+            error_code="NOT_SUPPORTED",
+        )
 
     async def update_vlan_interface(
         self,
@@ -4677,15 +6546,110 @@ class OPNsenseAdapter(BaseAdapter):
                 payload["pcp"] = str(pcp)
             if not payload:
                 return AdapterResult.fail("No fields to update")
+            if len(payload.get("descr", "")) > _VLAN_DESCR_MAX:
+                return AdapterResult.fail(
+                    f"A VLAN description on OPNsense is at most {_VLAN_DESCR_MAX} characters",
+                    error_code="INVALID_CONFIG",
+                )
             self._validate_uuid(uuid)
+            # Lab 26.7: setItem with a uuid OPNsense does not have validates the body as
+            # a new VLAN (with a parent and a tag it would save one), so look it up first.
+            found = await self._find_vlan(uuid=uuid, verb="change")
+            if isinstance(found, AdapterResult):
+                return found
+            if found is None:
+                return AdapterResult.fail(f"OPNsense has no VLAN {uuid}", error_code="NOT_FOUND")
+            label = f"VLAN {found.get('tag')} ({found.get('device') or uuid})"
+            now = {
+                "if": str(found.get("parent") or ""),
+                "tag": str(found.get("tag") or ""),
+                "descr": str(found.get("description") or ""),
+            }
+            if all(key in now and now[key] == value for key, value in payload.items()):
+                return AdapterResult.ok(
+                    data={"uuid": uuid, "device": found.get("device"), "unchanged": True},
+                    message=f"{label} already has these settings",
+                )
             result = await self._api.update_vlan_item(uuid, payload, force=self._direct_write_force)
-            await self._api.apply_vlan_changes(force=self._direct_write_force)
-            return AdapterResult.ok(data={"uuid": uuid, "result": result})
+            if (
+                unloaded := await self._loaded(self._api.apply_vlan_changes, "its VLANs")
+            ) is not None:
+                return unloaded
+            item = await self._api.get_vlan_item(uuid)
+            kept = item.get("vlan") if isinstance(item, dict) else None
+            if not isinstance(kept, dict):
+                return AdapterResult.fail(
+                    f"OPNsense saved {label} but did not return it to check",
+                    error_code="VLAN_LOOKUP_FAILED",
+                )
+            read = {
+                "if": ",".join(_selected(kept.get("if"))),
+                "tag": str(kept.get("tag") or ""),
+                "descr": str(kept.get("descr") or ""),
+                "proto": ",".join(_selected(kept.get("proto"))),
+                "pcp": ",".join(_selected(kept.get("pcp"))),
+            }
+            lost = sorted(key for key, value in payload.items() if read.get(key) != value)
+            if lost:
+                return AdapterResult.fail(
+                    f"OPNsense did not keep {', '.join(lost)} on {label}",
+                    error_code="NOT_APPLIED",
+                )
+            return AdapterResult.ok(
+                data={
+                    "uuid": uuid,
+                    "device": found.get("device"),
+                    "tag": int(read["tag"]) if read["tag"].isdigit() else found.get("tag"),
+                    "description": read["descr"],
+                    "result": result,
+                },
+                message=f"Updated {label}",
+            )
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense update_vlan_interface failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+
+    async def _find_vlan(
+        self,
+        *,
+        tag: int | None = None,
+        uuid: str | None = None,
+        parent_if: str | None = None,
+        verb: str,
+    ) -> dict[str, Any] | AdapterResult | None:
+        """The VLAN with ``uuid``, or with ``tag`` on the parent this gateway makes VLANs
+        on; None when OPNsense has none; a failed result when it cannot tell."""
+        parent = None
+        if uuid is None:
+            # The same tag can exist on several parents: only the one this gateway
+            # creates VLANs on is FreeSDN's.
+            parent = (
+                parent_if
+                or self.config.get("parent_interface")
+                or await self._resolve_parent_interface()
+            )
+        existing = await self.get_vlan_devices()
+        if not existing.success:
+            return AdapterResult.fail(
+                f"Could not list the VLANs to find the one to {verb}",
+                error_code="VLAN_LOOKUP_FAILED",
+            )
+        vlans = [v for v in (existing.data or {}).get("vlans", []) if isinstance(v, dict)]
+        if uuid is not None:
+            return next((v for v in vlans if v.get("uuid") == uuid), None)
+        tagged = [v for v in vlans if v.get("tag") == tag]
+        if parent:
+            tagged = [v for v in tagged if v.get("parent") == parent]
+        if len(tagged) > 1:
+            return AdapterResult.fail(
+                f"VLAN tag {tag} exists on several parents "
+                f"({', '.join(sorted(str(v.get('parent')) for v in tagged))}); "
+                f"set 'parent_interface' in the gateway settings or {verb} it by uuid",
+                error_code="AMBIGUOUS_VLAN",
+            )
+        return tagged[0] if tagged else None
 
     async def delete_vlan_interface(
         self,
@@ -4711,6 +6675,15 @@ class OPNsenseAdapter(BaseAdapter):
         try:
             target_uuid = uuid
 
+            if uuid and (vlan_id is not None or parent_if):
+                # The item a create made, by its uuid: deleted only while it still has
+                # that tag on that parent. A distribution's undo deleted by the tag on
+                # the parent the gateway was set to by then, a VLAN that was there
+                # before.
+                changed = await self._made_vlan_changed(uuid, vlan_id, parent_if)
+                if changed is not None:
+                    return changed
+
             if not target_uuid and vlan_id is not None:
                 # The tag may arrive as text (the network module sends str); an
                 # int-to-str comparison never matched, so the VLAN was reported
@@ -4720,32 +6693,11 @@ class OPNsenseAdapter(BaseAdapter):
                         f"VLAN tag {vlan_id!r} is not a number", error_code="INVALID_VLAN_TAG"
                     )
                 vlan_id = int(str(vlan_id).strip())
-                # The same tag can exist on several parents: only the one this
-                # gateway creates VLANs on is FreeSDN's to delete. With no parent
-                # configured, a tag on two parents is refused below.
-                parent = parent_if or self.config.get("parent_interface")
-                existing = await self.get_vlan_devices()
-                if not existing.success:
-                    return AdapterResult.fail(
-                        "Could not list the VLANs to find the one to delete",
-                        error_code="VLAN_LOOKUP_FAILED",
-                    )
-                tagged = [
-                    v
-                    for v in (existing.data or {}).get("vlans", [])
-                    if isinstance(v, dict) and v.get("tag") == vlan_id
-                ]
-                if parent:
-                    tagged = [v for v in tagged if v.get("parent") == parent]
-                if len(tagged) > 1:
-                    return AdapterResult.fail(
-                        f"VLAN tag {vlan_id} exists on several parents "
-                        f"({', '.join(sorted(str(v.get('parent')) for v in tagged))}); "
-                        "set 'parent_interface' in the gateway settings or delete by uuid",
-                        error_code="AMBIGUOUS_VLAN",
-                    )
-                if tagged:
-                    target_uuid = tagged[0].get("uuid")
+                found = await self._find_vlan(tag=vlan_id, parent_if=parent_if, verb="delete")
+                if isinstance(found, AdapterResult):
+                    return found
+                if found:
+                    target_uuid = found.get("uuid")
 
             if not target_uuid:
                 if vlan_id is not None:
@@ -4761,7 +6713,10 @@ class OPNsenseAdapter(BaseAdapter):
 
             self._validate_uuid(target_uuid)
             result = await self._api.delete_vlan_item(target_uuid, force=self._direct_write_force)
-            await self._api.apply_vlan_changes(force=self._direct_write_force)
+            if (
+                unloaded := await self._loaded(self._api.apply_vlan_changes, "its VLANs")
+            ) is not None:
+                return unloaded
             return AdapterResult.ok(
                 data={
                     "uuid": target_uuid,
@@ -4773,10 +6728,10 @@ class OPNsenseAdapter(BaseAdapter):
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except ValueError as exc:
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
         except Exception as exc:
             logger.exception("OPNsense delete_vlan_interface failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Limb VLAN + DHCP Suppression  (Distribution Engine — Tier 3)
@@ -4800,17 +6755,100 @@ class OPNsenseAdapter(BaseAdapter):
         return await self.create_vlan_interface(
             vlan_id=vlan_id,
             name=name,
-            description=f"[FreeSdn:limb] {name}" if name else "",
+            description=f"{_LIMB_MARK}{name}" if name else "",
         )
 
-    async def delete_vlan(self, vlan_id: int | str) -> AdapterResult:
+    async def update_vlan(self, vlan_id: int | str, config: dict[str, Any]) -> AdapterResult:
+        """Rename a VLAN: the network page's edit, with the uuid FreeSDN stored or the tag.
+
+        OPNsense keeps one text per VLAN, its description, so the new name goes there
+        with the mark ``create_vlan`` writes. The tag and the parent stay; the record's
+        own description is FreeSDN's alone (create sends none either). Before this the
+        edit was answered "does not support 'update_vlan'".
+        """
+        name = str(config.get("name") or "").strip()
+        if not name:
+            return AdapterResult.fail("A VLAN needs a name", error_code="INVALID_CONFIG")
+        if len(_LIMB_MARK) + len(name) > _VLAN_DESCR_MAX:
+            return AdapterResult.fail(
+                f"A VLAN name on OPNsense is at most {_VLAN_DESCR_MAX - len(_LIMB_MARK)} "
+                "characters",
+                error_code="INVALID_CONFIG",
+            )
+        tag = vlan_tag(vlan_id)
+        uuid = str(vlan_id).strip()
+        if tag is not None:
+            found = await self._find_vlan(tag=tag, verb="change")
+            if isinstance(found, AdapterResult):
+                return found
+            if found is None:
+                return AdapterResult.fail(f"OPNsense has no VLAN {tag}", error_code="NOT_FOUND")
+            uuid = str(found.get("uuid") or "")
+        result = await self.update_vlan_interface(uuid, description=f"{_LIMB_MARK}{name}")
+        if result.success and not (result.data or {}).get("unchanged"):
+            device = (result.data or {}).get("device") or uuid
+            result.message = f"Renamed VLAN {device} to {name}"
+        return result
+
+    async def _made_vlan_changed(
+        self, uuid: str, vlan_id: int | str | None, parent_if: str | None
+    ) -> AdapterResult | None:
+        """None when the VLAN item ``uuid`` still has the tag ``vlan_id`` on
+        ``parent_if`` (each when given); else the answer: gone (nothing to delete),
+        changed (nothing deleted), or a listing that could not tell. The listing is
+        read whole: one cut short (a row fewer than its ``total``) read the VLAN as gone,
+        and the rollback finished with it still there."""
+        try:
+            raw = await self._api.post(
+                "/api/interfaces/vlan_settings/searchItem", {"current": 1, "rowCount": -1}
+            )
+            rows = self._all_rows(raw, "VLAN", "tag")
+        except (AdapterConnectionError, AdapterAuthenticationError):
+            raise
+        except Exception as exc:
+            return AdapterResult.fail(
+                f"Could not list every VLAN to find the one to delete "
+                f"({_search_failure(exc)}); nothing was deleted",
+                error_code="VLAN_LOOKUP_FAILED",
+            )
+        found = next((row for row in rows if row["uuid"] == uuid), None)
+        if found is None:
+            return AdapterResult.ok(
+                data={"uuid": uuid, "vlan_id": vlan_id, "already_absent": True},
+                message=f"VLAN {vlan_id if vlan_id is not None else uuid} not found — "
+                "nothing to delete",
+            )
+        tag_now, parent_now = found.get("tag"), found.get("if")
+        if (vlan_id is not None and str(tag_now).strip() != str(vlan_id).strip()) or (
+            parent_if and parent_now != parent_if
+        ):
+            return AdapterResult.fail(
+                f"OPNsense VLAN {uuid} is now tag {tag_now} on {parent_now}, not the VLAN "
+                f"{vlan_id} on {parent_if} that was made; nothing was deleted",
+                error_code="VLAN_CHANGED",
+            )
+        return None
+
+    async def delete_vlan(
+        self,
+        vlan_id: int | str,
+        *,
+        uuid: str | None = None,
+        parent_if: str | None = None,
+    ) -> AdapterResult:
         """
         Delete an L2 VLAN from a limb device.
 
         Called by the distribution engine for rollback / retraction, and by the
-        network module with text: the tag ("20") or the uuid FreeSDN stored.
+        network module with text: the tag ("20") or the uuid FreeSDN stored. A
+        distribution's undo names the item its create made (``uuid``, on
+        ``parent_if``): only that one, and only while it still has the tag there.
         """
         tag = vlan_tag(vlan_id)
+        if uuid is not None:
+            return await self.delete_vlan_interface(
+                vlan_id=tag if tag is not None else vlan_id, uuid=uuid, parent_if=parent_if
+            )
         if tag is not None:
             return await self.delete_vlan_interface(vlan_id=tag)
         # Anything that is not a tag must be a uuid (checked before any delete).
@@ -4828,6 +6866,8 @@ class OPNsenseAdapter(BaseAdapter):
         """
         try:
             interface = f"vlan{vlan_id}"
+            if await self._detect_dhcp_backend() == "dnsmasq":
+                return await self._suppress_dhcp_dnsmasq(interface)
             return await self.delete_dhcp_scope(interface)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
@@ -4841,69 +6881,208 @@ class OPNsenseAdapter(BaseAdapter):
     # ═══════════════════════════════════════════════════════════════════════
 
     async def _detect_dhcp_backend(self) -> str:
-        """Detect whether ISC-DHCPD or KEA is the active DHCP server.
+        """The DHCP server FreeSDN can manage here: ``"kea"`` or ``"dnsmasq"`` where
+        its own enable switch is on (Kea first), else ``"none"`` (ISC DHCP, which has
+        no settings API, or a state that could not be read).
 
-        Returns ``"kea"`` or ``"isc"``.  KEA is default on OPNsense 24.7+.
-        Detection: try KEA subnet search first; if it succeeds the KEA
-        plugin is installed and active.
-        """
+        26.x has Kea and Dnsmasq in core and both APIs answer either way: this used
+        to take "Kea's subnet search answers" for "Kea runs", so on the lab's 26.7,
+        whose DHCP is Dnsmasq's, a DHCP scope went to Kea (which refused it)."""
         try:
-            result = await self._api.get_kea_dhcpv4_subnets()
-            # If KEA endpoint works and returns data structure, KEA is active
-            if isinstance(result, dict) and "rows" in result:
-                return "kea"
+            servers = await self._api.dhcp_servers_26()
+        except (AdapterConnectionError, AdapterAuthenticationError):
+            raise
         except Exception:
-            pass
-        return "isc"
+            return "none"
+        if servers.get("kea_on"):
+            return "kea"
+        if servers.get("dnsmasq_on"):
+            return "dnsmasq"
+        return "none"
+
+    async def _dhcp_interface(self, interface: str) -> tuple[dict[str, Any] | None, str]:
+        """The assigned interface a DHCP scope for ``interface`` goes on: an
+        interface name (``opt1``) or device as given, or the engine's ``vlan<tag>``:
+        the VLAN with that tag on this gateway's parent. (None, why) without one."""
+        export = await self._api.get_interfaces()
+        found = vlan_l3.interface_named(interface, export)
+        if found is not None:
+            return found, ""
+        tag = vlan_l3.engine_tag(interface)
+        if tag is None:
+            return None, f"OPNsense has no assigned interface {interface!r}"
+        parent = self.config.get("parent_interface") or await self._resolve_parent_interface()
+        listed = await self.get_vlan_devices()
+        if not listed.success:
+            return None, "Could not list the VLANs to find this one"
+        devices = [
+            str(v.get("device") or "")
+            for v in (listed.data or {}).get("vlans", [])
+            if isinstance(v, dict)
+            and v.get("tag") == tag
+            and (not parent or v.get("parent") == parent)
+        ]
+        if not devices:
+            return None, f"OPNsense has no VLAN {tag}{f' on {parent}' if parent else ''}"
+        found = vlan_l3.interface_named(devices[0], export) if devices[0] else None
+        if found is None:
+            return None, f"VLAN {tag} ({devices[0] or 'no device'}) is not an assigned interface"
+        return found, ""
+
+    async def _dnsmasq_ranges(self) -> list[dict[str, Any]]:
+        return [
+            r for r in self._rows(await self._api.search_dnsmasq_ranges()) if isinstance(r, dict)
+        ]
+
+    async def _create_dhcp_scope_dnsmasq(
+        self, interface: str, range_start: str, range_end: str, *, lease_time: int
+    ) -> AdapterResult:
+        """A Dnsmasq DHCP range on the assigned interface for ``interface``, marked as
+        FreeSDN's; Dnsmasq is told to listen there when its listen list leaves it out
+        (a range on an interface Dnsmasq does not listen on hands out nothing)."""
+        row, why = await self._dhcp_interface(interface)
+        if row is None:
+            return AdapterResult.fail(
+                f"{why}, so Dnsmasq has nowhere to hand out {range_start}-{range_end}. "
+                "Nothing was written. Assign it and give it its address in OPNsense first "
+                "(Interfaces > Assignments).",
+                error_code="NOT_SUPPORTED",
+            )
+        identifier = vlan_l3.assigned(row)
+        network = vlan_l3.network_of(row, range_start)
+        if network is None or vlan_l3.network_of(row, range_end) != network:
+            have = ", ".join(str(n) for n in vlan_l3.networks(row)) or "no address"
+            return AdapterResult.fail(
+                f"{identifier} has {have}; {range_start}-{range_end} is not in its network, "
+                "so Dnsmasq would hand out nothing there. Nothing was written.",
+                error_code="INVALID_CONFIG",
+            )
+        marker = vlan_l3.scope_marker(interface)
+        ours = [
+            r
+            for r in await self._dnsmasq_ranges()
+            if str(r.get("description") or "").strip() == marker
+        ]
+        if ours:
+            return AdapterResult.ok(
+                data={
+                    "interface": identifier,
+                    "uuid": ours[0].get("uuid", ""),
+                    "range_start": ours[0].get("start_addr", ""),
+                    "range_end": ours[0].get("end_addr", ""),
+                    "backend": "dnsmasq",
+                    "already_existed": True,
+                },
+                message=f"Dnsmasq already has FreeSDN's DHCP range on {identifier}",
+            )
+        body: dict[str, Any] = {
+            "interface": identifier,
+            "start_addr": range_start,
+            "end_addr": range_end,
+            "domain_type": "range",
+            "description": marker,
+        }
+        if lease_time:
+            body["lease_time"] = str(lease_time)
+        added = await self._api.add_dnsmasq_range(body, force=self._direct_write_force)
+        uuid = added.get("uuid", "") if isinstance(added, dict) else ""
+        if not uuid:
+            return AdapterResult.fail(f"Dnsmasq did not save the DHCP range: {added}")
+        listening = await self._api.get_dnsmasq_listen_interfaces()
+        listen_added = bool(listening) and identifier not in listening
+        if listen_added:
+            await self._api.set_dnsmasq_listen_interfaces(
+                [*listening, identifier], force=self._direct_write_force
+            )
+        if (unloaded := await self._loaded(self._api.reconfigure_dnsmasq, "Dnsmasq")) is not None:
+            return unloaded
+        return AdapterResult.ok(
+            data={
+                "interface": identifier,
+                "uuid": uuid,
+                "range_start": range_start,
+                "range_end": range_end,
+                "backend": "dnsmasq",
+                "listen_added": listen_added,
+            },
+            message=f"Dnsmasq hands out {range_start}-{range_end} on {identifier}"
+            + (" (now listening there)" if listen_added else ""),
+        )
+
+    async def _delete_dhcp_scope_dnsmasq(self, interface: str) -> AdapterResult:
+        """Delete the Dnsmasq range FreeSDN made for ``interface`` (its marker), and
+        nothing else. Dnsmasq's listen list is left as it is: FreeSDN cannot tell an
+        interface it added from one the operator chose."""
+        marker = vlan_l3.scope_marker(interface)
+        ours = [
+            r
+            for r in await self._dnsmasq_ranges()
+            if str(r.get("description") or "").strip() == marker
+        ]
+        if len(ours) > 1:
+            return AdapterResult.fail(
+                f"More than one Dnsmasq DHCP range is described {marker!r}; nothing was deleted"
+            )
+        if not ours:
+            return AdapterResult.ok(
+                data={"interface": interface, "backend": "dnsmasq", "already_absent": True},
+                message=f"Dnsmasq has no DHCP range FreeSDN made for {interface}",
+            )
+        uuid = str(ours[0].get("uuid") or "")
+        await self._api.del_dnsmasq_range(uuid, force=self._direct_write_force)
+        if (unloaded := await self._loaded(self._api.reconfigure_dnsmasq, "Dnsmasq")) is not None:
+            return unloaded
+        return AdapterResult.ok(
+            data={"interface": interface, "backend": "dnsmasq", "uuid": uuid},
+            message=f"Deleted FreeSDN's Dnsmasq DHCP range for {interface}",
+        )
+
+    async def _suppress_dhcp_dnsmasq(self, interface: str) -> AdapterResult:
+        """No Dnsmasq DHCP on the limb's VLAN: FreeSDN's own range there is deleted;
+        a range FreeSDN did not make is left alone and reported, since suppressing
+        it would mean deleting the operator's configuration."""
+        row, why = await self._dhcp_interface(interface)
+        if row is not None:
+            identifier = vlan_l3.assigned(row)
+            marker = vlan_l3.scope_marker(interface)
+            theirs = [
+                r
+                for r in await self._dnsmasq_ranges()
+                if str(r.get("interface") or "") == identifier
+                and str(r.get("description") or "").strip() != marker
+            ]
+            if theirs:
+                spans = ", ".join(
+                    f"{r.get('start_addr', '')}-{r.get('end_addr', '')}" for r in theirs
+                )
+                return AdapterResult.fail(
+                    f"Dnsmasq hands out {spans} on {identifier}, a range FreeSDN did not "
+                    "make, so DHCP there stays on. Remove it in OPNsense (Services > "
+                    "Dnsmasq DNS & DHCP > DHCP ranges) for the brain alone to serve "
+                    "this VLAN.",
+                    error_code="CONFLICT",
+                )
+        return await self._delete_dhcp_scope_dnsmasq(interface)
 
     async def get_dhcp_scopes(self) -> AdapterResult:
-        """
-        Return all per-interface DHCP scopes (subnets).
+        """Every DHCPv4 scope this OPNsense has in a server with an API (Dnsmasq
+        ranges, Kea subnets; ISC DHCP has none), each row naming its ``backend``
+        and the ``names`` its interface goes by (see ``dhcp_scope_reads``).
 
-        Reads the full DHCPv4 settings and extracts each interface's
-        range, options, and enabled state.
+        This read asked ISC alone, which a stock 26.x answers with 404, so it failed
+        there and the drift checks built on it saw no scope (lab 26.7, 2026-12-07).
         """
+        from app.adapters.opnsense.dhcp_scope_reads import scopes
+
         try:
-            raw = await self._api.get_dhcpv4_settings()
-            dhcpd = raw.get("dhcpd", {}) if isinstance(raw, dict) else {}
-            scopes: list[dict[str, Any]] = []
-            for iface, cfg in dhcpd.items():
-                if not isinstance(cfg, dict):
-                    continue
-                enabled = cfg.get("enable", "0") == "1"
-                scopes.append(
-                    {
-                        "interface": iface,
-                        "enabled": enabled,
-                        "range_start": cfg.get("range", {}).get("from", ""),
-                        "range_end": cfg.get("range", {}).get("to", ""),
-                        "gateway": cfg.get("gateway", ""),
-                        "domain_name": cfg.get("domain", ""),
-                        "dns_servers": [
-                            s
-                            for s in [
-                                cfg.get("dns1", ""),
-                                cfg.get("dns2", ""),
-                            ]
-                            if s
-                        ],
-                        "ntp_servers": [
-                            s
-                            for s in [
-                                cfg.get("ntp1", ""),
-                                cfg.get("ntp2", ""),
-                            ]
-                            if s
-                        ],
-                        "default_lease_time": cfg.get("defaultleasetime", ""),
-                        "max_lease_time": cfg.get("maxleasetime", ""),
-                        "raw": cfg,
-                    }
-                )
-            return AdapterResult.ok(data={"scopes": scopes, "count": len(scopes)})
+            sources = await self._api.dhcp_scope_sources()
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)
+        if all(sources.get(key) is None for key in ("dnsmasq", "kea")):
+            return AdapterResult.fail(_NO_SUCH_API, error_code="NOT_SUPPORTED")
+        rows = scopes(sources)
+        return AdapterResult.ok(data={"scopes": rows, "count": len(rows)})
 
     async def create_dhcp_scope(
         self,
@@ -4954,60 +7133,26 @@ class OPNsenseAdapter(BaseAdapter):
         try:
             backend = await self._detect_dhcp_backend()
 
+            if backend == "dnsmasq":
+                return await self._create_dhcp_scope_dnsmasq(
+                    interface, range_start, range_end, lease_time=lease_time
+                )
             if backend == "kea":
                 return await self._create_dhcp_scope_kea(
                     interface,
                     range_start,
                     range_end,
                     gateway=gateway,
-                    subnet=subnet,
                     dns_servers=dns_servers,
                     lease_time=lease_time,
                 )
 
-            # ISC-DHCPD (default / legacy)
-            dns = dns_servers or []
-            ntp = ntp_servers or []
-            settings: dict[str, Any] = {
-                "enable": "1",
-                "range": {"from": range_start, "to": range_end},
-                "defaultleasetime": str(lease_time),
-                "maxleasetime": str(lease_time),
-            }
-            if gateway:
-                settings["gateway"] = gateway
-            if domain_name:
-                settings["domain"] = domain_name
-            if len(dns) >= 1:
-                settings["dns1"] = dns[0]
-            if len(dns) >= 2:
-                settings["dns2"] = dns[1]
-            if len(ntp) >= 1:
-                settings["ntp1"] = ntp[0]
-            if len(ntp) >= 2:
-                settings["ntp2"] = ntp[1]
-            result = await self._api.set_dhcpv4_interface(
-                interface,
-                settings,
-                force=self._direct_write_force,
-            )
-            await self._api.apply_dhcp_changes(force=self._direct_write_force)
-            return AdapterResult.ok(
-                data={
-                    "interface": interface,
-                    "range_start": range_start,
-                    "range_end": range_end,
-                    "subnet": subnet,
-                    "backend": "isc",
-                    "result": result,
-                },
-                message=f"Created DHCP scope on {interface} (ISC-DHCPD)",
-            )
+            return _no_dhcp_server(interface)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
-            logger.exception("OPNsense create DHCP scope (ISC) failed")
-            return AdapterResult.fail(type(exc).__name__)
+            logger.exception("OPNsense create_dhcp_scope failed")
+            return _failed(exc)
 
     async def _create_dhcp_scope_kea(
         self,
@@ -5016,151 +7161,144 @@ class OPNsenseAdapter(BaseAdapter):
         range_end: str,
         *,
         gateway: str = "",
-        subnet: str = "",
         dns_servers: list[str] | None = None,
         lease_time: int = 86400,
     ) -> AdapterResult:
-        """Create a DHCP scope using the KEA DHCP backend (OPNsense 24.7+)."""
-        kea_subnet: dict[str, Any] = {
-            "subnet": subnet or f"{range_start}/24",
-            "description": f"[FreeSdn:managed] {interface}",
+        """A Kea subnet for the assigned interface for ``interface``: that interface's
+        network with a pool ``range_start-range_end``, marked as FreeSDN's; Kea is told
+        to listen there when its interface list leaves it out (Kea serves a subnet only on
+        an interface it listens on whose address is in it).
+
+        Lab, 26.7: this sent the subnet as ``subnet`` (refused: the item is
+        ``subnet4``), the DNS servers as ``domain-name-servers`` (dropped: the field is
+        ``domain_name_servers``) and, without a subnet from the caller,
+        ``<range_start>/24`` (host bits set); the network now comes from the interface,
+        as for Dnsmasq."""
+        row, why = await self._dhcp_interface(interface)
+        if row is None:
+            return AdapterResult.fail(
+                f"{why}, so Kea has nowhere to hand out {range_start}-{range_end}. "
+                "Nothing was written. Assign it and give it its address in OPNsense first "
+                "(Interfaces > Assignments).",
+                error_code="NOT_SUPPORTED",
+            )
+        identifier = vlan_l3.assigned(row)
+        network = vlan_l3.network_of(row, range_start)
+        if network is None or vlan_l3.network_of(row, range_end) != network:
+            have = ", ".join(str(n) for n in vlan_l3.networks(row)) or "no address"
+            return AdapterResult.fail(
+                f"{identifier} has {have}; {range_start}-{range_end} is not in its network, "
+                "so Kea would hand out nothing there. Nothing was written.",
+                error_code="INVALID_CONFIG",
+            )
+        marker = vlan_l3.scope_marker(interface)
+        ours = [
+            r
+            for r in self._rows(await self._api.get_kea_dhcpv4_subnets())
+            if str(r.get("description") or "").strip() == marker
+        ]
+        if ours:
+            return AdapterResult.ok(
+                data={
+                    "interface": identifier,
+                    "uuid": ours[0].get("uuid", ""),
+                    "subnet": ours[0].get("subnet", ""),
+                    "pools": ours[0].get("pools", ""),
+                    "backend": "kea",
+                    "already_existed": True,
+                },
+                message=f"Kea already has FreeSDN's DHCP subnet on {identifier}",
+            )
+        body: dict[str, Any] = {
+            "subnet": str(network),
+            "description": marker,
             "option_data_autocollect": "1",
+            "pools": f"{range_start}-{range_end}",
         }
-        # KEA pools use "start-end" format
-        pool = f"{range_start}-{range_end}"
-        kea_subnet["pools"] = pool
-
+        option_data: dict[str, str] = {}
         if gateway:
-            kea_subnet["option_data"] = {"routers": gateway}
+            option_data["routers"] = gateway
         if dns_servers:
-            opts = kea_subnet.get("option_data", {})
-            opts["domain-name-servers"] = ",".join(dns_servers)
-            kea_subnet["option_data"] = opts
+            option_data["domain_name_servers"] = ",".join(dns_servers)
+        if option_data:
+            body["option_data"] = option_data
         if lease_time:
-            kea_subnet["valid_lifetime"] = str(lease_time)
-
-        result = await self._api.add_kea_dhcpv4_subnet(
-            kea_subnet,
-            force=self._direct_write_force,
-        )
-        uuid = result.get("uuid", "")
-        await self._api.apply_kea_changes(force=self._direct_write_force)
-
+            body["valid_lifetime"] = str(lease_time)
+        added = await self._api.add_kea_dhcpv4_subnet(body, force=self._direct_write_force)
+        uuid = added.get("uuid", "") if isinstance(added, dict) else ""
+        if not uuid:
+            return AdapterResult.fail(f"Kea did not save the DHCP subnet: {added}")
+        listening = await self._api.get_kea_listen_interfaces()
+        listen_added = identifier not in listening
+        if listen_added:
+            await self._api.set_kea_listen_interfaces(
+                [*listening, identifier], force=self._direct_write_force
+            )
+        if (unloaded := await self._loaded(self._api.apply_kea_changes, "Kea")) is not None:
+            return unloaded
         return AdapterResult.ok(
             data={
-                "interface": interface,
+                "interface": identifier,
+                "uuid": uuid,
+                "subnet": str(network),
                 "range_start": range_start,
                 "range_end": range_end,
-                "subnet": subnet,
                 "backend": "kea",
-                "uuid": uuid,
-                "result": result,
+                "listen_added": listen_added,
             },
-            message=f"Created DHCP scope on {interface} (KEA)",
+            message=f"Kea hands out {range_start}-{range_end} on {identifier}"
+            + (" (now listening there)" if listen_added else ""),
         )
 
-    async def update_dhcp_scope(
-        self,
-        interface: str,
-        *,
-        range_start: str | None = None,
-        range_end: str | None = None,
-        gateway: str | None = None,
-        dns_servers: list[str] | None = None,
-        ntp_servers: list[str] | None = None,
-        domain_name: str | None = None,
-        lease_time: int | None = None,
-        enabled: bool | None = None,
-    ) -> AdapterResult:
-        """Update an existing DHCP scope on a specific interface."""
-        try:
-            settings: dict[str, Any] = {}
-            if enabled is not None:
-                settings["enable"] = "1" if enabled else "0"
-            if range_start is not None and range_end is not None:
-                settings["range"] = {"from": range_start, "to": range_end}
-            if gateway is not None:
-                settings["gateway"] = gateway
-            if domain_name is not None:
-                settings["domain"] = domain_name
-            if lease_time is not None:
-                settings["defaultleasetime"] = str(lease_time)
-                settings["maxleasetime"] = str(lease_time)
-            if dns_servers is not None:
-                settings["dns1"] = dns_servers[0] if len(dns_servers) >= 1 else ""
-                settings["dns2"] = dns_servers[1] if len(dns_servers) >= 2 else ""
-            if ntp_servers is not None:
-                settings["ntp1"] = ntp_servers[0] if len(ntp_servers) >= 1 else ""
-                settings["ntp2"] = ntp_servers[1] if len(ntp_servers) >= 2 else ""
-            if not settings:
-                return AdapterResult.fail("No fields to update")
-            result = await self._api.set_dhcpv4_interface(
-                interface,
-                settings,
-                force=self._direct_write_force,
+    async def _delete_dhcp_scope_kea(self, interface: str) -> AdapterResult:
+        """Delete the Kea subnet FreeSDN made for ``interface`` (exactly its marker: a
+        substring match took vlan100's scope for vlan10), and nothing else. Kea's
+        interface list is left as it is: FreeSDN cannot tell an interface it added from
+        one the operator chose."""
+        marker = vlan_l3.scope_marker(interface)
+        ours = [
+            r
+            for r in self._rows(await self._api.get_kea_dhcpv4_subnets())
+            if str(r.get("description") or "").strip() == marker
+        ]
+        if len(ours) > 1:
+            return AdapterResult.fail(
+                f"More than one KEA DHCP scope is described {marker!r}; nothing was deleted"
             )
-            await self._api.apply_dhcp_changes(force=self._direct_write_force)
-            return AdapterResult.ok(data={"interface": interface, "result": result})
-        except Exception as exc:
-            logger.exception("OPNsense update_dhcp_scope failed")
-            return AdapterResult.fail(type(exc).__name__)
+        if not ours:
+            return AdapterResult.ok(
+                data={"interface": interface, "backend": "kea", "already_absent": True},
+                message=f"Kea has no DHCP subnet FreeSDN made for {interface}",
+            )
+        uuid = str(ours[0].get("uuid") or "")
+        self._validate_uuid(uuid)
+        await self._api.del_kea_dhcpv4_subnet(uuid, force=self._direct_write_force)
+        if (unloaded := await self._loaded(self._api.apply_kea_changes, "Kea")) is not None:
+            return unloaded
+        return AdapterResult.ok(
+            data={"interface": interface, "backend": "kea", "uuid": uuid},
+            message=f"Deleted FreeSDN's Kea DHCP subnet for {interface}",
+        )
 
     async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
         """
         Disable the DHCP scope on a specific interface.
 
-        Called by the distribution engine for rollback or retraction.
-        Detects the DHCP backend (ISC or KEA) and disables accordingly.
+        Called by the distribution engine for rollback or retraction. On Kea or
+        Dnsmasq (26.x) the scope FreeSDN made is deleted. With neither on (ISC
+        DHCP, which has no settings API) nothing is written and the reason is said.
         """
         try:
             backend = await self._detect_dhcp_backend()
 
+            if backend == "dnsmasq":
+                return await self._delete_dhcp_scope_dnsmasq(interface)
             if backend == "kea":
-                # KEA: the subnet FreeSDN made for this interface carries exactly
-                # the description _create_dhcp_scope_kea writes. A substring
-                # match took vlan100's scope for vlan10.
-                marker = f"[FreeSdn:managed] {interface}"
-                try:
-                    raw = await self._api.get_kea_dhcpv4_subnets()
-                    ours = [
-                        row
-                        for row in self._rows(raw)
-                        if str(row.get("description") or "").strip() == marker
-                    ]
-                    if len(ours) > 1:
-                        return AdapterResult.fail(
-                            f"More than one KEA DHCP scope is described {marker!r}; "
-                            "nothing was deleted"
-                        )
-                    for row in ours:
-                        uuid = row.get("uuid", "")
-                        if uuid:
-                            self._validate_uuid(uuid)
-                            await self._api.del_kea_dhcpv4_subnet(
-                                uuid,
-                                force=self._direct_write_force,
-                            )
-                            await self._api.apply_kea_changes(force=self._direct_write_force)
-                            return AdapterResult.ok(
-                                data={"interface": interface, "backend": "kea", "uuid": uuid},
-                                message=f"Deleted KEA DHCP scope for {interface}",
-                            )
-                except Exception as exc:
-                    logger.warning("KEA delete failed, trying ISC: %s", exc)
+                return await self._delete_dhcp_scope_kea(interface)
 
-            # ISC-DHCPD: disable the scope
-            result = await self._api.set_dhcpv4_interface(
-                interface,
-                {"enable": "0"},
-                force=self._direct_write_force,
-            )
-            await self._api.apply_dhcp_changes(force=self._direct_write_force)
-            return AdapterResult.ok(
-                data={"interface": interface, "backend": "isc", "result": result},
-                message=f"Disabled DHCP scope on {interface}",
-            )
+            return _no_dhcp_server(interface)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
             logger.exception("OPNsense delete_dhcp_scope failed")
-            return AdapterResult.fail(type(exc).__name__)
+            return _failed(exc)

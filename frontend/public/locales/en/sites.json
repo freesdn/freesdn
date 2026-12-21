@@ -15,14 +15,14 @@
       "sync": "Sync",
       "edit": "Edit",
       "retry": "Retry",
-      "backToSites": "Back to Sites",
-      "viewAllDevices": "View All Devices",
-      "deleteSite": "Delete Site",
+      "backToSites": "Back to sites",
+      "viewAllDevices": "View all devices",
+      "deleteSite": "Delete site",
       "configureVpn": "Configure VPN",
-      "setupVpn": "Setup VPN",
-      "manageAgents": "Manage Agents",
-      "deployAgent": "Deploy Agent",
-      "fullInventory": "Full Inventory",
+      "setupVpn": "Set up VPN",
+      "manageAgents": "Manage agents",
+      "deployAgent": "Deploy agent",
+      "fullInventory": "Full inventory",
       "copy": "Copy"
     },
     "header": {
@@ -58,8 +58,8 @@
       "city": "City",
       "country": "Country",
       "timezone": "Timezone",
-      "timeFormat": "Time Format",
-      "dateFormat": "Date Format",
+      "timeFormat": "Time format",
+      "dateFormat": "Date format",
       "created": "Created",
       "updated": "Updated"
     },
@@ -75,19 +75,19 @@
     "deviceTable": {
       "device": "Device",
       "status": "Status",
-      "ipAddress": "IP Address",
+      "ipAddress": "IP address",
       "model": "Model",
-      "lastSeen": "Last Seen"
+      "lastSeen": "Last seen"
     },
     "deviceTypes": {
       "switch": "Switch",
-      "access_point": "Access Point",
+      "access_point": "Access point",
       "router": "Router",
       "gateway": "Gateway",
       "firewall": "Firewall",
       "camera": "Camera",
       "nvr": "NVR",
-      "voip_phone": "VoIP Phone",
+      "voip_phone": "VoIP phone",
       "pbx": "PBX",
       "server": "Server",
       "hypervisor": "Hypervisor",
@@ -109,14 +109,15 @@
       "daysAgo": "{{n}}d ago"
     },
     "overview": {
-      "siteInformation": "Site Information",
-      "locationAndTime": "Location & Time",
-      "vpnStatus": "VPN Status",
+      "siteInformation": "Site information",
+      "locationAndTime": "Location & time",
+      "vpnStatus": "VPN status",
       "noVpnConfigured": "No VPN configured",
-      "agentStatus": "Agent Status",
+      "agentStatus": "Agent status",
       "noAgentsDeployed": "No agents deployed",
-      "deviceHealthSummary": "Device Health Summary",
-      "devicesOnlineRatio": "{{online}} of {{total}} devices online"
+      "deviceHealthSummary": "Device health summary",
+      "devicesOnlineRatio": "{{online}} of {{total}} devices online",
+      "devicesOnlineRatio_one": "{{online}} of {{total}} device online"
     },
     "devices": {
       "titleAt": "Devices at {{name}}",
@@ -128,18 +129,18 @@
       "deleting": "Deleting…"
     },
     "network": {
-      "siteGateway": "Site Gateway",
+      "siteGateway": "Site gateway",
       "gatewayIpPlaceholder": "e.g. 192.168.1.1",
       "notConfigured": "Not configured",
       "routeToSubnets": "Route to subnets",
       "noSubnets": "No subnets",
       "subnets": "Subnets",
-      "scanAllSubnets": "Scan All Subnets",
-      "addSubnet": "Add Subnet",
+      "scanAllSubnets": "Scan all subnets",
+      "addSubnet": "Add subnet",
       "addSubnetDesc": "Define a network subnet at this site for discovery and monitoring.",
       "emptyTitle": "No subnets configured",
       "emptyDesc": "Add subnets to enable network scanning and device discovery",
-      "addFirstSubnet": "Add First Subnet",
+      "addFirstSubnet": "Add first subnet",
       "confirmRemoveSubnet": "Remove this subnet?",
       "invalidIpTitle": "Invalid IP",
       "invalidIpDesc": "Enter a valid IP address like 192.168.1.1",
@@ -167,55 +168,55 @@
     },
     "vpn": {
       "provider": "Provider",
-      "lastCheck": "Last Check",
-      "configurations": "VPN Configurations",
-      "addVpnConfig": "Add VPN Config",
+      "lastCheck": "Last check",
+      "configurations": "VPN configurations",
+      "addVpnConfig": "Add VPN config",
       "primary": "Primary",
       "disabled": "Disabled",
       "noEndpointConfigured": "No endpoint configured",
       "viaBrain": "via Brain",
-      "setPrimary": "Set Primary",
+      "setPrimary": "Set primary",
       "confirmRemoveConfig": "Remove this VPN configuration?",
-      "addConfigTitle": "Add VPN Configuration",
+      "addConfigTitle": "Add VPN configuration",
       "addConfigDesc": "Add an additional VPN connection to this site",
       "enabled": "Enabled",
       "autoConnect": "Auto-connect",
-      "createConfig": "Create Config",
-      "connection": "VPN Connection",
+      "createConfig": "Create config",
+      "connection": "VPN connection",
       "connectionDesc": "Configure VPN connectivity to reach this site's local network",
       "test": "Test",
       "importOvpn": "Import .ovpn",
       "addVpn": "Add VPN",
       "setup": "Setup",
-      "tailscaleHostname": "Tailscale Hostname",
+      "tailscaleHostname": "Tailscale hostname",
       "endpoint": "Endpoint",
-      "healthCheckIp": "Health Check IP",
-      "lastHealthCheck": "Last Health Check",
-      "advertisedSubnets": "Advertised Subnets",
-      "noVpnTitle": "No VPN Configured",
-      "noVpnDesc": "Set up a VPN connection to reach devices on this site's local network. FreeSDN supports Tailscale, WireGuard, OpenVPN, Netbird, ZeroTier, and IPsec.",
+      "healthCheckIp": "Health check IP",
+      "lastHealthCheck": "Last health check",
+      "advertisedSubnets": "Advertised subnets",
+      "noVpnTitle": "No VPN configured",
+      "noVpnDesc": "Set up a VPN connection to reach devices on this site's local network. FreeSDN supports Tailscale, WireGuard, OpenVPN, NetBird, ZeroTier, and IPsec.",
       "connectViaBrain": "Connect via Brain",
-      "manualSetup": "Manual Setup",
+      "manualSetup": "Manual setup",
       "vpnEnabled": "VPN enabled",
-      "saveVpnConfig": "Save VPN Config",
+      "saveVpnConfig": "Save VPN config",
       "loadFailedTitle": "Failed to load VPN configuration",
       "loadFailedDesc": "Check that the VPN API is reachable, then try refreshing.",
       "preflight": {
-        "checking": "Checking VPN connectivity...",
-        "directAccess": "Direct Access (no VPN)",
-        "skipped": "skipped",
-        "connected": "VPN Connected",
-        "connectedWithLatency": "VPN Connected ({{ms}}ms)",
-        "active": "active",
-        "unreachable": "VPN Unreachable · check VPN configuration",
-        "unreachableBadge": "unreachable"
+        "checking": "Checking VPN connectivity…",
+        "directAccess": "Direct access (no VPN)",
+        "skipped": "Skipped",
+        "connected": "VPN connected",
+        "connectedWithLatency": "VPN connected ({{ms}})",
+        "active": "Active",
+        "unreachable": "VPN unreachable: check the VPN configuration",
+        "unreachableBadge": "Unreachable"
       },
       "brain": {
-        "title": "Connect via Brain (Gateway)",
+        "title": "Connect via Brain (gateway)",
         "description": "Your firewall/gateway already has VPN servers. Connect through it to reach all site subnets.",
-        "syncSubnets": "Sync Subnets",
+        "syncSubnets": "Sync subnets",
         "discoverVpn": "Discover VPN",
-        "serversOn": "VPN Servers on {{name}}",
+        "serversOn": "VPN servers on {{name}}",
         "noServersFound": "No VPN servers found. Configure OpenVPN or WireGuard on the firewall first.",
         "openvpnLabel": "OpenVPN: {{description}}",
         "protocolPort": "{{protocol}} port {{port}}",
@@ -225,32 +226,32 @@
         "import": "Import"
       },
       "form": {
-        "tailscaleNode": "Tailscale Node Name",
-        "tailscaleHostname": "Tailscale Hostname / IP",
+        "tailscaleNode": "Tailscale node name",
+        "tailscaleHostname": "Tailscale hostname / IP",
         "interface": "Interface",
         "configPath": "Config Path (on FreeSDN server)",
         "openvpnHint": "Or use \"Import .ovpn\" button above to paste config content directly.",
         "peerId": "Peer ID",
         "group": "Group",
-        "zerotierNetworkId": "ZeroTier Network ID",
+        "zerotierNetworkId": "ZeroTier network ID",
         "zerotierHint": "16-character network ID from your ZeroTier Central dashboard",
         "healthCheckIpPlaceholder": "IP to ping for health checks (e.g. site gateway)",
-        "remoteSubnets": "Remote Subnets (comma-separated)",
-        "localSubnets": "Local Subnets (comma-separated)"
+        "remoteSubnets": "Remote subnets (comma-separated)",
+        "localSubnets": "Local subnets (comma-separated)"
       },
       "ovpnDialog": {
-        "title": "Import OpenVPN Config",
+        "title": "Import OpenVPN config",
         "profileLabel": "Existing manual OpenVPN profile",
         "automaticProfile": "Automatic (one matching profile or create new)",
         "profileHint": "If several manual profiles exist, choose one explicitly. Other VPN types and controller-managed profiles are preserved.",
         "description": "Paste the contents of your .ovpn file. Works with any OpenVPN server (OPNsense, pfSense, MikroTik, or standalone).",
-        "submit": "Import Config",
+        "submit": "Import config",
         "hint": "Embedded certificates (<ca>, <cert>, <key>) are supported. Script directives (up/down/plugin) are rejected for security."
       },
       "methods": {
-        "title": "Connection Methods",
+        "title": "Connection methods",
         "description": "Choose the approach that fits your infrastructure",
-        "brainTitle": "Brain (Gateway VPN)",
+        "brainTitle": "Brain (gateway VPN)",
         "recommended": "Recommended",
         "brainDesc": "Your OPNsense / pfSense / MikroTik already has OpenVPN or WireGuard. FreeSDN connects as a client · zero extra software at the site.",
         "tailscaleDesc": "Zero-config mesh VPN. Install on any device, enable subnet routing. Easiest setup.",
@@ -264,11 +265,11 @@
       "toasts": {
         "saved": "VPN configuration saved",
         "saveFailed": "Failed to save VPN config",
-        "testPassed": "VPN Test Passed",
+        "testPassed": "VPN test passed",
         "latency": "Latency: {{ms}}ms",
-        "testFailed": "VPN Test Failed",
+        "testFailed": "VPN test failed",
         "siteNotReachable": "Site not reachable",
-        "testError": "Test Error",
+        "testError": "Test error",
         "connectivityFailed": "Connectivity test failed",
         "discoveryFailed": "Discovery failed",
         "couldNotReachBrain": "Could not reach brain",
@@ -291,54 +292,54 @@
       "removeConfigAction": "Remove configuration"
     },
     "reachability": {
-      "title": "Device Reachability",
+      "title": "Device reachability",
       "reachableCount": "{{reachable}}/{{total}} reachable",
       "description": "Check which devices at this site are reachable over the VPN tunnel.",
-      "check": "Check Reachability",
-      "deviceName": "Device Name",
+      "check": "Check reachability",
+      "deviceName": "Device name",
       "type": "Type",
       "ip": "IP",
       "latency": "Latency",
       "noDevices": "No devices found at this site to check reachability.",
-      "instruction": "Click \"Check Reachability\" to test connectivity to each device at this site."
+      "instruction": "Click \"Check reachability\" to test connectivity to each device at this site."
     },
     "agent": {
-      "siteAgents": "Site Agents",
+      "siteAgents": "Site agents",
       "siteAgentsDesc": "Agents deployed at this site for local network discovery and management",
-      "registerAgent": "Register Agent",
-      "emptyTitle": "No Agents Deployed",
+      "registerAgent": "Register agent",
+      "emptyTitle": "No agents deployed",
       "emptyDesc": "Deploy a FreeSDN agent at this site to enable local network scanning, device discovery, and remote management.",
-      "deployFirstAgent": "Deploy First Agent",
-      "pendingApproval": "Pending Approval",
+      "deployFirstAgent": "Deploy first agent",
+      "pendingApproval": "Pending approval",
       "lastSeen": "Last seen: {{time}}",
       "approve": "Approve",
-      "agentName": "Agent Name",
+      "agentName": "Agent name",
       "register": "Register",
       "registerDialog": {
-        "title": "Register New Agent",
+        "title": "Register new agent",
         "description": "Register a FreeSDN agent for site \"{{name}}\". The agent will need the credentials below to connect.",
         "generateWireguard": "Generate WireGuard VPN config (zero-touch)",
         "wireguardHint": "Generates a WireGuard keypair and config for the agent to auto-connect back to FreeSDN.",
-        "serverPublicKey": "Server Public Key",
+        "serverPublicKey": "Server public key",
         "serverPublicKeyPlaceholder": "FreeSDN server's WireGuard public key",
-        "serverEndpoint": "Server Endpoint",
-        "agentVpnAddress": "Agent VPN Address"
+        "serverEndpoint": "Server endpoint",
+        "agentVpnAddress": "Agent VPN address"
       },
       "result": {
         "saveCredentials": "Save these credentials now · the API key will NOT be shown again.",
         "agentId": "Agent ID",
-        "apiKey": "API Key (one-time)",
+        "apiKey": "API key (one-time)",
         "websocketUrl": "WebSocket URL",
         "wgPrivateKeyWarning": "This config contains the agent's WireGuard private key. Copy it now and store securely · it will not be shown again.",
-        "wgAgentConfig": "WireGuard Agent Config",
+        "wgAgentConfig": "WireGuard agent config",
         "configCopied": "Config copied",
         "addToServerConf": "Add to Server wg0.conf",
         "peerBlockCopied": "Peer block copied",
         "copyField": "Copy {{label}}"
       },
       "guide": {
-        "title": "Agent Deployment Guide",
-        "step1": "Click \"Register Agent\" above to get credentials",
+        "title": "Agent deployment guide",
+        "step1": "Click \"Register agent\" above to get credentials",
         "step2Before": "Download the FreeSDN agent from the",
         "step2Link": "Downloads page",
         "step3": "Install the agent on any machine at the site (Linux, Windows, macOS)",
@@ -353,9 +354,9 @@
       }
     },
     "settings": {
-      "title": "Site Configuration",
+      "title": "Site configuration",
       "siteIsActive": "Site is active",
-      "saveChanges": "Save Changes",
+      "saveChanges": "Save changes",
       "autoAdopt": {
         "heading": "Discovery auto-adopt",
         "toggleLabel": "Auto-adopt high-confidence discoveries",
@@ -371,18 +372,18 @@
       "description": "Manage physical and logical locations across your organisation."
     },
     "actions": {
-      "addSite": "Add Site",
+      "addSite": "Add site",
       "export": "Export",
       "delete": "Delete",
       "cancel": "Cancel",
-      "viewDetails": "View Details",
-      "editSite": "Edit Site",
-      "deleteSite": "Delete Site",
+      "viewDetails": "View details",
+      "editSite": "Edit site",
+      "deleteSite": "Delete site",
       "actionsFor": "Actions for {{name}}"
     },
     "stats": {
       "total": {
-        "title": "Total Sites",
+        "title": "Total sites",
         "description": "Configured locations"
       },
       "active": {
@@ -401,7 +402,7 @@
     },
     "toolbar": {
       "searchPlaceholder": "Search sites by name, city, or country…",
-      "allOrganizations": "All Organizations",
+      "allOrganizations": "All organizations",
       "allStatuses": "All statuses",
       "clearFilters": "Clear filters"
     },
@@ -450,20 +451,20 @@
     },
     "dialogs": {
       "create": {
-        "title": "Create Site",
+        "title": "Create site",
         "description": "Add a new physical or logical location to organise your infrastructure.",
-        "submit": "Create Site"
+        "submit": "Create site"
       },
       "edit": {
-        "title": "Edit Site",
+        "title": "Edit site",
         "description": "Update the site details.",
-        "submit": "Save Changes"
+        "submit": "Save changes"
       },
       "delete": {
         "title": "Delete \"{{name}}\"?",
         "description": "This will soft-delete the site and all its associated controllers and devices. This action can be reversed by an administrator.",
         "deleting": "Deleting…",
-        "confirm": "Delete Site"
+        "confirm": "Delete site"
       }
     },
     "toasts": {
@@ -484,12 +485,13 @@
         "description": "Bulk export: not yet implemented."
       },
       "bulkDelete": {
-        "title": "Bulk Delete",
+        "title": "Bulk delete",
         "description": "Please delete sites individually for safety."
       }
     },
     "errors": {
       "loadFailed": "Failed to load sites"
-    }
+    },
+    "tableItemName": "sites"
   }
 }

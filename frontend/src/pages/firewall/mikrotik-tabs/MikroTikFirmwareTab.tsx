@@ -82,7 +82,9 @@ import {
   mikrotikApi,
   type MikroTikPackage,
 } from '@/lib/api';
+import { flagOn } from '@/lib/vendorFlag';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikFirmwareTabProps {
   controllerId: string;
   isActive: boolean;
@@ -107,12 +109,6 @@ function asStr(value: unknown): string {
   return '-';
 }
 
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
-}
-
 export function MikroTikFirmwareTab({
   controllerId,
   isActive,
@@ -124,6 +120,8 @@ export function MikroTikFirmwareTab({
   const [pendingChannel, setPendingChannel] = useState<string>('');
   const [installDialogOpen, setInstallDialogOpen] = useState(false);
   const [installConfirmText, setInstallConfirmText] = useState('');
+  /** A package disable or uninstall waiting for the operator's yes (until 2026-12-08 both fired on one click). */
+  const [pkgConfirm, setPkgConfirm] = useState<{ name: string; action: 'disable' | 'uninstall' } | null>(null);
   // While an install is staged + applied, we poll status more aggressively
   // to surface the RouterOS state machine to the operator.
   const [installInFlight, setInstallInFlight] = useState(false);
@@ -139,7 +137,7 @@ export function MikroTikFirmwareTab({
     queryKey: PACKAGES_KEY(controllerId),
     queryFn: () => mikrotikApi.getInstalledPackages(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   // Backend returns a bare status dict (not a {item} envelope).
@@ -344,10 +342,15 @@ export function MikroTikFirmwareTab({
               <dd>
                 <Badge variant="secondary">{currentChannel}</Badge>
               </dd>
-              <dt className="text-muted-foreground">{t('MikroTikFirmwareTab.currentState.lastChecked')}</dt>
-              <dd className="font-mono text-xs">
-                {asStr(status['last-checked'])}
-              </dd>
+              {/* RouterOS sends last-checked on some versions only, and the API keeps four fields: shown when sent. */}
+              {status['last-checked'] !== undefined && status['last-checked'] !== null && status['last-checked'] !== '' && (
+                <>
+                  <dt className="text-muted-foreground">{t('MikroTikFirmwareTab.currentState.lastChecked')}</dt>
+                  <dd className="font-mono text-xs">
+                    {asStr(status['last-checked'])}
+                  </dd>
+                </>
+              )}
               <dt className="text-muted-foreground">{t('MikroTikFirmwareTab.currentState.status')}</dt>
               <dd>
                 <Badge variant={hasUpdate ? 'default' : 'secondary'}>
@@ -424,7 +427,7 @@ export function MikroTikFirmwareTab({
               onClick={() => cancelMut.mutate()}
               disabled={cancelMut.isPending}
             >
-              <XCircle className="h-4 w-4 mr-1" />
+              {cancelMut.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <XCircle className="h-4 w-4 mr-1" />}
               {t('MikroTikFirmwareTab.actions.cancelDownload')}
             </Button>
             <Button
@@ -533,7 +536,7 @@ export function MikroTikFirmwareTab({
                 <TableBody>
                   {packages.map((p: MikroTikPackage) => {
                     const name = asStr(p.name);
-                    const disabled = asBool(p.disabled);
+                    const disabled = flagOn(p.disabled);
                     return (
                       <TableRow key={p['.id'] ?? name}>
                         <TableCell className="font-mono text-xs">
@@ -565,31 +568,31 @@ export function MikroTikFirmwareTab({
                                   enablePkgMut.isPending || name === '-'
                                 }
                               >
-                                <Power className="h-3 w-3 mr-1" />
+                                {enablePkgMut.isPending && enablePkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Power className="h-3 w-3 mr-1" />}
                                 {t('MikroTikFirmwareTab.actions.enable')}
                               </Button>
                             ) : (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => disablePkgMut.mutate(name)}
+                                onClick={() => setPkgConfirm({ name, action: 'disable' })}
                                 disabled={
                                   disablePkgMut.isPending || name === '-'
                                 }
                               >
-                                <PowerOff className="h-3 w-3 mr-1" />
+                                {disablePkgMut.isPending && disablePkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <PowerOff className="h-3 w-3 mr-1" />}
                                 {t('MikroTikFirmwareTab.actions.disable')}
                               </Button>
                             )}
                             <Button
                               size="sm"
                               variant="destructive"
-                              onClick={() => uninstallPkgMut.mutate(name)}
+                              onClick={() => setPkgConfirm({ name, action: 'uninstall' })}
                               disabled={
                                 uninstallPkgMut.isPending || name === '-'
                               }
                             >
-                              <PackageX className="h-3 w-3 mr-1" />
+                              {uninstallPkgMut.isPending && uninstallPkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <PackageX className="h-3 w-3 mr-1" />}
                               {t('MikroTikFirmwareTab.actions.uninstall')}
                             </Button>
                           </div>
@@ -603,6 +606,45 @@ export function MikroTikFirmwareTab({
           )}
         </CardContent>
       </Card>
+
+      {/* Package disable / uninstall confirm. RouterOS only schedules either for the next reboot. */}
+      <Dialog
+        open={pkgConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setPkgConfirm(null);
+        }}
+      >
+        <DialogContent>
+          {pkgConfirm && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-destructive" />
+                  {t(`MikroTikFirmwareTab.packageDialog.${pkgConfirm.action}Title`, { name: pkgConfirm.name })}
+                </DialogTitle>
+                <DialogDescription>
+                  {t(`MikroTikFirmwareTab.packageDialog.${pkgConfirm.action}Description`)}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setPkgConfirm(null)}>
+                  {t('MikroTikFirmwareTab.actions.cancel')}
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => {
+                    const { name, action } = pkgConfirm;
+                    (action === 'uninstall' ? uninstallPkgMut : disablePkgMut).mutate(name);
+                    setPkgConfirm(null);
+                  }}
+                >
+                  {t(`MikroTikFirmwareTab.packageDialog.${pkgConfirm.action}Confirm`)}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Install confirm dialog · type ROUTEROS to proceed */}
       <Dialog

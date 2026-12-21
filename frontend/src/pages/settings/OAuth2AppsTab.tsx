@@ -26,7 +26,7 @@ import { safeExternalUrl } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -50,6 +50,8 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatLocale } from '@/lib/formatLocale';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -235,7 +237,7 @@ function RegisterAppDialog({
               <FormItem>
                 <FormLabel>{t('OAuth2AppsTab.fields.applicationNameRequired')}</FormLabel>
                 <FormControl>
-                  <Input placeholder={t('OAuth2AppsTab.placeholders.applicationName')} {...field} />
+                  <Input aria-required="true" placeholder={t('OAuth2AppsTab.placeholders.applicationName')} {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -272,7 +274,7 @@ function RegisterAppDialog({
                     <FormItem className="flex-1">
                       <FormLabel className="sr-only">{t('OAuth2AppsTab.redirectUris.itemLabel', { index: index + 1 })}</FormLabel>
                       <FormControl>
-                        <Input
+                        <Input inputMode="url"
                           placeholder={t('OAuth2AppsTab.placeholders.redirectUri')}
                           className="font-mono text-xs"
                           {...field}
@@ -302,7 +304,7 @@ function RegisterAppDialog({
               <FormItem>
                 <FormLabel>{t('OAuth2AppsTab.fields.homepageUrl')}</FormLabel>
                 <FormControl>
-                  <Input placeholder={t('OAuth2AppsTab.placeholders.homepageUrl')} {...field} />
+                  <Input inputMode="url" placeholder={t('OAuth2AppsTab.placeholders.homepageUrl')} {...field} />
                 </FormControl>
               </FormItem>
             )}
@@ -325,8 +327,10 @@ export function OAuth2AppsTab() {
   const [showRegister, setShowRegister] = useState(false);
   const [revealedApp, setRevealedApp] = useState<OAuth2AppCreated | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Rotating ends the current secret at once, so it asks first (it was one click).
+  const [rotatingId, setRotatingId] = useState<string | null>(null);
 
-  const { data: apps = [], isLoading, isError } = useQuery({
+  const { data: apps = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['oauth2-apps'],
     queryFn: () => oauth2Api.list().then((r) => r.data),
     retry: false,
@@ -351,6 +355,7 @@ export function OAuth2AppsTab() {
   const rotateMutation = useMutation({
     mutationFn: (id: string) => oauth2Api.rotateSecret(id),
     onSuccess: (response) => {
+      setRotatingId(null);
       setRevealedApp(response.data);
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -370,7 +375,7 @@ export function OAuth2AppsTab() {
   };
 
   const formatDate = (iso: string) =>
-    new Date(iso).toLocaleDateString(undefined, {
+    new Date(iso).toLocaleDateString(formatLocale(), {
       year: 'numeric', month: 'short', day: 'numeric',
     });
 
@@ -392,7 +397,7 @@ export function OAuth2AppsTab() {
       </CardHeader>
       <CardContent className="space-y-4">
 
-      {isError && (
+      {isError && apps.length > 0 && (
         <Card className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
@@ -403,6 +408,8 @@ export function OAuth2AppsTab() {
 
       {isLoading ? (
         <div className="py-8 text-center text-sm text-muted-foreground">{t('OAuth2AppsTab.loading')}</div>
+      ) : apps.length === 0 && isError ? (
+        <ErrorState onRetry={() => void refetch()} />
       ) : apps.length === 0 ? (
         <EmptyState
           icon={AppWindow}
@@ -425,14 +432,14 @@ export function OAuth2AppsTab() {
                       )}
                     </div>
                     {app.description && (
-                      <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                      <p title={app.description} className="text-xs text-muted-foreground mt-0.5 truncate">
                         {app.description}
                       </p>
                     )}
                     <div className="mt-2 space-y-1">
                       <div className="flex items-center gap-2 text-xs">
                         <span className="text-muted-foreground">{t('OAuth2AppsTab.fields.clientIdLabel')}</span>
-                        <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs">
+                        <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs min-w-0 break-all">
                           {app.client_id}
                         </code>
                       </div>
@@ -458,6 +465,7 @@ export function OAuth2AppsTab() {
                               className="inline-flex items-center gap-0.5 hover:underline"
                             >
                               {t('OAuth2AppsTab.meta.website')} <ExternalLink className="h-3 w-3" />
+                              <NewTabHint />
                             </a>
                           </>
                         )}
@@ -472,13 +480,12 @@ export function OAuth2AppsTab() {
                     size="sm"
                     className="gap-1.5 text-xs"
                     title={t('OAuth2AppsTab.actions.rotateTitle')}
-                    onClick={() => rotateMutation.mutate(app.id)}
-                    disabled={rotateMutation.isPending}
+                    onClick={() => setRotatingId(app.id)}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     {t('OAuth2AppsTab.actions.rotate')}
                   </Button>
-                  <Button
+                  <Button aria-label={t('common:delete')}
                     variant="ghost"
                     size="sm"
                     className="text-destructive hover:text-destructive hover:bg-destructive/10"
@@ -501,6 +508,32 @@ export function OAuth2AppsTab() {
       {/* Secret revealed */}
       {revealedApp && (
         <SecretRevealedDialog app={revealedApp} onClose={() => setRevealedApp(null)} />
+      )}
+
+      {/* Rotate confirmation */}
+      {rotatingId && (
+        <Dialog open onOpenChange={() => setRotatingId(null)}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{t('OAuth2AppsTab.rotateDialog.title')}</DialogTitle>
+              <DialogDescription>
+                {t('OAuth2AppsTab.rotateDialog.description')}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRotatingId(null)}>
+                {t('OAuth2AppsTab.actions.cancel')}
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => rotateMutation.mutate(rotatingId)}
+                disabled={rotateMutation.isPending}
+              >
+                {rotateMutation.isPending ? t('OAuth2AppsTab.actions.rotating') : t('OAuth2AppsTab.actions.rotateConfirm')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
 
       {/* Delete confirmation */}

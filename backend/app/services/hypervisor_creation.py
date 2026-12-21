@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterOutcomeUnknownError
 from app.core.crypto import decrypt_credential, encrypt_credential
+from app.modules.hypervisor.schemas import GUEST_NAME_PATTERN, GUEST_TAGS_PATTERN
 
 FEATURES = {"proxmox.vm.create", "proxmox.container.create"}
 
@@ -36,9 +37,13 @@ def _validate_options(kind: str, options: dict[str, Any]) -> None:
         value = options[field]
         if (field != "pool" or value) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
             raise ValueError("identifier")
-    for field in ("name", "cpu_type", "machine") if kind == "qemu" else ("hostname",):
+    for field in ("cpu_type", "machine") if kind == "qemu" else ():
         if options[field] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", options[field]):
             raise ValueError("identifier")
+    # The name Proxmox will take (its dns-name format). The request schema checks it
+    # too; this also covers a stored plan when it is applied.
+    if not re.fullmatch(GUEST_NAME_PATTERN, options["name" if kind == "qemu" else "hostname"]):
+        raise ValueError("name")
     size = options["disk_size" if kind == "qemu" else "rootfs_size"]
     pattern = r"[0-9]+(?:\.[0-9]+)?G?" if kind == "qemu" else r"[0-9]+(?:\.[0-9]+)?"
     if not re.fullmatch(pattern, size) or not 0 < Decimal(size.removesuffix("G")) <= 1048576:
@@ -52,9 +57,7 @@ def _validate_options(kind: str, options: dict[str, Any]) -> None:
         or ".." in volume
     ):
         raise ValueError("volume")
-    if options["tags"] and not re.fullmatch(
-        r"[a-z0-9_][a-z0-9_.+-]*(?:;[a-z0-9_][a-z0-9_.+-]*)*", options["tags"]
-    ):
+    if not re.fullmatch(GUEST_TAGS_PATTERN, options["tags"]):
         raise ValueError("tags")
     if "\x00" in options["description"] or "FreeSDN creation:" in options["description"]:
         raise ValueError("description")
@@ -77,6 +80,19 @@ def build_plan(kind: str, body: Any, change_id: UUID) -> dict[str, Any]:
             raise ValueError("target")
         options = body.model_dump(exclude={"request_id", "force", "node", "vmid", "password"})
         _validate_options(kind, options)
+        if kind == "lxc":
+            # Proxmox's wizard turns nesting on for an unprivileged container. Without it
+            # a Debian 13 container's creation ends "WARNINGS: Systemd 257 detected. You
+            # may need to enable nesting." (lab VE 9.3.1, 2026-12-08). Proxmox lets only
+            # root@pam set features on a privileged container.
+            if options["nesting"] is None:
+                options["nesting"] = options["unprivileged"]
+            elif options["nesting"] and not options["unprivileged"]:
+                raise HTTPException(
+                    400,
+                    detail="Nesting needs an unprivileged container (Proxmox lets only "
+                    "root@pam set it on a privileged one)",
+                )
         plan = {
             "creation_version": 1,
             "node": body.node,
@@ -152,9 +168,13 @@ def validated_plan(change: Any) -> dict[str, Any]:
         if set(raw) != keys or raw["vm_type"] != kind or str(change.target_id) != str(raw["vmid"]):
             raise ValueError("contract")
         schema = CreateVMRequest if kind == "qemu" else CreateContainerRequest
-        body = schema(request_id=UUID(int=0), node=raw["node"], vmid=raw["vmid"], **raw["options"])
+        options = dict(raw["options"])
+        if kind == "lxc" and "nesting" not in options:
+            # Reviewed before nesting was offered (2026-12-08): created without it.
+            options["nesting"] = False
+        body = schema(request_id=UUID(int=0), node=raw["node"], vmid=raw["vmid"], **options)
         rebuilt = build_plan(kind, body, change.id)
-        if rebuilt["options"] != raw["options"]:
+        if rebuilt["options"] != options:
             raise ValueError("options")
         _password(change, raw)  # Reject plaintext/foreign tokens before credentials are acquired.
         return dict(raw)
@@ -235,15 +255,23 @@ async def readback(adapter: Any, change: Any, upid: str) -> dict[str, str]:
         g for g in inventory.data if isinstance(g, dict) and str(g.get("vmid")) == str(plan["vmid"])
     ]
     o = plan["options"]
+    # The task ran on the planned node (matches_task); where the guest is now does not
+    # say whether that worked. A migrate (or HA) before this readback left the creation
+    # "not verified" until the guest came back, and the guest guard refused every
+    # reviewed change to it meanwhile, its deletion included (lab VE 9.3, 2026-12-08).
+    # The marker in its description says it is the guest this change created, so the
+    # config is read on the node the cluster reports.
+    node = guests[0].get("node") if len(guests) == 1 else None
     if (
-        len(guests) != 1
-        or guests[0].get("node") != plan["node"]
+        not isinstance(node, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", node)
+        or ".." in node
         or guests[0].get("type") != plan["vm_type"]
         or (o["start_after_create"] and guests[0].get("status") != "running")
     ):
         return unknown
     method = adapter.get_vm_config if plan["vm_type"] == "qemu" else adapter.get_container_config
-    result = await method(plan["node"], plan["vmid"])
+    result = await method(node, plan["vmid"])
     if not result.success or not isinstance(result.data, dict):
         return unknown
     config = result.data
@@ -261,5 +289,8 @@ async def readback(adapter: Any, change: Any, upid: str) -> dict[str, str]:
         ) < size_bytes(o["disk_size" if disk == "scsi0" else "rootfs_size"]):
             return unknown
     except HTTPException:
+        return unknown
+    nested = "nesting=1" in str(config.get("features", "")).split(",")
+    if "nesting" in o and nested != bool(o["nesting"]):
         return unknown
     return {"status": "succeeded", "detail": "guest_creation_verified"}

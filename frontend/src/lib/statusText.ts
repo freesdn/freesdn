@@ -1,0 +1,104 @@
+// Display text for a status / severity / state value that comes from the API as a raw enum ("partially_failed").
+// Known values translate through common:statusValues; anything else is humanised ("Partially failed") rather than
+// shown as a code. Pass the component's own t: the key carries its namespace.
+type Translate = (key: string, opts: { defaultValue: string }) => string;
+
+export function humanizeValue(value: string): string {
+  const spaced = value.replace(/[_-]+/g, ' ').trim();
+  return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : value;
+}
+
+const ACRONYMS = new Set([
+  'ac', 'api', 'arp', 'bgp', 'cpu', 'dhcp', 'dns', 'gps', 'http', 'https', 'id', 'ip', 'ipv4', 'ipv6', 'lan', 'mac',
+  'mtu', 'nat', 'ntp', 'poe', 'rtp', 'rx', 'sip', 'snmp', 'ssh', 'ssid', 'ssl', 'tls', 'tx', 'url', 'uuid', 'vlan',
+  'vpn', 'wan', 'wan2',
+]);
+
+/**
+ * A raw field name as a label, in sentence case: "ip_address" -> "IP address". CSS `capitalize` on the raw key gave
+ * "Ip Address", title case and a wrong acronym.
+ */
+export function keyLabel(key: string): string {
+  const words = key.replace(/[_-]+/g, ' ').trim().split(/\s+/);
+  if (!words[0]) return key;
+  return words
+    .map((w, i) => {
+      if (ACRONYMS.has(w.toLowerCase())) return w.toUpperCase();
+      return i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+    })
+    .join(' ');
+}
+
+export function statusText(t: Translate, value: string | null | undefined): string {
+  if (value == null || value === '') return '-';
+  const v = String(value);
+  return t(`common:statusValues.${v.toLowerCase()}`, { defaultValue: humanizeValue(v) });
+}
+
+/** "login_failed" -> "Failed Login", translated through common:securityEventTypes; unknown codes are title-cased. */
+export function securityEventText(t: Translate, code: string | null | undefined): string {
+  if (code == null || code === '') return '-';
+  const fallback = humanizeValue(code).replace(/\b\w/g, (c) => c.toUpperCase());
+  return t(`common:securityEventTypes.${code.toLowerCase()}`, { defaultValue: fallback });
+}
+
+/**
+ * The verb of an audit action ("credential.delete" -> "Delete"), through common:auditActions; the resource is
+ * shown beside it already. Unknown verbs are humanised instead of title-casing the raw id ("Credential.Delete").
+ */
+export function auditActionText(t: Translate, action: string | null | undefined): string {
+  if (action == null || action === '') return '-';
+  const verb = action.split('.').pop() ?? action;
+  return t(`common:auditActions.${verb.toLowerCase()}`, { defaultValue: humanizeValue(verb) });
+}
+
+/**
+ * A dotted alert type ("network.device.offline") as readable text ("Device offline"): its last two parts,
+ * through common:statusValues when one matches. The raw id read as code on the dashboard.
+ */
+export function alertTypeText(t: Translate, type: string | null | undefined): string {
+  if (type == null || type === '') return '-';
+  const parts = type.split('.');
+  const tail = parts.slice(-2).join(' ');
+  return t(`common:statusValues.${type.toLowerCase()}`, { defaultValue: humanizeValue(tail) });
+}
+
+/** An audit resource type ("dns_record"), translated through common:resourceTypes; unknown types are humanised. */
+export function resourceTypeText(t: Translate, type: string | null | undefined): string {
+  if (type == null || type === '') return '-';
+  return t(`common:resourceTypes.${type.toLowerCase()}`, { defaultValue: humanizeValue(type) });
+}
+
+export type StatusTone = 'success' | 'warning' | 'destructive' | 'muted';
+
+const TONE_SUCCESS = new Set(['online', 'up', 'connected', 'active', 'running', 'healthy', 'ok', 'enabled', 'succeeded', 'success', 'completed']);
+const TONE_DESTRUCTIVE = new Set(['offline', 'down', 'disconnected', 'error', 'failed', 'failure', 'unreachable', 'unhealthy', 'critical']);
+const TONE_WARNING = new Set(['degraded', 'warning', 'warnings', 'pending', 'adopting', 'provisioning', 'updating', 'upgrading', 'syncing', 'connecting', 'retrying', 'stale', 'partial', 'maintenance', 'heartbeat_missed', 'isolated']);
+
+/**
+ * The tone of a status value, so a third state is not drawn as one of two. A list that showed every device that was
+ * not online as a red "Offline" called degraded and adopting devices offline. Unknown values are muted.
+ */
+export function statusTone(value: string | null | undefined): StatusTone {
+  const v = String(value ?? '').toLowerCase();
+  if (TONE_SUCCESS.has(v)) return 'success';
+  if (TONE_DESTRUCTIVE.has(v)) return 'destructive';
+  if (TONE_WARNING.has(v)) return 'warning';
+  return 'muted';
+}
+
+/** Token classes per tone (dark and light). */
+export const STATUS_TONE_TEXT: Record<StatusTone, string> = {
+  success: 'text-success', warning: 'text-warning', destructive: 'text-destructive', muted: 'text-muted-foreground',
+};
+export const STATUS_TONE_DOT: Record<StatusTone, string> = {
+  success: 'bg-success', warning: 'bg-warning', destructive: 'bg-destructive', muted: 'bg-muted-foreground',
+};
+
+/**
+ * A message from the backend or the browser set inside a sentence that ends it ("... unavailable: {{reason}}. Use
+ * ..."). The message usually ends with its own full stop, so the page printed "device.. Use". Drops the final stop.
+ */
+export function asClause(text: string): string {
+  return text.trim().replace(/[\s.。]+$/u, '');
+}

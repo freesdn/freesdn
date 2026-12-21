@@ -10,6 +10,9 @@ dependency can enforce per-device session revocation without creating an
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,3 +39,17 @@ async def is_session_revoked_for_access_jti(session: AsyncSession, access_jti: s
         return False
     revoked_at, is_revoked = row
     return revoked_at is not None or bool(is_revoked)
+
+
+def session_jti_of(claims: Mapping[str, Any] | None) -> str | None:
+    """The access-jti of the sign-in a token belongs to, for the revocation check.
+
+    A full access token is its session's own token. A stream token (scope "stream",
+    60 seconds, minted by the camera stream-token route) has a jti no session row
+    knows, so it carries the minting token's jti as ``sjti``; without it, signing that
+    session out never reached the media the stream token opened.
+    """
+    if not claims:
+        return None
+    jti = claims.get("sjti") if claims.get("scope") == "stream" else claims.get("jti")
+    return str(jti) if jti else None

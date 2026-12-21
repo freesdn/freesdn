@@ -31,6 +31,19 @@ SLOT CLAIMS, NOT TIMERS
     rather than twenty-four times. Catch-up on a monitoring scan is worthless --
     the answer it would have given six hours ago is not the answer anyone wants.
 
+NEVER TWICE AT ONCE
+    A schedule runs one copy at a time across every worker. The slot claim
+    alone did not ensure it: its key changes at each slot boundary, so a run
+    that started late in its slot could still be going when another worker
+    claimed the next one (baseline review B41). A run therefore also holds a
+    per-schedule lease in Valkey, set when it starts, renewed while it runs and
+    removed when it ends. The missed-run policy is the one above: a slot whose
+    claim finds the lease held is skipped, not queued, and the next slot tries
+    again. A run whose lease cannot be renewed in time (the lease belongs to
+    someone else, or Valkey cannot confirm it before it would lapse) is stopped
+    and recorded as ``lease_lost``: once the lease lapses another worker may
+    start, and stopping is how two copies never overlap.
+
 DETERMINISTIC JITTER
     Without an offset, every organization's 15-minute scan fires on the same
     quarter hour, so an appliance serving twelve organizations does twelve
@@ -69,9 +82,10 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Coroutine
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 if TYPE_CHECKING:  # pragma: no cover
     from app.plugins.schema import PluginSchedule
@@ -100,14 +114,46 @@ RUN_RECORD_TTL = 7 * 24 * 3600
 #: own bookkeeping cannot be edited as though it were configuration.
 DISABLED_SETTING_PREFIX = "__schedule_disabled__"
 
+#: A run's lease on its schedule (see NEVER TWICE AT ONCE): how long one renewal
+#: holds it, and how often a running run renews it. A run stops when a renewal has
+#: not been confirmed for ``RUN_LEASE_SECONDS - RUN_LEASE_RENEW_SECONDS``, before the
+#: lease could lapse under it.
+RUN_LEASE_SECONDS = 60.0
+RUN_LEASE_RENEW_SECONDS = 20.0
+
+# Renew the lease if it is this run's; take it again if it lapsed and nobody took it
+# (a Valkey restart); answer 0 if another run holds it.
+_LEASE_RENEW_LUA = """
+local held = redis.call('get', KEYS[1])
+if held == ARGV[1] then
+    redis.call('pexpire', KEYS[1], ARGV[2])
+    return 1
+end
+if not held then
+    redis.call('set', KEYS[1], ARGV[1], 'PX', ARGV[2])
+    return 1
+end
+return 0
+"""
+_LEASE_RELEASE_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+"""
+
 _REDIS_UNSET = object()
+
+
+class _LeaseLost(Exception):
+    """A run's lease could not be held: stopped so a second copy cannot overlap."""
 
 
 @dataclass
 class ScheduleRun:
     """What happened the last time a schedule ran."""
 
-    status: str  # ok | error | timeout | quarantined | missing_method
+    status: str  # ok | error | timeout | quarantined | missing_method | lease_lost
     started_at: float
     duration_ms: float
     error: str | None = None
@@ -274,8 +320,11 @@ class PluginScheduler:
                     continue
                 if not await self._claim(key, sched):
                     continue
+                lease = await self._take_lease(key)
+                if lease is None:
+                    continue
                 task = asyncio.create_task(
-                    self._run(runtime, key, sched),
+                    self._run(runtime, key, sched, lease=lease),
                     name=f"plugin-schedule:{plugin_id}:{sched.name}",
                 )
                 self._inflight.add(task)
@@ -327,6 +376,100 @@ class PluginScheduler:
         self._block(key, "coordination_unavailable")
         return False
 
+    # ── the run lease ────────────────────────────────────────────────────
+
+    @staticmethod
+    def _lease_key(key: _Key) -> str:
+        return f"plugin:sched:run:{key.redis_suffix()}"
+
+    async def _take_lease(self, key: _Key) -> str | None:
+        """Take the schedule's run lease, or None: another worker's run of it is
+        still going (the slot is skipped), or Valkey could not say (paused, as an
+        uncertain claim is)."""
+        r = await self._get_redis()
+        if r is None:
+            self._block(key, "coordination_unavailable")
+            return None
+        token = uuid4().hex
+        try:
+            taken = await r.set(
+                self._lease_key(key), token, nx=True, px=int(RUN_LEASE_SECONDS * 1000)
+            )
+        except Exception:
+            self._block(key, "coordination_unavailable")
+            return None
+        if taken is True:
+            return token
+        if taken is False or taken is None:
+            logger.info(
+                "Plugin schedule %s: the previous run is still going; slot skipped",
+                key.redis_suffix(),
+            )
+            return None
+        self._block(key, "coordination_unavailable")
+        return None
+
+    async def _renew_lease(self, key: _Key, token: str) -> bool | None:
+        """True: held for another ``RUN_LEASE_SECONDS``. False: another run holds
+        it. None: Valkey could not confirm either."""
+        r = await self._get_redis()
+        if r is None:
+            return None
+        try:
+            answer = await r.eval(
+                _LEASE_RENEW_LUA,
+                1,
+                self._lease_key(key),
+                token,
+                int(RUN_LEASE_SECONDS * 1000),
+            )
+        except Exception:
+            return None
+        if answer == 1:
+            return True
+        if answer == 0:
+            return False
+        return None
+
+    async def _release_lease(self, key: _Key, token: str) -> None:
+        r = await self._get_redis()
+        if r is None:
+            return
+        with contextlib.suppress(Exception):
+            await r.eval(_LEASE_RELEASE_LUA, 1, self._lease_key(key), token)
+
+    async def _while_leased(
+        self, key: _Key, lease: str | None, work: Coroutine[Any, Any, None]
+    ) -> None:
+        """Run ``work`` while renewing ``lease``; raise :class:`_LeaseLost`, with the
+        work stopped, once the lease cannot be held. Without a lease (a direct call),
+        just run it."""
+        if lease is None:
+            await work
+            return
+        task = asyncio.ensure_future(work)
+        confirmed = time.monotonic()
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=RUN_LEASE_RENEW_SECONDS)
+                if done:
+                    task.result()
+                    return
+                held = await self._renew_lease(key, lease)
+                if held:
+                    confirmed = time.monotonic()
+                    continue
+                unconfirmed = time.monotonic() - confirmed
+                if held is False or unconfirmed >= RUN_LEASE_SECONDS - RUN_LEASE_RENEW_SECONDS:
+                    raise _LeaseLost
+        finally:
+            if not task.done():
+                task.cancel()
+                # Retrieve whatever the stopped work ends with; a cancel of this
+                # wait (shutdown) still propagates.
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())
+                await asyncio.wait({task})
+
     async def _get_redis(self) -> Any:
         if self._redis is _REDIS_UNSET:
             if time.monotonic() < self._redis_retry_at:
@@ -344,7 +487,14 @@ class PluginScheduler:
 
     # ── running ──────────────────────────────────────────────────────────
 
-    async def _run(self, runtime: FreeSDNPlugin, key: _Key, sched: PluginSchedule) -> None:
+    async def _run(
+        self,
+        runtime: FreeSDNPlugin,
+        key: _Key,
+        sched: PluginSchedule,
+        *,
+        lease: str | None = None,
+    ) -> None:
         from app.plugins.sdk import plugin_session_scope
         from app.plugins.supervision import PluginQuarantined, supervisor
 
@@ -371,8 +521,20 @@ class PluginScheduler:
                 if await self._is_disabled(key, sched):
                     status = "disabled"
                     return
-                async with supervisor.guard(key.plugin_id, "schedule", timeout=timeout):
-                    await method()
+
+                async def _guarded() -> None:
+                    async with supervisor.guard(key.plugin_id, "schedule", timeout=timeout):
+                        await method()
+
+                # The lease is watched outside the supervisor's guard: losing it is
+                # the platform's coordination failing, not the plugin's fault.
+                await self._while_leased(key, lease, _guarded())
+        except _LeaseLost:
+            status = "lease_lost"
+            error = "the run lease could not be held; stopped so a second copy cannot overlap"
+            logger.warning(
+                "Plugin %s schedule %s: run lease lost; run stopped", key.plugin_id, sched.name
+            )
         except PluginQuarantined:
             status = "quarantined"
             error = "plugin is quarantined"
@@ -389,6 +551,8 @@ class PluginScheduler:
             logger.exception("Plugin %s schedule %s failed", key.plugin_id, sched.name)
         finally:
             self._running.discard(key.tuple())
+            if lease is not None:
+                await self._release_lease(key, lease)
             if status != "disabled":
                 await self._record(
                     key,

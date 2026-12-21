@@ -61,6 +61,10 @@ _CONTROL_CHANNEL = "freesdn:ws:control"
 # Bounded reconnect backoff — same shape as EventBus._listen_redis.
 _RECONNECT_DELAY_SEC = 5.0
 
+# How long a process waits for the holder of an agent's socket to say it queued a
+# relayed command. No answer means no process holds the socket.
+AGENT_RELAY_ACK_TIMEOUT_SEC = 3.0
+
 # Type alias for the delivery callback the ConnectionManager registers.
 TargetedHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 ControlHandler = Callable[[dict[str, Any]], Awaitable[None]]
@@ -85,6 +89,9 @@ class WSCrossInstanceBus:
         self._running: bool = False
         self._on_targeted: TargetedHandler | None = None
         self._on_control: ControlHandler | None = None
+        # Relayed agent commands awaiting the holder's acknowledgement or result,
+        # keyed by (command id, "ack" | "result").
+        self._agent_replies: dict[tuple[str, str], asyncio.Future[Any]] = {}
 
     @property
     def connected(self) -> bool:
@@ -214,6 +221,95 @@ class WSCrossInstanceBus:
         except Exception:
             logger.exception("WSCrossInstanceBus: publish_control failed (%s)", payload)
 
+    async def relay_agent_command(
+        self,
+        *,
+        agent_id: str,
+        site_id: str,
+        command: dict[str, Any],
+        wait_result: bool,
+        interactive: bool,
+        result_timeout: float,
+    ) -> dict[str, Any] | None:
+        """Hand a command to whichever process holds the agent's socket.
+
+        An agent's socket lives in ONE API process, and pro and max run several
+        (gunicorn workers), so a command that reached a process without the
+        socket used to go nowhere: on the lab 4 of 10 concurrent scans answered
+        409 and 12 of 12 schedule pushes were dropped (2026-12-10). The order
+        goes out on the control channel, which only FreeSDN's own processes read
+        and which is never the event bus (commands can carry device credentials;
+        events fan out to webhooks and automation). The holder queues it and
+        answers this process directly.
+
+        Returns None when no process acknowledged within
+        AGENT_RELAY_ACK_TIMEOUT_SEC (nobody holds the socket),
+        ``{"queued": True}`` when no result was wanted, else the holder's
+        result. Raises TimeoutError when the result does not come in time.
+        """
+        if not self.connected or self._redis is None:
+            return None
+        command_id = str(command["id"])
+        loop = asyncio.get_running_loop()
+        ack: asyncio.Future[Any] = loop.create_future()
+        self._agent_replies[(command_id, "ack")] = ack
+        result: asyncio.Future[Any] | None = None
+        if wait_result:
+            result = loop.create_future()
+            self._agent_replies[(command_id, "result")] = result
+        order = {
+            "kind": "agent_command",
+            "agent_id": agent_id,
+            "site_id": site_id,
+            "command": command,
+            "reply_to": self.pod_id,
+            "wait_result": wait_result,
+            "interactive": interactive,
+        }
+        try:
+            await self._redis.publish(
+                _CONTROL_CHANNEL,
+                json.dumps({"source_pod_id": self.pod_id, "control": order}, default=str),
+            )
+            try:
+                await asyncio.wait_for(ack, AGENT_RELAY_ACK_TIMEOUT_SEC)
+            except TimeoutError:
+                return None
+            if result is None:
+                return {"queued": True}
+            return await asyncio.wait_for(result, result_timeout)
+        finally:
+            self._agent_replies.pop((command_id, "ack"), None)
+            self._agent_replies.pop((command_id, "result"), None)
+
+    async def reply_agent_command(
+        self, to_pod: str, command_id: str, part: str, result: dict[str, Any] | None = None
+    ) -> None:
+        """Answer a relayed command: ``part`` is "ack" or "result"."""
+        if not self.connected or self._redis is None:
+            return
+        reply = {
+            "kind": "agent_command_reply",
+            "to": to_pod,
+            "command_id": command_id,
+            "part": part,
+            "result": result,
+        }
+        try:
+            await self._redis.publish(
+                _CONTROL_CHANNEL,
+                json.dumps({"source_pod_id": self.pod_id, "control": reply}, default=str),
+            )
+        except Exception:
+            logger.exception("WSCrossInstanceBus: agent command reply failed (%s)", command_id)
+
+    def _take_agent_reply(self, control: dict[str, Any]) -> None:
+        if control.get("to") != self.pod_id:
+            return
+        future = self._agent_replies.get((str(control.get("command_id")), str(control.get("part"))))
+        if future is not None and not future.done():
+            future.set_result(control.get("result"))
+
     async def _listen(self) -> None:
         """Listener loop with automatic reconnection.
 
@@ -258,6 +354,9 @@ class WSCrossInstanceBus:
         if message["type"] == "message":
             # Only the control channel is a plain subscription.
             control = envelope.get("control")
+            if isinstance(control, dict) and control.get("kind") == "agent_command_reply":
+                self._take_agent_reply(control)
+                return
             if not isinstance(control, dict) or self._on_control is None:
                 return
             try:

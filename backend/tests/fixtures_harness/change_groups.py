@@ -8,8 +8,11 @@ are about something else: call shapes, status honesty, messages) replace
 ``device_writes.apply_group_through_staging`` with :func:`run_group`, which
 follows the same rules without the rows: every member preflighted first, a
 refusal anywhere applies nothing, the first failure stops the group, and the
-members already applied are compensated. tests/services/test_change_groups.py
-covers the real one.
+members already applied are compensated, unless the failing member's outcome is
+unknown (then nothing is undone). A failed result with an unsettled code
+(``UNSETTLED_RESULT_CODES``) is an unknown outcome, and an undo is checked as the
+real one checks it. tests/services/test_change_groups.py covers the
+real one.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from app.core.adapter_result import adapter_result_field
 
 
 async def run_group(_db: Any, members: list[Any], **_kwargs: Any) -> Any:
-    from app.services.adapter_staging import GroupOutcome, MemberOutcome
+    from app.adapters.base import UNSETTLED_RESULT_CODES
+    from app.services.adapter_staging import GroupOutcome, MemberOutcome, outcome_is_unknown
 
     outcome = GroupOutcome(group_id=uuid4())
     refusals: dict[str, str] = {}
@@ -39,35 +43,65 @@ async def run_group(_db: Any, members: list[Any], **_kwargs: Any) -> Any:
         return outcome
     applied: list[tuple[Any, Any]] = []
     failed_key = None
+    unknown = False
     for member in members:
         if failed_key is not None:
-            outcome.members.append(
-                MemberOutcome(
-                    member.key, None, "not_applied", f"not applied: {failed_key} failed first"
-                )
+            reason = (
+                f"not applied: the outcome on {failed_key} is unknown"
+                if unknown
+                else f"not applied: {failed_key} failed first"
             )
+            outcome.members.append(MemberOutcome(member.key, None, "not_applied", reason))
             continue
         try:
             result = await member.perform()
         except Exception as exc:  # noqa: BLE001 - mirrors apply_change
-            outcome.members.append(MemberOutcome(member.key, None, "failed", type(exc).__name__))
+            unknown = outcome_is_unknown(exc)
+            outcome.members.append(
+                MemberOutcome(
+                    member.key,
+                    None,
+                    "reconciliation_required" if unknown else "failed",
+                    type(exc).__name__,
+                )
+            )
             failed_key = member.key
             continue
         if adapter_result_field(result, "success") is False:
+            unknown = adapter_result_field(result, "error_code") in UNSETTLED_RESULT_CODES
             outcome.members.append(
-                MemberOutcome(member.key, None, "failed", adapter_result_field(result, "error"))
+                MemberOutcome(
+                    member.key,
+                    None,
+                    "reconciliation_required" if unknown else "failed",
+                    adapter_result_field(result, "error"),
+                )
             )
             failed_key = member.key
             continue
         outcome.members.append(MemberOutcome(member.key, None, "applied", result=result))
         applied.append((member, result))
-    if failed_key is not None:
+    if failed_key is not None and not unknown:
         for member, result in applied:
             if member.compensate is None:
                 continue
-            await member.compensate(result)
+            try:
+                undone = await member.compensate(result)
+            except Exception as exc:  # noqa: BLE001 - mirrors apply_change
+                status, why = (
+                    ("reconciliation_required", "undo outcome unknown")
+                    if outcome_is_unknown(exc)
+                    else ("applied", f"still applied: undoing it failed ({type(exc).__name__})")
+                )
+            else:
+                if adapter_result_field(undone, "success") is not False:
+                    status, why = "compensated", f"undone because {failed_key} failed"
+                elif adapter_result_field(undone, "error_code") in UNSETTLED_RESULT_CODES:
+                    status, why = "reconciliation_required", "undo outcome unknown"
+                else:
+                    status, why = "applied", "still applied: undoing it failed"
             for existing in outcome.members:
                 if existing.key == member.key:
-                    existing.status = "compensated"
-                    existing.reason = f"undone because {failed_key} failed"
+                    existing.status = status
+                    existing.reason = why
     return outcome

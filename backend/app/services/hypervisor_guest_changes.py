@@ -204,7 +204,17 @@ async def guard_guest_conflicts(db: AsyncSession, change: AdapterPendingChange) 
             AdapterPendingChange.organization_id == change.organization_id,
             AdapterPendingChange.id != change.id,
             AdapterPendingChange.feature.startswith("proxmox."),
-            AdapterPendingChange.payload["vmid"].astext == vmid,
+            or_(
+                AdapterPendingChange.payload["vmid"].astext == vmid,
+                # The /gateway-proxmox-{vm,container} routes keep the guest in target_id
+                # (power, migrate, clone source), so an active migrate there was invisible
+                # here and a reviewed change could follow it (lab VE 9.3, 2026-12-07).
+                (
+                    AdapterPendingChange.feature.startswith("proxmox.vm.")
+                    | AdapterPendingChange.feature.startswith("proxmox.container.")
+                )
+                & (AdapterPendingChange.target_id == vmid),
+            ),
             or_(
                 AdapterPendingChange.status.in_(["applying", "reconciliation_required"]),
                 (AdapterPendingChange.status == "applied")

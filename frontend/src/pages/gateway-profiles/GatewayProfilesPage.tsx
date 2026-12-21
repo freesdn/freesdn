@@ -7,7 +7,6 @@
  * Changes screen.
  */
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
@@ -51,7 +50,9 @@ import {
 } from '@/lib/api/gatewayProfiles';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSiteStore } from '@/stores/siteStore';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { humanizeValue } from '@/lib/statusText';
 
 const PROFILE_TABS: Array<{ key: ProfileType; labelKey: string }> = [
   { key: 'mac_groups', labelKey: 'macGroups' },
@@ -64,17 +65,19 @@ const PROFILE_TABS: Array<{ key: ProfileType; labelKey: string }> = [
   { key: 'ldap_profiles', labelKey: 'ldap' },
 ];
 
+/** This page's tabs, first is the default (see useGatewayScope). */
+const SCOPE_TABS = [...PROFILE_TABS.map((t) => t.key), 'pending'];
+
 export default function GatewayProfilesPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
+  const { controllerId, setControllerId, siteId, setSiteId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const ready = controllerId && siteId;
 
-  const { data: controllersResp } = useQuery({
+  const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-profiles', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined),
+    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -105,6 +108,9 @@ export default function GatewayProfilesPage() {
         </CardHeader>
         <CardContent>
           <GatewayControllerSitePicker
+            loading={controllersLoading}
+            error={controllersError}
+            onRetry={() => void refetchControllers()}
             controllers={
               controllers as Array<{ id: string; name: string; site_id?: string }>
             }
@@ -116,7 +122,7 @@ export default function GatewayProfilesPage() {
         </CardContent>
       </Card>
 
-      {!ready && (
+      {!ready && !controllersLoading && !controllersError && (
         <EmptyState
           icon={FileCode2}
           title={t('GatewayProfilesPage.notReady.title')}
@@ -125,7 +131,7 @@ export default function GatewayProfilesPage() {
       )}
 
       {ready && (
-        <Tabs defaultValue={PROFILE_TABS[0].key} className="w-full">
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList className="flex-wrap">
             {PROFILE_TABS.map((tab) => (
               <TabsTrigger key={tab.key} value={tab.key}>
@@ -166,7 +172,7 @@ export default function GatewayProfilesPage() {
                     {t('GatewayProfilesPage.pending.description')}
                   </CardDescription>
                 </div>
-                <Button
+                <Button aria-label={t('common:refresh')}
                   variant="ghost"
                   size="sm"
                   onClick={() => pendingQuery.refetch()}
@@ -322,8 +328,8 @@ function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.feature ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant="outline" className="capitalize">
-                {String(it.operation ?? '-')}
+              <Badge variant="outline">
+                {it.operation ? humanizeValue(String(it.operation)) : '-'}
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">

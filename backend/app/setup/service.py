@@ -23,7 +23,9 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.login_backoff import operator_login_test
 from app.core.security import get_password_hash
+from app.core.url_secrets import reply_text
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.models.core import (
     Controller,
@@ -66,6 +68,12 @@ logger = logging.getLogger(__name__)
 #: namespace, which the VPN overlay makes them do.
 _BROKER_CONSUMERS = frozenset({"worker", "worker-io"})
 
+#: Services only some tiers run: Flower is in the ``monitoring`` compose profile
+#: (pro and max), so the lite tier has none. Listed when they answer, left out
+#: when they do not: a fresh lite install showed "Flower: unreachable" on the
+#: first page of the setup wizard.
+_OPTIONAL_SERVICES = frozenset({"Flower"})
+
 
 async def _a_worker_is_consuming(timeout: float = 2.0) -> bool:
     """True when at least one Celery worker answers a broker ping.
@@ -100,6 +108,15 @@ class SetupService:
     # =========================================================================
     # Setup Status
     # =========================================================================
+
+    async def has_super_admin(self) -> bool:
+        """Whether a non-deleted super_admin exists (the admin step has run)."""
+        count = await self.db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(User.role == UserRole.SUPER_ADMIN, User.deleted_at.is_(None))
+        )
+        return bool(count)
 
     async def get_setup_status(self) -> SetupStatus:
         """Check whether this instance is already set up.
@@ -214,14 +231,14 @@ class SetupService:
 
         # Python
         py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-        py_ok = sys.version_info >= (3, 12)
+        py_ok = sys.version_info >= (3, 13)
         requirements.append(
             SystemRequirement(
                 name="Python",
-                required="3.12+",
+                required="3.13+",
                 actual=py,
                 passed=py_ok,
-                message=None if py_ok else "Python 3.12 or higher is required",
+                message=None if py_ok else "Python 3.13 or higher is required",
             )
         )
 
@@ -263,7 +280,9 @@ class SetupService:
                 )
             )
 
-        # Redis
+        # Cache server: the stack ships Valkey, which also reports a Redis-compatible
+        # redis_version (7.2.4); name and version come from valkey_version when present.
+        cache_name = "Valkey"
         redis_ok = False
         redis_ver = "Not configured"
         try:
@@ -273,7 +292,11 @@ class SetupService:
             if settings.REDIS_URL:
                 r = get_async_redis()
                 info = await r.info("server")
-                redis_ver = info.get("redis_version", "Connected")
+                if info.get("valkey_version"):
+                    redis_ver = str(info["valkey_version"])
+                else:
+                    cache_name = "Redis"
+                    redis_ver = info.get("redis_version", "Connected")
                 try:
                     redis_major = int(redis_ver.split(".")[0])
                     redis_ok = redis_major >= 7
@@ -284,7 +307,7 @@ class SetupService:
             redis_ver = "Connection failed"
         requirements.append(
             SystemRequirement(
-                name="Redis",
+                name=cache_name,
                 required="7+",
                 actual=redis_ver,
                 passed=redis_ok,
@@ -305,7 +328,7 @@ class SetupService:
         disk_ok = free_gb >= 1.0
         requirements.append(
             SystemRequirement(
-                name="Disk Space",
+                name="Disk space",
                 required="1 GB free",
                 actual=f"{free_gb:.1f} GB free",
                 passed=disk_ok,
@@ -569,7 +592,7 @@ class SetupService:
                 site = Site(
                     id=uuid4(),
                     organization_id=org.id,
-                    name="Main Site",
+                    name="Main site",
                     slug="main",
                     description="Default site created during setup",
                     timezone=request.organization_timezone,
@@ -660,7 +683,7 @@ class SetupService:
             site = Site(
                 id=uuid4(),
                 organization_id=org.id,
-                name="Main Site",
+                name="Main site",
                 slug="main",
                 description="Default site created during setup",
                 timezone=request.timezone,
@@ -716,7 +739,7 @@ class SetupService:
             # ── Core ──
             ModuleOption(
                 id="network",
-                name="Network Management",
+                name="Network management",
                 description="VLANs, WiFi, PoE, switches, and access points",
                 category="Core",
                 recommended=True,
@@ -724,13 +747,13 @@ class SetupService:
             # ── Security ──
             ModuleOption(
                 id="cameras",
-                name="Video Surveillance",
+                name="Video surveillance",
                 description="IP camera management, live streaming, and recording playback",
                 category="Security",
             ),
             ModuleOption(
                 id="access_control",
-                name="Access Control",
+                name="Access control",
                 description="Physical access control, door management, and credentials",
                 category="Security",
             ),
@@ -744,7 +767,7 @@ class SetupService:
             # ── Communications ──
             ModuleOption(
                 id="voip",
-                name="VoIP & Telephony",
+                name="VoIP and telephony",
                 description="IP phone fleet management, PBX integration, and call management",
                 category="Communications",
             ),
@@ -758,14 +781,17 @@ class SetupService:
             # ── Operations ──
             ModuleOption(
                 id="backup",
-                name="Backup & Restore",
-                description="Backup and restore device configurations and system state",
+                name="Configuration backup",
+                description=(
+                    "Portable backup and restore of sites, controllers, devices, users and "
+                    "automation (not a full-system backup)"
+                ),
                 category="Operations",
                 recommended=True,
             ),
             ModuleOption(
                 id="ai",
-                name="AI Assistant",
+                name="AI assistant",
                 description="AI-powered network assistant with multi-provider LLM support",
                 category="Operations",
                 recommended=True,
@@ -836,9 +862,12 @@ class SetupService:
         """Return available adapter types from the registry."""
         types: list[ControllerTypeInfo] = []
         try:
+            from app.adapters.maturity import HIDDEN_ADAPTERS
             from app.adapters.registry import adapter_registry
 
             for manifest in adapter_registry.list_manifests():
+                if manifest.id in HIDDEN_ADAPTERS:
+                    continue
                 types.append(
                     ControllerTypeInfo(
                         adapter_id=manifest.id,
@@ -907,23 +936,24 @@ class SetupService:
                 site_id=None,
             )
 
-            async with adapter:
-                result = await adapter.test_connection()
-                if result.success:
-                    devices = await adapter.discover_devices()
+            with operator_login_test():
+                async with adapter:
+                    result = await adapter.test_connection()
+                    if result.success:
+                        devices = await adapter.discover_devices()
+                        return ControllerTestResult(
+                            success=True,
+                            adapter_id=request.adapter_id,
+                            host=request.host,
+                            message="Connection successful",
+                            devices_found=len(devices),
+                        )
                     return ControllerTestResult(
-                        success=True,
+                        success=False,
                         adapter_id=request.adapter_id,
                         host=request.host,
-                        message="Connection successful",
-                        devices_found=len(devices),
+                        error=reply_text(result.error),
                     )
-                return ControllerTestResult(
-                    success=False,
-                    adapter_id=request.adapter_id,
-                    host=request.host,
-                    error=result.error,
-                )
         except Exception:
             logger.exception("Controller connection test failed")
             return ControllerTestResult(
@@ -957,6 +987,24 @@ class SetupService:
                     success=False,
                     error="Target host is not permitted (blocked loopback/link-local/metadata address)",
                 )
+
+            if (request.connection_mode or "").lower() != "cloud":
+                # One box, one spelling of its address (G10-19).
+                from fastapi import HTTPException
+
+                from app.services.same_box import refuse_another_spelling
+
+                site_org = (
+                    await self.db.execute(
+                        select(Site.organization_id).where(
+                            Site.id == request.site_id, Site.deleted_at.is_(None)
+                        )
+                    )
+                ).scalar_one_or_none()
+                try:
+                    await refuse_another_spelling(self.db, request.host, org_id=site_org)
+                except HTTPException as exc:
+                    return ControllerAddResponse(success=False, error=reply_text(str(exc.detail)))
 
             # Build config JSONB payload
             config: dict[str, Any] = {}
@@ -1030,6 +1078,52 @@ class SetupService:
     # =========================================================================
     # Step 7: Complete
     # =========================================================================
+
+    async def _start_first_discovery(self) -> int:
+        """Queue a device sync now for every controller the wizard added.
+
+        The wizard's "Start device discovery after setup" (on by default) was
+        accepted and ignored since v0.1.0: a controller added in the wizard showed
+        no devices until its first scheduled sync. Queues what the controller
+        page's Sync button queues, the module's device sync included. Best effort:
+        a broker that is down leaves the scheduled sync to pick them up.
+        """
+        from app.tasks.discovery import (
+            MODULE_OWNED_CONTROLLER_MODULES,
+            discover_devices_for_controller,
+        )
+        from app.tasks.sync import sync_module_incremental
+
+        rows = await self.db.execute(
+            select(Controller.id, Controller.controller_type).where(
+                Controller.deleted_at.is_(None),
+                Controller.is_active.is_(True),
+                Controller.sync_enabled.is_(True),
+            )
+        )
+        queued = 0
+        modules: set[str] = set()
+        for controller_id, controller_type in rows.all():
+            try:
+                discover_devices_for_controller.delay(str(controller_id))
+            except Exception:
+                logger.warning(
+                    "Setup wizard: could not queue the first sync of controller %s",
+                    controller_id,
+                )
+                continue
+            queued += 1
+            module = MODULE_OWNED_CONTROLLER_MODULES.get(
+                str(getattr(controller_type, "value", controller_type))
+            )
+            if module:
+                modules.add(module)
+        for module in sorted(modules):
+            try:
+                sync_module_incremental.delay(module)
+            except Exception:
+                logger.warning("Setup wizard: could not queue the %s device sync", module)
+        return queued
 
     async def complete_setup(
         self,
@@ -1152,6 +1246,9 @@ class SetupService:
                 admin_user.email if admin_user else "?",
                 client_ip or "?",
             )
+            if request.start_discovery:
+                queued = await self._start_first_discovery()
+                logger.info("Setup wizard: first device sync queued for %d controller(s)", queued)
 
             return SetupCompleteResponse(
                 success=True,
@@ -1240,6 +1337,9 @@ class SetupService:
                         break
                     except socket.gaierror:
                         continue
+
+            if not reachable and display_name in _OPTIONAL_SERVICES:
+                continue
 
             results.append(
                 DockerService(

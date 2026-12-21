@@ -38,7 +38,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
+import i18next, { type TFunction } from 'i18next';
 import { cn } from '../../lib/utils';
 
 // ============================================================================
@@ -75,16 +75,16 @@ interface DeviceTypeMeta {
 
 const DEVICE_TYPE_REGISTRY: Record<DeviceTypeKey, DeviceTypeMeta> = {
   switch:         { icon: HardDrive, label: 'Switch',         labelKey: 'switch' },
-  access_point:   { icon: Wifi,      label: 'Access Point',   labelKey: 'access_point' },
+  access_point:   { icon: Wifi,      label: 'Access point',   labelKey: 'access_point' },
   router:         { icon: Router,    label: 'Router',         labelKey: 'router' },
   gateway:        { icon: Globe,     label: 'Gateway',        labelKey: 'gateway' },
   firewall:       { icon: Shield,    label: 'Firewall',       labelKey: 'firewall' },
   camera:         { icon: Camera,    label: 'Camera',         labelKey: 'camera' },
   nvr:            { icon: Video,     label: 'NVR',            labelKey: 'nvr' },
   dvr:            { icon: Video,     label: 'DVR',            labelKey: 'dvr' },
-  access_control: { icon: DoorOpen,  label: 'Access Control', labelKey: 'access_control' },
+  access_control: { icon: DoorOpen,  label: 'Access control', labelKey: 'access_control' },
   intercom:       { icon: Radio,     label: 'Intercom',       labelKey: 'intercom' },
-  voip_phone:     { icon: Phone,     label: 'VoIP Phone',     labelKey: 'voip_phone' },
+  voip_phone:     { icon: Phone,     label: 'VoIP phone',     labelKey: 'voip_phone' },
   pbx:            { icon: Phone,     label: 'PBX',            labelKey: 'pbx' },
   server:         { icon: Cpu,       label: 'Server',         labelKey: 'server' },
   hypervisor:     { icon: Cpu,       label: 'Hypervisor',     labelKey: 'hypervisor' },
@@ -178,21 +178,27 @@ export function DeviceTypeIcon({
 }
 
 // Helper to look up the label for a type · useful in tables, filters etc.
-// Pass a `t` translator (from useTranslation('common')) to get a localized
-// label; omit it to fall back to the English label (backward compatible).
+// The label is in the app language: a `t` translator (from useTranslation('common')) when given, otherwise the
+// global i18next. Without the fallback the devices table and type filter stayed English on Spanish pages.
+function localizedLabel(meta: { labelKey: string; label: string }, t?: TFunction): string {
+  return t
+    ? t(`DeviceTypeIcon.types.${meta.labelKey}`, { defaultValue: meta.label })
+    : i18next.t(`common:DeviceTypeIcon.types.${meta.labelKey}`, { defaultValue: meta.label });
+}
+
 export function getDeviceTypeLabel(type: string, t?: TFunction): string {
   const meta = DEVICE_TYPE_REGISTRY[type as DeviceTypeKey] ?? DEVICE_TYPE_REGISTRY.other;
-  return t ? t(`DeviceTypeIcon.types.${meta.labelKey}`, { defaultValue: meta.label }) : meta.label;
+  return localizedLabel(meta, t);
 }
 
 // Helper to get all registered types · useful for filter dropdowns.
-// Pass a `t` translator to localize the labels; omit it for English fallbacks.
+// Labels are in the app language (see getDeviceTypeLabel).
 export function getAllDeviceTypes(
   t?: TFunction,
 ): Array<{ key: DeviceTypeKey; label: string; icon: LucideIcon }> {
   return Object.entries(DEVICE_TYPE_REGISTRY).map(([key, meta]) => ({
     key: key as DeviceTypeKey,
-    label: t ? t(`DeviceTypeIcon.types.${meta.labelKey}`, { defaultValue: meta.label }) : meta.label,
+    label: localizedLabel(meta, t),
     icon: meta.icon,
   }));
 }

@@ -19,6 +19,8 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
+import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,7 +34,9 @@ if TYPE_CHECKING:
     from app.models.import_export import ExportJob, ImportJob
 
 from app.core.private_files import read_private, write_private
+from app.core.redaction import redact_secrets
 from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
+from app.core.url_secrets import reply_text
 from app.models.devices import normalize_device_type
 
 logger = logging.getLogger(__name__)
@@ -43,6 +47,21 @@ DATA_DIR = Path("/tmp/freesdn_data")
 
 # Maximum rows exported per entity type to prevent OOM on large databases
 EXPORT_ROW_LIMIT = 10_000
+
+_SLUG_STRIP = re.compile(r"[^a-z0-9-]+")
+
+# Every device belongs to a site, and an import takes no target site, so the
+# vendor formats (UniFi, Meraki, generic JSON or CSV) had nowhere to put a device:
+# each insert failed on site_id and took the whole job down with it.
+NO_TARGET_SITE = (
+    "Importing {fmt} devices is not available yet: every device belongs to a site and "
+    "this import takes no target site. Export and import in FreeSDN format instead."
+)
+
+
+def _site_slug_base(name: str) -> str:
+    slug = _SLUG_STRIP.sub("-", name.strip().lower()).strip("-")
+    return slug[:80] or "site"
 
 
 class DataImportExportService:
@@ -172,7 +191,7 @@ class DataImportExportService:
 
         except Exception as e:
             job.status = JobStatus.FAILED
-            job.error_message = str(e)
+            job.error_message = reply_text(str(e))
             await session.flush()
             logger.error("Export job %s failed: %s", job_id, e)
             raise
@@ -250,7 +269,6 @@ class DataImportExportService:
                     "organization_id": str(s.organization_id) if s.organization_id else None,
                     "address": getattr(s, "address", None),
                     "timezone": getattr(s, "timezone", None),
-                    "metadata": getattr(s, "metadata", None),
                 }
                 for s in sites
             ]
@@ -315,7 +333,7 @@ class DataImportExportService:
                     else None,
                     "status": str(d.status) if d.status else None,
                     "config": getattr(d, "config", None),
-                    "metadata": getattr(d, "metadata", None),
+                    "metadata": redact_secrets(d.device_metadata or {}),
                 }
                 for d in devices
             ]
@@ -429,7 +447,7 @@ class DataImportExportService:
                     "vpn_type": str(v.vpn_type) if v.vpn_type else None,
                     "status": str(v.status) if v.status else None,
                     "endpoint": getattr(v, "endpoint", None),
-                    "metadata": getattr(v, "metadata", None),
+                    "metadata": redact_secrets(v.extra_data or {}),
                 }
                 for v in vpns
             ]
@@ -708,6 +726,12 @@ class DataImportExportService:
         job.status = JobStatus.VALIDATING
         await session.flush()
 
+        if job.source_format != "freesdn":
+            job.status = JobStatus.FAILED
+            job.error_message = NO_TARGET_SITE.format(fmt=job.source_format)
+            await session.flush()
+            return {"error": job.error_message}
+
         if not job.file_path or not Path(job.file_path).exists():
             job.status = JobStatus.FAILED
             job.error_message = "Import file not found"
@@ -792,7 +816,7 @@ class DataImportExportService:
 
         except Exception as e:
             job.status = JobStatus.FAILED
-            job.error_message = str(e)
+            job.error_message = reply_text(str(e))
             job.rollback_data = rollback_data
             await session.flush()
             logger.error("Import job %s failed: %s", job_id, e)
@@ -824,6 +848,23 @@ class DataImportExportService:
         # unmappable, so the child is rejected — never attached to an arbitrary site.
         site_id_map: dict[str, UUID] = {}
         controller_id_map: dict[str, UUID] = {}
+        # Each entity is written in its own SAVEPOINT. A failed insert used to
+        # leave the session in a failed transaction, so every later statement,
+        # the job's own status included, raised "This Session's transaction has
+        # been rolled back" and the whole import failed (fsdn-lab, 2026-12-11).
+        org_sites = [
+            row
+            for row in (
+                await session.execute(
+                    select(Site.id, Site.slug, Site.deleted_at).where(
+                        Site.organization_id == organization_id
+                    )
+                )
+            ).all()
+            if row.deleted_at is None
+        ]
+        org_site_ids = {row.id for row in org_sites}
+        taken_slugs = {row.slug for row in org_sites}
 
         # Import sites
         for site_data in entities.get("sites", []):
@@ -840,14 +881,8 @@ class DataImportExportService:
                         # (IDOR). A non-matching id falls through to the insert
                         # path, which mints a brand-new site (new id) in the
                         # caller's org — no PK collision, no cross-tenant write.
-                        existing = (
-                            await session.execute(
-                                select(Site).where(
-                                    Site.id == sid,
-                                    Site.organization_id == organization_id,
-                                )
-                            )
-                        ).scalar_one_or_none()
+                        if sid in org_site_ids:
+                            existing = await session.get(Site, sid)
                     except (ValueError, Exception):
                         pass
 
@@ -858,28 +893,44 @@ class DataImportExportService:
                         skipped += 1
                         continue
                     elif conflict_resolution == "overwrite":
-                        existing.name = site_data.get("name", existing.name)
-                        await session.flush()
+                        async with session.begin_nested():
+                            existing.name = site_data.get("name", existing.name)
+                            await session.flush()
                         imported += 1
                     elif conflict_resolution == "merge":
-                        if site_data.get("name"):
-                            existing.name = site_data["name"]
-                        await session.flush()
+                        async with session.begin_nested():
+                            if site_data.get("name"):
+                                existing.name = site_data["name"]
+                            await session.flush()
                         imported += 1
                 else:
+                    # slug is required and unique per organization; the import
+                    # never set one, so every new site failed.
+                    slug = _site_slug_base(str(site_data["name"]))
+                    while slug in taken_slugs:
+                        slug = (
+                            f"{_site_slug_base(str(site_data['name']))[:73]}-{secrets.token_hex(3)}"
+                        )
                     site = Site(
                         name=site_data["name"],
+                        slug=slug,
                         organization_id=organization_id,
+                        address=site_data.get("address"),
+                        timezone=site_data.get("timezone") or "UTC",
                     )
-                    session.add(site)
-                    await session.flush()
+                    async with session.begin_nested():
+                        session.add(site)
+                        await session.flush()
+                    taken_slugs.add(slug)
                     if site_data.get("id"):
                         site_id_map[str(site_data["id"])] = site.id
                     rollback_data.setdefault("sites", []).append(str(site.id))
                     imported += 1
             except Exception as e:
                 failed += 1
-                errors.append({"entity": "site", "name": site_data.get("name"), "error": str(e)})
+                errors.append(
+                    {"entity": "site", "name": site_data.get("name"), "error": reply_text(str(e))}
+                )
 
         # Import controllers
         for ctrl_data in entities.get("controllers", []):
@@ -898,6 +949,20 @@ class DataImportExportService:
                         }
                     )
                     continue
+                existing_ctrl = await DataImportExportService._existing_in_sites(
+                    session, Controller, ctrl_data.get("id"), org_site_ids
+                )
+                if existing_ctrl is not None:
+                    controller_id_map[str(ctrl_data["id"])] = existing_ctrl
+                    skipped += 1
+                    continue
+                # One box, one spelling of its address (G10-19); a refusal is this
+                # row's error.
+                from app.services.same_box import refuse_another_spelling
+
+                await refuse_another_spelling(
+                    session, ctrl_data.get("host"), org_id=organization_id
+                )
                 ctrl = Controller(
                     name=ctrl_data["name"],
                     controller_type=ctrl_data.get("controller_type", "generic"),
@@ -905,8 +970,9 @@ class DataImportExportService:
                     port=ctrl_data.get("port"),
                     site_id=new_site_id,
                 )
-                session.add(ctrl)
-                await session.flush()
+                async with session.begin_nested():
+                    session.add(ctrl)
+                    await session.flush()
                 if ctrl_data.get("id"):
                     controller_id_map[str(ctrl_data["id"])] = ctrl.id
                 rollback_data.setdefault("controllers", []).append(str(ctrl.id))
@@ -914,7 +980,11 @@ class DataImportExportService:
             except Exception as e:
                 failed += 1
                 errors.append(
-                    {"entity": "controller", "name": ctrl_data.get("name"), "error": str(e)}
+                    {
+                        "entity": "controller",
+                        "name": ctrl_data.get("name"),
+                        "error": reply_text(str(e)),
+                    }
                 )
 
         # Import devices
@@ -936,6 +1006,14 @@ class DataImportExportService:
                 # this import, otherwise import the device unlinked rather than fail.
                 old_ctrl = dev_data.get("controller_id")
                 new_controller_id = controller_id_map.get(str(old_ctrl)) if old_ctrl else None
+                if (
+                    await DataImportExportService._existing_in_sites(
+                        session, Device, dev_data.get("id"), org_site_ids
+                    )
+                    is not None
+                ):
+                    skipped += 1
+                    continue
                 device = Device(
                     name=dev_data["name"],
                     device_type=normalize_device_type(dev_data.get("device_type")),
@@ -945,13 +1023,16 @@ class DataImportExportService:
                     site_id=new_site_id,
                     controller_id=new_controller_id,
                 )
-                session.add(device)
-                await session.flush()
+                async with session.begin_nested():
+                    session.add(device)
+                    await session.flush()
                 rollback_data.setdefault("devices", []).append(str(device.id))
                 imported += 1
             except Exception as e:
                 failed += 1
-                errors.append({"entity": "device", "name": dev_data.get("name"), "error": str(e)})
+                errors.append(
+                    {"entity": "device", "name": dev_data.get("name"), "error": reply_text(str(e))}
+                )
 
         return {
             "imported": imported,
@@ -965,6 +1046,26 @@ class DataImportExportService:
                 "devices": len(entities.get("devices", [])),
             },
         }
+
+    @staticmethod
+    async def _existing_in_sites(
+        session: AsyncSession,
+        model: Any,
+        raw_id: Any,
+        site_ids: set[UUID],
+    ) -> UUID | None:
+        """The id of a controller or device that already exists on one of these sites."""
+        if raw_id is None or not site_ids:
+            return None
+        try:
+            wanted = UUID(str(raw_id))
+        except ValueError:
+            return None
+        return (
+            await session.execute(
+                select(model.id).where(model.id == wanted, model.site_id.in_(site_ids))
+            )
+        ).scalar_one_or_none()
 
     @staticmethod
     async def _import_unifi(
@@ -1000,7 +1101,9 @@ class DataImportExportService:
                 imported += 1
             except Exception as e:
                 failed += 1
-                errors.append({"entity": "device", "name": item.get("name"), "error": str(e)})
+                errors.append(
+                    {"entity": "device", "name": item.get("name"), "error": reply_text(str(e))}
+                )
 
         return {
             "imported": imported,
@@ -1045,7 +1148,9 @@ class DataImportExportService:
                 imported += 1
             except Exception as e:
                 failed += 1
-                errors.append({"entity": "device", "name": item.get("name"), "error": str(e)})
+                errors.append(
+                    {"entity": "device", "name": item.get("name"), "error": reply_text(str(e))}
+                )
 
         return {
             "imported": imported,
@@ -1092,7 +1197,9 @@ class DataImportExportService:
                 imported += 1
             except Exception as e:
                 failed += 1
-                errors.append({"entity": "device", "name": row.get("name"), "error": str(e)})
+                errors.append(
+                    {"entity": "device", "name": row.get("name"), "error": reply_text(str(e))}
+                )
 
         return {
             "imported": imported,
@@ -1163,7 +1270,7 @@ class DataImportExportService:
 
         except Exception as e:
             job.status = JobStatus.FAILED
-            job.error_message = f"Rollback failed: {str(e)}"
+            job.error_message = reply_text(f"Rollback failed: {str(e)}")
             await session.flush()
             raise
 

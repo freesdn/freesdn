@@ -46,8 +46,13 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.adapters.proxmox.adapter import ProxmoxAdapter
+from app.adapters.proxmox.adapter import (
+    PRUNE_KEEP_OPTIONS,
+    ProxmoxAdapter,
+    prune_backups_option,
+)
 from app.adapters.validation import validate_id
+from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
@@ -113,6 +118,10 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox backup config."""
 
     SUPPORTED_CONTROLLER_TYPE = "proxmox"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10: a proxmox.ceph.* change
+    # staged with 201 although Ceph has no writes).
+    STAGED_WRITES = _APPLY
 
     # ── Adapter helper ───────────────────────────────────────────────
 
@@ -144,7 +153,7 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
         finally:
             await adapter.disconnect()
         if not result.success:
-            raise HTTPException(502, detail=result.error or "proxmox error")
+            raise HTTPException(502, detail=reply_text(result.error) or "proxmox error")
         # ProxmoxBackupJob dataclasses → dicts for JSON response.
         items: list[dict[str, Any]] = []
         for job in result.data or []:
@@ -283,21 +292,23 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
                 if c.feature == "proxmox.backup.prune":
                     node = validate_id(str(payload.get("node", "")), label="node")
                     storage = validate_id(str(payload.get("storage", "")), label="storage")
-                    # Build the keep-* prune_options only when present so the
-                    # adapter omits the corresponding query params.
-                    prune_options: dict[str, Any] = {}
-                    for key in (
-                        "keep_last",
-                        "keep_hourly",
-                        "keep_daily",
-                        "keep_weekly",
-                        "keep_monthly",
-                        "keep_yearly",
-                    ):
-                        if key in payload and payload[key] is not None:
-                            prune_options[key] = int(payload[key])
-                    if "vmid" in payload and payload["vmid"] is not None:
-                        prune_options["vmid"] = int(payload["vmid"])
+                    # The keep options present, checked before anything is sent (a
+                    # whole number of at least 1; the adapter sends them as Proxmox's
+                    # one prune-backups property).
+                    prune_options: dict[str, Any] = {
+                        key: payload[key]
+                        for key in PRUNE_KEEP_OPTIONS
+                        if payload.get(key) is not None
+                    }
+                    try:
+                        prune_backups_option(**prune_options)
+                    except ValueError as exc:
+                        raise HTTPException(400, detail=reply_text(str(exc))) from exc
+                    vmid_raw = payload.get("vmid")
+                    if vmid_raw is not None:
+                        if isinstance(vmid_raw, bool) or not str(vmid_raw).isdigit():
+                            raise HTTPException(400, detail="vmid must be a guest number")
+                        prune_options["vmid"] = int(vmid_raw)
                     return await method(node, storage, **prune_options, force=True)
 
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")

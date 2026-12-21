@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   Bell,
@@ -46,7 +46,7 @@ import {
   ArrowRight,
   AlertTriangle,
 } from 'lucide-react';
-import { formatDistanceToNow, format, isValid } from 'date-fns';
+import { isValid } from 'date-fns';
 import { PageHeader } from '@/components/layout';
 import { DataTable, type DataTableColumn, type SelectionInfo } from '@/components/ui/data-table';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -55,9 +55,10 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import {
   Dialog,
   DialogContent,
@@ -74,7 +75,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   api,
   alertRulesApi,
@@ -89,6 +90,15 @@ import {
 import { useAlertBadgeStore } from '@/stores/alertBadgeStore';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { relativeTime } from '@/lib/relativeTime';
+import { securityEventText, humanizeValue } from '@/lib/statusText';
+import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { formatPercent } from '@/lib/number';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -164,25 +174,6 @@ const SOURCE_LABELS: Record<string, { labelKey: string; variant: StatusVariant }
   security: { labelKey: 'sources.security', variant: 'error' },
 };
 
-const SECURITY_EVENT_LABELS: Record<string, string> = {
-  login_failed: 'Failed Login',
-  login_success: 'Successful Login',
-  password_reset: 'Password Reset',
-  password_change: 'Password Change',
-  mfa_failed: 'MFA Failed',
-  mfa_disabled: 'MFA Disabled',
-  mfa_enabled: 'MFA Enabled',
-  suspicious_activity: 'Suspicious Activity',
-  account_locked: 'Account Locked',
-  permission_denied: 'Permission Denied',
-  api_abuse: 'API Abuse Detected',
-  brute_force: 'Brute Force Attempt',
-  brute_force_attempt: 'Brute Force Attempt',
-  session_hijack: 'Session Hijacking',
-  unauthorized_access: 'Unauthorized Access',
-  vpn_disconnect: 'VPN Disconnect',
-};
-
 // ─── Normalizers ────────────────────────────────────────────────────────
 
 function normalizeAlertInstance(a: AlertInstance): UnifiedAlert {
@@ -214,7 +205,7 @@ function normalizeIncident(i: Incident, t: TFunction): UnifiedAlert {
 // An event type with no curated label used to be shown raw ("permission_change",
 // "data_export") as the alert title.
 function humanizeEventType(eventType: string): string {
-  return (eventType || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return eventType ? humanizeValue(eventType) : '';
 }
 
 function normalizeSecurityEvent(e: SecurityEvent, t: TFunction): UnifiedAlert {
@@ -223,7 +214,7 @@ function normalizeSecurityEvent(e: SecurityEvent, t: TFunction): UnifiedAlert {
     id: `security:${e.id}`,
     source: 'security',
     severity,
-    title: SECURITY_EVENT_LABELS[e.event_type] || humanizeEventType(e.event_type),
+    title: securityEventText(t, e.event_type),
     description: t('AlertsPage.securityRow.description', {
       user: e.user_email || t('AlertsPage.securityRow.unknownUser'),
       ip: e.ip_address || t('AlertsPage.securityRow.unknownIp'),
@@ -257,6 +248,8 @@ function tabToPath(tab: AlertTab) {
 // ═════════════════════════════════════════════════════════════════════════
 
 export default function AlertsPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('alerts');
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -271,8 +264,8 @@ export default function AlertsPage() {
   };
 
   const [search, setSearch] = useState('');
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [severityFilter, setSeverityFilter] = useRememberedState<string>('severityFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedUnified, setSelectedUnified] = useState<UnifiedAlert | null>(null);
 
   // Bulk selection
@@ -488,6 +481,16 @@ export default function AlertsPage() {
   const isRefreshing = alertInstancesQuery.isFetching || incidentsQuery.isFetching || securityQuery.isFetching;
   const hasQueryError = alertRuleStatsQuery.isError || alertInstancesQuery.isError || correlationStatsQuery.isError || incidentsQuery.isError || securityQuery.isError;
 
+  // A count whose source failed is unknown, not zero.
+  const unknown = (failed: boolean, n: number): number | string => (failed ? '-' : n);
+  const anyListFailed = alertInstancesQuery.isError || incidentsQuery.isError || securityQuery.isError;
+  const tabFailed: Record<AlertTab, boolean> = {
+    all: anyListFailed,
+    rules: alertInstancesQuery.isError,
+    incidents: incidentsQuery.isError,
+    security: securityQuery.isError,
+  };
+
   const refetchAll = () => {
     alertRuleStatsQuery.refetch();
     alertInstancesQuery.refetch();
@@ -527,7 +530,7 @@ export default function AlertsPage() {
       cell: (row) => (
         <div className="max-w-md">
           <span className="font-medium">{row.title}</span>
-          <p className="text-xs text-muted-foreground truncate mt-0.5">{row.description}</p>
+          <p title={row.description} className="text-xs text-muted-foreground truncate mt-0.5">{row.description}</p>
         </div>
       ),
     },
@@ -550,8 +553,8 @@ export default function AlertsPage() {
       cell: (row) => (
         <span className="text-sm text-muted-foreground whitespace-nowrap">
           {row.timestamp && isValid(new Date(row.timestamp))
-            ? formatDistanceToNow(new Date(row.timestamp), { addSuffix: true })
-            : '—'}
+            ? relativeTime(new Date(row.timestamp), { style: 'long' })
+            : '-'}
         </span>
       ),
     },
@@ -559,7 +562,7 @@ export default function AlertsPage() {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button variant="ghost" size="sm" onClick={() => setSelectedUnified(row)}>
+        <Button aria-label={t('common:viewNamed', { name: row.title })} variant="ghost" size="sm" onClick={() => setSelectedUnified(row)}>
           <Eye className="h-4 w-4" />
         </Button>
       ),
@@ -675,10 +678,10 @@ export default function AlertsPage() {
                 <Zap className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.correlate')}
               </Button>
-              <Button size="sm" onClick={() => navigate('/alert-rules')}>
+              <Button asChild size="sm"><Link to="/alert-rules">
                 <Settings className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.manageRules')}
-              </Button>
+              </Link></Button>
             </div>
           }
         />
@@ -698,11 +701,11 @@ export default function AlertsPage() {
         columns={5}
         isLoading={isLoading}
         stats={[
-          { title: t('AlertsPage.stats.activeAlerts'), value: totalActive, icon: Siren, variant: 'destructive' },
-          { title: t('AlertsPage.stats.critical'), value: totalCritical, icon: AlertCircle, variant: 'destructive' },
-          { title: t('AlertsPage.stats.firingRules'), value: firingRuleAlerts, icon: ShieldAlert, variant: 'primary', linkTo: '/alert-rules' },
-          { title: t('AlertsPage.stats.openIncidents'), value: openIncidents, icon: Layers, variant: 'info', linkTo: '/alerts/incidents' },
-          { title: t('AlertsPage.stats.failedSecurity'), value: failedSecurity, icon: Shield, variant: 'destructive', linkTo: '/alerts/security' },
+          { title: t('AlertsPage.stats.activeAlerts'), value: unknown(anyListFailed, totalActive), icon: Siren, variant: 'destructive' },
+          { title: t('AlertsPage.stats.critical'), value: unknown(anyListFailed, totalCritical), icon: AlertCircle, variant: 'destructive' },
+          { title: t('AlertsPage.stats.firingRules'), value: unknown(alertRuleStatsQuery.isError, firingRuleAlerts), icon: ShieldAlert, variant: 'primary', linkTo: '/alert-rules' },
+          { title: t('AlertsPage.stats.openIncidents'), value: unknown(correlationStatsQuery.isError, openIncidents), icon: Layers, variant: 'info', linkTo: '/alerts/incidents' },
+          { title: t('AlertsPage.stats.failedSecurity'), value: unknown(securityQuery.isError, failedSecurity), icon: Shield, variant: 'destructive', linkTo: '/alerts/security' },
         ]}
       />
 
@@ -711,7 +714,7 @@ export default function AlertsPage() {
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
+            <Input aria-label={t('AlertsPage.search.placeholder')}
               placeholder={t('AlertsPage.search.placeholder')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -720,7 +723,7 @@ export default function AlertsPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <Select value={severityFilter} onValueChange={setSeverityFilter}>
-              <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertsPage.filters.severityPlaceholder')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertsPage.filters.severityPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertsPage.filters.allSeverities')}</SelectItem>
                 <SelectItem value="critical">{t('AlertsPage.filters.critical')}</SelectItem>
@@ -731,7 +734,7 @@ export default function AlertsPage() {
               </SelectContent>
             </Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertsPage.filters.statusPlaceholder')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertsPage.filters.statusPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertsPage.filters.allStatus')}</SelectItem>
                 <SelectItem value="active">{t('AlertsPage.filters.active')}</SelectItem>
@@ -773,10 +776,10 @@ export default function AlertsPage() {
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}>
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList>
-            <TabsTrigger value="all">{t('AlertsPage.tabs.all', { count: tabData.all.length })}</TabsTrigger>
-            <TabsTrigger value="rules">{t('AlertsPage.tabs.rules', { count: tabData.rules.length })}</TabsTrigger>
-            <TabsTrigger value="incidents">{t('AlertsPage.tabs.incidents', { count: tabData.incidents.length })}</TabsTrigger>
-            <TabsTrigger value="security">{t('AlertsPage.tabs.security', { count: tabData.security.length })}</TabsTrigger>
+            <TabsTrigger value="all">{t('AlertsPage.tabs.all')}<TabCount>{unknown(tabFailed.all, tabData.all.length)}</TabCount></TabsTrigger>
+            <TabsTrigger value="rules">{t('AlertsPage.tabs.rules')}<TabCount>{unknown(tabFailed.rules, tabData.rules.length)}</TabCount></TabsTrigger>
+            <TabsTrigger value="incidents">{t('AlertsPage.tabs.incidents')}<TabCount>{unknown(tabFailed.incidents, tabData.incidents.length)}</TabCount></TabsTrigger>
+            <TabsTrigger value="security">{t('AlertsPage.tabs.security')}<TabCount>{unknown(tabFailed.security, tabData.security.length)}</TabCount></TabsTrigger>
           </TabsList>
 
           {ALERT_TABS.map((tab) => (
@@ -793,6 +796,9 @@ export default function AlertsPage() {
                 getRowId={(row) => row.id}
                 isLoading={isLoading}
                 emptyState={
+                  tabFailed[tab] ? (
+                    <ErrorState onRetry={refetchAll} />
+                  ) : (
                   <EmptyState
                     icon={CheckCircle}
                     title={t('AlertsPage.empty.title')}
@@ -802,6 +808,7 @@ export default function AlertsPage() {
                         : t('AlertsPage.empty.none')
                     }
                   />
+                  )
                 }
               />
             </TabsContent>
@@ -811,7 +818,7 @@ export default function AlertsPage() {
 
       {/* Quick link to Alert Rules */}
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}>
-        <Card className="border-dashed border-muted-foreground/30 hover:border-primary/50 transition-colors cursor-pointer" onClick={() => navigate('/alert-rules')}>
+        <Card className={cn('border-dashed border-muted-foreground/30 hover:border-primary/50 transition-colors cursor-pointer', PRESSABLE_FOCUS)} {...opensPage('/alert-rules', navigate)}>
           <CardContent noOffset className="py-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -866,6 +873,8 @@ function UnifiedAlertDetail({
   incidentEvents: IncidentEvent[];
   incidentEventsLoading: boolean;
 }) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('alerts');
   const [suppressMinutes, setSuppressMinutes] = useState(60);
   const [suppressReason, setSuppressReason] = useState('');
@@ -902,8 +911,8 @@ function UnifiedAlertDetail({
           </DialogTitle>
           <DialogDescription>
             {alert.timestamp && isValid(new Date(alert.timestamp))
-              ? `${format(new Date(alert.timestamp), 'PPpp')} · ${formatDistanceToNow(new Date(alert.timestamp), { addSuffix: true })}`
-              : '—'}
+              ? `${formatDateTime(new Date(alert.timestamp), 'dateTime')} · ${relativeTime(new Date(alert.timestamp), { style: 'long' })}`
+              : '-'}
           </DialogDescription>
         </DialogHeader>
 
@@ -938,15 +947,15 @@ function UnifiedAlertDetail({
 
           {showSuppress && (
             <div className="p-3 border rounded-lg space-y-3">
-              <h4 className="text-sm font-medium">{t('AlertsPage.suppress.title')}</h4>
+              <h3 className="text-sm font-medium">{t('AlertsPage.suppress.title')}</h3>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label>{t('AlertsPage.suppress.durationLabel')}</Label>
-                  <Input type="number" value={suppressMinutes} onChange={(e) => setSuppressMinutes(Number(e.target.value))} min={5} max={43200} />
+                  <IntegerInput aria-label={t('AlertsPage.suppress.durationLabel')} value={suppressMinutes} onValueChange={(n) => setSuppressMinutes(n)} min={5} max={43200} />
                 </div>
                 <div>
                   <Label>{t('AlertsPage.suppress.reasonLabel')}</Label>
-                  <Input value={suppressReason} onChange={(e) => setSuppressReason(e.target.value)} placeholder={t('AlertsPage.suppress.reasonPlaceholder')} />
+                  <Input aria-label={t('AlertsPage.suppress.reasonLabel')} value={suppressReason} onChange={(e) => setSuppressReason(e.target.value)} placeholder={t('AlertsPage.suppress.reasonPlaceholder')} />
                 </div>
               </div>
               <div className="flex gap-2">
@@ -1000,19 +1009,19 @@ function AlertRuleDetail({ instance }: { instance: AlertInstance }) {
         {instance.acknowledged_at && isValid(new Date(instance.acknowledged_at)) && (
           <div>
             <Label className="text-muted-foreground">{t('AlertsPage.ruleDetail.acknowledged')}</Label>
-            <p className="mt-1">{format(new Date(instance.acknowledged_at), 'PPpp')}</p>
+            <p className="mt-1">{formatDateTime(new Date(instance.acknowledged_at), 'dateTime')}</p>
           </div>
         )}
         {instance.resolved_at && isValid(new Date(instance.resolved_at)) && (
           <div>
             <Label className="text-muted-foreground">{t('AlertsPage.ruleDetail.resolved')}</Label>
-            <p className="mt-1">{format(new Date(instance.resolved_at), 'PPpp')}</p>
+            <p className="mt-1">{formatDateTime(new Date(instance.resolved_at), 'dateTime')}</p>
           </div>
         )}
         {instance.suppressed && instance.suppressed_until && isValid(new Date(instance.suppressed_until)) && (
           <div>
             <Label className="text-muted-foreground">{t('AlertsPage.ruleDetail.suppressedUntil')}</Label>
-            <p className="mt-1">{format(new Date(instance.suppressed_until), 'PPpp')}</p>
+            <p className="mt-1">{formatDateTime(new Date(instance.suppressed_until), 'dateTime')}</p>
           </div>
         )}
       </div>
@@ -1027,9 +1036,7 @@ function AlertRuleDetail({ instance }: { instance: AlertInstance }) {
       {Object.keys(instance.details || {}).length > 0 && (
         <div>
           <Label className="text-muted-foreground">{t('AlertsPage.ruleDetail.details')}</Label>
-          <pre className="mt-1 p-3 bg-muted rounded-lg text-xs overflow-auto max-h-48">
-            {JSON.stringify(instance.details, null, 2)}
-          </pre>
+          <div className="mt-1"><ObjectView value={instance.details} /></div>
         </div>
       )}
     </div>
@@ -1058,7 +1065,7 @@ function IncidentDetail({ incident, events, eventsLoading }: { incident: Inciden
         {incident.resolved_at && isValid(new Date(incident.resolved_at)) && (
           <div>
             <Label className="text-muted-foreground">{t('AlertsPage.incidentDetail.resolved')}</Label>
-            <p className="mt-1">{format(new Date(incident.resolved_at), 'PPpp')}</p>
+            <p className="mt-1">{formatDateTime(new Date(incident.resolved_at), 'dateTime')}</p>
           </div>
         )}
       </div>
@@ -1093,7 +1100,7 @@ function IncidentDetail({ incident, events, eventsLoading }: { incident: Inciden
             {events.map((ev) => (
               <div key={ev.id} className="flex items-center gap-2 text-sm border rounded p-2">
                 <Badge variant="outline">{ev.event_type || t('AlertsPage.incidentDetail.unknownEventType')}</Badge>
-                <span className="text-muted-foreground">{ev.event_timestamp && isValid(new Date(ev.event_timestamp)) ? format(new Date(ev.event_timestamp), 'PPpp') : ''}</span>
+                <span className="text-muted-foreground">{ev.event_timestamp && isValid(new Date(ev.event_timestamp)) ? formatDateTime(new Date(ev.event_timestamp), 'dateTime') : ''}</span>
                 {ev.matched_pattern && <span className="ml-auto text-xs text-muted-foreground">{t('AlertsPage.incidentDetail.pattern', { pattern: ev.matched_pattern })}</span>}
               </div>
             ))}
@@ -1139,7 +1146,7 @@ function SecurityDetail({ event }: { event: SecurityEvent }) {
         )}
         <div>
           <Label className="text-muted-foreground">{t('AlertsPage.securityDetail.timestamp')}</Label>
-          <p className="mt-1">{event.timestamp && isValid(new Date(event.timestamp)) ? format(new Date(event.timestamp), 'PPpp') : '—'}</p>
+          <p className="mt-1">{event.timestamp && isValid(new Date(event.timestamp)) ? formatDateTime(new Date(event.timestamp), 'dateTime') : '-'}</p>
         </div>
       </div>
       {event.risk_score !== undefined && event.risk_score !== null && (
@@ -1148,20 +1155,18 @@ function SecurityDetail({ event }: { event: SecurityEvent }) {
           <div className="flex items-center gap-2 mt-1">
             <div className="flex-1 bg-secondary rounded-full h-2">
               <div
-                className={`h-2 rounded-full ${event.risk_score >= 80 ? 'bg-red-500' : event.risk_score >= 50 ? 'bg-orange-500' : 'bg-yellow-500'}`}
+                className={`h-2 rounded-full ${event.risk_score >= 80 ? 'bg-destructive' : event.risk_score >= 50 ? 'bg-degraded' : 'bg-warning'}`}
                 style={{ width: `${event.risk_score}%` }}
               />
             </div>
-            <span className="font-bold text-sm">{event.risk_score}%</span>
+            <span className="font-bold text-sm">{formatPercent(event.risk_score)}</span>
           </div>
         </div>
       )}
       {Object.keys(event.details || {}).length > 0 && (
         <div>
           <Label className="text-muted-foreground">{t('AlertsPage.securityDetail.additionalDetails')}</Label>
-          <pre className="mt-1 p-3 bg-muted rounded-lg text-xs overflow-auto max-h-48">
-            {JSON.stringify(event.details, null, 2)}
-          </pre>
+          <div className="mt-1"><ObjectView value={event.details} /></div>
         </div>
       )}
     </div>

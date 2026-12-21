@@ -62,6 +62,12 @@ def _validate_threshold(v: dict[str, Any] | None) -> dict[str, Any] | None:
     return v
 
 
+#: The longest a metric definition can keep its points: analytics.metric_data's LogDB
+#: retention policy (90 days, scripts/migrate_logdb.py) drops older chunks whatever a
+#: definition asks for (baseline review B30).
+METRIC_RETENTION_MAX_HOURS = 90 * 24
+
+
 class MetricDefinitionCreate(BaseSchema):
     name: str = Field(min_length=1, max_length=255)
     display_name: str = Field(min_length=1, max_length=255)
@@ -72,7 +78,7 @@ class MetricDefinitionCreate(BaseSchema):
     # Labels list capped because every label becomes a column dimension.
     labels: list[str] | None = Field(default=None, max_length=32)
     default_aggregation: AggregationType = AggregationType.AVG
-    retention_hours: int = Field(default=168, ge=1, le=8760)
+    retention_hours: int = Field(default=168, ge=1, le=METRIC_RETENTION_MAX_HOURS)
     warning_threshold: dict[str, Any] | None = None
     critical_threshold: dict[str, Any] | None = None
 
@@ -88,7 +94,7 @@ class MetricDefinitionUpdate(BaseSchema):
     category: str | None = Field(default=None, max_length=100)
     unit: str | None = Field(default=None, max_length=50)
     default_aggregation: AggregationType | None = None
-    retention_hours: int | None = Field(default=None, ge=1, le=8760)
+    retention_hours: int | None = Field(default=None, ge=1, le=METRIC_RETENTION_MAX_HOURS)
     warning_threshold: dict[str, Any] | None = None
     critical_threshold: dict[str, Any] | None = None
     is_active: bool | None = None
@@ -370,18 +376,20 @@ class WidgetCreateRequest(BaseSchema):
 
 
 class WidgetUpdateRequest(BaseSchema):
-    title: str | None = None
-    widget_type: str | None = None
-    position_x: int | None = None
-    position_y: int | None = None
-    width: int | None = None
-    height: int | None = None
+    # The same bounds as a new widget: an edit took any size, position or refresh
+    # interval, even a negative width (lab, 2026-12-10).
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    widget_type: str | None = Field(default=None, min_length=1, max_length=50)
+    position_x: int | None = Field(default=None, ge=0)
+    position_y: int | None = Field(default=None, ge=0)
+    width: int | None = Field(default=None, ge=1, le=24)
+    height: int | None = Field(default=None, ge=1, le=24)
     metrics: list[str] | None = None
     filters: dict[str, Any] | None = None
     aggregation: AggregationType | None = None
     time_range: str | None = None
     display_options: dict[str, Any] | None = None
-    refresh_interval_seconds: int | None = None
+    refresh_interval_seconds: int | None = Field(default=None, ge=10, le=3600)
 
 
 class WidgetResponse(TimestampSchema):

@@ -101,10 +101,23 @@ def _profile_meta(profile_type: str) -> dict[str, str]:
     return meta
 
 
+# (feature, operation) -> the Omada client method the applier calls, one row per
+# operation each profile type takes.
+_APPLY: dict[tuple[str, str], str] = {
+    (meta["feature"], op): meta[op]
+    for meta in _PROFILE_TYPES.values()
+    for op in ("create", "update", "delete")
+    if op in meta
+}
+
+
 class GatewayProfilesService(GatewayServiceBase):
     """Live reads + staged writes for the Omada profile catalog."""
 
     SUPPORTED_CONTROLLER_TYPE = "omada"
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
 
     async def list_profiles(
         self,

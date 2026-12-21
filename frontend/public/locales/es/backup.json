@@ -25,12 +25,14 @@
       "previewChanges": "Previsualizar cambios",
       "restoreNow": "Restaurar ahora",
       "selectItem": "Seleccionar {{name}}",
-      "menuFor": "Acciones para {{name}}"
+      "menuFor": "Acciones para {{name}}",
+      "forgetRecord": "Olvidar registro"
     },
     "common": {
       "encrypted": "Cifrada"
     },
     "scopeBanner": {
+      "guideLink": "la guía de copia de seguridad y restauración",
       "title": "Esta es una instantánea de configuración, no una copia de seguridad completa del sistema",
       "part1Before": "Los archivos",
       "part1After": "que aquí se exportan incluyen sitios, controladores, dispositivos, usuarios y reglas de automatización, diseñados para migrar la configuración entre instancias o mantener una plantilla portátil de ajustes. Para recuperación ante desastres (registro de auditoría + cadena de hash, credenciales cifradas, registro de agentes, estado de instalación de complementos, datos por módulo de VoIP/Cámara/Hipervisor) use la salida del contenedor",
@@ -42,9 +44,9 @@
     "quickActions": {
       "title": "Acciones rápidas",
       "subtitle": "Exporte o importe su configuración al instante",
-      "exporting": "Exportando...",
+      "exporting": "Exportando…",
       "exportConfig": "Exportar configuración",
-      "reading": "Leyendo...",
+      "reading": "Leyendo…",
       "importConfig": "Importar configuración"
     },
     "stats": {
@@ -52,7 +54,8 @@
       "completed": "Completadas",
       "failed": "Fallidas",
       "storageUsed": "Almacenamiento usado",
-      "activeSchedules": "{{count}} programaciones activas"
+      "activeSchedules": "{{count}} programaciones activas",
+      "activeSchedules_one": "{{count}} programación activa"
     },
     "storageCta": {
       "noneTitle": "No hay ubicaciones de almacenamiento configuradas",
@@ -66,8 +69,10 @@
     "timeline": {
       "title": "Línea de tiempo de copias de seguridad",
       "lastN": "Últimas {{count}} copias de seguridad",
+      "lastN_one": "Última {{count}} copia de seguridad",
       "oldest": "Más antigua",
-      "mostRecent": "Más reciente"
+      "mostRecent": "Más reciente",
+      "barLabel": "{{name}}, {{size}}, {{when}}. Abrir su historial"
     },
     "tabs": {
       "backups": "Copias de seguridad",
@@ -75,7 +80,7 @@
       "history": "Historial"
     },
     "filters": {
-      "searchPlaceholder": "Buscar copias de seguridad...",
+      "searchPlaceholder": "Buscar copias de seguridad…",
       "statusPlaceholder": "Filtrar por estado",
       "allStatus": "Todos los estados"
     },
@@ -110,7 +115,9 @@
       "active": "Activa",
       "paused": "Pausada",
       "keepBackups": "Conservar {{count}} copias de seguridad",
+      "keepBackups_one": "Conservar {{count}} copia de seguridad",
       "retainDays": "Retener {{count}} días",
+      "retainDays_one": "Retener {{count}} día",
       "lastRun": "Última ejecución",
       "nextRun": "Próxima ejecución",
       "manualRunName": "{{name}} - Ejecución manual",
@@ -186,7 +193,9 @@
     },
     "deleteDialog": {
       "title": "Eliminar copia de seguridad",
-      "description": "¿Seguro que desea eliminar esta copia de seguridad? Esta acción no se puede deshacer."
+      "description": "¿Seguro que desea eliminar esta copia de seguridad? Esta acción no se puede deshacer.",
+      "refusedTitle": "No se eliminó",
+      "forgetExplain": "Puedes olvidar el registro de la copia: FreeSDN lo quita de esta lista y deja el archivo donde está. Elimina tú el archivo allí si todavía existe."
     },
     "restoreDialog": {
       "title": "Restaurar desde copia de seguridad",
@@ -203,6 +212,7 @@
       "restoreModuleAria": "Restaurar el módulo {{module}}",
       "schemaBadge": "esquema {{version}}",
       "itemCount": "{{count}} elementos",
+      "itemCount_one": "{{count}} elemento",
       "noRestorableModules": "No hay módulos restaurables en esta copia de seguridad en esta instancia, verifique la compatibilidad del esquema / los módulos instalados.",
       "whatToRestore": "Qué restaurar",
       "options": "Opciones",
@@ -249,14 +259,16 @@
       "cronExampleLabel": "Ejemplo:",
       "cronExampleValue": "= Todos los días a las 2:00 a. m.",
       "quickPresets": "Ajustes rápidos",
-      "selectPreset": "Seleccione un ajuste...",
+      "selectPreset": "Seleccione un ajuste…",
       "cronExpressionLabel": "Expresión cron",
       "timezone": "Zona horaria",
       "retentionPolicy": "Política de retención",
       "maxBackupsLabel": "Copias de seguridad máximas",
       "maxBackupsHelp": "Conservar las últimas {{count}} copias de seguridad (las más antiguas se eliminarán)",
+      "maxBackupsHelp_one": "Conservar la última {{count}} copia de seguridad (las más antiguas se eliminarán)",
       "retentionDaysLabel": "Días de retención",
       "retentionDaysHelp": "Eliminar copias de seguridad con más de {{count}} días",
+      "retentionDaysHelp_one": "Eliminar copias de seguridad con más de {{count}} día",
       "encryptFilesHelp": "Cifrar los archivos de copia de seguridad"
     },
     "cronPresets": {
@@ -326,12 +338,13 @@
       "metadataVersion": "Versión:",
       "unknown": "Desconocido",
       "warning": "La importación agregará o actualizará configuraciones. Los elementos existentes con ID coincidentes pueden sobrescribirse.",
-      "importing": "Importando...",
+      "importing": "Importando…",
       "importNow": "Importar ahora"
     },
     "bulk": {
       "itemName": "copia de seguridad",
-      "deleteConfirm": "¿Eliminar {{count}} copia(s) de seguridad?",
+      "deleteConfirm_one": "¿Eliminar {{count}} copia de seguridad?",
+      "deleteConfirm_other": "¿Eliminar {{count}} copias de seguridad?",
       "deleteBody": "Se eliminan cada copia de seguridad y su archivo. Esta acción no se puede deshacer.",
       "deleteAction": "Eliminar copias de seguridad"
     },
@@ -351,6 +364,7 @@
       "nextDayAt": "Próximo {{day}} a las {{time}}",
       "dayOfMonthAt": "{{ordinal}} a las {{time}}",
       "everyNHours": "Cada {{n}} horas",
+      "everyNHours_one": "Cada hora",
       "dailyAt": "Diariamente a las {{time}}",
       "days": {
         "sunday": "domingo",
@@ -438,7 +452,12 @@
       "restoreUnconfirmed": {
         "title": "El resultado de la restauración no está confirmado",
         "message": "El servidor no devolvió un informe de recuperación completada. Compruebe la tarea de restauración antes de volver a intentarlo."
-      }
+      },
+      "backupForgotten": {
+        "title": "Registro de la copia olvidado",
+        "message": "El archivo quedó donde estaba. Elimínalo allí si todavía existe."
+      },
+      "forgetBackupFailed": "No se pudo olvidar el registro de la copia"
     },
     "restoreResult": {
       "header": "Resultado de la restauración · revise las secciones aplicadas y fallidas"
@@ -468,7 +487,7 @@
       "close": "Cerrar"
     },
     "filters": {
-      "searchPlaceholder": "Buscar ubicaciones de almacenamiento...",
+      "searchPlaceholder": "Buscar ubicaciones de almacenamiento…",
       "allTypes": "Todos los tipos",
       "refresh": "Actualizar"
     },
@@ -480,7 +499,7 @@
       "inactive": "Inactiva",
       "connected": "Conectada",
       "failed": "Con errores",
-      "testing": "Probando..."
+      "testing": "Probando…"
     },
     "footer": {
       "lastTested": "Última prueba {{date}}",
@@ -526,8 +545,8 @@
       "description": "Descripción",
       "descriptionPlaceholder": "Descripción opcional",
       "storageType": "Tipo de almacenamiento",
-      "storageTypePlaceholder": "Seleccione el tipo de almacenamiento...",
-      "loadingTypes": "Cargando tipos de almacenamiento...",
+      "storageTypePlaceholder": "Seleccione el tipo de almacenamiento…",
+      "loadingTypes": "Cargando tipos de almacenamiento…",
       "loadTypesFailed": "No se pudieron cargar los tipos de almacenamiento",
       "noTypesAvailable": "No hay tipos de almacenamiento disponibles",
       "cannotBeChanged": "(no se puede cambiar)",
@@ -568,7 +587,9 @@
       "deleteFailed": "No se pudo eliminar la ubicación de almacenamiento.",
       "testFailed": {
         "title": "Prueba fallida",
-        "message": "La prueba de conexión falló."
+        "message": "La prueba de conexión falló.",
+        "notIssued": "La prueba de almacenamiento no se envió. Comprueba la cuenta actual y la ubicación.",
+        "unconfirmed": "El resultado de la prueba de almacenamiento no está confirmado. Puede que la operación se haya ejecutado; revisa el destino antes de repetirla."
       }
     }
   },
@@ -652,7 +673,8 @@
       "unreachable": "inaccesible",
       "invalid_content": "exportación no válida",
       "export_failed": "exportación fallida",
-      "unsupported": "no compatible"
+      "unsupported": "no compatible",
+      "invalid_response": "respuesta no válida"
     },
     "actions": {
       "history": "Historial",
@@ -685,6 +707,7 @@
       "interval": "Intervalo",
       "intervalHelp": "Entre {{min}} y {{max}} horas.",
       "everyHours": "Cada {{hours}} horas",
+      "everyHours_one": "Cada hora",
       "daily": "Diaria (cada 24 horas)",
       "weekly": "Semanal (cada 168 horas)",
       "save": "Guardar programación",

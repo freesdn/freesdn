@@ -34,6 +34,10 @@ from datetime import date
 from pathlib import Path
 
 GATED = ("CRITICAL", "HIGH")
+# The result classes a vulnerability scan of packages produces: OS packages and
+# language packages (Python wheels, Go binaries, npm). Trivy lists a target of
+# one of these for every image that has packages, with or without findings.
+SCANNED_CLASSES = ("os-pkgs", "lang-pkgs")
 MAX_REVIEW_DAYS = 62
 REQUIRED = ("id", "packages", "components", "reason", "reviewed", "review_by")
 
@@ -75,11 +79,25 @@ class Review:
 
 def load_findings(path: Path) -> list[Finding]:
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or "Results" not in data:
+    if not isinstance(data, dict) or not (data.keys() & {"Results", "ArtifactName"}):
         raise ValueError(f"{path} is not a Trivy JSON report")
+    # Every image this gate sees has packages, so Trivy reports at least one
+    # package target for it even when nothing is vulnerable. No Results (Trivy
+    # 0.76.2 omits the key for an image without packages), a null or empty
+    # list, or one without a package target means the scan saw nothing (an
+    # empty image, a wrong reference, an unsupported OS): no findings from a
+    # scan that saw nothing is not a pass.
+    results = data.get("Results") or []
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        raise TypeError(f"{path}: Results is not a list of scan targets")
+    if not any(r.get("Class") in SCANNED_CLASSES for r in results):
+        raise ValueError(f"{path}: the scan found no packages to check, so it proves nothing")
     findings = []
-    for result in data.get("Results") or []:
-        for vuln in result.get("Vulnerabilities") or []:
+    for result in results:
+        vulns = result.get("Vulnerabilities") or []
+        if not isinstance(vulns, list):
+            raise TypeError(f"{path}: Vulnerabilities of {result.get('Target')!r} is not a list")
+        for vuln in vulns:
             severity = str(vuln.get("Severity", "")).upper()
             if severity not in GATED:
                 continue
@@ -171,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         findings = load_findings(args.findings)
         reviews = load_reviews(args.review)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         print(f"image gate ({args.component}): cannot evaluate: {exc}", file=sys.stderr)
         return 2
 

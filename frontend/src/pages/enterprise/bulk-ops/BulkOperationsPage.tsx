@@ -24,6 +24,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Progress } from '@/components/ui/progress';
@@ -52,6 +53,9 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type BulkOperation } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { humanizeValue } from '@/lib/statusText';
 
 // Map bulk-op status → canonical StatusBadge variant
 const STATUS_VARIANT: Record<string, StatusVariant> = {
@@ -83,7 +87,7 @@ export default function BulkOperationsPage() {
   const { toast } = useToast();
   const STATUS_LABEL = useMemo(() => buildStatusLabel(t), [t]);
   const [showCreate, setShowCreate] = useState(false);
-  const [filterStatus, setFilterStatus] = useState('all');
+  const [filterStatus, setFilterStatus] = useRememberedState<string>('filterStatus', 'all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOps, setSelectedOps] = useState<BulkOperation[]>([]);
   const [selectedJob, setSelectedJob] = useState<BulkOperation | null>(null);
@@ -140,7 +144,7 @@ export default function BulkOperationsPage() {
       toast({
         title: t('BulkOperationsPage.toasts.queued.title'),
         description: t('BulkOperationsPage.toasts.queued.description', {
-          operation: res.data.operation.replace('_', ' '),
+          operation: humanizeValue(res.data.operation),
           count: res.data.devices_total,
         }),
       });
@@ -228,11 +232,17 @@ export default function BulkOperationsPage() {
   const columns: DataTableColumn<BulkOperation>[] = [
     {
       id: 'job_id', header: t('BulkOperationsPage.columns.jobId'), accessorKey: 'job_id',
-      cell: (r) => <span className="font-mono text-xs">{r.job_id.slice(0, 8)}...</span>,
+      cell: (r) => <span className="font-mono text-xs" title={r.job_id}>{r.job_id.slice(0, 8)}…</span>,
     },
     {
       id: 'operation', header: t('BulkOperationsPage.columns.operation'), accessorKey: 'operation', sortable: true,
-      cell: (r) => <TypeBadge type={r.operation.replace('_', ' ')} />,
+      cell: (r) => (
+        <TypeBadge type={r.operation}>
+          {t(`BulkOperationsPage.operations.${r.operation.replace(/_(\w)/g, (_m: string, c: string) => c.toUpperCase())}`, {
+            defaultValue: humanizeValue(r.operation),
+          })}
+        </TypeBadge>
+      ),
     },
     {
       id: 'status', header: t('BulkOperationsPage.columns.status'), accessorKey: 'status', sortable: true,
@@ -263,7 +273,7 @@ export default function BulkOperationsPage() {
     },
     {
       id: 'created', header: t('BulkOperationsPage.columns.created'), accessorKey: 'created_at', sortable: true,
-      cell: (r) => <span className="text-sm text-muted-foreground">{new Date(r.created_at).toLocaleString()}</span>,
+      cell: (r) => <span className="text-sm text-muted-foreground">{formatDateTime(new Date(r.created_at))}</span>,
     },
     {
       id: 'actions', header: '', sortable: false,
@@ -271,7 +281,7 @@ export default function BulkOperationsPage() {
         <div className="flex items-center gap-1 justify-end">
           <Button variant="ghost" size="sm" onClick={() => setSelectedJob(r)}>{t('BulkOperationsPage.actions.details')}</Button>
           {(r.status === 'pending' || r.status === 'running') && (
-            <Button variant="ghost" size="sm" className="text-destructive" onClick={() => cancelMutation.mutate(r.job_id)}>
+            <Button disabled={cancelMutation.isPending} variant="ghost" size="sm" className="text-destructive" onClick={() => cancelMutation.mutate(r.job_id)}>
               <StopCircle className="h-4 w-4 mr-1" /> {t('BulkOperationsPage.actions.cancel')}
             </Button>
           )}
@@ -314,12 +324,13 @@ export default function BulkOperationsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
+          resultCount={filteredOps.length}
           onChange={setSearchQuery}
           placeholder={t('BulkOperationsPage.searchPlaceholder')}
           className="w-full sm:w-auto"
         />
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder={t('BulkOperationsPage.filters.allStatuses')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[180px]"><SelectValue placeholder={t('BulkOperationsPage.filters.allStatuses')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('BulkOperationsPage.filters.allStatuses')}</SelectItem>
             {Object.entries(STATUS_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
@@ -333,7 +344,7 @@ export default function BulkOperationsPage() {
       </PageToolbar>
 
       <DataTable
-        data={filteredOps}
+        data={filteredOps} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
         selectable
@@ -395,7 +406,7 @@ export default function BulkOperationsPage() {
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.operationType')}</Label>
                 <Select value={form.operation} onValueChange={v => setForm(p => ({ ...p, operation: v, confirm_firmware: false }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('BulkOperationsPage.createDialog.operationType')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="push_config">{t('BulkOperationsPage.operations.pushConfig')}</SelectItem>
                     <SelectItem value="reboot">{t('BulkOperationsPage.operations.reboot')}</SelectItem>
@@ -406,7 +417,7 @@ export default function BulkOperationsPage() {
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.targetScope')}</Label>
                 <Select value={form.scope} onValueChange={v => setForm(p => ({ ...p, scope: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('BulkOperationsPage.createDialog.targetScope')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="site">{t('BulkOperationsPage.scopes.site')}</SelectItem>
                     <SelectItem value="device_group">{t('BulkOperationsPage.scopes.deviceGroup')}</SelectItem>
@@ -420,12 +431,12 @@ export default function BulkOperationsPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.scopeId')}</Label>
-                <Input value={form.scope_id} onChange={e => setForm(p => ({ ...p, scope_id: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.scopeIdPlaceholder')} />
+                <Input aria-label={t('BulkOperationsPage.createDialog.scopeId')} value={form.scope_id} onChange={e => setForm(p => ({ ...p, scope_id: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.scopeIdPlaceholder')} />
               </div>
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.deviceType')}</Label>
                 <Select value={form.device_type || '_all'} onValueChange={v => setForm(p => ({ ...p, device_type: v === '_all' ? '' : v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('BulkOperationsPage.createDialog.deviceType')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="_all">{t('BulkOperationsPage.deviceTypes.all')}</SelectItem>
                     <SelectItem value="access_point">{t('BulkOperationsPage.deviceTypes.accessPoint')}</SelectItem>
@@ -439,14 +450,14 @@ export default function BulkOperationsPage() {
             {form.scope === 'tag' && (
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.tag')}</Label>
-                <Input value={form.tag} onChange={e => setForm(p => ({ ...p, tag: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.tagPlaceholder')} />
+                <Input aria-label={t('BulkOperationsPage.createDialog.tag')} value={form.tag} onChange={e => setForm(p => ({ ...p, tag: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.tagPlaceholder')} />
               </div>
             )}
 
             {form.scope === 'device_list' && (
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.deviceIds')}</Label>
-                <textarea
+                <textarea aria-label={t('BulkOperationsPage.createDialog.deviceIds')}
                   className="w-full h-24 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                   value={form.device_ids}
                   onChange={e => setForm(p => ({ ...p, device_ids: e.target.value }))}
@@ -474,7 +485,7 @@ export default function BulkOperationsPage() {
             {form.operation === 'push_config' && (
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.configPayload')}</Label>
-                <textarea
+                <textarea aria-label={t('BulkOperationsPage.createDialog.configPayload')}
                   className="w-full h-32 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                   value={form.config}
                   onChange={e => setForm(p => ({ ...p, config: e.target.value }))}
@@ -488,9 +499,9 @@ export default function BulkOperationsPage() {
                 <CardTitle className="text-sm">{t('BulkOperationsPage.rollout.title')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="flex items-center gap-4">
+                <div className="flex flex-wrap items-center gap-4">
                   <Select value={form.strategy} onValueChange={v => setForm(p => ({ ...p, strategy: v }))}>
-                    <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                    <SelectTrigger aria-label={t('BulkOperationsPage.rollout.title')} className="w-40"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="immediate">{t('BulkOperationsPage.strategies.immediate')}</SelectItem>
                       <SelectItem value="staged">{t('BulkOperationsPage.strategies.staged')}</SelectItem>
@@ -498,17 +509,16 @@ export default function BulkOperationsPage() {
                   </Select>
                   <div className="flex items-center gap-2">
                     <Label className="text-sm">{t('BulkOperationsPage.rollout.failureThreshold')}</Label>
-                    <Input
-                      type="number"
+                    <IntegerInput aria-label={t('BulkOperationsPage.rollout.failureThreshold')}
                       min={1}
                       max={100}
                       value={form.failure_threshold}
-                      onChange={e => setForm(p => ({ ...p, failure_threshold: parseInt(e.target.value) || 5 }))}
+                      onValueChange={(n) => setForm(p => ({ ...p, failure_threshold: n }))}
                       className="w-20"
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <Switch checked={form.rollback_on_failure} onCheckedChange={v => setForm(p => ({ ...p, rollback_on_failure: v }))} />
+                    <Switch aria-label={t('BulkOperationsPage.rollout.autoRollback')} checked={form.rollback_on_failure} onCheckedChange={v => setForm(p => ({ ...p, rollback_on_failure: v }))} />
                     <Label className="text-sm">{t('BulkOperationsPage.rollout.autoRollback')}</Label>
                   </div>
                 </div>
@@ -516,13 +526,13 @@ export default function BulkOperationsPage() {
                 {form.strategy === 'staged' && (
                   <div className="space-y-2">
                     <Label>{t('BulkOperationsPage.rollout.stages')}</Label>
-                    <textarea
+                    <textarea aria-label={t('BulkOperationsPage.rollout.stages')}
                       className="w-full h-32 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                       value={form.stages}
                       onChange={e => setForm(p => ({ ...p, stages: e.target.value }))}
                       spellCheck={false}
                     />
-                    <p className="text-xs text-muted-foreground">{t('BulkOperationsPage.rollout.stagesHint')} {`{ "percent": 10, "wait_minutes": 15 }`}</p>
+                    <p className="text-xs text-muted-foreground break-words">{t('BulkOperationsPage.rollout.stagesHint')} {`{ "percent": 10, "wait_minutes": 15 }`}</p>
                   </div>
                 )}
               </CardContent>
@@ -564,7 +574,7 @@ export default function BulkOperationsPage() {
                   </div>
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.operation')}</Label>
-                    <p className="text-sm">{job.operation.replace('_', ' ')}</p>
+                    <p className="text-sm">{humanizeValue(job.operation)}</p>
                   </div>
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.stage')}</Label>
@@ -592,18 +602,18 @@ export default function BulkOperationsPage() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.created')}</Label>
-                    <p className="text-sm">{new Date(job.created_at).toLocaleString()}</p>
+                    <p className="text-sm">{formatDateTime(new Date(job.created_at))}</p>
                   </div>
                   {job.started_at && (
                     <div>
                       <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.started')}</Label>
-                      <p className="text-sm">{new Date(job.started_at).toLocaleString()}</p>
+                      <p className="text-sm">{formatDateTime(new Date(job.started_at))}</p>
                     </div>
                   )}
                   {job.completed_at && (
                     <div>
                       <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.finished')}</Label>
-                      <p className="text-sm">{new Date(job.completed_at).toLocaleString()}</p>
+                      <p className="text-sm">{formatDateTime(new Date(job.completed_at))}</p>
                     </div>
                   )}
                 </div>

@@ -14,13 +14,14 @@ import { useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { camerasApi } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { CameraWall } from '@/components/cameras/wall/CameraWall';
 import type { WallLayout } from '@/components/cameras/wall/types';
 import { mapToWallCameras } from '@/components/cameras/wall/mapToWallCamera';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { readAllCameras } from './readAllCameras';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const VALID_LAYOUTS = new Set(['1x1', '1+5', '2x2', '3x3', '4x4', '5x5', '6x6', '8x8']);
 
 export default function CameraWallPopout() {
@@ -53,36 +54,34 @@ export default function CameraWallPopout() {
   const { data: camerasData, isLoading, isError } = useQuery({
     queryKey: ['cameras', 'popout-wall', selectedSiteId],
     queryFn: async () => {
-      const { data } = await camerasApi.getAll({
-        site_id: selectedSiteId || undefined,
-        limit: 100,
-      });
-      return data;
+      return readAllCameras({ site_id: selectedSiteId || undefined });
     },
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
 
   if (isLoading) {
     return (
-      <div className="h-screen w-screen bg-black flex items-center justify-center">
-        <div className="text-white/40 text-sm">{t('CameraWallPopout.loading')}</div>
+      <div className="h-screen w-screen on-dark bg-black flex items-center justify-center">
+        <div className="text-white/60 text-sm">{t('CameraWallPopout.loading')}</div>
       </div>
     );
   }
 
   if (isError) {
     return (
-      <div className="h-screen w-screen bg-black flex items-center justify-center">
-        <div className="text-red-400 text-sm">{t('CameraWallPopout.error')}</div>
+      <div className="h-screen w-screen on-dark bg-black flex items-center justify-center">
+        <div className="text-destructive text-sm">{t('CameraWallPopout.error')}</div>
       </div>
     );
   }
 
   return (
     <TooltipProvider>
-      <div className="h-screen w-screen bg-black p-2 flex flex-col">
+      {/* A pop-out window without MainLayout: its own main landmark and page heading. */}
+      <div role="main" className="h-screen w-screen on-dark bg-black p-2 flex flex-col">
+        <h1 className="sr-only">{t('CameraWallPopout.documentTitle')}</h1>
         <CameraWall
           cameras={cameras}
           initialLayout={layout}

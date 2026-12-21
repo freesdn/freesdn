@@ -15,6 +15,7 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterOutcomeUnknownError,
 )
 from app.adapters.exceptions import (
     AdapterReadOnlyError as _BaseAdapterReadOnlyError,
@@ -56,6 +57,16 @@ class UniFiAPIError(AdapterError):
         self.meta_msg = meta_msg
 
 
+class UniFiInputError(AdapterError):
+    """Raised before anything is sent when a site name, id, MAC or value given by the
+    caller is not one UniFi takes: the caller's mistake, answered 400."""
+
+    status_code = 400
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, adapter_id="unifi")
+
+
 class UniFiConnectionError(AdapterConnectionError):
     """Raised when the UniFi controller is unreachable / breaker is OPEN."""
 
@@ -67,4 +78,15 @@ __all__ = [
     "UniFiAuthError",
     "UniFiAPIError",
     "UniFiConnectionError",
+    "UniFiInputError",
 ]
+
+
+class UniFiUnsettledWriteError(UniFiAPIError, AdapterOutcomeUnknownError):
+    """A write answered with a server error (a 5xx) or a body that could not be
+    read: it may have been made."""
+
+
+class UniFiUnsettledAuthError(UniFiAuthError, AdapterOutcomeUnknownError):
+    """A write answered 401 or 403: the session was renewed, and the write is not
+    sent again because the first one may have been made."""

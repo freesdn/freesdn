@@ -3,7 +3,7 @@
     "actions": {
       "back": "返回",
       "refresh": "刷新",
-      "refreshing": "正在刷新...",
+      "refreshing": "正在刷新…",
       "retry": "重试",
       "cancel": "取消",
       "saveChanges": "保存更改",
@@ -162,7 +162,7 @@
     },
     "toast": {
       "switchRefreshed": "交换机数据已刷新",
-      "switchRefreshedDesc": "已同步 {{clients}} 个客户端、{{entries}} 条 MAC 表项",
+      "switchRefreshedDesc": "已同步 {{clients}}、{{entries}}",
       "switchRefreshFailed": "刷新交换机数据失败",
       "ledUpdated": "LED 设置已更新",
       "ledUpdateFailed": "更新 LED 设置失败",
@@ -202,7 +202,7 @@
   "AdvancedTab": {
     "common": {
       "apply": "应用",
-      "applying": "正在应用..."
+      "applying": "正在应用…"
     },
     "oui": {
       "title": "基于 OUI 的 VLAN 分配",
@@ -282,7 +282,7 @@
       "forwardDelay": "转发延迟",
       "maxAge": "最大老化时间",
       "rootBridge": "根桥",
-      "loading": "正在加载 STP 配置..."
+      "loading": "正在加载 STP 配置…"
     },
     "igmp": {
       "title": "IGMP 侦听",
@@ -292,7 +292,7 @@
       "fastLeave": "快速离开",
       "querier": "查询器",
       "queryInterval": "查询间隔",
-      "loading": "正在加载 IGMP 配置..."
+      "loading": "正在加载 IGMP 配置…"
     },
     "mirror": {
       "title": "端口镜像",
@@ -300,21 +300,21 @@
       "destinationPort": "目标端口",
       "portValue": "端口 {{port}}",
       "sourcePorts": "源端口",
-      "loading": "正在加载镜像配置..."
+      "loading": "正在加载镜像配置…"
     },
     "qos": {
       "title": "QoS 配置",
       "description": "服务质量设置",
       "mode": "模式",
       "trustMode": "信任模式",
-      "loading": "正在加载 QoS 配置..."
+      "loading": "正在加载 QoS 配置…"
     },
     "dhcp": {
       "title": "DHCP 侦听",
       "description": "DHCP 安全过滤",
       "verifyMac": "验证 MAC",
       "trustedPorts": "信任端口",
-      "loading": "正在加载 DHCP 侦听配置..."
+      "loading": "正在加载 DHCP 侦听配置…"
     },
     "acl": {
       "title": "ACL 规则",
@@ -339,7 +339,7 @@
       "description": "测试端口的线缆质量",
       "portNumber": "端口号",
       "run": "运行线缆测试",
-      "running": "测试中...",
+      "running": "测试中…",
       "toastComplete": "线缆测试完成",
       "toastFailed": "线缆测试失败"
     },
@@ -348,7 +348,7 @@
       "description": "从此设备执行 Ping",
       "placeholder": "例如 8.8.8.8",
       "run": "运行 Ping",
-      "running": "Ping 中...",
+      "running": "Ping 中…",
       "toastComplete": "Ping 测试完成",
       "toastFailed": "Ping 测试失败"
     },
@@ -357,7 +357,7 @@
       "description": "从此设备跟踪路由",
       "placeholder": "例如 1.1.1.1",
       "run": "运行 Traceroute",
-      "running": "跟踪中...",
+      "running": "跟踪中…",
       "toastComplete": "Traceroute 完成",
       "toastFailed": "Traceroute 失败"
     },
@@ -498,7 +498,7 @@
       "temperature": "温度",
       "updateAvailable": "有可用的固件更新",
       "locatorLed": "定位 LED",
-      "ledActivating": "激活中...",
+      "ledActivating": "激活中…",
       "flashLed": "闪烁 LED"
     },
     "lldp": {
@@ -514,7 +514,7 @@
   },
   "PortsTab": {
     "toolbar": {
-      "searchPlaceholder": "搜索端口...",
+      "searchPlaceholder": "搜索端口…",
       "applyProfile": "应用配置 ({{count}})",
       "clearSelection": "清除选择"
     },
@@ -635,7 +635,7 @@
     "unknownDevice": "未知设备",
     "port": "端口 {{port}}",
     "dbm": "{{value}} dBm",
-    "searchPlaceholder": "按名称、IP、MAC、SSID 搜索客户端...",
+    "searchPlaceholder": "按名称、IP、MAC、SSID 搜索客户端…",
     "itemName": "客户端",
     "empty": {
       "title": "无已连接的客户端",

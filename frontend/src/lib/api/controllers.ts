@@ -156,6 +156,10 @@ export interface StorageDisk {
   checksum_errors: number | null;
   temperature_c: number | null;
   transfermode: string;
+  /** In no imported pool, as TrueNAS's disk.details says (boot disks are not); null when it could not say. */
+  unused: boolean | null;
+  /** The exported pool an unused disk still holds: a new pool on it would destroy that pool. */
+  exported_pool: string | null;
 }
 
 export interface StorageAlert {

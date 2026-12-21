@@ -73,7 +73,7 @@ async def test_waiting_provider_edit_keeps_a_concurrently_replaced_secret(platfo
         first = asyncio.create_task(edit("first", {"password": "new-owned-secret"}))
         tasks.append(first)
         await asyncio.wait_for(flushed.wait(), timeout=10)
-        second = asyncio.create_task(edit("second", {"host": "updated.example.test"}))
+        second = asyncio.create_task(edit("second", {"from_email": "updated@example.test"}))
         tasks.append(second)
         deadline = asyncio.get_running_loop().time() + 10
         while not second.done():
@@ -100,7 +100,7 @@ async def test_waiting_provider_edit_keeps_a_concurrently_replaced_secret(platfo
             assert config["password"] == "new-owned-secret", (
                 "A waiting metadata edit restored the old provider secret"
             )
-            assert config["host"] == "updated.example.test"
+            assert config["from_email"] == "updated@example.test"
             assert row.config["password"] != "new-owned-secret"
     finally:
         release.set()

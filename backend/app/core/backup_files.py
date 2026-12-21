@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
@@ -147,7 +147,13 @@ class BackupFiles:
                 raise BackupFileError("Archive changed while being read")
             return bytes(data)
 
-    def save(self, path: str, data: bytes) -> str:
+    def save(self, path: str, data: bytes, before_publish: Callable[[], None] | None = None) -> str:
+        """Write ``data`` to a private temporary file, then publish it under ``path``.
+
+        ``before_publish`` runs after the temporary file is complete and checked, right
+        before it is renamed into place: until then nothing is visible at ``path``, and a
+        failure removes the temporary file. It may raise to stop the publication.
+        """
         if not isinstance(data, bytes) or len(data) > self.limit:
             raise BackupFileError("Archive payload is invalid or exceeds its size limit")
         published = False
@@ -190,6 +196,8 @@ class BackupFiles:
                     if (current.st_dev, current.st_ino) != (owned.st_dev, owned.st_ino):
                         raise BackupFileError("Temporary archive identity changed")
                     self._file_policy(current)
+                    if before_publish is not None:
+                        before_publish()
                     os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
                     published = True
                     # A failure here reports an uncertain durable publication. Do

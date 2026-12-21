@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-export type GatewayAggregateKind = 'vpn' | 'device-summary' | 'tailscale' | 'haproxy' | 'proxy' | 'crowdsec' | 'monit' | 'telegraf' | 'netflow';
+export type GatewayAggregateKind = 'vpn' | 'device-summary' | 'tailscale' | 'haproxy' | 'proxy' | 'crowdsec' | 'monit' | 'telegraf' | 'netflow' | 'netbird';
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -15,6 +15,20 @@ function rows(body: Record<string, unknown>, key: string, count?: string) {
   const values = body[key];
   if (!Array.isArray(values) || values.some(row => !record(row) || Object.values(row).some(value => !scalar(value)))) reject();
   if (count && (typeof body[count] !== 'number' || body[count] !== values.length)) reject();
+}
+
+/**
+ * A mesh status the router's own client reported (a tailnet, a NetBird mesh): absent or null when it could not be
+ * read, else an object whose peer list holds objects and whose counts are whole numbers no smaller than the list.
+ */
+function meshStatus(value: unknown, counts: string[]) {
+  if (value == null) return;
+  if (!record(value) || !Array.isArray(value.peers) || value.peers.some(peer => !record(peer))) reject();
+  for (const count of counts) {
+    const n = value[count];
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) reject();
+  }
+  if (Number(value[counts[0]]) < value.peers.length) reject();
 }
 
 function jsonValue(value: unknown, depth = 0): boolean {
@@ -53,7 +67,9 @@ export function validatedAggregate<T extends { data: unknown }>(response: T, gat
       : kind === 'monit' ? { services: 'service_count', tests: 'test_count', alerts: 'alert_count' } : {};
   for (const [name, count] of Object.entries(lists)) rows(body, name, count);
   for (const [name, value] of Object.entries(body)) {
-    if (name in lists || (kind === 'tailscale' && name === 'settings')) continue;
+    // A plugin's settings, and the mesh its client reports (tailnet since d63a9693e), are objects; checked below.
+    if (name in lists || ((kind === 'tailscale' || kind === 'netbird') && name === 'settings')) continue;
+    if ((kind === 'tailscale' && name === 'tailnet') || (kind === 'netbird' && name === 'mesh')) continue;
     if (!scalar(value)) reject();
   }
   if (kind === 'crowdsec') {
@@ -83,6 +99,13 @@ export function validatedAggregate<T extends { data: unknown }>(response: T, gat
         if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) reject();
       } else if (!scalar(value)) reject();
     }
+    meshStatus(body.tailnet, ['peer_count', 'online_peers']);
+    if (record(body.tailnet) && typeof body.tailnet.backend_state !== 'string') reject();
+  } else if (kind === 'netbird') {
+    booleans(body, 'running');
+    const settings = body.settings;
+    if (!record(settings) || Object.values(settings).some(value => !scalar(value))) reject();
+    meshStatus(body.mesh, ['peer_count', 'connected_peers']);
   } else if (kind === 'proxy') booleans(body, 'enabled', 'running', 'ssl_inspection', 'transparent_mode', 'cache_enabled', 'logging');
   else if (kind === 'telegraf') booleans(body, 'enabled', 'running', 'output_influxdb', 'output_graphite', 'output_prometheus');
   else if (kind === 'netflow') booleans(body, 'enabled', 'collect_enabled', 'running');

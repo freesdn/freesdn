@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.services.reconciliation_service import (
     ReconciliationService,
@@ -101,6 +102,9 @@ class DistributeRequest(BaseModel):
     # most sites use a small fraction); rejects 10 000-element
     # payloads that would otherwise drive an O(limbs × vlans) loop.
     vlan_ids: list[int] | None = Field(default=None, max_length=512)
+    # A retry of the limbs a partial failure named (``failed_devices``). An empty
+    # list is refused: it would have meant every limb.
+    device_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=512)
     dry_run: bool = False
 
 
@@ -110,6 +114,10 @@ class DistributeResponse(BaseModel):
     failed: int
     details: list[dict[str, Any]]
     errors: list[str]
+    # The limbs did not all take the VLAN: some refused it (``failed_devices``, to
+    # retry with ``device_ids``) or may have it (named in ``errors``).
+    partial_failure: bool = False
+    failed_devices: list[str] = Field(default_factory=list)
 
 
 # ── POST  /gateway/reconciliation/{site_id}/import ──────────────────────
@@ -149,7 +157,7 @@ async def import_from_brain(
         logger.exception("import_from_brain failed for site %s", site_id)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"Import failed: {type(exc).__name__}",
+            reply_text(f"Import failed: {type(exc).__name__}"),
         )
 
     return ImportResponse(**asdict(result))
@@ -181,7 +189,7 @@ async def check_alignment(
         logger.exception("check_alignment failed for site %s", site_id)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"Alignment check failed: {type(exc).__name__}",
+            reply_text(f"Alignment check failed: {type(exc).__name__}"),
         )
 
     return AlignmentResponse(
@@ -224,7 +232,8 @@ async def distribute_to_limbs(
     """
     Distribute canonical VLANs (L2 only) to all limb devices.
 
-    Optionally specify ``vlan_ids`` to distribute only specific VLANs.
+    Optionally specify ``vlan_ids`` to distribute only specific VLANs, and
+    ``device_ids`` to retry only the limbs a partial failure named.
     Set ``dry_run=true`` to preview what would be pushed.
     """
     org_id = _org_id(current_user)
@@ -238,13 +247,14 @@ async def distribute_to_limbs(
             role_map,
             org_id=org_id,
             vlan_ids=body.vlan_ids,
+            device_ids=body.device_ids,
             dry_run=body.dry_run,
         )
     except Exception as exc:
         logger.exception("distribute_to_limbs failed for site %s", site_id)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"Distribution failed: {type(exc).__name__}",
+            reply_text(f"Distribution failed: {type(exc).__name__}"),
         )
 
     return DistributeResponse(**asdict(result))

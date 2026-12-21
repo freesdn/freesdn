@@ -9,6 +9,7 @@ import App from './App';
 import './index.css';
 import { registerServiceWorker } from './lib/pwa';
 import { queryClient } from './lib/queryClient';
+import { MotionConfig } from 'framer-motion';
 
 // Initialize i18n - must be imported before App renders
 import './lib/i18n';
@@ -30,9 +31,12 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     >
       <ErrorBoundary level="root">
         <QueryClientProvider client={queryClient}>
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
+          {/* Honour the OS "reduce motion" setting: framer-motion drops movement and scaling, keeps fades. */}
+          <MotionConfig reducedMotion="user">
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </MotionConfig>
         </QueryClientProvider>
       </ErrorBoundary>
     </Suspense>

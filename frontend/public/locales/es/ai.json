@@ -7,7 +7,7 @@
       "result": "resultado"
     },
     "message": {
-      "usingTools": "Usando herramientas..."
+      "usingTools": "Usando herramientas…"
     },
     "conversation": {
       "untitled": "Nueva conversación",
@@ -18,10 +18,11 @@
     },
     "provider": {
       "label": "Proveedor",
-      "ollamaLocal": "Ollama (Local)"
+      "ollamaLocal": "Ollama (local)"
     },
     "header": {
-      "tokens": "{{value}} tokens"
+      "tokens": "{{value}} tokens",
+      "tokens_one": "{{value}} token"
     },
     "hero": {
       "title": "Asistente de IA de FreeSDN",
@@ -34,12 +35,13 @@
       "switchHealth": "Comprobar el estado de switch-core-01"
     },
     "status": {
-      "thinking": "Pensando...",
+      "thinking": "Pensando…",
       "sendFailed": "No se pudo enviar el mensaje"
     },
     "input": {
-      "placeholder": "Pregunta sobre tu red...",
-      "hint": "Pulsa Enter para enviar"
+      "placeholder": "Pregunta sobre tu red…",
+      "hint": "Pulsa Enter para enviar",
+      "send": "Enviar"
     },
     "deleteDialog": {
       "title": "¿Eliminar conversación?",

@@ -152,6 +152,9 @@ class AnomalyType(StrEnum):
 AUDIT_APPEND_SEQUENCE = Sequence("audit_append_sequence", schema="audit", data_type=BigInteger)
 
 
+AUDIT_ACTION_LENGTH = 255
+
+
 class AuditLogRecord(Base, UUIDMixin):
     """Persistent audit log entry stored in the database."""
 
@@ -182,8 +185,10 @@ class AuditLogRecord(Base, UUIDMixin):
     # Timing
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
-    # Action
-    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    # Action. A staged apply is audited as ``apply:<feature>:<operation>`` (a
+    # feature is up to 128 characters, an operation 16); at 50, every
+    # distribution step's row was refused and lost (migration 043).
+    action: Mapped[str] = mapped_column(String(AUDIT_ACTION_LENGTH), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(50), nullable=False)
     resource_id: Mapped[str | None] = mapped_column(String(64))
     resource_name: Mapped[str | None] = mapped_column(String(255))

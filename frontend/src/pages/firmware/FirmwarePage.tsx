@@ -3,6 +3,8 @@
 // Copyright (C) 2024-2026 FreeSDN
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getDeviceTypeLabel } from '@/components/ui/device-type-icon';
+import { statusText, humanizeValue } from '@/lib/statusText';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -43,8 +45,9 @@ import { useConfirm } from '@/hooks';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
+import { typeLabel, vendorLabel } from '@/components/ui/type-badge';
 import {
   Card,
   CardContent,
@@ -75,6 +78,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
@@ -93,24 +97,31 @@ import { firmwareApi, FirmwareSummary, type FirmwareSchedule } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { BatchProgressDialog, BatchDeviceStatus } from '@/components/ui/batch-progress-dialog';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { StatsGrid } from '@/components/ui/stats-grid';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { cn } from '@/lib/utils';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { useViewPreference } from '@/hooks/useViewPreference';
+import { formatPercent } from '@/lib/number';
 
 const DEVICES_PAGE_SIZE = 50;
 
 // Helper functions
 const formatBytes = (bytes: number) => {
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  return formatByteSize(bytes, { fixed: true });
 };
 
 const getStatusIcon = (status: string) => {
   switch (status) {
     case 'running':
-      return <Loader2 className="h-4 w-4 animate-spin text-blue-500" />;
+      return <Loader2 className="h-4 w-4 animate-spin text-info" />;
     case 'completed':
-      return <CheckCircle className="h-4 w-4 text-green-500" />;
+      return <CheckCircle className="h-4 w-4 text-success" />;
     case 'failed':
-      return <XCircle className="h-4 w-4 text-red-500" />;
+      return <XCircle className="h-4 w-4 text-destructive" />;
     case 'pending':
     case 'scheduled':
       return <Clock className="h-4 w-4 text-warning" />;
@@ -172,9 +183,9 @@ export default function FirmwarePage() {
     searchParams.get('device_type') || null
   );
   const [showUpdatesOnly, setShowUpdatesOnly] = useState(false);
-  const [devicesPage, setDevicesPage] = useState(1);
+  const [devicesPage, setDevicesPage] = useRememberedState<number>('devicesPage', 1);
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
-  const [viewMode, setViewMode] = useState<'table' | 'grouped'>('table');
+  const [viewMode, setViewMode] = useViewPreference('firmware', 'table', ['table', 'grouped'] as const);
   const [expandedJob, setExpandedJob] = useState<string | null>(null);
   const [batchProgressOpen, setBatchProgressOpen] = useState(false);
   const [batchDevices, setBatchDevices] = useState<BatchDeviceStatus[]>([]);
@@ -226,13 +237,13 @@ export default function FirmwarePage() {
   const devicesTotal = deviceStatusResp?.total ?? 0;
   const devicesTotalPages = Math.max(1, Math.ceil(devicesTotal / DEVICES_PAGE_SIZE));
 
-  const { data: firmwares, isLoading: firmwaresLoading, isError: firmwaresError } = useQuery({
+  const { data: firmwares, isLoading: firmwaresLoading, isError: firmwaresError, refetch: refetchFirmwares } = useQuery({
     queryKey: ['firmware', 'repository'],
     queryFn: () => firmwareApi.listFirmwares().then(r => r.data?.items ?? []),
     staleTime: 60000,
   });
 
-  const { data: jobs, isLoading: _jobsLoading, isError: jobsError } = useQuery({
+  const { data: jobs, isLoading: jobsLoading, isError: jobsError } = useQuery({
     queryKey: ['firmware', 'jobs'],
     queryFn: () => firmwareApi.listJobs().then(r => r.data?.items ?? []),
     staleTime: 10000,
@@ -247,8 +258,9 @@ export default function FirmwarePage() {
       return active ? 5000 : false;
     },
   });
+  const runningJob = jobs?.find((j) => j.status === 'running');
 
-  const { data: schedules, isLoading: schedulesLoading, isError: schedulesError } = useQuery({
+  const { data: schedules, isLoading: schedulesLoading, isError: schedulesError, refetch: refetchSchedules } = useQuery({
     queryKey: ['firmware', 'schedules'],
     queryFn: () => firmwareApi.listSchedules().then(r => r.data?.items ?? []),
     staleTime: 60000,
@@ -283,6 +295,9 @@ export default function FirmwarePage() {
   const upToDate = summary?.up_to_date || 0;
   const updatesAvailable = summary?.update_available || 0;
   const criticalUpdates = summary?.critical_updates || 0;
+  // Vendors present in this fleet, as the API reports them (lowercase ids).
+  // A fixed 'TP-Link' / 'Hikvision' list matched no device: vendors are ids.
+  const vendorOptions = Object.keys(summary?.by_vendor ?? {}).sort((a, b) => typeLabel(a).localeCompare(typeLabel(b)));
 
   // Filtering. Search/site/type/vendor/updates are all applied server-side
   // (see the listDeviceStatus query above); these guards are a harmless
@@ -303,7 +318,7 @@ export default function FirmwarePage() {
       queryClient.invalidateQueries({ queryKey: ['firmware'] });
     },
     onError: (err: Error) => {
-      toast({ title: t('FirmwarePage.toasts.operationFailed'), description: err.message, variant: 'destructive' });
+      toast({ title: t('FirmwarePage.toasts.operationFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -354,7 +369,8 @@ export default function FirmwarePage() {
     mutationFn: (id: string) =>
       firmwareApi.updateSchedule(id, {
         name: scheduleForm.name,
-        description: scheduleForm.description || undefined,
+        // Sent as is, emptied included: the server keeps a field left out.
+        description: scheduleForm.description.trim(),
         is_enabled: scheduleForm.is_enabled,
         device_type: scheduleForm.device_type || undefined,
         vendor: scheduleForm.vendor || undefined,
@@ -552,7 +568,7 @@ export default function FirmwarePage() {
       queryClient.invalidateQueries({ queryKey: ['firmware'] });
     } catch (error) {
       setBatchDevices(prev => prev.map(d => ({ ...d, status: 'failed' as const, message: t('FirmwarePage.batch.failedToStart') })));
-      toast({ title: t('FirmwarePage.toasts.upgradeFailed'), description: error instanceof Error ? error.message : t('FirmwarePage.toasts.unknownError'), variant: 'destructive' });
+      toast({ title: t('FirmwarePage.toasts.upgradeFailed'), description: getApiErrorMessage(error, t('FirmwarePage.toasts.unknownError')), variant: 'destructive' });
     }
     setSelectedDevices([]);
   };
@@ -567,9 +583,6 @@ export default function FirmwarePage() {
 
   return (
     <div className="space-y-6">
-        <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
-          {t('FirmwarePage.catalogExecutionUnavailable')}
-        </div>
         {/* Header */}
         <PageHeader
           title={t('FirmwarePage.header.title')}
@@ -586,6 +599,10 @@ export default function FirmwarePage() {
           ]}
         />
 
+        <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
+          {t('FirmwarePage.catalogExecutionUnavailable')}
+        </div>
+
       {hasQueryError && (
         <Card className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
@@ -596,87 +613,67 @@ export default function FirmwarePage() {
       )}
 
       {/* Summary Cards */}
-      <div className="grid gap-4 md:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t('FirmwarePage.stats.totalDevices')}</CardTitle>
-            <HardDrive className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{totalDevices}</div>
-            <p className="text-xs text-muted-foreground">
-              {t('FirmwarePage.stats.managedDevices')}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t('FirmwarePage.stats.upToDate')}</CardTitle>
-            <CheckCircle className="h-4 w-4 text-green-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{upToDate}</div>
-            <Progress
-              value={totalDevices > 0 ? (upToDate / totalDevices) * 100 : 0}
-              className="mt-2 h-2 [&>div]:bg-green-500"
-            />
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t('FirmwarePage.stats.updatesAvailable')}</CardTitle>
-            <ArrowUpCircle className="h-4 w-4 text-blue-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-blue-600">{updatesAvailable}</div>
-            <p className="text-xs text-muted-foreground">
-              {t('FirmwarePage.stats.devicesNeedUpdating')}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className={criticalUpdates > 0 ? 'border-red-500' : ''}>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t('FirmwarePage.stats.criticalUpdates')}</CardTitle>
-            <Shield className={`h-4 w-4 ${criticalUpdates > 0 ? 'text-red-500' : 'text-muted-foreground'}`} />
-          </CardHeader>
-          <CardContent>
-            <div className={`text-2xl font-bold ${criticalUpdates > 0 ? 'text-red-600' : ''}`}>
-              {criticalUpdates}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {t('FirmwarePage.stats.securityUpdatesPending')}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
+      <StatsGrid
+        columns={4}
+        isLoading={summaryLoading}
+        unavailable={summaryError && !summary}
+        stats={[
+          {
+            title: t('FirmwarePage.stats.totalDevices'),
+            value: totalDevices,
+            icon: HardDrive,
+            variant: 'default',
+            description: t('FirmwarePage.stats.managedDevices'),
+          },
+          {
+            title: t('FirmwarePage.stats.upToDate'),
+            value: upToDate,
+            icon: CheckCircle,
+            variant: 'success',
+            description: t('FirmwarePage.stats.upToDatePercent', {
+              percent: totalDevices > 0 ? Math.round((upToDate / totalDevices) * 100) : 0,
+            }),
+          },
+          {
+            title: t('FirmwarePage.stats.updatesAvailable'),
+            value: updatesAvailable,
+            icon: ArrowUpCircle,
+            variant: updatesAvailable > 0 ? 'info' : 'default',
+            description: t('FirmwarePage.stats.devicesNeedUpdating'),
+          },
+          {
+            title: t('FirmwarePage.stats.criticalUpdates'),
+            value: criticalUpdates,
+            icon: Shield,
+            variant: criticalUpdates > 0 ? 'destructive' : 'default',
+            description: t('FirmwarePage.stats.securityUpdatesPending'),
+          },
+        ]}
+      />
 
       {/* Active Jobs Banner */}
-      {jobs && jobs.filter(j => j.status === 'running').length > 0 && (
-        <Card className="border-blue-500 bg-blue-50 dark:bg-blue-950/20">
+      {runningJob && (
+        <Card className="border-info/40 bg-info/10">
           <CardContent noOffset className="py-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-4">
-                <Loader2 className="h-6 w-6 animate-spin text-blue-500" />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-4">
+                <Loader2 className="h-6 w-6 shrink-0 animate-spin text-info" />
                 <div>
-                  <h3 className="font-medium">{t('FirmwarePage.banner.upgradeInProgress')}</h3>
+                  <h2 className="font-medium">{t('FirmwarePage.banner.upgradeInProgress')}</h2>
                   <p className="text-sm text-muted-foreground">
-                    {t('FirmwarePage.banner.devicesCompleted', { completed: jobs[0].successful, total: jobs[0].total_devices })}
+                    {t('FirmwarePage.banner.devicesCompleted', { count: runningJob.total_devices, completed: runningJob.successful, total: runningJob.total_devices })}
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-4">
-                <Progress value={jobs[0].progress} className="w-32 h-3" />
-                <span className="text-sm font-medium">{jobs[0].progress}%</span>
+              <div className="flex flex-wrap items-center gap-4">
+                <Progress value={runningJob.progress} className="w-32 h-3" />
+                <span className="text-sm font-medium">{formatPercent(runningJob.progress)}</span>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    const running = jobs.find(j => j.status === 'running');
                     setActiveTab('jobs');
-                    if (running) setExpandedJob(running.id);
+                    setExpandedJob(runningJob.id);
                   }}
                 >
                   {t('FirmwarePage.actions.viewDetails')}
@@ -712,30 +709,32 @@ export default function FirmwarePage() {
         <TabsContent value="devices" className="space-y-4">
           {/* Toolbar */}
           <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-1">
               <SearchBar
                 value={searchQuery}
                 onChange={(v) => { setSearchQuery(v); setDevicesPage(1); }}
                 placeholder={t('FirmwarePage.filters.searchPlaceholder')}
+                resultCount={devicesTotal} resultsPending={devicesLoading}
               />
               <Select
                 value={filterVendor || 'all'}
                 onValueChange={(v) => { setFilterVendor(v === 'all' ? null : v); setDevicesPage(1); }}
               >
-                <SelectTrigger className="w-32">
+                <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-40">
                   <SelectValue placeholder={t('FirmwarePage.filters.vendor')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t('FirmwarePage.filters.allVendors')}</SelectItem>
-                  <SelectItem value="TP-Link">TP-Link</SelectItem>
-                  <SelectItem value="Hikvision">Hikvision</SelectItem>
+                  {vendorOptions.map((v) => (
+                    <SelectItem key={v} value={v}>{typeLabel(v)}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
               <Select
                 value={filterType || 'all'}
                 onValueChange={(v) => { setFilterType(v === 'all' ? null : v); setDevicesPage(1); }}
               >
-                <SelectTrigger className="w-40">
+                <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-40">
                   <SelectValue placeholder={t('FirmwarePage.filters.type')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -770,6 +769,7 @@ export default function FirmwarePage() {
               </div>
               <div className="flex rounded-md border bg-muted/50 p-0.5">
                 <Button
+                  aria-pressed={viewMode === 'table'}
                   variant={viewMode === 'table' ? 'secondary' : 'ghost'}
                   size="sm"
                   className="h-7 px-2.5 text-xs"
@@ -778,6 +778,7 @@ export default function FirmwarePage() {
                   {t('FirmwarePage.viewMode.table')}
                 </Button>
                 <Button
+                  aria-pressed={viewMode === 'grouped'}
                   variant={viewMode === 'grouped' ? 'secondary' : 'ghost'}
                   size="sm"
                   className="h-7 px-2.5 text-xs"
@@ -839,7 +840,7 @@ export default function FirmwarePage() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12">
-                    <Checkbox
+                    <Checkbox aria-label={t('common:DataTable.selectAllRows')}
                       checked={
                         filteredDevices.length > 0 &&
                         selectedDevices.length === filteredDevices.length
@@ -883,7 +884,7 @@ export default function FirmwarePage() {
                 {!devicesLoading && filteredDevices.map((device) => (
                   <TableRow key={device.device_id}>
                     <TableCell>
-                      <Checkbox
+                      <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: device.device_name })}
                         checked={selectedDevices.includes(device.device_id)}
                         onCheckedChange={(checked) => {
                           if (checked) {
@@ -898,14 +899,14 @@ export default function FirmwarePage() {
                       <div>
                         <div className="font-medium">{device.device_name}</div>
                         <div className="text-sm text-muted-foreground">
-                          {device.vendor} {device.model}
+                          {vendorLabel(device.vendor)} {device.model}
                         </div>
                       </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline">
                         <DeviceTypeIcon type={device.device_type} />
-                        {(device.device_type ?? 'unknown').replace('_', ' ')}
+                        {typeLabel(device.device_type ?? 'unknown')}
                       </Badge>
                     </TableCell>
                     <TableCell className="font-mono">{device.current_version}</TableCell>
@@ -936,7 +937,7 @@ export default function FirmwarePage() {
                     </TableCell>
                     <TableCell>
                       {device.last_checked_at ? (
-                        new Date(device.last_checked_at).toLocaleDateString()
+                        formatDateTime(new Date(device.last_checked_at), 'date')
                       ) : (
                         <span className="text-muted-foreground">{t('FirmwarePage.common.never')}</span>
                       )}
@@ -944,7 +945,7 @@ export default function FirmwarePage() {
                     <TableCell className="text-right">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon">
+                          <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
                             <MoreVertical className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -958,7 +959,7 @@ export default function FirmwarePage() {
                               <DropdownMenuSeparator />
                             </>
                           )}
-                          <DropdownMenuItem
+                          <DropdownMenuItem disabled={checkUpdatesMut.isPending}
                             onClick={() => checkUpdatesMut.mutate([device.device_id])}
                           >
                             <RefreshCw className="mr-2 h-4 w-4" />
@@ -997,16 +998,16 @@ export default function FirmwarePage() {
                 const hasCritical = devices.some(d => d.critical_update_available);
                 const latestVer = devices.find(d => d.latest_version)?.latest_version;
                 return (
-                  <Card key={version} className={hasCritical ? 'border-red-300' : hasUpdates ? 'border-yellow-300' : ''}>
+                  <Card key={version} className={hasCritical ? 'border-destructive/30' : hasUpdates ? 'border-warning/30' : ''}>
                     <CardHeader className="pb-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
-                          <CardTitle className="text-base font-mono">v{version}</CardTitle>
+                          <CardTitle className="text-base font-mono">{version}</CardTitle>
                           <Badge variant="secondary">{t('FirmwarePage.grouped.deviceCount', { count: devices.length })}</Badge>
                           {hasCritical ? (
                             <Badge variant="destructive"><Shield className="mr-1 h-3 w-3" />{t('FirmwarePage.grouped.criticalUpdateNeeded')}</Badge>
                           ) : hasUpdates ? (
-                            <Badge variant="outline" className="text-yellow-700 border-yellow-300 bg-yellow-50">
+                            <Badge variant="outline" className="text-warning border-warning/30 bg-warning/10">
                               <ArrowUpCircle className="mr-1 h-3 w-3" />
                               {t('FirmwarePage.grouped.updateTo', { version: latestVer || t('FirmwarePage.grouped.latest') })}
                             </Badge>
@@ -1082,7 +1083,10 @@ export default function FirmwarePage() {
               <span className="ml-2 text-muted-foreground">{t('FirmwarePage.repository.loading')}</span>
             </div>
           )}
-          {!firmwaresLoading && (!firmwares || firmwares.length === 0) && (
+          {!firmwaresLoading && firmwaresError && (!firmwares || firmwares.length === 0) && (
+            <ErrorState onRetry={() => void refetchFirmwares()} variant="card" />
+          )}
+          {!firmwaresLoading && !firmwaresError && (!firmwares || firmwares.length === 0) && (
             <Card>
               <EmptyState
                 icon={Package}
@@ -1109,8 +1113,8 @@ export default function FirmwarePage() {
                       <DeviceTypeIcon type={firmware.device_type || 'unknown'} className="h-5 w-5" />
                     </div>
                     <div>
-                      <CardTitle className="text-lg">{firmware.vendor} {firmware.model}</CardTitle>
-                      <CardDescription>v{firmware.version}</CardDescription>
+                      <CardTitle className="text-lg">{vendorLabel(firmware.vendor)} {firmware.model}</CardTitle>
+                      <CardDescription>{firmware.version}</CardDescription>
                     </div>
                   </div>
                 </CardHeader>
@@ -1131,7 +1135,7 @@ export default function FirmwarePage() {
                   <div className="text-sm space-y-1">
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.released')}</span>
-                      <span>{firmware.release_date ? new Date(firmware.release_date).toLocaleDateString() : t('FirmwarePage.common.notAvailable')}</span>
+                      <span>{firmware.release_date ? formatDateTime(new Date(firmware.release_date), 'date') : t('FirmwarePage.common.notAvailable')}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.size')}</span>
@@ -1139,7 +1143,7 @@ export default function FirmwarePage() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.installed')}</span>
-                      <span>{t('FirmwarePage.repository.installedCount', { upToDate: firmware.devices_up_to_date, total: firmware.device_count })}</span>
+                      <span>{t('FirmwarePage.repository.installedCount', { upToDate: firmware.devices_up_to_date, count: firmware.device_count })}</span>
                     </div>
                   </div>
 
@@ -1156,7 +1160,7 @@ export default function FirmwarePage() {
                       {t('FirmwarePage.repository.releaseNotes')}
                     </Button>
                     {!firmware.is_cached && (
-                      <Button
+                      <Button aria-label={t('common:download')}
                         variant="outline"
                         size="sm"
                         disabled={cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id}
@@ -1196,36 +1200,38 @@ export default function FirmwarePage() {
                 {jobs?.map((job) => (
                   <React.Fragment key={job.id}>
                     <TableRow
-                      className="cursor-pointer hover:bg-muted/50"
+                      className={cn('cursor-pointer hover:bg-muted/50', PRESSABLE_ROW_FOCUS)}
                       onClick={() => setExpandedJob(expandedJob === job.id ? null : job.id)}
+                      {...pressable(() => setExpandedJob(expandedJob === job.id ? null : job.id), { role: null })}
+                      aria-expanded={expandedJob === job.id}
                     >
                       <TableCell>
                         <div className="flex items-center gap-2">
                           {getStatusIcon(job.status)}
-                          <span className="capitalize">{job.status}</span>
+                          <span>{statusText(t, job.status)}</span>
                         </div>
                       </TableCell>
                       <TableCell className="font-mono">{job.firmware_version}</TableCell>
                       <TableCell>
                         {job.successful} / {job.total_devices}
                         {job.failed > 0 && (
-                          <span className="text-red-600 ml-2">{t('FirmwarePage.jobs.failedCount', { count: job.failed })}</span>
+                          <span className="text-destructive ml-2">{t('FirmwarePage.jobs.failedCount', { count: job.failed })}</span>
                         )}
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2">
                           <Progress value={job.progress} className="w-24 h-2" />
-                          <span className="text-sm">{job.progress}%</span>
+                          <span className="text-sm">{formatPercent(job.progress)}</span>
                         </div>
                       </TableCell>
                       <TableCell>
-                        {job.started_at ? new Date(job.started_at).toLocaleString() : '-'}
+                        {job.started_at ? formatDateTime(new Date(job.started_at)) : '-'}
                       </TableCell>
                       <TableCell>{job.created_by || '-'}</TableCell>
                       <TableCell className="text-right">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" onClick={(e) => e.stopPropagation()}>
+                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" onClick={(e) => e.stopPropagation()}>
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -1235,7 +1241,7 @@ export default function FirmwarePage() {
                               {expandedJob === job.id ? t('FirmwarePage.actions.hideDetails') : t('FirmwarePage.actions.viewDetails')}
                             </DropdownMenuItem>
                             {job.status === 'running' && (
-                              <DropdownMenuItem
+                              <DropdownMenuItem disabled={cancelJobMut.isPending}
                                 className="text-destructive"
                                 onClick={() => cancelJobMut.mutate(job.id)}
                               >
@@ -1244,7 +1250,7 @@ export default function FirmwarePage() {
                               </DropdownMenuItem>
                             )}
                             {job.status === 'failed' && (
-                              <DropdownMenuItem onClick={() => retryJobMut.mutate(job.id)}>
+                              <DropdownMenuItem disabled={retryJobMut.isPending} onClick={() => retryJobMut.mutate(job.id)}>
                                 <RefreshCw className="mr-2 h-4 w-4" />
                                 {t('FirmwarePage.actions.retryFailed')}
                               </DropdownMenuItem>
@@ -1261,22 +1267,22 @@ export default function FirmwarePage() {
                             <div className="flex items-center gap-4 text-sm">
                               <span className="font-medium">{t('FirmwarePage.rollout.title')}</span>
                               <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-green-500" />{t('FirmwarePage.rollout.completed', { count: job.successful })}</span>
-                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />{t('FirmwarePage.rollout.inProgress', { count: Math.max(0, job.total_devices - job.successful - job.failed - (job.skipped || 0)) })}</span>
-                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-red-500" />{t('FirmwarePage.rollout.failed', { count: job.failed })}</span>
+                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success" />{t('FirmwarePage.rollout.completed', { count: job.successful })}</span>
+                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-info animate-pulse" />{t('FirmwarePage.rollout.inProgress', { count: Math.max(0, job.total_devices - job.successful - job.failed - (job.skipped || 0)) })}</span>
+                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-destructive" />{t('FirmwarePage.rollout.failed', { count: job.failed })}</span>
                                 <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-muted-foreground" />{t('FirmwarePage.rollout.pending')}</span>
                               </div>
                             </div>
                             {/* Per-device progress bar */}
                             <div className="flex h-3 rounded-full overflow-hidden bg-muted">
                               {job.successful > 0 && (
-                                <div className="bg-green-500 transition-all" style={{ width: `${(job.successful / job.total_devices) * 100}%` }} />
+                                <div className="bg-success transition-all" style={{ width: `${(job.successful / job.total_devices) * 100}%` }} />
                               )}
                               {(job.total_devices - job.successful - job.failed - (job.skipped || 0)) > 0 && (
-                                <div className="bg-blue-500 animate-pulse transition-all" style={{ width: `${((job.total_devices - job.successful - job.failed - (job.skipped || 0)) / job.total_devices) * 100}%` }} />
+                                <div className="bg-info animate-pulse transition-all" style={{ width: `${((job.total_devices - job.successful - job.failed - (job.skipped || 0)) / job.total_devices) * 100}%` }} />
                               )}
                               {job.failed > 0 && (
-                                <div className="bg-red-500 transition-all" style={{ width: `${(job.failed / job.total_devices) * 100}%` }} />
+                                <div className="bg-destructive transition-all" style={{ width: `${(job.failed / job.total_devices) * 100}%` }} />
                               )}
                             </div>
                             {/* Per-device status grid */}
@@ -1286,17 +1292,17 @@ export default function FirmwarePage() {
                                   <div key={dr.device_id || dr.device_name} className="flex items-center justify-between rounded-md border px-3 py-2 text-sm">
                                     <div className="flex items-center gap-2">
                                       {dr.status === 'completed' || dr.status === 'success' ? (
-                                        <CheckCircle className="h-4 w-4 text-green-500" />
+                                        <CheckCircle className="h-4 w-4 text-success" />
                                       ) : dr.status === 'running' || dr.status === 'upgrading' ? (
-                                        <Loader2 className="h-4 w-4 text-blue-500 animate-spin" />
+                                        <Loader2 className="h-4 w-4 text-info animate-spin" />
                                       ) : dr.status === 'failed' ? (
-                                        <XCircle className="h-4 w-4 text-red-500" />
+                                        <XCircle className="h-4 w-4 text-destructive" />
                                       ) : (
                                         <Clock className="h-4 w-4 text-muted-foreground" />
                                       )}
                                       <span className="font-medium">{dr.device_name || dr.device_id}</span>
                                     </div>
-                                    <span className="text-xs text-muted-foreground capitalize">{dr.status}</span>
+                                    <span className="text-xs text-muted-foreground">{statusText(t, dr.status)}</span>
                                   </div>
                                 ))}
                               </div>
@@ -1307,9 +1313,9 @@ export default function FirmwarePage() {
                             )}
                             {/* Timing info */}
                             <div className="flex gap-6 text-xs text-muted-foreground pt-1">
-                              {job.started_at && <span>{t('FirmwarePage.rollout.startedAt', { time: new Date(job.started_at).toLocaleString() })}</span>}
-                              {job.completed_at && <span>{t('FirmwarePage.rollout.completedAt', { time: new Date(job.completed_at).toLocaleString() })}</span>}
-                              {job.backup_before && <span className="flex items-center gap-1"><CheckCircle className="h-3 w-3 text-green-500" />{t('FirmwarePage.rollout.backupBeforeUpgrade')}</span>}
+                              {job.started_at && <span>{t('FirmwarePage.rollout.startedAt', { time: formatDateTime(new Date(job.started_at)) })}</span>}
+                              {job.completed_at && <span>{t('FirmwarePage.rollout.completedAt', { time: formatDateTime(new Date(job.completed_at)) })}</span>}
+                              {job.backup_before && <span className="flex items-center gap-1"><CheckCircle className="h-3 w-3 text-success" />{t('FirmwarePage.rollout.backupBeforeUpgrade')}</span>}
                               {job.rollback_on_failure && <span className="flex items-center gap-1"><RefreshCw className="h-3 w-3" />{t('FirmwarePage.rollout.autoRollbackEnabled')}</span>}
                             </div>
                           </div>
@@ -1318,10 +1324,18 @@ export default function FirmwarePage() {
                     )}
                   </React.Fragment>
                 ))}
-                {(!jobs || jobs.length === 0) && (
+                {(!jobs || jobs.length === 0) && jobsLoading && (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
-                      {t('FirmwarePage.jobs.empty')}
+                    <TableCell colSpan={7} aria-busy="true">
+                      <Skeleton className="h-8 w-full" />
+                    </TableCell>
+                  </TableRow>
+                )}
+                {(!jobs || jobs.length === 0) && !jobsLoading && (
+                  <TableRow>
+                    <TableCell colSpan={7} className="text-center py-8 text-muted-foreground" role={jobsError ? 'alert' : undefined}>
+                      {/* A failed read is not an empty history. */}
+                      {jobsError ? t('common:StatsGrid.unavailable') : t('FirmwarePage.jobs.empty')}
                     </TableCell>
                   </TableRow>
                 )}
@@ -1332,8 +1346,16 @@ export default function FirmwarePage() {
 
         {/* Schedules Tab */}
         <TabsContent value="schedules" className="space-y-4">
+          {/* Catalogue schedules have no executor: every job they queued failed before reaching a device. Creating,
+              turning on and running one are off (the backend refuses them too); a schedule can still be read,
+              turned off and deleted. */}
+          <Alert className="border-warning/40 [&>svg]:text-warning">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>{t('FirmwarePage.schedules.unavailableTitle')}</AlertTitle>
+            <AlertDescription>{t('FirmwarePage.schedules.unavailableDescription')}</AlertDescription>
+          </Alert>
           <div className="flex justify-end">
-            <Button disabled onClick={() => { setEditingScheduleId(null); setScheduleDialogOpen(true); }}>
+            <Button disabled title={t('FirmwarePage.schedules.unavailableTitle')} onClick={() => { setEditingScheduleId(null); setScheduleDialogOpen(true); }}>
               <Plus className="mr-2 h-4 w-4" />
               {t('FirmwarePage.schedules.create')}
             </Button>
@@ -1346,7 +1368,10 @@ export default function FirmwarePage() {
             </div>
           )}
 
-          {!schedulesLoading && (!schedules || schedules.length === 0) && (
+          {!schedulesLoading && schedulesError && (!schedules || schedules.length === 0) && (
+            <ErrorState onRetry={() => void refetchSchedules()} variant="card" />
+          )}
+          {!schedulesLoading && !schedulesError && (!schedules || schedules.length === 0) && (
             <Card>
               <EmptyState
                 icon={Calendar}
@@ -1363,7 +1388,7 @@ export default function FirmwarePage() {
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <Switch
+                      <Switch aria-label={t('common:enableNamed', { name: schedule.name })}
                         checked={schedule.is_enabled}
                         disabled={toggleScheduleMut.isPending || !schedule.is_enabled}
                         onCheckedChange={() => toggleScheduleMut.mutate(schedule.id)}
@@ -1375,7 +1400,7 @@ export default function FirmwarePage() {
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon">
+                        <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
                           <MoreVertical className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -1414,13 +1439,18 @@ export default function FirmwarePage() {
                     <div>
                       <span className="text-muted-foreground">{t('FirmwarePage.schedules.target')}</span>
                       <div className="font-medium">
-                        {schedule.device_type || t('FirmwarePage.schedules.allTypes')}
+                        {schedule.device_type ? getDeviceTypeLabel(schedule.device_type) : t('FirmwarePage.schedules.allTypes')}
                       </div>
                     </div>
                     <div>
                       <span className="text-muted-foreground">{t('FirmwarePage.schedules.schedule')}</span>
-                      <div className="font-medium capitalize">
-                        {t('FirmwarePage.schedules.frequencyAt', { frequency: schedule.frequency, time: schedule.time_of_day })}
+                      <div className="font-medium">
+                        {t('FirmwarePage.schedules.frequencyAt', {
+                          frequency: t(`FirmwarePage.scheduleDialog.frequency.${schedule.frequency === 'on_release' ? 'onRelease' : schedule.frequency}`, {
+                            defaultValue: humanizeValue(String(schedule.frequency)),
+                          }),
+                          time: schedule.time_of_day,
+                        })}
                       </div>
                     </div>
                     <div>
@@ -1431,16 +1461,16 @@ export default function FirmwarePage() {
                       <span className="text-muted-foreground">{t('FirmwarePage.schedules.lastRun')}</span>
                       <div className="font-medium flex items-center gap-1">
                         {schedule.last_run_at && (
-                          <CheckCircle className="h-3 w-3 text-green-500" />
+                          <CheckCircle className="h-3 w-3 text-success" />
                         )}
-                        {schedule.last_run_at ? new Date(schedule.last_run_at).toLocaleDateString() : t('FirmwarePage.common.never')}
+                        {schedule.last_run_at ? formatDateTime(new Date(schedule.last_run_at), 'date') : t('FirmwarePage.common.never')}
                       </div>
                     </div>
                   </div>
                   {schedule.next_run_at && (
                     <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
                       <Clock className="h-4 w-4" />
-                      {t('FirmwarePage.schedules.nextRun', { time: new Date(schedule.next_run_at).toLocaleString() })}
+                      {t('FirmwarePage.schedules.nextRun', { time: formatDateTime(new Date(schedule.next_run_at)) })}
                     </div>
                   )}
                 </CardContent>
@@ -1468,13 +1498,13 @@ export default function FirmwarePage() {
                 value={upgradeForm.firmware_id}
                 onValueChange={(v) => setUpgradeForm({ ...upgradeForm, firmware_id: v })}
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('FirmwarePage.upgradeDialog.targetFirmware')}>
                   <SelectValue placeholder={t('FirmwarePage.upgradeDialog.selectFirmwarePlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
                   {firmwares?.map((fw) => (
                     <SelectItem key={fw.id} value={fw.id}>
-                      {fw.vendor} {fw.model} v{fw.version}
+                      {vendorLabel(fw.vendor)} {fw.model} {fw.version}
                       {fw.is_critical && ` ${t('FirmwarePage.upgradeDialog.criticalSuffix')}`}
                     </SelectItem>
                   ))}
@@ -1484,7 +1514,7 @@ export default function FirmwarePage() {
 
             <div className="space-y-2">
               <Label>{t('FirmwarePage.upgradeDialog.scheduleOptional')}</Label>
-              <Input
+              <Input aria-label={t('FirmwarePage.upgradeDialog.scheduleOptional')}
                 type="datetime-local"
                 value={upgradeForm.scheduled_at}
                 onChange={(e) => setUpgradeForm({ ...upgradeForm, scheduled_at: e.target.value })}
@@ -1502,7 +1532,7 @@ export default function FirmwarePage() {
                     {t('FirmwarePage.upgradeDialog.backupBeforeHint')}
                   </p>
                 </div>
-                <Switch
+                <Switch aria-label={t('FirmwarePage.upgradeDialog.backupBefore')}
                   disabled
                   checked={upgradeForm.backup_before}
                   onCheckedChange={(checked) => setUpgradeForm({ ...upgradeForm, backup_before: checked })}
@@ -1515,7 +1545,7 @@ export default function FirmwarePage() {
                     {t('FirmwarePage.upgradeDialog.rollbackOnFailureHint')}
                   </p>
                 </div>
-                <Switch
+                <Switch aria-label={t('FirmwarePage.upgradeDialog.rollbackOnFailure')}
                   disabled
                   checked={upgradeForm.rollback_on_failure}
                   onCheckedChange={(checked) => setUpgradeForm({ ...upgradeForm, rollback_on_failure: checked })}
@@ -1550,11 +1580,13 @@ export default function FirmwarePage() {
               {t('FirmwarePage.uploadDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmitUpload(); }}>
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>{t('FirmwarePage.uploadDialog.file')}</Label>
+              <Label htmlFor="firmware-upload-file">{t('FirmwarePage.uploadDialog.file')}</Label>
               <Input
+                id="firmware-upload-file"
                 type="file"
                 onChange={(e) => {
                   const file = e.target.files?.[0] ?? null;
@@ -1576,7 +1608,7 @@ export default function FirmwarePage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>{t('FirmwarePage.uploadDialog.vendor')}</Label>
-                <Input
+                <Input aria-label={t('FirmwarePage.uploadDialog.vendor')}
                   value={uploadForm.vendor}
                   onChange={(e) => setUploadForm({ ...uploadForm, vendor: e.target.value })}
                   placeholder={t('FirmwarePage.uploadDialog.vendorPlaceholder')}
@@ -1584,7 +1616,7 @@ export default function FirmwarePage() {
               </div>
               <div className="space-y-2">
                 <Label>{t('FirmwarePage.uploadDialog.model')}</Label>
-                <Input
+                <Input aria-label={t('FirmwarePage.uploadDialog.model')}
                   value={uploadForm.model}
                   onChange={(e) => setUploadForm({ ...uploadForm, model: e.target.value })}
                   placeholder={t('FirmwarePage.uploadDialog.modelPlaceholder')}
@@ -1594,7 +1626,7 @@ export default function FirmwarePage() {
 
             <div className="space-y-2">
               <Label>{t('FirmwarePage.uploadDialog.version')}</Label>
-              <Input
+              <Input aria-label={t('FirmwarePage.uploadDialog.version')}
                 value={uploadForm.version}
                 onChange={(e) => setUploadForm({ ...uploadForm, version: e.target.value })}
                 placeholder={t('FirmwarePage.uploadDialog.versionPlaceholder')}
@@ -1607,7 +1639,7 @@ export default function FirmwarePage() {
                 value={uploadForm.release_type}
                 onValueChange={(v) => setUploadForm({ ...uploadForm, release_type: v })}
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label={t('FirmwarePage.uploadDialog.releaseType')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1620,11 +1652,11 @@ export default function FirmwarePage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setUploadDialogOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setUploadDialogOpen(false)}>
               {t('FirmwarePage.actions.cancel')}
             </Button>
             <Button
-              onClick={handleSubmitUpload}
+              type="submit"
               disabled={
                 uploadFirmwareMut.isPending ||
                 !uploadForm.file ||
@@ -1640,6 +1672,7 @@ export default function FirmwarePage() {
               {t('FirmwarePage.actions.uploadFirmware')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1648,10 +1681,10 @@ export default function FirmwarePage() {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {selectedFirmware?.vendor} {selectedFirmware?.model} v{selectedFirmware?.version}
+              {vendorLabel(selectedFirmware?.vendor)} {selectedFirmware?.model} {selectedFirmware?.version}
             </DialogTitle>
             <DialogDescription>
-              {t('FirmwarePage.releaseNotesDialog.released', { date: selectedFirmware?.release_date ? new Date(selectedFirmware.release_date).toLocaleDateString() : '' })}
+              {t('FirmwarePage.releaseNotesDialog.released', { date: selectedFirmware?.release_date ? formatDateTime(new Date(selectedFirmware.release_date), 'date') : '' })}
             </DialogDescription>
           </DialogHeader>
 
@@ -1684,11 +1717,12 @@ export default function FirmwarePage() {
               {t('FirmwarePage.scheduleDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmitSchedule(); }}>
 
           <div className="space-y-4 max-h-96 overflow-y-auto">
             <div className="space-y-2">
               <Label>{t('FirmwarePage.scheduleDialog.name')}</Label>
-              <Input
+              <Input aria-label={t('FirmwarePage.scheduleDialog.name')}
                 value={scheduleForm.name}
                 onChange={(e) => setScheduleForm({ ...scheduleForm, name: e.target.value })}
                 placeholder={t('FirmwarePage.scheduleDialog.namePlaceholder')}
@@ -1697,7 +1731,7 @@ export default function FirmwarePage() {
 
             <div className="space-y-2">
               <Label>{t('FirmwarePage.scheduleDialog.descriptionLabel')}</Label>
-              <Textarea
+              <Textarea aria-label={t('FirmwarePage.scheduleDialog.descriptionLabel')}
                 value={scheduleForm.description}
                 onChange={(e) => setScheduleForm({ ...scheduleForm, description: e.target.value })}
                 placeholder={t('FirmwarePage.scheduleDialog.descriptionPlaceholder')}
@@ -1712,7 +1746,7 @@ export default function FirmwarePage() {
                   value={scheduleForm.frequency}
                   onValueChange={(v) => setScheduleForm({ ...scheduleForm, frequency: v })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={t('FirmwarePage.scheduleDialog.scheduleType')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1730,7 +1764,7 @@ export default function FirmwarePage() {
                     value={String(scheduleForm.day_of_week)}
                     onValueChange={(v) => setScheduleForm({ ...scheduleForm, day_of_week: Number(v) })}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('FirmwarePage.scheduleDialog.dayOfWeek')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1745,7 +1779,7 @@ export default function FirmwarePage() {
 
             <div className="space-y-2">
               <Label>{t('FirmwarePage.scheduleDialog.time')}</Label>
-              <Input
+              <Input aria-label={t('FirmwarePage.scheduleDialog.time')}
                 type="time"
                 value={scheduleForm.time_of_day}
                 onChange={(e) => setScheduleForm({ ...scheduleForm, time_of_day: e.target.value })}
@@ -1759,7 +1793,7 @@ export default function FirmwarePage() {
                   {t('FirmwarePage.scheduleDialog.autoLatestHint')}
                 </p>
               </div>
-              <Switch
+              <Switch aria-label={t('FirmwarePage.scheduleDialog.autoLatest')}
                 checked={scheduleForm.auto_latest}
                 onCheckedChange={(checked) => setScheduleForm({ ...scheduleForm, auto_latest: checked })}
               />
@@ -1767,11 +1801,11 @@ export default function FirmwarePage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setScheduleDialogOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setScheduleDialogOpen(false)}>
               {t('FirmwarePage.actions.cancel')}
             </Button>
             <Button
-              onClick={handleSubmitSchedule}
+              type="submit"
               disabled={!editingScheduleId || createScheduleMut.isPending || updateScheduleMut.isPending}
             >
               {(createScheduleMut.isPending || updateScheduleMut.isPending) && (
@@ -1780,6 +1814,7 @@ export default function FirmwarePage() {
               {editingScheduleId ? t('FirmwarePage.actions.edit') : t('FirmwarePage.schedules.create')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

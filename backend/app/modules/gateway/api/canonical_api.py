@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, get_current_active_user, require_permissions
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.schemas import (
     CanonicalVLANCreate,
@@ -53,10 +54,11 @@ def _assert_can_access_site(user, site_id) -> None:
     """a site-limited user must not push canonical config to a site
     outside their UserSiteAccess grant. No-op for org/super admins and users
     with no grants (CurrentUser.is_site_limited handles that)."""
-    if site_id is None:
-        return
-    if getattr(user, "is_site_limited", False) and not user.can_access_site(site_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found")
+    from app.core.site_access import assert_can_access_site as _held_to_the_request
+
+    # A site the caller sees and whose grant does not reach the request's need (a push
+    # through a grant that only reads) is a 403 (S3).
+    _held_to_the_request(user, site_id, detail="Site not found")
 
 
 def _svc(
@@ -127,7 +129,7 @@ async def create_vlan(
         vlan = await svc.create_vlan(org_id, **body.model_dump(exclude_unset=True))
         return CanonicalVLANResponse.model_validate(vlan)
     except VLANConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
     except SiteNotInOrgError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found")
 

@@ -173,7 +173,7 @@ class TestReadPostNotBlocked:
             "/api/firewall/filter/searchRule",
             "/api/firewall/alias/searchItem",
             "/api/firewall/source_nat/searchRule",
-            "/api/dhcpv4/settings/searchStaticMap",
+            "/api/dnsmasq/settings/searchHost",
             "/api/unbound/settings/searchHostOverride",
             "/api/wireguard/client/searchClient",
             "/api/openvpn/instances/search",
@@ -347,10 +347,10 @@ class TestTaggedBreaker:
 
 
 class TestPortForwardGracefulDegrade:
-    """OPNsense 26.1 has no /api/firewall/dnat MVC controller (404 verified on
-    the live box) — classic port-forward (rdr) rules are config.xml-only. The
-    adapter must degrade a 404 to an empty list (so the firewall read doesn't
-    hard-fail) while still surfacing other errors."""
+    """An OPNsense without the d_nat controller (FreeSDN called
+    /api/firewall/dnat until 27.01, a 404 everywhere) keeps its port forwards in
+    config.xml only. The adapter must degrade a 404 to an empty list (so the
+    firewall read doesn't hard-fail) while still surfacing other errors."""
 
     def _adapter(self):
         from app.adapters.opnsense.adapter import OPNsenseAdapter
@@ -383,3 +383,51 @@ class TestPortForwardGracefulDegrade:
         )
         r = await a.get_port_forwards()
         assert r.success is False
+
+
+class TestRunningConfig:
+    """Drift detection's read of the whole configuration. OPNsense 26.7 has no
+    ISC DHCP API (404 on the lab box), which emptied the whole result; its DHCP
+    is read from Dnsmasq and Kea now (test_opnsense_dhcp26_page_reads.py), and a
+    read no API on the box answers is left out."""
+
+    READS = {
+        "firewall_rules": "get_firewall_rules",
+        "aliases": "get_aliases",
+        "nat_rules": "get_nat_rules",
+        "port_forwards": "get_port_forwards",
+        "dhcp_leases": "get_dhcp_leases_any",
+        "dhcp_static": "get_dhcp_static_mappings_any",
+        "dns_overrides": "get_dns_overrides",
+        "interfaces": "get_interfaces",
+        "gateways": "get_gateway_status",
+        "services": "get_services",
+    }
+
+    def _adapter(self, failing: dict[str, Exception]):
+        from app.adapters.opnsense.adapter import OPNsenseAdapter
+
+        a = OPNsenseAdapter(host="192.0.2.1", username="k", password="s")
+        a._api = MagicMock()
+        for key, method in self.READS.items():
+            answer = failing.get(method)
+            mock = AsyncMock(side_effect=answer) if answer else AsyncMock(return_value={key: 1})
+            setattr(a._api, method, mock)
+        return a
+
+    @pytest.mark.asyncio
+    async def test_a_read_the_box_does_not_have_is_left_out(self) -> None:
+        from app.adapters.opnsense.client import OPNsenseAPIError
+
+        gone = OPNsenseAPIError("not found", status_code=404)
+        a = self._adapter({"get_dhcp_leases_any": gone, "get_dhcp_static_mappings_any": gone})
+        config = await a.get_running_config("d-1")
+        assert set(config) == set(self.READS) - {"dhcp_leases", "dhcp_static"}
+        assert config["firewall_rules"] == {"firewall_rules": 1}
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_gives_nothing_rather_than_a_part(self) -> None:
+        from app.adapters.opnsense.client import OPNsenseAPIError
+
+        a = self._adapter({"get_aliases": OPNsenseAPIError("server error", status_code=500)})
+        assert await a.get_running_config("d-1") == {}

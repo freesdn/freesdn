@@ -32,23 +32,37 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Network, AlertTriangle } from 'lucide-react';
+import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
+import { statusText } from '@/lib/statusText';
+import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 
 // ─── Status → color mapping ─────────────────────────────────────────────────
 
+// Theme tokens, so tunnel lines and the minimap follow light and dark mode.
 const STATUS_COLORS: Record<string, string> = {
-  active: '#10b981',
-  error: '#ef4444',
-  disabled: '#6b7280',
-  pending: '#f59e0b',
-  provisioning: '#f97316',
+  active: 'hsl(var(--success))',
+  error: 'hsl(var(--destructive))',
+  disabled: 'hsl(var(--muted-foreground))',
+  pending: 'hsl(var(--warning))',
+  provisioning: 'hsl(var(--degraded))',
+};
+
+// The same states for text: the -text tokens keep the edge labels readable on the light card (green and amber
+// lines are about 2:1 there).
+const STATUS_TEXT_COLORS: Record<string, string> = {
+  active: 'hsl(var(--success-text))',
+  error: 'hsl(var(--destructive-text))',
+  disabled: 'hsl(var(--muted-foreground))',
+  pending: 'hsl(var(--warning-text))',
+  provisioning: 'hsl(var(--degraded-text))',
 };
 
 const STATUS_BADGE_CLASSES: Record<string, string> = {
-  active: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20',
-  error: 'bg-red-500/10 text-red-600 border-red-500/20',
+  active: 'bg-success/10 text-success border-success/20',
+  error: 'bg-destructive/10 text-destructive border-destructive/20',
   disabled: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20',
-  pending: 'bg-amber-500/10 text-amber-600 border-amber-500/20',
-  provisioning: 'bg-orange-500/10 text-orange-600 border-orange-500/20',
+  pending: 'bg-warning/10 text-warning border-warning/20',
+  provisioning: 'bg-info/10 text-info border-info/20',
 };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -74,13 +88,13 @@ function SiteNode({ data }: NodeProps<SiteFlowNode>) {
         className="!w-2 !h-2 !bg-border !border-0 !opacity-0"
       />
       <div
-        className={`px-4 py-3 rounded-lg border-2 shadow-sm bg-white dark:bg-slate-800 min-w-[140px] ${
-          data.hasError ? 'border-red-500' : 'border-emerald-500'
+        className={`px-4 py-3 rounded-lg border-2 shadow-sm bg-card text-card-foreground min-w-[140px] ${
+          data.hasError ? 'border-destructive' : 'border-success'
         }`}
       >
         <div className="flex items-center gap-2 mb-1">
           <Network className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          <div className="font-medium text-sm truncate">{data.label}</div>
+          <div title={data.label} className="font-medium text-sm truncate">{data.label}</div>
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">
@@ -125,6 +139,7 @@ function circularLayout(count: number, index: number): { x: number; y: number } 
 function buildGraph(
   sites: Site[],
   tunnels: SiteToSiteTunnel[],
+  statusLabel: (status: string) => string,
 ): { nodes: SiteFlowNode[]; edges: Edge[] } {
   // Collect site IDs referenced by tunnels
   const siteIdsInTunnels = new Set<string>();
@@ -170,7 +185,7 @@ function buildGraph(
 
   // Edges
   const edges: Edge[] = tunnels.map((tunnel) => {
-    const color = STATUS_COLORS[tunnel.status] || '#6b7280';
+    const color = STATUS_COLORS[tunnel.status] || STATUS_COLORS.disabled;
     const siteA = siteMap.get(tunnel.site_a_id);
     const siteB = siteMap.get(tunnel.site_b_id);
     const labelParts: string[] = [tunnel.status];
@@ -182,7 +197,7 @@ function buildGraph(
       id: tunnel.id,
       source: tunnel.site_a_id,
       target: tunnel.site_b_id,
-      label: tunnel.status,
+      label: statusLabel(tunnel.status),
       animated: tunnel.status === 'active' || tunnel.status === 'provisioning',
       style: { stroke: color, strokeWidth: 2 },
       markerEnd: {
@@ -192,12 +207,12 @@ function buildGraph(
         height: 16,
       },
       labelStyle: {
-        fill: color,
+        fill: STATUS_TEXT_COLORS[tunnel.status] || STATUS_TEXT_COLORS.disabled,
         fontWeight: 600,
         fontSize: 11,
       },
       labelBgStyle: {
-        fill: 'white',
+        fill: 'hsl(var(--card))',
         fillOpacity: 0.85,
       },
       labelBgPadding: [6, 3] as [number, number],
@@ -211,6 +226,8 @@ function buildGraph(
 // ─── Inner component (needs ReactFlowProvider wrapper) ───────────────────────
 
 function VPNTopologyInner() {
+  const flowColorMode = useResolvedColorMode();
+  const flowAriaLabels = useFlowAriaLabels();
   const { t } = useTranslation('vpn');
 
   // Fetch tunnels
@@ -239,8 +256,8 @@ function VPNTopologyInner() {
   const sites = useMemo(() => sitesData?.items ?? [], [sitesData]);
 
   const { nodes: initialNodes, edges: initialEdges } = useMemo(
-    () => buildGraph(sites, tunnels),
-    [sites, tunnels],
+    () => buildGraph(sites, tunnels, (s) => statusText(t, s)),
+    [sites, tunnels, t],
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<SiteFlowNode>([]);
@@ -271,7 +288,7 @@ function VPNTopologyInner() {
   const minimapNodeColor = useCallback(
     (node: Node) => {
       const d = (node as SiteFlowNode).data;
-      return d?.hasError ? '#ef4444' : '#10b981';
+      return d?.hasError ? STATUS_COLORS.error : STATUS_COLORS.active;
     },
     [],
   );
@@ -350,7 +367,7 @@ function VPNTopologyInner() {
             variant="outline"
             className={STATUS_BADGE_CLASSES[status] || ''}
           >
-            {count} {status}
+            {count} {t(`VPNPage.statusLabel.${status}`, { defaultValue: status })}
           </Badge>
         ))}
       </div>
@@ -359,8 +376,10 @@ function VPNTopologyInner() {
       <Card className="overflow-hidden">
         <div className="h-[600px] w-full">
           <ReactFlow
+            ariaLabelConfig={flowAriaLabels}
+            colorMode={flowColorMode}
             nodes={nodes}
-            edges={edges}
+            edges={labelFlowEdges(edges, nodes)}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             nodeTypes={nodeTypes}

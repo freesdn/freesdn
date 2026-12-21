@@ -114,3 +114,68 @@ async def test_missing_recipient_never_creates_a_platform_or_tenant_event(monkey
     assert not added
     db.commit.assert_not_awaited()
     bus.publish.assert_not_awaited()
+
+
+# ── gate 11, ────────────────────────────────
+
+
+def _service(monkeypatch):
+    service = SimpleNamespace(
+        create_in_app=AsyncMock(),
+        load_providers_from_db=AsyncMock(),
+        send=AsyncMock(),
+    )
+    monkeypatch.setattr(notification_helpers, "NotificationService", lambda _db: service)
+    return service
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turned_off_is_not_sent_to(monkeypatch):
+    """The editor keeps a channel it turned off, with its recipients: it was sent to."""
+    service = _service(monkeypatch)
+    told: dict[str, str] = {}
+    result = await notification_helpers.dispatch_notifications(
+        MagicMock(),
+        {
+            "webhook": {"enabled": False, "url": "https://hooks.example.invalid/x"},
+            "in_app": {"enabled": False, "user_ids": [str(uuid4())]},
+        },
+        "owned",
+        "private",
+        uuid4(),
+        outcomes=told,
+    )
+    assert result == [] and told == {}
+    service.send.assert_not_awaited()
+    service.create_in_app.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_in_app_recipients_that_cannot_be_read_are_a_failure_not_nobody(monkeypatch, caplog):
+    """Reading the organization's users failed and the in-app notification went to
+    nobody, reported as delivered: a caller tracking its recipients never sent again."""
+    service = _service(monkeypatch)
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=ConnectionError(CANARY))
+    told: dict[str, str] = {}
+    await notification_helpers.dispatch_notifications(
+        db, {"in_app": {}}, "owned", "private", uuid4(), outcomes=told
+    )
+    assert told == {notification_helpers.recipient_key("in_app", "*"): "failed"}
+    service.create_in_app.assert_not_awaited()
+    assert CANARY not in caplog.text
+
+
+@pytest.mark.parametrize("channel", ["in_app", "email", "pager"])
+async def test_a_channel_with_no_destination_says_so(monkeypatch, channel):
+    """An enabled channel with nobody to send to read as a resolve notification sent.
+    (A webhook or Teams channel without a URL of its own goes to its provider's.) A
+    channel nothing can send on ("pager") is none either (gate 11, High 6)."""
+    _service(monkeypatch)
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=list)))
+    told: dict[str, str] = {}
+    await notification_helpers.dispatch_notifications(
+        db, {channel: {"enabled": True}}, "owned", "private", uuid4(), outcomes=told
+    )
+    assert told == {notification_helpers.recipient_key(channel, ""): "no_destination"}

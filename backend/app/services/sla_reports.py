@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.dependencies import CurrentUser
 from app.core.site_access import current_user_var, site_ids_for_request
+from app.core.url_secrets import reply_text
 from app.models.sla import (
     SLABreach,
     SLAPolicy,
@@ -517,6 +518,10 @@ class SLAReportGenerator:
         await self.db.flush()
         await capture_delivery_approval(self.db, schedule)
         await self.db.flush()
+        # The flush of a changed row expires its onupdate ``updated_at``; the endpoint
+        # builds its response after commit and the lazy load answered 500 after
+        # saving (lab, 2026-12-10). Load it back here.
+        await self.db.refresh(schedule)
         return schedule
 
     async def update_schedule(
@@ -574,6 +579,10 @@ class SLAReportGenerator:
             raise ReportDeliveryError("delivery_approval_required")
         await capture_delivery_approval(self.db, schedule)
         await self.db.flush()
+        # The flush of a changed row expires its onupdate ``updated_at``; the endpoint
+        # builds its response after commit and the lazy load answered 500 after
+        # saving (lab, 2026-12-10). Load it back here.
+        await self.db.refresh(schedule)
         return schedule
 
     async def delete_schedule(self, schedule_id: UUID, org_id: UUID) -> bool:
@@ -649,7 +658,7 @@ class SLAReportGenerator:
                 # error. Pause until an authorized operator reviews and enables.
                 await self.db.refresh(schedule)
                 schedule.enabled = False
-                schedule.execution_error = str(exc)
+                schedule.execution_error = reply_text(str(exc))
                 await self.db.flush()
                 logger.warning("SLA schedule %s paused: %s", schedule_id, exc)
             except Exception:

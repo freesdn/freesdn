@@ -16,7 +16,7 @@ EXPERIMENTAL. See that module + the feature-readiness rubric.
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.adapters.maturity import ADAPTER_MATURITY
+from app.adapters.maturity import ADAPTER_MATURITY, HIDDEN_ADAPTERS
 from app.core.dependencies import CurrentUser, get_current_active_user
 
 router = APIRouter()
@@ -57,4 +57,5 @@ async def get_adapter_maturity(
             write_note=info.write_note,
         )
         for adapter_id, info in ADAPTER_MATURITY.items()
+        if adapter_id not in HIDDEN_ADAPTERS
     }

@@ -46,6 +46,11 @@ from websockets.asyncio.client import connect as WebSocketConnect
 from websockets.exceptions import WebSocketException
 
 from app.adapters.appliance_tls import appliance_tls_context
+from app.adapters.apply_context import (
+    count_device_read,
+    count_device_write,
+    http_answer_verdict,
+)
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
@@ -69,15 +74,18 @@ from app.adapters.truenas.constants import (
     WS_METHOD_DATASET_CREATE,
     WS_METHOD_DATASET_DELETE,
     WS_METHOD_DATASETS,
+    WS_METHOD_DISK_DETAILS,
     WS_METHOD_DISK_TEMPS,
+    WS_METHOD_DISK_UNUSED_LEGACY,
     WS_METHOD_DISKS,
     WS_METHOD_FILESYSTEM_GET,
     WS_METHOD_FILESYSTEM_MKDIR,
     WS_METHOD_FILESYSTEM_PUT,
     WS_METHOD_FILESYSTEM_STAT,
+    WS_METHOD_POOL_CREATE,
     WS_METHOD_POOLS,
     WS_METHOD_REPLICATION,
-    WS_METHOD_SCRUB_RUN,
+    WS_METHOD_SCRUB,
     WS_METHOD_SERVICES,
     WS_METHOD_SNAPSHOT_CREATE,
     WS_METHOD_SNAPSHOT_CREATE_LEGACY,
@@ -90,12 +98,29 @@ from app.adapters.truenas.constants import (
     WS_PATH,
 )
 from app.core.http_client import build_async_client, checked_addresses
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
 # JSON-RPC / middleware error sentinels.
 _JSONRPC_METHOD_NOT_FOUND = -32601
 _ERRNAME_NOT_AUTHENTICATED = "ENOTAUTHENTICATED"
+
+#: The calls that change the appliance, counted as writes for the staged apply that
+#: sends them (row 142); every other call is a read.
+_WRITE_METHODS: frozenset[str] = frozenset(
+    {
+        WS_METHOD_DATASET_CREATE,
+        WS_METHOD_DATASET_DELETE,
+        WS_METHOD_SNAPSHOT_CREATE,
+        WS_METHOD_SNAPSHOT_CREATE_LEGACY,
+        WS_METHOD_SNAPSHOT_DELETE,
+        WS_METHOD_SNAPSHOT_DELETE_LEGACY,
+        WS_METHOD_SCRUB,
+        WS_METHOD_POOL_CREATE,
+        WS_METHOD_FILESYSTEM_MKDIR,
+    }
+)
 
 
 class _NoRedirectConnect(WebSocketConnect):
@@ -137,6 +162,10 @@ class TrueNASWSClient:
         self.username = username
         self.password = password
         self.api_key = api_key
+        # The secret auth.login_ex accepted as an API key: an explicit key, or the
+        # stored password tried as one (see _authenticate). The file channels
+        # (/_upload, /_download) authenticate with it too.
+        self._login_key: str | None = None
         self.port = port
         self.verify_ssl = verify_ssl
         self.timeout = timeout or DEFAULT_READ_TIMEOUT
@@ -146,7 +175,7 @@ class TrueNASWSClient:
         # port 80 to 443 so an operator who copied ":80" from the
         # browser address bar still lands on the TLS port.
         tls_port = 443 if port in (80, 0) else port
-        self._uri = f"wss://{host}:{tls_port}{WS_PATH}"
+        self._uri = f"wss://{url_host(host)}:{tls_port}{WS_PATH}"
 
         self._ws: Any = None
         self._id = 0
@@ -287,6 +316,8 @@ class TrueNASWSClient:
             result = await self._call("auth.login_ex", [login])
             response_type = (result or {}).get("response_type")
             if response_type == "SUCCESS":
+                if mechanism == "API_KEY_PLAIN":
+                    self._login_key = secret
                 return
             if str(response_type) != "AUTH_ERR":
                 # EXPIRED / OTP_REQUIRED / REDIRECT are not "wrong mechanism";
@@ -310,6 +341,17 @@ class TrueNASWSClient:
     # ------------------------------------------------------------------
 
     async def _call(self, method: str, params: list[Any]) -> Any:
+        """``_call_uncounted``, a write counted for the staged apply that sends it
+        (``count_device_write``) and a read that fails before the apply sent any write
+        marked as such (``count_device_read``): TrueNAS writes were not counted, so a
+        write the appliance took whose answer then did not read right (a dataset create
+        answered without its row) was recorded failed (row 142)."""
+        send = self._call_uncounted(method, params)
+        if method in _WRITE_METHODS:
+            return await count_device_write(send)
+        return await count_device_read(send)
+
+    async def _call_uncounted(self, method: str, params: list[Any]) -> Any:
         """Issue one JSON-RPC request and return its ``result``.
 
         Serialized behind a lock (single socket). Reads until the
@@ -497,6 +539,14 @@ class TrueNASWSClient:
                 )
             await asyncio.sleep(JOB_POLL_INTERVAL_SEC)
 
+    def _file_key(self) -> str | None:
+        """The API key for the HTTPS file channels: the configured one, else the one
+        the WebSocket login accepted. A key kept in the password field (how a TrueNAS
+        controller usually stores it) logged in over the socket, but the uploads and
+        downloads sent no key and TrueNAS answered 401 (lab TrueNAS 25.10.8,
+        2026-12-07)."""
+        return self.api_key or self._login_key
+
     async def upload_blob(self, *, dest_path: str, blob: bytes, mode: int | None = None) -> int:
         """Upload ``blob`` to ``dest_path`` via the ``/_upload`` job channel.
 
@@ -506,6 +556,12 @@ class TrueNASWSClient:
         part carries the ``filesystem.put`` job spec; the POST creates+runs the
         job and returns its id, which the caller then waits on via
         :meth:`job_wait`. Returns the integer job id.
+
+        The POST is a write, counted for the staged apply that sends it by its
+        answer (``count_device_write``, ``http_answer_verdict``). It went outside the
+        ledger, and the job polls after it are counted reads, so a poll that failed
+        once the file had gone out was recorded as a change that sent nothing
+        (SORT E77).
         """
         import httpx
 
@@ -513,11 +569,12 @@ class TrueNASWSClient:
         # second header line into the Authorization value. The key is
         # operator-supplied, not from an event payload, but we refuse it at the
         # sink rather than rely on the HTTP client to reject it.
-        if self.api_key and any(c in self.api_key for c in ("\r", "\n", "\x00")):
+        key = self._file_key()
+        if key and any(c in key for c in ("\r", "\n", "\x00")):
             raise AdapterAuthenticationError("TrueNAS API key contains illegal control characters")
 
         tls_port = 443 if self.port in (80, 0) else self.port
-        base = f"https://{self.host}:{tls_port}"
+        base = f"https://{url_host(self.host)}:{tls_port}"
         # Omit ``mode`` entirely when unset (idiomatic JSON-RPC: absent, not
         # ``null``) so filesystem.put applies the default permissions.
         opts: dict[str, Any] = {"append": False}
@@ -529,7 +586,7 @@ class TrueNASWSClient:
         files = {"file": ("blob", blob, "application/octet-stream")}
         # API keys ride TLS only (same revoke rule as the WS channel); auth the
         # upload with the key as a Bearer token. verify follows verify_ssl.
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
             # The POST streams the whole blob — use the dedicated upload timeout,
             # NOT the (short) WS read timeout, so a slow multi-MB upload isn't
@@ -541,12 +598,19 @@ class TrueNASWSClient:
                 follow_redirects=False,
                 timeout=UPLOAD_POST_TIMEOUT_SEC,
             ) as client:
-                resp = await client.post(UPLOAD_PATH, data=data, files=files, headers=headers)
+                resp = await count_device_write(
+                    client.post(UPLOAD_PATH, data=data, files=files, headers=headers),
+                    lambda answer: http_answer_verdict(answer.status_code),
+                )
                 resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            try:
+                said = exc.response.text[:256]
+            except httpx.ResponseNotRead:
+                # A redirect refused before its body was read (S13).
+                said = ""
             raise TrueNASAPIError(
-                f"TrueNAS /_upload rejected the request: {exc.response.status_code} "
-                f"{exc.response.text[:256]}",
+                f"TrueNAS /_upload rejected the request: {exc.response.status_code} {said}",
                 status_code=exc.response.status_code,
             ) from exc
         except httpx.HTTPError as exc:
@@ -632,7 +696,8 @@ class TrueNASWSClient:
         """
         import httpx
 
-        if self.api_key and any(c in self.api_key for c in ("\r", "\n", "\x00")):
+        key = self._file_key()
+        if key and any(c in key for c in ("\r", "\n", "\x00")):
             raise AdapterAuthenticationError("TrueNAS API key contains illegal control characters")
 
         job_id, url = await self._begin_download(path)
@@ -650,8 +715,8 @@ class TrueNASWSClient:
             raise AdapterConnectionError("TrueNAS returned an unsafe download URL")
 
         tls_port = 443 if self.port in (80, 0) else self.port
-        base = f"https://{self.host}:{tls_port}"
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        base = f"https://{url_host(self.host)}:{tls_port}"
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
             async with build_async_client(
                 base_url=base,
@@ -758,15 +823,38 @@ class TrueNASWSClient:
 
         A scrub is a job, so this returns as soon as it is queued -- the
         dashboard already surfaces scrub state, which is where progress belongs.
-        Waiting here would hold the apply request open for hours.
+        Waiting here would hold the apply request open for hours. No job id
+        means no scrub started, and that is an error, not a success.
         """
-        job_id = await self._call(WS_METHOD_SCRUB_RUN, [pool_name])
+        job_id = await self._call(WS_METHOD_SCRUB, [pool_name, "START"])
         try:
             return int(job_id)
-        except (TypeError, ValueError):
-            # Some builds return null for a queued scrub; the job is running
-            # either way and the caller only reports "started".
-            return 0
+        except (TypeError, ValueError) as exc:
+            raise TrueNASAPIError(
+                f"{WS_METHOD_SCRUB} started no scrub on {pool_name}: it answered {job_id!r}"
+            ) from exc
+
+    async def unused_disks(self) -> list[dict[str, Any]]:
+        """Disks in no imported pool: ``disk.details`` (24.10 and later; a list for
+        ``{"type": "UNUSED"}`` on 25.10, a ``{"used", "unused"}`` object for BOTH),
+        else ``disk.get_unused``. A row's ``exported_zpool`` names a pool the disk
+        still holds."""
+        try:
+            result = await self._call(WS_METHOD_DISK_DETAILS, [{"type": "UNUSED"}])
+        except TrueNASAPIError as exc:
+            if getattr(exc, "status_code", 0) != _JSONRPC_METHOD_NOT_FOUND:
+                raise
+            result = await self._call(WS_METHOD_DISK_UNUSED_LEGACY, [])
+        rows = result.get("unused", []) if isinstance(result, dict) else result
+        return [row for row in rows or [] if isinstance(row, dict)]
+
+    async def create_pool(self, name: str, topology: dict[str, Any]) -> int:
+        """Start ``pool.create`` (a job). Returns the job id."""
+        job_id = await self._call(WS_METHOD_POOL_CREATE, [{"name": name, "topology": topology}])
+        try:
+            return int(job_id)
+        except (TypeError, ValueError) as exc:
+            raise TrueNASAPIError(f"{WS_METHOD_POOL_CREATE} returned {job_id!r}") from exc
 
 
 def _flatten_datasets(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:

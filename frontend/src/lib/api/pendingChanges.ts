@@ -409,8 +409,8 @@ export function stagePbxChange(p: StagePbxChangeParams) {
 export interface StageStorageChangeParams {
   /** TrueNAS controller id. */
   controllerId: string;
-  /** Dotted feature, e.g. ``storage.snapshot`` / ``storage.dataset`` / ``storage.scrub``. */
-  feature: 'storage.snapshot' | 'storage.dataset' | 'storage.scrub';
+  /** Dotted feature, e.g. ``storage.pool`` / ``storage.snapshot`` / ``storage.dataset`` / ``storage.scrub``. */
+  feature: 'storage.pool' | 'storage.snapshot' | 'storage.dataset' | 'storage.scrub';
   operation: 'create' | 'delete' | 'start';
   /** Op payload pushed on apply (dataset name, snapshot id, pool, ...). */
   payload?: Record<string, unknown>;

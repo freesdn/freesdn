@@ -44,7 +44,7 @@
     },
     "charts": {
       "noData": "无数据",
-      "eventsErrors": "{{events}} 个事件 / {{errors}} 个错误"
+      "eventsErrors": "{{events}} / {{errors}}"
     },
     "metric": {
       "trendVsPrior": "较上期 {{pct}}%",
@@ -52,7 +52,7 @@
     },
     "overview": {
       "loadError": "无法加载系统运行状况数据。请重试。",
-      "loading": "正在加载系统运行状况...",
+      "loading": "正在加载系统运行状况…",
       "kpi": {
         "events24h": "事件 (24 小时)",
         "inSevenDays": "7 天内 {{count}} 个",
@@ -64,7 +64,7 @@
         "failedLogins24h": "登录失败 (24 小时)",
         "ipBlocksActive": "活动 IP 封锁",
         "avgResponse": "平均响应",
-        "p95Subtitle": "P95: {{ms}}ms"
+        "p95Subtitle": "P95: {{ms}}"
       },
       "activity": {
         "title": "7 天活动",
@@ -111,8 +111,8 @@
     },
     "allLogs": {
       "loadError": "无法加载日志数据。请重试。",
-      "loading": "正在加载日志...",
-      "searchPlaceholder": "搜索日志...",
+      "loading": "正在加载日志…",
+      "searchPlaceholder": "搜索日志…",
       "allSources": "所有来源",
       "live": "实时",
       "exportJson": "JSON",

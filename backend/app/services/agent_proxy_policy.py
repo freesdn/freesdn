@@ -15,8 +15,12 @@ an API path yet; this policy exists so that wiring it up later is safe.
   a URL with userinfo, never loopback, link-local, metadata, multicast, reserved
   or unspecified addresses (even if allow-listed), never ``localhost`` or a
   numeric host spelling such as ``2130706433`` that the agent's resolver would
-  turn into one. The agent does not follow redirects (task_executor.py), so a
-  3xx comes back here and a second hop goes through this check again.
+  turn into one. A name is resolved by the agent, on its LAN, where this check
+  cannot see the answer: the agent refuses the host when ANY address it resolves
+  to is one of those, and connects to the address it checked (the agent's
+  ``utils/address_check.py``, N3 in 27.01). The agent does not follow redirects
+  (task_executor.py), so a 3xx comes back here and a second hop goes through
+  this check again.
 * :func:`scrub_request_headers` removes hop-by-hop headers and anything that is
   FreeSDN's own credential (its session cookies, CSRF header, ``fsd_`` API keys
   and its own JWTs) so a caller that forwards an incoming request's headers

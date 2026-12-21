@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.schemas import (
     DriftEventListResponse,
@@ -153,7 +154,7 @@ async def resolve_drift_event(
         assert_can_access_site(current_user, event.site_id, detail="Drift event not found")
         return DriftEventResponse.model_validate(event)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
+        raise HTTPException(status.HTTP_404_NOT_FOUND, reply_text(str(exc)))
 
 
 # =====================================================================

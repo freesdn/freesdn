@@ -23,6 +23,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
+from app.core.url_secrets import reply_text
 from app.tasks.base import (
     TaskProgress,
     TaskStatus,
@@ -344,7 +345,7 @@ async def get_task_progress_endpoint(
             total=progress.total,
             message=progress.message,
             result=progress.result,
-            error=progress.error,
+            error=reply_text(progress.error),
             started_at=progress.started_at,
             completed_at=progress.completed_at,
             retries=progress.retries,
@@ -380,7 +381,7 @@ async def get_task_result_endpoint(
             task_name=result.task_name,
             status=result.status,
             result=result.result,
-            error=result.error,
+            error=reply_text(result.error),
             traceback=result.traceback,
             started_at=result.started_at,
             completed_at=result.completed_at,

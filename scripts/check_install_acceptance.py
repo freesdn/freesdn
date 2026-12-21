@@ -140,6 +140,22 @@ def soak_duration(value: str) -> int:
     return seconds
 
 
+def drop_absent_optional_dependencies(services: dict) -> None:
+    """Drop a `required: false` dependency on a service the plan does not hold.
+
+    `compose config` leaves out a service whose profile is off (pgbouncer outside
+    the pooled tiers) but keeps the api's optional dependency on it; Compose skips
+    that dependency on the shipped file, yet refuses the written plan as naming an
+    undefined service. A required dependency on an absent service still fails.
+    """
+    for name, service in services.items():
+        depends = service.get("depends_on") or {}
+        for target in [t for t in depends if t not in services]:
+            if depends[target].get("required", True) is not False:
+                raise ValueError(f"{name} requires {target}, which the plan lacks")
+            del depends[target]
+
+
 def validate_plan(plan: dict, root: Path, work: Path, images: dict) -> None:
     """Refuse unexpected exposure, host mounts or externally owned resources."""
     if set(plan["services"]) != SERVICES:
@@ -503,6 +519,7 @@ def main() -> None:
         assert set(original["services"]) == SERVICES | UNSTARTED_SERVICES
         for name in UNSTARTED_SERVICES:
             original["services"].pop(name)
+        drop_absent_optional_dependencies(original["services"])
         case(
             "Lite installer generates private credentials and resolves the shipped core services"
         )

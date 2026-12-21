@@ -111,7 +111,28 @@ WS_METHOD_SNAPSHOT_CREATE = "pool.snapshot.create"
 WS_METHOD_SNAPSHOT_CREATE_LEGACY = "zfs.snapshot.create"  # pre-25.x name
 WS_METHOD_SNAPSHOT_DELETE = "pool.snapshot.delete"
 WS_METHOD_SNAPSHOT_DELETE_LEGACY = "zfs.snapshot.delete"
-WS_METHOD_SCRUB_RUN = "pool.scrub.run"
+# An operator's scrub: ``pool.scrub.scrub(name, "START")``, a job that lasts as
+# long as the scrub. Not ``pool.scrub.run``: that is the scheduler's call, not a
+# job, and it scrubs only when the last scrub is older than its threshold (35
+# days), so on a new or recently scrubbed pool it did nothing and answered null
+# (lab TrueNAS 25.10.8, 2026-12-07) while FreeSDN reported a started scrub.
+WS_METHOD_SCRUB = "pool.scrub.scrub"
+# A new pool (a job) from disks that are in no pool. ``disk.details`` lists them
+# (24.10 and later; ``disk.get_unused`` before), with any exported pool a disk holds.
+WS_METHOD_POOL_CREATE = "pool.create"
+WS_METHOD_DISK_DETAILS = "disk.details"
+WS_METHOD_DISK_UNUSED_LEGACY = "disk.get_unused"
+# The fewest data disks per layout, as the TrueNAS pool wizard asks for them.
+POOL_LAYOUT_MIN_DISKS: dict[str, int] = {
+    "STRIPE": 1,
+    "MIRROR": 2,
+    "RAIDZ1": 3,
+    "RAIDZ2": 4,
+    "RAIDZ3": 5,
+}
+# Creating a pool partitions and formats every disk; empty disks take seconds,
+# a large set of real disks can take minutes.
+POOL_CREATE_TIMEOUT_SEC = 600.0
 UPLOAD_PATH = "/_upload"
 # Job-completion polling (seconds). A snapshot JPEG is small, but the appliance
 # may be busy; cap the wait so a stuck job surfaces as a timeout, not a hang.

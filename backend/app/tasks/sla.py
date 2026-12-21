@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.services.sla import SLAMonitoringService
 
@@ -46,7 +47,7 @@ async def _evaluate_sla_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("SLA evaluation error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": reply_text(str(exc))}
 
 
 @celery_app.task(

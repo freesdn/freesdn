@@ -28,6 +28,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
 from app.modules.gateway.models import (
     CanonicalVLAN,
     ManagementState,
@@ -36,13 +37,17 @@ from app.modules.gateway.models import (
     SiteRoleMap,
     VLANPurpose,
 )
-from app.services.device_writes import controller_scope, request_actor_id
+from app.services.device_writes import controller_scope, ledger_session, request_actor_id
 
 logger = logging.getLogger(__name__)
 
 # Concurrency bound for parallel device queries
 _DEVICE_SEMAPHORE = asyncio.Semaphore(5)
 _DEVICE_TIMEOUT = 15.0  # seconds
+_GATEWAY_CHANGED = (
+    "The gateway was removed, or pointed at other hardware, while earlier parts of this "
+    "change ran; nothing was sent to it"
+)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -412,7 +417,10 @@ class ReconciliationService:
                     device_type=assign.device_type,
                     device_role=assign.role,
                     status="error",
-                    details={"error": type(exc).__name__, "message": str(exc)[:200]},
+                    details={
+                        "error": reply_text(type(exc).__name__),
+                        "message": reply_text(str(exc))[:200],
+                    },
                 )
             )
             return items
@@ -597,6 +605,7 @@ class ReconciliationService:
                 members.append(await self._limb_member(key, limb, vlan, org_id=org_id))
 
         failed_device_ids: set[str] = set()
+        unresolved_device_ids: set[str] = set()
         try:
             outcome = await apply_group_through_staging(
                 self.db,
@@ -626,6 +635,15 @@ class ReconciliationService:
                     detail["error"] = member.reason or "not applied"
                     result.skipped += 1
                     failed_device_ids.add(limb_of[member.key])
+                elif member.status == "reconciliation_required":
+                    # It may be on the limb: not offered for a targeted retry.
+                    detail["action"] = "failed"
+                    detail["error"] = (
+                        f"outcome unknown: {member.reason}; check the device, then discard "
+                        "its pending change (marked reconciliation required) before retrying"
+                    )
+                    result.failed += 1
+                    unresolved_device_ids.add(limb_of[member.key])
                 else:
                     detail["action"] = "failed"
                     detail["error"] = member.reason or member.status
@@ -646,9 +664,15 @@ class ReconciliationService:
         # tells the UI to render a warning banner; ``failed_devices``
         # gives the operator the exact device IDs to feed back into
         # ``device_ids=`` for a targeted retry.
+        if unresolved_device_ids:
+            result.partial_failure = True
+            result.errors.append(
+                f"{len(unresolved_device_ids)} limb(s) may have the VLAN: check them and "
+                "discard their pending changes before retrying them"
+            )
         if failed_device_ids:
             result.partial_failure = True
-            result.failed_devices = sorted(failed_device_ids)
+            result.failed_devices = sorted(failed_device_ids - unresolved_device_ids)
             logger.error(
                 "Limb distribution partial failure on site %s — %d device(s) need retry: %s",
                 role_map.site_id,
@@ -796,27 +820,39 @@ class ReconciliationService:
     async def _gateway_limb_member(
         self, key: str, gateway_id: UUID, vlan: CanonicalVLAN, org_id: UUID
     ) -> Any:
-        """A gateway limb (L2 only: a tagged interface)."""
-        from app.core.device_slot import gateway_slot_key
+        """A gateway limb (L2 only: a tagged interface).
+
+        Written with the gateway adapter's own limb entrypoint, ``create_vlan``, as the
+        distribution engine writes a gateway limb; each adapter picks the parent
+        interface from its gateway settings. This lane called ``create_vlan_device``,
+        which no adapter implements, so every gateway limb was refused at the
+        preflight (gate 10 follow-up).
+        """
+        from app.core.device_slot import gateway_address, gateway_slot_key
+        from app.modules.firewall.gateway_service import GatewayService
         from app.modules.firewall.models import GatewayConnection
         from app.services.adapter_staging import GroupMember
         from app.services.device_writes import adapter_implements
 
-        body = {"vlan_id": vlan.vlan_id, "name": vlan.name, "parent_interface": "lan"}
+        body = {"vlan_id": vlan.vlan_id, "name": vlan.name}
         gw = await self.db.get(GatewayConnection, gateway_id)
         refusal: str | None = None
         adapter: Any = None
         if gw is None or gw.deleted_at is not None:
             # A soft-deleted gateway is never written to.
             refusal = "the gateway is no longer registered"
+        elif gw.site_id != vlan.site_id:
+            # Moved to another site before this plan, its old site's role map left: the
+            # VLAN is its old site's (12-18 review, High).
+            refusal = "the gateway is at another site than the VLAN"
         else:
             try:
                 adapter = await self._get_gateway_adapter(gateway_id)
             except Exception as exc:  # noqa: BLE001 - the preflight reports it
                 refusal = f"its adapter could not be built ({type(exc).__name__})"
             else:
-                if not adapter_implements(adapter, "create_vlan_device"):
-                    refusal = "this gateway's adapter cannot create a VLAN interface"
+                if not adapter_implements(adapter, "create_vlan"):
+                    refusal = "this gateway's adapter cannot create a VLAN"
 
         async def _preflight(adapter: Any = adapter, refusal: str | None = refusal) -> Any:
             if refusal:
@@ -828,6 +864,51 @@ class ReconciliationService:
                 return f"the gateway did not answer ({type(exc).__name__})"
             return None
 
+        def _where(row: Any) -> tuple[Any, ...]:
+            # Its site too: a gateway moved to another site of the organization is no
+            # longer this site's limb (12-17 late review, High).
+            return (gateway_address(row), row.vendor, row.org_id, row.site_id)
+
+        planned = _where(gw) if gw is not None else None
+
+        async def _create() -> Any:
+            # The adapter is built again for the write, from the gateway as it is now:
+            # the preflight's was built before the group ran, and the gateway may have
+            # been removed or pointed at other hardware while earlier limbs ran; the
+            # create then reached the old box (12-17 evening logic review, High).
+            # Nothing is sent then. The row is held (FOR SHARE) from this check to the
+            # end of the send, so a save that moves or removes the gateway waits for the
+            # write; a gateway has no reach lock, and a move between the check and the
+            # send still reached the old box (12-17 late review, High). The hold is taken
+            # in a session of its own, closed once the send ends: on the request's, it
+            # lasted until the request ended, and a save of the gateway waited through
+            # every later limb (12-18 review, Medium).
+            async with ledger_session(self.db) as held:
+                now = (
+                    await held.execute(
+                        select(GatewayConnection)
+                        .where(
+                            GatewayConnection.id == gateway_id,
+                            GatewayConnection.deleted_at.is_(None),
+                        )
+                        .with_for_update(read=True)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
+                if now is None or _where(now) != planned or now.site_id != vlan.site_id:
+                    # A refusal the group reports in words: any other exception reaches
+                    # the reply as its class name only.
+                    from fastapi import HTTPException
+
+                    raise HTTPException(status_code=409, detail=_GATEWAY_CHANGED)
+                fresh = GatewayService(self.db)._build_adapter(now)
+
+                async def _write() -> Any:
+                    async with fresh:
+                        return await fresh.create_vlan(vlan_id=vlan.vlan_id, name=vlan.name)
+
+                return await asyncio.wait_for(_write(), timeout=_DEVICE_TIMEOUT)
+
         live = gw is not None and refusal is None
         return GroupMember(
             key=key,
@@ -838,9 +919,7 @@ class ReconciliationService:
             operation="create",
             target_id=str(gateway_id),
             payload={**body, "gateway_id": str(gateway_id)},
-            perform=lambda adapter=adapter: asyncio.wait_for(
-                adapter.create_vlan_device(body), timeout=_DEVICE_TIMEOUT
-            ),
+            perform=_create,
             preflight=_preflight,
             slot_key=gateway_slot_key(gw) if live else None,
         )

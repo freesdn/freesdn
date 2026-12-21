@@ -16,6 +16,8 @@ import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
   getApiErrorMessage,
   getApiFieldErrors,
+  isNotFoundError,
+  isOutcomeUnknown,
   isReadOnlyRefusal,
   parseApiError,
 } from '@/lib/api/errors';
@@ -356,5 +358,33 @@ describe('parseApiError: things that are not request failures', () => {
     expect(getApiErrorMessage(undefined, 'Save failed')).toBe('Save failed');
     expect(getApiErrorMessage(42)).toBe('An error occurred');
     expect(getApiErrorMessage({}, 'Save failed')).toBe('Save failed');
+  });
+});
+
+describe('isNotFoundError: a missing record vs a failed load', () => {
+  it('is true only for a 404', async () => {
+    const missing = await failWith(404, { error: { code: 404, message: 'Gateway not found', request_id: REQUEST_ID } });
+    expect(isNotFoundError(missing)).toBe(true);
+  });
+
+  it('is false for a server error, a refusal or a network failure', async () => {
+    const failed = await failWith(500, { error: { code: 500, message: 'Internal server error', request_id: REQUEST_ID } });
+    const refused = await failWith(403, { error: { code: 403, message: 'Forbidden', request_id: REQUEST_ID } });
+    const unreachable = await failWithoutResponse(AxiosError.ERR_NETWORK, 'Network Error');
+    expect(isNotFoundError(failed)).toBe(false);
+    expect(isNotFoundError(refused)).toBe(false);
+    expect(isNotFoundError(unreachable)).toBe(false);
+    expect(isNotFoundError(undefined)).toBe(false);
+  });
+});
+
+describe('isOutcomeUnknown', () => {
+  it('is true only for a 502 whose type is outcome_unknown', async () => {
+    const lost = await failWith(502, {
+      error: { code: 502, type: 'outcome_unknown', message: "Local DB updated but the controller's answer to the VLAN create was lost" },
+    });
+    expect(isOutcomeUnknown(lost)).toBe(true);
+    expect(isOutcomeUnknown(await failWith(502, { error: { code: 502, type: 'adapter_error', message: 'refused' } }))).toBe(false);
+    expect(isOutcomeUnknown(await failWith(409, { detail: 'VLAN 20 already exists' }))).toBe(false);
   });
 });

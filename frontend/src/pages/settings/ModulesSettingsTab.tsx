@@ -8,6 +8,7 @@
  */
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -53,8 +54,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { modulesApi } from '@/lib/api';
 import { useModuleStore, type ModuleManifest } from '@/stores/moduleStore';
+import { useModuleNames } from '@/lib/moduleNames';
 import { useAuthStore } from '@/stores/authStore';
 import { useModuleToggle, moduleQueryKeys } from '@/hooks/useModules';
+import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 // ────────────────────────────────────────────────────────────
 // Category config
@@ -140,7 +144,7 @@ function ModuleRow({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Shield className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+              <Shield className="h-3.5 w-3.5 text-info shrink-0" />
             </TooltipTrigger>
             <TooltipContent side="right"><p className="text-xs">{t('ModulesSettingsTab.row.coreModule')}</p></TooltipContent>
           </Tooltip>
@@ -151,7 +155,7 @@ function ModuleRow({
           {t('ModulesSettingsTab.row.comingSoon', 'Coming soon')}
         </Badge>
       ) : module.is_beta ? (
-        <Badge variant="outline" className="text-[10px] px-1 py-0 border-amber-500 text-amber-600 h-4 whitespace-nowrap shrink-0">
+        <Badge variant="outline" className="text-[10px] px-1 py-0 border-warning text-warning h-4 whitespace-nowrap shrink-0">
           {t('ModulesSettingsTab.row.beta')}
         </Badge>
       ) : null}
@@ -159,7 +163,7 @@ function ModuleRow({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              <AlertTriangle className="h-3.5 w-3.5 text-warning shrink-0" />
             </TooltipTrigger>
             <TooltipContent side="right">
               <p className="text-xs">{t('ModulesSettingsTab.row.missingDeps', { deps: missingDeps.map(d => d.module_id).join(', ') })}</p>
@@ -176,11 +180,11 @@ function ModuleRow({
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="inline-flex">
+          <span tabIndex={0} className="inline-flex">
             <Switch
               checked={false}
               disabled
-              aria-label={t('ModulesSettingsTab.row.comingSoonAria', 'Coming soon — not yet available')}
+              aria-label={t('ModulesSettingsTab.row.comingSoonAria', 'Coming soon, not yet available')}
               className="scale-90"
             />
           </span>
@@ -194,6 +198,7 @@ function ModuleRow({
     <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
   ) : (
     <Switch
+      aria-label={t('common:enableNamed', { name: module.name })}
       checked={isEnabled}
       onCheckedChange={() => onToggle(module.id, isEnabled)}
       disabled={module.is_core && isEnabled}
@@ -203,18 +208,18 @@ function ModuleRow({
 
   return (
     <div
-      className="group border-b text-sm transition-colors cursor-pointer hover:bg-muted/50"
-      onClick={() => onNavigate(module.id)}
+      className={cn('group border-b text-sm transition-colors cursor-pointer hover:bg-muted/50', PRESSABLE_FOCUS)}
+      {...opensPage(`/settings/modules/${module.id}`, () => onNavigate(module.id), { role: null })}
     >
       {/* ── Card layout (narrow columns) ── */}
       <div className="@4xl:hidden flex items-start gap-3 p-4">
         <div className={cn(
           'h-2 w-2 rounded-full shrink-0 mt-1.5',
-          isEnabled ? 'bg-emerald-500' : 'bg-muted-foreground/30'
+          isEnabled ? 'bg-success' : 'bg-muted-foreground/30'
         )} />
         <div className="flex flex-col min-w-0 flex-1 gap-1.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-medium truncate">{module.name}</span>
+            <span title={module.name} className="font-medium truncate">{module.name}</span>
             {nameBadges}
           </div>
           {module.description && (
@@ -240,14 +245,14 @@ function ModuleRow({
         <div className="flex items-center gap-3 min-w-0">
           <div className={cn(
             'h-2 w-2 rounded-full shrink-0',
-            isEnabled ? 'bg-emerald-500' : 'bg-muted-foreground/30'
+            isEnabled ? 'bg-success' : 'bg-muted-foreground/30'
           )} />
           <div className="flex flex-col min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-medium truncate">{module.name}</span>
+              <span title={module.name} className="font-medium truncate">{module.name}</span>
               {nameBadges}
             </div>
-            <span className="text-xs text-muted-foreground truncate max-w-[400px]">{module.description}</span>
+            <span title={module.description} className="text-xs text-muted-foreground truncate max-w-[400px]">{module.description}</span>
           </div>
         </div>
 
@@ -293,7 +298,7 @@ export function ModulesSettingsTab() {
   const { t } = useTranslation('settings');
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useRememberedState<string>('categoryFilter', 'all');
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogData>(EMPTY_CONFIRM);
 
@@ -356,7 +361,7 @@ export function ModulesSettingsTab() {
   }, [fetchedOrgModules, setOrgModules]);
 
   // Use fetched data with store as fallback
-  const allModules = (fetchedModules && fetchedModules.length > 0) ? fetchedModules : storeModules;
+  const allModules = useModuleNames((fetchedModules && fetchedModules.length > 0) ? fetchedModules : storeModules);
   const currentEnabledModules = enabledModules;
   const storeLoading = modulesLoading || orgModulesLoading;
 
@@ -531,12 +536,13 @@ export function ModulesSettingsTab() {
           <div className="relative flex-1 @xl:max-w-xs">
             <SearchBar
               value={search}
+              resultCount={filteredModules.length}
               onChange={setSearch}
               placeholder={t('ModulesSettingsTab.toolbar.searchPlaceholder')}
             />
           </div>
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger className="w-[120px] @xl:w-[160px] h-8 text-sm shrink-0">
+            <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-[120px] @xl:w-[160px] h-8 text-sm shrink-0">
               <SelectValue placeholder={t('ModulesSettingsTab.toolbar.categoryPlaceholder')} />
             </SelectTrigger>
             <SelectContent>
@@ -568,7 +574,7 @@ export function ModulesSettingsTab() {
       {toggleError && (
         <div className="flex items-center gap-2 p-2.5 rounded-md border border-destructive/30 bg-destructive/5 text-sm text-destructive">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span className="flex-1">{t('ModulesSettingsTab.errors.toggleFailed', { error: String(toggleError) })}</span>
+          <span className="flex-1">{t('ModulesSettingsTab.errors.toggleFailed', { error: getApiErrorMessage(toggleError) })}</span>
           <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={resetError}>{t('ModulesSettingsTab.actions.dismiss')}</Button>
         </div>
       )}
@@ -611,7 +617,7 @@ export function ModulesSettingsTab() {
 
         {/* Footer */}
         <div className="px-4 py-2 border-t bg-muted/20 text-xs text-muted-foreground">
-          {t('ModulesSettingsTab.footer.count', { shown: filteredModules.length, total: totalModules })}
+          {t('ModulesSettingsTab.footer.count', { count: totalModules, shown: filteredModules.length, total: totalModules })}
           {search || categoryFilter !== 'all' ? ' ' + t('ModulesSettingsTab.footer.filtered') : ''}
         </div>
       </div>
@@ -634,8 +640,8 @@ export function ModulesSettingsTab() {
           {confirmDialog.warnings.length > 0 && (
             <div className="space-y-2">
               {confirmDialog.warnings.map((warning, i) => (
-                <div key={i} className="flex items-start gap-2 p-2.5 rounded-md bg-amber-500/10 text-sm">
-                  <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                <div key={i} className="flex items-start gap-2 p-2.5 rounded-md bg-warning/10 text-sm">
+                  <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
                   <span>{warning}</span>
                 </div>
               ))}

@@ -50,7 +50,10 @@ import {
   type MikroTikDHCPServer,
 } from '@/lib/api';
 import { IpInput, MacInput, isValidIp, isValidMac } from './_shared';
+import { flagOn } from '@/lib/vendorFlag';
+import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikDhcpTabProps {
   controllerId: string;
   isActive: boolean;
@@ -76,6 +79,46 @@ type StaticForm = {
   comment: string;
 };
 
+/** The server as RouterOS names it, trimmed. */
+function serverRos(f: ServerForm): Record<string, string> {
+  return {
+    name: f.name.trim(),
+    interface: f.iface.trim(),
+    'address-pool': f.pool.trim(),
+    'lease-time': f.leaseTime.trim(),
+    comment: f.comment.trim(),
+  };
+}
+
+function serverFormOf(row: MikroTikDHCPServer): ServerForm {
+  return {
+    name: typeof row.name === 'string' ? row.name : '',
+    iface: typeof row.interface === 'string' ? row.interface : '',
+    pool: typeof row['address-pool'] === 'string' ? row['address-pool'] : '',
+    leaseTime: typeof row['lease-time'] === 'string' ? row['lease-time'] : '',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+  };
+}
+
+/** The static lease as RouterOS names it, trimmed. */
+function staticRos(f: StaticForm): Record<string, string> {
+  return {
+    address: f.address.trim(),
+    'mac-address': f.mac.trim(),
+    server: f.server.trim(),
+    comment: f.comment.trim(),
+  };
+}
+
+function staticFormOf(row: MikroTikDHCPLease): StaticForm {
+  return {
+    address: typeof row.address === 'string' ? row.address : '',
+    mac: typeof row['mac-address'] === 'string' ? row['mac-address'] : '',
+    server: typeof row.server === 'string' ? row.server : '',
+    comment: typeof row.comment === 'string' ? row.comment : '',
+  };
+}
+
 const BLANK_SERVER: ServerForm = {
   name: '',
   iface: '',
@@ -96,12 +139,6 @@ function asStr(value: unknown): string {
   if (typeof value === 'string') return value || '-';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
-}
-
-function asBool(value: unknown): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value === 'true' || value === 'yes';
-  return false;
 }
 
 type DeleteTarget =
@@ -136,14 +173,14 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
     queryKey: SERVERS_KEY(controllerId),
     queryFn: () => mikrotikApi.getDHCPServers(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const leases = useQuery({
     queryKey: LEASES_KEY(controllerId),
     queryFn: () => mikrotikApi.getDHCPLeases(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
   });
 
   const serverRows: MikroTikDHCPServer[] = servers.data?.data.items ?? [];
@@ -155,11 +192,11 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
   );
 
   const dynamicLeases = useMemo(
-    () => allLeases.filter((row) => asBool(row.dynamic)),
+    () => allLeases.filter((row) => flagOn(row.dynamic)),
     [allLeases],
   );
   const staticLeases = useMemo(
-    () => allLeases.filter((row) => !asBool(row.dynamic)),
+    () => allLeases.filter((row) => !flagOn(row.dynamic)),
     [allLeases],
   );
 
@@ -291,32 +328,13 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
 
   function openEditServer(row: MikroTikDHCPServer) {
     setEditingServer(row);
-    setServerForm({
-      name: typeof row.name === 'string' ? row.name : '',
-      iface: typeof row.interface === 'string' ? row.interface : '',
-      pool: typeof row['address-pool'] === 'string' ? row['address-pool'] : '',
-      leaseTime: typeof row['lease-time'] === 'string' ? row['lease-time'] : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setServerForm(serverFormOf(row));
     setServerFormOpen(true);
   }
 
   function submitServer() {
-    const trimmed = {
-      name: serverForm.name.trim(),
-      iface: serverForm.iface.trim(),
-      pool: serverForm.pool.trim(),
-      leaseTime: serverForm.leaseTime.trim(),
-      comment: serverForm.comment.trim(),
-    };
-    if (!trimmed.name || !trimmed.iface) return;
-    const payload: Record<string, unknown> = {
-      name: trimmed.name,
-      interface: trimmed.iface,
-    };
-    if (trimmed.pool) payload['address-pool'] = trimmed.pool;
-    if (trimmed.leaseTime) payload['lease-time'] = trimmed.leaseTime;
-    if (trimmed.comment) payload.comment = trimmed.comment;
+    const next = serverRos(serverForm);
+    if (!next.name || !next.interface) return;
 
     if (editingServer) {
       const id = (editingServer['.id'] as string | undefined) ?? '';
@@ -328,9 +346,11 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
         });
         return;
       }
-      updateServerMut.mutate({ id, payload });
+      const edit = routerosEdit(next, serverRos(serverFormOf(editingServer)));
+      if (!editToStage(edit, t, toast, () => setServerFormOpen(false))) return;
+      updateServerMut.mutate({ id, payload: edit.payload });
     } else {
-      createServerMut.mutate(payload);
+      createServerMut.mutate(givenFields(next));
     }
   }
 
@@ -342,29 +362,13 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
 
   function openEditStatic(row: MikroTikDHCPLease) {
     setEditingStatic(row);
-    setStaticForm({
-      address: typeof row.address === 'string' ? row.address : '',
-      mac: typeof row['mac-address'] === 'string' ? row['mac-address'] : '',
-      server: typeof row.server === 'string' ? row.server : '',
-      comment: typeof row.comment === 'string' ? row.comment : '',
-    });
+    setStaticForm(staticFormOf(row));
     setStaticFormOpen(true);
   }
 
   function submitStatic() {
-    const trimmed = {
-      address: staticForm.address.trim(),
-      mac: staticForm.mac.trim(),
-      server: staticForm.server.trim(),
-      comment: staticForm.comment.trim(),
-    };
-    if (!trimmed.address || !trimmed.mac) return;
-    const payload: Record<string, unknown> = {
-      address: trimmed.address,
-      'mac-address': trimmed.mac,
-    };
-    if (trimmed.server) payload.server = trimmed.server;
-    if (trimmed.comment) payload.comment = trimmed.comment;
+    const next = staticRos(staticForm);
+    if (!next.address || !next['mac-address']) return;
 
     if (editingStatic) {
       const id = (editingStatic['.id'] as string | undefined) ?? '';
@@ -376,9 +380,11 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
         });
         return;
       }
-      updateStaticMut.mutate({ id, payload });
+      const edit = routerosEdit(next, staticRos(staticFormOf(editingStatic)));
+      if (!editToStage(edit, t, toast, () => setStaticFormOpen(false))) return;
+      updateStaticMut.mutate({ id, payload: edit.payload });
     } else {
-      createStaticMut.mutate(payload);
+      createStaticMut.mutate(givenFields(next));
     }
   }
 
@@ -488,7 +494,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                 <tbody>
                   {serverRows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
-                    const enabled = !asBool(row.disabled);
+                    const enabled = !flagOn(row.disabled);
                     const serverLabel =
                       asStr(row.name) !== '-'
                         ? asStr(row.name)
@@ -500,8 +506,8 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                         <td className="px-3 py-2">{asStr(row['address-pool'])}</td>
                         <td className="px-3 py-2">{asStr(row['lease-time'])}</td>
                         <td className="px-3 py-2">
-                          <Badge variant={asBool(row.authoritative) ? 'default' : 'secondary'}>
-                            {asBool(row.authoritative)
+                          <Badge variant={flagOn(row.authoritative) ? 'default' : 'secondary'}>
+                            {flagOn(row.authoritative)
                               ? t('MikroTikDhcpTab.common.yes')
                               : t('MikroTikDhcpTab.common.no')}
                           </Badge>
@@ -520,7 +526,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikDhcpTab.servers.editAria', { label: serverLabel })}
+                              aria-label={t('MikroTikDhcpTab.servers.editAria', { label: serverLabel })} title={t('MikroTikDhcpTab.servers.editAria', { label: serverLabel })}
                               onClick={() => openEditServer(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -529,7 +535,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikDhcpTab.servers.deleteAria', { label: serverLabel })}
+                              aria-label={t('MikroTikDhcpTab.servers.deleteAria', { label: serverLabel })} title={t('MikroTikDhcpTab.servers.deleteAria', { label: serverLabel })}
                               onClick={() => setDeleteTarget({ kind: 'server', row })}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -686,7 +692,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikDhcpTab.static.editAria', { label: staticLabel })}
+                              aria-label={t('MikroTikDhcpTab.static.editAria', { label: staticLabel })} title={t('MikroTikDhcpTab.static.editAria', { label: staticLabel })}
                               onClick={() => openEditStatic(row)}
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -695,7 +701,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                               variant="ghost"
                               size="sm"
                               disabled={!id}
-                              aria-label={t('MikroTikDhcpTab.static.deleteAria', { label: staticLabel })}
+                              aria-label={t('MikroTikDhcpTab.static.deleteAria', { label: staticLabel })} title={t('MikroTikDhcpTab.static.deleteAria', { label: staticLabel })}
                               onClick={() => setDeleteTarget({ kind: 'static', row })}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
@@ -713,7 +719,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
       </Card>
 
       {/* Server form dialog */}
-      <Dialog open={serverFormOpen} onOpenChange={setServerFormOpen}>
+      <Dialog open={serverFormOpen} onOpenChange={(o) => { if (!(createServerMut.isPending || updateServerMut.isPending)) setServerFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -725,10 +731,11 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
               {t('MikroTikDhcpTab.serverDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitServer(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-dhcp-name">{t('MikroTikDhcpTab.serverForm.name')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-dhcp-name"
                 value={serverForm.name}
                 onChange={(e) => setServerForm((f) => ({ ...f, name: e.target.value }))}
@@ -738,7 +745,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-dhcp-iface">{t('MikroTikDhcpTab.serverForm.interface')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-dhcp-iface"
                 value={serverForm.iface}
                 onChange={(e) => setServerForm((f) => ({ ...f, iface: e.target.value }))}
@@ -747,7 +754,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-dhcp-pool">{t('MikroTikDhcpTab.serverForm.pool')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-dhcp-pool"
                 value={serverForm.pool}
                 onChange={(e) => setServerForm((f) => ({ ...f, pool: e.target.value }))}
@@ -756,7 +763,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-dhcp-lease">{t('MikroTikDhcpTab.serverForm.leaseTime')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-dhcp-lease"
                 value={serverForm.leaseTime}
                 onChange={(e) => setServerForm((f) => ({ ...f, leaseTime: e.target.value }))}
@@ -774,11 +781,11 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setServerFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setServerFormOpen(false)}>
               {t('MikroTikDhcpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitServer}
+              type="submit"
               disabled={
                 createServerMut.isPending ||
                 updateServerMut.isPending ||
@@ -794,11 +801,12 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                 : t('MikroTikDhcpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       {/* Static mapping dialog */}
-      <Dialog open={staticFormOpen} onOpenChange={setStaticFormOpen}>
+      <Dialog open={staticFormOpen} onOpenChange={(o) => { if (!(createStaticMut.isPending || updateStaticMut.isPending)) setStaticFormOpen(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -810,6 +818,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
               {t('MikroTikDhcpTab.staticDialog.description')}
             </DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitStatic(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-static-addr">{t('MikroTikDhcpTab.staticForm.address')}</Label>
@@ -832,7 +841,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
             </div>
             <div className="space-y-2">
               <Label htmlFor="mikrotik-static-server">{t('MikroTikDhcpTab.staticForm.server')}</Label>
-              <Input
+              <Input verbatim
                 id="mikrotik-static-server"
                 value={staticForm.server}
                 onChange={(e) => setStaticForm((f) => ({ ...f, server: e.target.value }))}
@@ -850,11 +859,11 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setStaticFormOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setStaticFormOpen(false)}>
               {t('MikroTikDhcpTab.actions.cancel')}
             </Button>
             <Button
-              onClick={submitStatic}
+              type="submit"
               disabled={
                 createStaticMut.isPending ||
                 updateStaticMut.isPending ||
@@ -872,6 +881,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                 : t('MikroTikDhcpTab.actions.stageCreate')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

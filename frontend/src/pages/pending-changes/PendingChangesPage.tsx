@@ -11,6 +11,11 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { payloadForDisplay, stagedOperationKind } from '@/lib/stagedOperation';
+import { olderChangeFirst } from '@/lib/applyOrder';
+import { relativeTime } from '@/lib/relativeTime';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { statusText } from '@/lib/statusText';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Inbox,
@@ -71,18 +76,24 @@ import type { PendingChangeResponse } from '@/lib/api/gatewayCommon';
 // restart/disable/upgrade + client forget) — shared with the drawer so both
 // apply paths pass the apply-time ``confirmed`` flag the backend gate requires.
 import { isCatastrophic } from '@/components/gateways/PendingChangesDrawer';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { useGatewayScope } from '@/hooks/useGatewayScope';
+
+/** One list, no tabs: only the controller and site go in the address (see useGatewayScope). */
+const NO_TABS = ['changes'] as const;
 
 export default function PendingChangesPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
-  const [controllerId, setControllerId] = useState<string | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(selectedSiteId);
-  const [statusFilter, setStatusFilter] = useState<string>('pending');
+  const { controllerId, setControllerId, siteId, setSiteId } = useGatewayScope(NO_TABS);
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'pending');
   const [confirmApply, setConfirmApply] = useState<PendingChangeResponse | null>(
     null,
   );
   const { toast } = useToast();
   const qc = useQueryClient();
   const { t } = useTranslation('pendingChanges');
+  useMinuteTick(); // "held: made 10 minutes ago" keeps up with the clock
 
   const ready = controllerId && siteId;
 
@@ -102,8 +113,11 @@ export default function PendingChangesPage() {
       };
       const otherParams = { status: statusFilter };
       // allSettled (not all): one feature scope returning 403 (e.g. the
-      // operator lacks firewall rights) must not blank the whole queue.
-      // We merge only the fulfilled scopes and silently drop rejections.
+      // operator lacks firewall rights) must not blank the whole queue, so
+      // the fulfilled scopes are merged and a 403 is dropped silently. Any
+      // other failure is counted and shown (release gate 16): the page said
+      // "Inbox zero" while every source was failing. When no scope answers,
+      // the query fails and the page shows its error state.
       const settled = await Promise.allSettled([
         gatewayVpnApi.listPendingChanges(controllerId!, siteId!, vpnParams),
         gatewayFirmwareApi.listPendingChanges(controllerId!, siteId!, otherParams),
@@ -111,7 +125,11 @@ export default function PendingChangesPage() {
         gatewayFirewallApi.listPending(controllerId!, siteId!, otherParams),
         gatewayWifiApi.listPending(controllerId!, siteId!, otherParams),
       ]);
-      return settled
+      const rejected = settled.filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      );
+      if (rejected.length === settled.length) throw rejected[0].reason;
+      const items = settled
         .flatMap((r) =>
           r.status === 'fulfilled'
             ? ((r.value.data as PendingChangeResponse[]) ?? [])
@@ -121,6 +139,18 @@ export default function PendingChangesPage() {
           (a, b) =>
             new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
         );
+      const forbidden = rejected.filter(
+        (r) => (r.reason as { response?: { status?: number } })?.response?.status === 403,
+      ).length;
+      const unread = rejected.length - forbidden;
+      return {
+        items,
+        unread,
+        // A source the caller may not read (403) is not an error, but its changes are not in this list either.
+        forbidden,
+        answered: settled.length - rejected.length,
+        sources: settled.length,
+      };
     },
     enabled: !!ready,
     refetchInterval: 15_000,
@@ -147,7 +177,7 @@ export default function PendingChangesPage() {
     onError: (e) =>
       toast({
         title: t('PendingChangesPage.toasts.discardFailed.title'),
-        description: String((e as Error).message ?? e),
+        description: getApiErrorMessage(e),
         variant: 'destructive',
       }),
   });
@@ -195,7 +225,14 @@ export default function PendingChangesPage() {
     },
   });
 
-  const items = aggregateQuery.data ?? [];
+  const items = aggregateQuery.data?.items ?? [];
+  const unreadSources = aggregateQuery.data?.unread ?? 0;
+  const forbiddenSources = aggregateQuery.data?.forbidden ?? 0;
+  // "Inbox zero" only when every source answered: one the caller may not read (a 403)
+  // is not warned about, but it may hold changes all the same.
+  const everySourceAnswered =
+    aggregateQuery.data !== undefined &&
+    aggregateQuery.data.answered === aggregateQuery.data.sources;
 
   return (
     <div className="space-y-6">
@@ -220,7 +257,7 @@ export default function PendingChangesPage() {
               value={controllerId ?? ''}
               onValueChange={(v) => setControllerId(v || null)}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('PendingChangesPage.filter.controller')}>
                 <SelectValue
                   placeholder={t('PendingChangesPage.filter.chooseController')}
                 />
@@ -247,7 +284,7 @@ export default function PendingChangesPage() {
               {t('PendingChangesPage.filter.status')}
             </label>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('PendingChangesPage.filter.status')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -279,19 +316,23 @@ export default function PendingChangesPage() {
           <CardHeader className="flex flex-row items-center justify-between space-y-0">
             <div>
               <CardTitle className="text-base">
-                {items.length === 1
-                  ? t('PendingChangesPage.list.countOne', {
-                      count: items.length,
-                    })
-                  : t('PendingChangesPage.list.countOther', {
-                      count: items.length,
-                    })}
+                {/* A count only for a list that loaded: not the last one's after a
+                    failed refresh, nor a 0 before any answer. */}
+                {!aggregateQuery.isSuccess
+                  ? t('PendingChangesPage.header.title')
+                  : items.length === 1
+                    ? t('PendingChangesPage.list.countOne', {
+                        count: items.length,
+                      })
+                    : t('PendingChangesPage.list.countOther', {
+                        count: items.length,
+                      })}
               </CardTitle>
               <CardDescription>
                 {t('PendingChangesPage.list.gateNote')}
               </CardDescription>
             </div>
-            <Button
+            <Button aria-label={t('common:refresh')}
               variant="ghost"
               size="sm"
               onClick={() => aggregateQuery.refetch()}
@@ -300,12 +341,41 @@ export default function PendingChangesPage() {
             </Button>
           </CardHeader>
           <CardContent>
-            {aggregateQuery.isLoading ? (
-              <Skeleton className="h-32 w-full" />
+            {unreadSources > 0 && !aggregateQuery.isError ? (
+              <p role="alert" className="mb-3 text-sm text-warning">
+                {t('PendingChangesPage.errors.someSourcesFailed', {
+                  failed: unreadSources,
+                  total: aggregateQuery.data?.sources ?? unreadSources,
+                  count: aggregateQuery.data?.sources ?? unreadSources,
+                })}
+              </p>
+            ) : null}
+            {forbiddenSources > 0 && !aggregateQuery.isError ? (
+              <p role="status" className="mb-3 text-sm text-muted-foreground">
+                {t('PendingChangesPage.errors.someSourcesForbidden', {
+                  count: forbiddenSources,
+                  total: aggregateQuery.data?.sources ?? forbiddenSources,
+                })}
+              </p>
+            ) : null}
+            {aggregateQuery.isPending ? (
+              // Paused (offline) before its first answer, the query is neither loading
+              // nor failed: it has no answer, so the page claims nothing.
+              aggregateQuery.fetchStatus === 'paused' ? (
+                <EmptyState icon={Inbox} title={t('PendingChangesPage.empty.offline')} />
+              ) : (
+                <Skeleton className="h-32 w-full" />
+              )
             ) : aggregateQuery.isError ? (
               <ErrorState
                 message={t('PendingChangesPage.errors.loadFailed')}
                 onRetry={() => aggregateQuery.refetch()}
+              />
+            ) : items.length === 0 && !everySourceAnswered ? (
+              // Not "Inbox zero": a source that could not be read may hold changes.
+              <EmptyState
+                icon={Inbox}
+                title={t('PendingChangesPage.empty.noneInReadSources')}
               />
             ) : items.length === 0 ? (
               <EmptyState
@@ -345,8 +415,8 @@ export default function PendingChangesPage() {
                         {it.feature}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="capitalize">
-                          {it.operation}
+                        <Badge variant="outline">
+                          {t(`common:PendingChangesDrawer.operations.${stagedOperationKind(it.feature, it.operation)}`, { defaultValue: it.operation })}
                         </Badge>
                       </TableCell>
                       <TableCell className="max-w-[120px] truncate font-mono text-xs">
@@ -356,7 +426,7 @@ export default function PendingChangesPage() {
                         {it.notes ?? ''}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
-                        {new Date(it.created_at).toLocaleString()}
+                        {formatDateTime(new Date(it.created_at))}
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -377,10 +447,10 @@ export default function PendingChangesPage() {
                               : undefined
                           }
                         >
-                          {it.status}
+                          {statusText(t, it.status)}
                         </Badge>
                         {it.status === 'failed' && it.failure_reason ? (
-                          <div className="mt-1 max-w-[200px] truncate text-xs text-destructive">
+                          <div title={it.failure_reason} className="mt-1 max-w-[200px] truncate text-xs text-destructive">
                             {it.failure_reason}
                           </div>
                         ) : null}
@@ -393,19 +463,30 @@ export default function PendingChangesPage() {
                               variant="ghost"
                               onClick={() => discardMut.mutate(it.id)}
                               disabled={discardMut.isPending}
-                              title={t('PendingChangesPage.actions.discardTooltip')}
+                              aria-label={t('PendingChangesPage.actions.discardTooltip')} title={t('PendingChangesPage.actions.discardTooltip')}
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="default"
-                              onClick={() => setConfirmApply(it)}
-                              title={t('PendingChangesPage.actions.applyTooltip')}
-                            >
-                              <ShieldCheck className="mr-1 h-4 w-4" />
-                              {t('PendingChangesPage.actions.apply')}
-                            </Button>
+                            {(() => {
+                              // The backend refuses this apply while an older change to the same object waits.
+                              const heldBy = olderChangeFirst(it, items);
+                              const held = heldBy
+                                ? t('common:PendingChangesDrawer.change.heldBy', { when: relativeTime(new Date(heldBy.created_at), { style: 'long' }) })
+                                : null;
+                              return (
+                                <Button
+                                  size="sm"
+                                  variant="default"
+                                  onClick={() => setConfirmApply(it)}
+                                  disabled={heldBy !== null}
+                                  title={held ?? t('PendingChangesPage.actions.applyTooltip')}
+                                  aria-description={held ?? undefined}
+                                >
+                                  <ShieldCheck className="mr-1 h-4 w-4" />
+                                  {t('PendingChangesPage.actions.apply')}
+                                </Button>
+                              );
+                            })()}
                           </>
                         )}
                       </TableCell>
@@ -434,7 +515,7 @@ export default function PendingChangesPage() {
           </AlertDialogHeader>
           {confirmApply && (
             <pre className="max-h-48 overflow-auto rounded-md border bg-muted p-3 text-xs">
-              {JSON.stringify(confirmApply.payload, null, 2)}
+              {JSON.stringify(payloadForDisplay(confirmApply.payload), null, 2)}
             </pre>
           )}
           <AlertDialogFooter>
@@ -465,7 +546,7 @@ function SitePicker({
   const { t } = useTranslation('pendingChanges');
   return (
     <Select value={siteId ?? ''} onValueChange={(v) => onChange(v || null)}>
-      <SelectTrigger>
+      <SelectTrigger aria-label={t('PendingChangesPage.filter.site')}>
         <SelectValue
           placeholder={t('PendingChangesPage.filter.chooseSite')}
         />

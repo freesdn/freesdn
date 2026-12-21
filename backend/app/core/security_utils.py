@@ -479,10 +479,14 @@ async def safe_http_request(
     # Imported here, as httpx was, so importing this module stays light.
     from app.core.http_client import build_async_client
 
+    # The request asks the address the name resolved to, so a redirect naming the
+    # host is no redirect on the request's origin: one not followed is the answer, as
+    # it was before S13 (a webhook, a notification, a discovery probe read its status).
     async with build_async_client(
         timeout=timeout,
         verify=verify_tls,
         follow_redirects=follow_redirects,
+        observe_redirects=not follow_redirects,
     ) as client:
         if download_to is not None:
             if max_response_bytes is None or max_response_bytes <= 0:
@@ -634,6 +638,10 @@ def resolve_and_pin_host(host: str, *, allow_private: bool = True) -> str:
     raise ValueError(f"Target host '{host}' did not resolve to any allowed IP")
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+
+
 def is_ssrf_blocked_ip(ip_str: str) -> bool:
     """True if ``ip_str`` is an SSRF-unsafe target.
 
@@ -657,9 +665,16 @@ def is_ssrf_blocked_ip(ip_str: str) -> bool:
         return False
     # Normalize an IPv4-mapped IPv6 address to its embedded IPv4 so the mapped
     # form can't evade the metadata set / the v4 loopback+link-local checks.
-    mapped = getattr(ipobj, "ipv4_mapped", None)
-    if mapped is not None:
-        ipobj = mapped
+    # NAT64 (64:ff9b::/96) and 6to4 (2002::/16) spellings reach an IPv4 address
+    # too and are judged as it; the NAT64 local-use prefix (64:ff9b:1::/48)
+    # places it where the network chooses, so it is blocked (E76, as the agent).
+    if isinstance(ipobj, ipaddress.IPv6Address):
+        if ipobj in _NAT64_LOCAL:
+            return True
+        if ipobj in _NAT64:
+            ipobj = ipaddress.IPv4Address(int(ipobj) & 0xFFFFFFFF)
+        else:
+            ipobj = ipobj.ipv4_mapped or ipobj.sixtofour or ipobj
     if str(ipobj) in _METADATA_IPS:
         return True
     return bool(

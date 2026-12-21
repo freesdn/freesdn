@@ -34,11 +34,17 @@ import logging
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
-from urllib.parse import quote, urlparse, urlunparse
+from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunparse, urlunsplit
 
 import httpx
 
-from app.adapters.apply_context import FORCE_DOES_NOT_LIFT_READ_ONLY, read_only_refuses_write
+from app.adapters.apply_context import (
+    FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_read,
+    count_device_write,
+    is_ptz_stop,
+    read_only_refuses_write,
+)
 from app.adapters.base import (
     AdapterManifest,
     AdapterResult,
@@ -61,6 +67,7 @@ from app.adapters.onvif.profiles import (
     parse_services_response,
 )
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -95,22 +102,26 @@ def _is_adapter_read_only() -> bool:
     return is_adapter_read_only()
 
 
-# Live operator controls that change no stored camera configuration; they keep
-# working in read-only mode when the caller passes force=True, mirroring the
-# Hikvision adapter. Reboot, saving/deleting presets and image settings are
-# refused while read-only is on. Must match the ``action`` strings exactly.
-_OPERATIONAL_ACTIONS: frozenset[str] = frozenset({"PTZ control", "goto preset"})
+# Live device actions: never part of a staged apply, so an apply window does not open
+# them while read-only mode is on (a config write inside an approved apply finishes as
+# staged). Must match the ``action`` strings exactly.
+_LIVE_ACTIONS: frozenset[str] = frozenset({"PTZ control", "goto preset"})
 
 
 def _enforce_read_only(*, force: bool, action: str) -> None:
-    """Raise ``AdapterReadOnlyError`` when the write would mutate device state.
+    """Raise ``AdapterReadOnlyError`` while read-only mode is on.
 
-    Centralised so the message + behaviour stay in sync across the ONVIF
-    write methods, mirroring the Hikvision adapter's gate exactly.
+    Centralised so the message + behaviour stay in sync across the ONVIF write
+    methods, mirroring the Hikvision adapter's gate exactly: every device action is
+    refused, PTZ moves and presets too (owner, 2026-12-12); ``force=True`` never
+    lifts read-only mode.
     """
-    if force and action in _OPERATIONAL_ACTIONS:
+    if action == "PTZ stop":
+        # The one live action read-only mode lets through (owner, 2026-12-17 night):
+        # a stop ends a move started before the switch, and changes nothing lasting.
         return
-    if read_only_refuses_write(_is_adapter_read_only()):
+    read_only = _is_adapter_read_only()
+    if read_only if action in _LIVE_ACTIONS else read_only_refuses_write(read_only):
         raise AdapterReadOnlyError(
             f"ADAPTER_READ_ONLY is set — ONVIF {action} refused. "
             "Set ADAPTER_READ_ONLY=false in the environment AND pass "
@@ -122,6 +133,37 @@ def _enforce_read_only(*, force: bool, action: str) -> None:
 # ═══════════════════════════════════════════════════════════════════════════════
 # Helpers
 # ═══════════════════════════════════════════════════════════════════════════════
+
+# ONVIF's cell motion detection: the rule (rule engine) and its module (analytics engine).
+_CELL_RULE = "CellMotionDetector"
+_CELL_ENGINE = "CellMotionEngine"
+
+
+def _local_name(value: Any) -> str:
+    """A QName's local part, however zeep hands it over (``tt:X``, ``{ns}X`` or ``X``)."""
+    return str(value or "").rsplit("}", 1)[-1].rsplit(":", 1)[-1]
+
+
+def _not_implemented(exc: BaseException) -> bool:
+    """The device answered that it does not implement the operation (the ONVIF fault
+    ``ter:ActionNotSupported``). A timeout, a refused login or another fault is no
+    such answer."""
+    try:
+        from zeep.exceptions import Fault
+    except ImportError:  # pragma: no cover - onvif-zeep is a dependency
+        return False
+    if not isinstance(exc, Fault):
+        return False
+    codes = [exc.code, *(exc.subcodes or [])]
+    return any(_local_name(getattr(c, "localname", c)) == "ActionNotSupported" for c in codes)
+
+
+def _simple_items(config: Any) -> dict[str, str]:
+    """An analytics rule's or module's SimpleItem parameters, name -> value."""
+    params = getattr(config, "Parameters", None)
+    items = getattr(params, "SimpleItem", None) or []
+    return {_safe_str(getattr(i, "Name", "")): _safe_str(getattr(i, "Value", "")) for i in items}
+
 
 _ONVIF_SERVICES = frozenset(
     {
@@ -144,6 +186,15 @@ def _safe_str(value: Any, default: str = "") -> str:
     if value is None:
         return default
     return str(value).strip() or default
+
+
+def _profile_source_token(profile: Any) -> str:
+    """The token of the video source a media profile shows (Media1 names it in the
+    profile's VideoSourceConfiguration, Media2 in its Configurations), or ""."""
+    vsc = getattr(profile, "VideoSourceConfiguration", None)
+    if vsc is None:
+        vsc = getattr(getattr(profile, "Configurations", None), "VideoSource", None)
+    return _safe_str(getattr(vsc, "SourceToken", None)) if vsc is not None else ""
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -187,6 +238,114 @@ def _rewrite_uri_host(uri: str, host: str, port: int | None = None) -> str:
 # ═══════════════════════════════════════════════════════════════════════════════
 # ONVIFAdapter
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+class OnvifRedirectRefused(Exception):
+    """A camera answered a SOAP call with a redirect to another host, scheme or port;
+    it was not followed (S13-1). The call has no answer of its own."""
+
+
+def _on_camera_host(url: str, host: str) -> str:
+    """``url`` on the camera's own ``host``: its scheme, port and path kept, any login
+    dropped. The service addresses a camera reports (GetCapabilities' XAddrs, a pull
+    point's address) are its own word, and onvif-zeep calls them as given: one naming
+    another host sent FreeSDN's SOAP calls, their WS-Security login included, to that
+    host (N4 of the 2026-12-12 security review)."""
+    parts = urlsplit(url)
+    own = host.strip().strip("[]").lower()
+    if (parts.hostname or "").lower() == own and "@" not in parts.netloc:
+        return url
+    try:
+        port = parts.port
+    except ValueError:  # an unreadable port: the scheme's own
+        port = None
+    netloc = url_host(host.strip())
+    if port:
+        netloc += f":{port}"
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
+def _drop_url_login(request: Any, own_login: bool) -> None:
+    """Take off ``request`` the Basic login requests made of the userinfo in its URL.
+
+    A service address the camera reports can carry a login; requests turns it into an
+    Authorization header when the session has no login of its own, and the header
+    stayed on the call once its URL was moved to the camera's host without it (12-17
+    evening logic review, Medium). A header the session's own login (``own_login``)
+    made is kept: told apart by its value, one equal to the URL's login went too, and a
+    camera that needs it answered 401 (12-18 review, Medium)."""
+    from requests.utils import get_auth_from_url
+
+    if own_login or not any(get_auth_from_url(request.url)):
+        return
+    request.headers.pop("Authorization", None)
+
+
+def same_origin_soap_session(camera_host: str | None = None) -> Any:
+    """A requests session for zeep that follows a redirect only on its own origin.
+
+    zeep's own session follows a camera's redirect anywhere, so a camera, or whatever
+    answers at its address, could send the next SOAP call, its WS-Security login
+    included, to another host on FreeSDN's network and have that host's answer read as
+    the camera's (S13-1). The rule is S13's for httpx and aiohttp
+    (``app.core.http_client``): the same scheme, host and port, or the upgrade from
+    HTTP to HTTPS on the same host. The host a refused redirect names is not logged or
+    told: a location can carry credentials.
+
+    With ``camera_host``, every call goes to that host (:func:`_on_camera_host`),
+    whatever address the camera reported for the service.
+    """
+    import requests
+
+    def port(url: Any) -> int | None:
+        return url.port or {"http": 80, "https": 443}.get(url.scheme)
+
+    class _SameOriginSession(requests.Session):
+        _moved = False
+
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            if camera_host is not None:
+                pinned = _on_camera_host(request.url, camera_host)
+                if pinned != request.url and not self._moved:
+                    # Once per session, and quietly: a camera added by host name
+                    # reports its address in every one. The address it named is
+                    # not logged (a URL can carry a login).
+                    self._moved = True
+                    logger.debug(
+                        "ONVIF: %s reported a service address on another host; its "
+                        "own host is used",
+                        camera_host,
+                    )
+                if pinned != request.url:
+                    _drop_url_login(request, self.auth is not None)
+                request.url = pinned
+            return super().send(request, **kwargs)
+
+        def get_redirect_target(self, resp: Any) -> Any:
+            target = super().get_redirect_target(resp)
+            if target is None:
+                return None
+            here = urlsplit(resp.url)
+            try:
+                there = urlsplit(urljoin(resp.url, target))
+                same_host = (there.hostname or "").lower() == (here.hostname or "").lower()
+                if same_host and (
+                    (there.scheme, port(there)) == (here.scheme, port(here))
+                    or (here.scheme == "http" and there.scheme == "https")
+                ):
+                    return target
+            except ValueError:  # a location with no readable port is no place to go
+                pass
+            logger.warning(
+                "ONVIF: a redirect from %s to another host, scheme or port was not followed",
+                here.hostname,
+            )
+            raise OnvifRedirectRefused(
+                f"{here.hostname} answered with a redirect to another host, scheme or port; "
+                "it was not followed"
+            )
+
+    return _SameOriginSession()
 
 
 class ONVIFAdapter(BaseAdapter):
@@ -297,11 +456,23 @@ class ONVIFAdapter(BaseAdapter):
         self._recording_service: Any = None
         self._search_service: Any = None
         self._replay_service: Any = None
+        self._analytics_service: Any = None
+        # analytics.wsdl's rule engine binding (GetRules), which onvif-zeep never builds
+        self._rule_engine_service: Any = None
 
         # Media profile cache
         self._profiles: list[Any] = []
         self._profile_token: str = ""
         self._sub_profile_token: str = ""
+        # The video source tokens in GetVideoSources order, as get_channels numbers an
+        # NVR's channels; None while unread.
+        self._source_tokens: list[str] | None = None
+        # The last source read failed: no channel is known until one succeeds.
+        self._sources_unreadable = False
+        # The device answered that it has no source list: channels are its profiles.
+        self._no_source_list = False
+        # profile token -> the stream address the camera reported (no login in it)
+        self._stream_uris: dict[str, str] = {}
 
         # httpx client for snapshot downloads
         self._http: httpx.AsyncClient | None = None
@@ -369,8 +540,9 @@ class ONVIFAdapter(BaseAdapter):
             # 2. Detect capabilities / services
             await self._detect_capabilities()
 
-            # 3. Cache media profiles
+            # 3. Cache media profiles, and the camera's own stream addresses
             await self._cache_media_profiles()
+            await self._cache_stream_uris()
 
             # 4. Create httpx client for snapshots
             self._http = build_async_client(
@@ -457,11 +629,33 @@ class ONVIFAdapter(BaseAdapter):
         self._recording_service = None
         self._search_service = None
         self._replay_service = None
+        self._analytics_service = None
+        self._rule_engine_service = None
         self._profiles = []
+        self._source_tokens = None
+        self._sources_unreadable = False
+        self._no_source_list = False
 
     # =========================================================================
     # ONVIF Client Helpers
     # =========================================================================
+
+    def _soap_transport(self) -> Any:
+        """zeep's transport for the camera: bounded connect and call times, one
+        connection per call, and a session that follows a redirect only on its own
+        origin and sends every call to the camera's host
+        (:func:`same_origin_soap_session`)."""
+        from zeep.transports import Transport
+
+        transport = Transport(
+            session=same_origin_soap_session(self.host), timeout=10, operation_timeout=30
+        )
+        # One TCP connection per SOAP call. The older lab camera (DS-2CD2183G0-I,
+        # V5.6.821) drops a kept-alive connection without answering about once in
+        # twelve connects (RemoteDisconnected), and requests does not retry a POST,
+        # so the call failed; with "Connection: close" 0 of 36 failed (2026-12-09).
+        transport.session.headers["Connection"] = "close"
+        return transport
 
     async def _create_onvif_camera(self) -> Any:
         """Create and update an ONVIFCamera client."""
@@ -487,17 +681,12 @@ class ONVIFAdapter(BaseAdapter):
         #   - XXE / external-entity expansion is already blocked: zeep 4.3.2's
         #     loader parses with resolve_entities=False (verified), so a hostile
         #     SOAP body can't pull external entities / billion-laughs via DTD.
-        #   - The remaining risk is a slow-loris / hung-read DoS, so we inject a
-        #     zeep Transport with explicit connect + operation timeouts (the
-        #     default onvif-zeep client has none). Best-effort: fall back to the
-        #     default transport if zeep's API shape differs, so connectivity to
-        #     real cameras is never broken by this hardening.
-        try:
-            from zeep.transports import Transport
-
-            kwargs["transport"] = Transport(timeout=10, operation_timeout=30)
-        except Exception:  # pragma: no cover - defensive
-            logger.debug("ONVIF: could not build a bounded zeep Transport; using default")
+        #   - A slow-loris / hung-read DoS: the zeep Transport has explicit connect
+        #     and operation timeouts (the default onvif-zeep client has none).
+        #   - A redirect off the camera's origin is not followed (S13-1).
+        # No fallback to zeep's default transport: that one follows a redirect
+        # anywhere, so a transport that cannot be built fails the connect.
+        kwargs["transport"] = self._soap_transport()
 
         cam = ONVIFCamera(**kwargs)
 
@@ -516,9 +705,21 @@ class ONVIFAdapter(BaseAdapter):
 
         onvif-zeep service methods are synchronous (zeep uses requests
         under the hood).  Wrapping them here keeps the adapter fully async.
+
+        A read that fails before the staged apply it serves sent any write is marked
+        as such (``count_device_read``): its timeout left nothing unknown.
         """
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, func, *args)
+        return await count_device_read(loop.run_in_executor(None, func, *args))
+
+    async def _write_in_executor(self, func: Any, *args: Any) -> Any:
+        """``_run_in_executor`` for a call that changes the camera, counted for the
+        staged apply that sends it (``count_device_write``; a SOAP fault is the
+        camera's refusal). Camera writes were not counted, and the adapter answers a
+        failed one with a result, so a preset save whose answer timed out was recorded
+        failed (row 142)."""
+        loop = asyncio.get_running_loop()
+        return await count_device_write(loop.run_in_executor(None, func, *args))
 
     async def _get_service(self, service_name: str) -> Any:
         """Get or create an ONVIF service proxy by name."""
@@ -657,6 +858,11 @@ class ONVIFAdapter(BaseAdapter):
                         len(self._profiles),
                         self._profile_token,
                     )
+                    # Always: profiles that all name source A do not show a single
+                    # camera. Sources B, A with no profile of B, get_channels shows B as
+                    # channel 1, and a new adapter (a PTZ request's) that skipped the
+                    # read sent channel 1's command to A.
+                    await self._read_source_tokens()
                     # Detect PTZ support from profiles
                     for profile in self._profiles:
                         if hasattr(profile, "PTZConfiguration") and profile.PTZConfiguration:
@@ -1054,10 +1260,16 @@ class ONVIFAdapter(BaseAdapter):
         profile_token = self._resolve_profile_token(channel, stream)
         if not profile_token:
             # Fallback: generic RTSP path
-            return f"rtsp://***:***@{self.host}:554/stream{channel}"
+            return f"rtsp://***:***@{url_host(self.host)}:554/stream{channel}"
 
-        # For the synchronous call path, return the constructed URL
-        return f"rtsp://***:***@{self.host}:554/onvif/profile/{profile_token}"
+        reported = self._stream_uris.get(profile_token)
+        if reported:
+            # The camera's own address (connect() asked for it), login masked.
+            parts = urlsplit(reported)
+            return urlunsplit(parts._replace(netloc=f"***:***@{parts.netloc}"))
+
+        # The camera gave no address: a guess at the common ONVIF path.
+        return f"rtsp://***:***@{url_host(self.host)}:554/onvif/profile/{profile_token}"
 
     async def get_stream_url(
         self,
@@ -1076,8 +1288,14 @@ class ONVIFAdapter(BaseAdapter):
         profile_token = self._resolve_profile_token(channel, stream)
         if not profile_token:
             return ""
+        return await self._camera_stream_uri(profile_token) or self.get_rtsp_url(
+            device_id, channel, stream
+        )
 
-        # Try Media2
+    async def _camera_stream_uri(self, profile_token: str) -> str:
+        """The RTSP address the camera reports for a profile, its host set to the one
+        FreeSDN reaches it at and any login dropped; "" when it reports none."""
+        uri = ""
         if self._media2_service:
             try:
                 params = self._media2_service.create_type("GetStreamUri")
@@ -1085,30 +1303,32 @@ class ONVIFAdapter(BaseAdapter):
                 params.ProfileToken = profile_token
                 result = await self._run_in_executor(self._media2_service.GetStreamUri, params)
                 uri = _safe_str(result)
-                if uri:
-                    return _rewrite_uri_host(uri, self.host)
             except Exception as exc:
                 logger.debug("Media2 GetStreamUri failed: %s", exc)
-
-        # Fallback to Media1
-        if self._media_service:
+        if not uri and self._media_service:
             try:
-                params = self._media_service.create_type("GetStreamUri")
-                params.ProfileToken = profile_token
-                stream_setup = self._media_service.create_type("StreamSetup")
-                stream_setup.Stream = "RTP-Unicast"
-                transport = self._media_service.create_type("Transport")
-                transport.Protocol = "RTSP"
-                stream_setup.Transport = transport
-                params.StreamSetup = stream_setup
+                # StreamSetup and Transport are types of ONVIF's schema namespace, not of
+                # the media service's, so they go as plain data (create_type("StreamSetup")
+                # raised LookupError on every Media1 camera: the address was always a guess).
+                params = {
+                    "ProfileToken": profile_token,
+                    "StreamSetup": {"Stream": "RTP-Unicast", "Transport": {"Protocol": "RTSP"}},
+                }
                 result = await self._run_in_executor(self._media_service.GetStreamUri, params)
                 uri = _safe_str(getattr(result, "Uri", result))
-                if uri:
-                    return _rewrite_uri_host(uri, self.host)
             except Exception as exc:
                 logger.debug("Media GetStreamUri failed: %s", exc)
+        address = _rewrite_uri_host(uri, self.host) if uri else ""
+        if address:
+            self._stream_uris[profile_token] = address
+        return address
 
-        return self.get_rtsp_url(device_id, channel, stream)
+    async def _cache_stream_uris(self) -> None:
+        """Ask the camera for the main and sub stream addresses (best effort: a camera
+        that will not say keeps the guessed path)."""
+        for token in dict.fromkeys((self._profile_token, self._sub_profile_token)):
+            if token:
+                await self._camera_stream_uri(token)
 
     # =========================================================================
     # PTZ Control
@@ -1134,7 +1354,10 @@ class ONVIFAdapter(BaseAdapter):
             channel: Optional channel override.
             force: Opt in to the live write under ADAPTER_READ_ONLY.
         """
-        _enforce_read_only(force=force, action="PTZ control")
+        if is_ptz_stop(action):
+            _enforce_read_only(force=force, action="PTZ stop")
+        else:
+            _enforce_read_only(force=force, action="PTZ control")
         if not self._connected:
             await self.connect()
 
@@ -1177,7 +1400,7 @@ class ONVIFAdapter(BaseAdapter):
                 params.ProfileToken = profile_token
                 params.PanTilt = True
                 params.Zoom = True
-                await self._run_in_executor(ptz.Stop, params)
+                await self._write_in_executor(ptz.Stop, params)
             else:
                 params = ptz.create_type("ContinuousMove")
                 params.ProfileToken = profile_token
@@ -1195,7 +1418,7 @@ class ONVIFAdapter(BaseAdapter):
                 params.Velocity = velocity
                 # Auto-stop after 5 seconds if client doesn't send stop
                 params.Timeout = "PT5S"
-                await self._run_in_executor(ptz.ContinuousMove, params)
+                await self._write_in_executor(ptz.ContinuousMove, params)
 
             return AdapterResult.ok({"action": action, "speed": speed})
         except AdapterError:
@@ -1280,7 +1503,7 @@ class ONVIFAdapter(BaseAdapter):
             params = ptz.create_type("GotoPreset")
             params.ProfileToken = profile_token
             params.PresetToken = str(preset)
-            await self._run_in_executor(ptz.GotoPreset, params)
+            await self._write_in_executor(ptz.GotoPreset, params)
             return AdapterResult.ok({"preset": preset})
         except Exception as exc:
             logger.error("Goto preset failed for %s: %s", self.host, exc)
@@ -1314,7 +1537,7 @@ class ONVIFAdapter(BaseAdapter):
             params.PresetToken = str(preset)
             if name:
                 params.PresetName = name
-            result = await self._run_in_executor(ptz.SetPreset, params)
+            result = await self._write_in_executor(ptz.SetPreset, params)
             return AdapterResult.ok(
                 {
                     "preset": str(preset),
@@ -1351,7 +1574,7 @@ class ONVIFAdapter(BaseAdapter):
             params = ptz.create_type("RemovePreset")
             params.ProfileToken = profile_token
             params.PresetToken = str(preset)
-            await self._run_in_executor(ptz.RemovePreset, params)
+            await self._write_in_executor(ptz.RemovePreset, params)
             return AdapterResult.ok({"deleted": str(preset)})
         except Exception as exc:
             logger.error("Delete preset failed for %s: %s", self.host, exc)
@@ -1449,10 +1672,6 @@ class ONVIFAdapter(BaseAdapter):
             return {"success": False, "error": "No video source found"}
 
         try:
-            params = imaging.create_type("SetImagingSettings")
-            params.VideoSourceToken = source_token
-
-            img_settings = imaging.create_type("ImagingSettings20")
 
             def _clamp_img(val: Any, lo: float = 0.0, hi: float = 100.0) -> float:
                 v = float(val)
@@ -1460,18 +1679,23 @@ class ONVIFAdapter(BaseAdapter):
                     raise ValueError("non-finite imaging value")
                 return max(lo, min(hi, v))
 
-            if "brightness" in settings:
-                img_settings.Brightness = _clamp_img(settings["brightness"])
-            if "contrast" in settings:
-                img_settings.Contrast = _clamp_img(settings["contrast"])
-            if "saturation" in settings:
-                img_settings.ColorSaturation = _clamp_img(settings["saturation"])
-            if "sharpness" in settings:
-                img_settings.Sharpness = _clamp_img(settings["sharpness"])
-
-            params.ImagingSettings = img_settings
-            await self._run_in_executor(imaging.SetImagingSettings, params)
-
+            # ImagingSettings20 is a type of ONVIF's schema namespace, not of the imaging
+            # service's: create_type("ImagingSettings20") raised LookupError, so this write
+            # never reached a camera (found on both lab cameras, 2026-12-09). Plain data
+            # with only the levels asked for; the camera keeps the rest.
+            img_settings: dict[str, float] = {}
+            for key, element in (
+                ("brightness", "Brightness"),
+                ("contrast", "Contrast"),
+                ("saturation", "ColorSaturation"),
+                ("sharpness", "Sharpness"),
+            ):
+                if settings.get(key) is not None:
+                    img_settings[element] = _clamp_img(settings[key])
+            if not img_settings:
+                return {"success": False, "error": "No image level to change"}
+            params = {"VideoSourceToken": source_token, "ImagingSettings": img_settings}
+            await self._write_in_executor(imaging.SetImagingSettings, params)
             return {"success": True}
         except Exception as exc:
             logger.error("set_image_settings failed for %s: %s", self.host, exc)
@@ -1638,7 +1862,7 @@ class ONVIFAdapter(BaseAdapter):
         """Build a playback RTSP URL (generic ONVIF pattern)."""
         profile_token = self._resolve_profile_token(channel)
         return (
-            f"rtsp://***:***@{self.host}:554/"
+            f"rtsp://***:***@{url_host(self.host)}:554/"
             f"onvif/replay?profile={profile_token}"
             f"&starttime={start_time}&endtime={end_time}"
         )
@@ -1784,6 +2008,12 @@ class ONVIFAdapter(BaseAdapter):
         try:
             if self._media_service:
                 sources = await self._run_in_executor(self._media_service.GetVideoSources)
+                # The commands number channels from this same list.
+                self._source_tokens = [
+                    _safe_str(getattr(src, "token", "")) for src in sources or []
+                ]
+                self._sources_unreadable = False
+                self._no_source_list = False
                 for idx, src in enumerate(sources or []):
                     ch: dict[str, Any] = {
                         "id": idx + 1,
@@ -1813,34 +2043,56 @@ class ONVIFAdapter(BaseAdapter):
                     return channels
         except Exception as exc:
             logger.debug("Video source enumeration failed: %s", exc)
+            if self._media_service is not None and _not_implemented(exc):
+                # No source list on this device: its channels are its profiles, for
+                # this list and the commands alike (_number_by_profile).
+                self._number_by_profile()
+                return [self._profile_channel(i, p) for i, p in enumerate(self._profiles)]
+            # The list below is numbered by profile, not by the source order an
+            # earlier read cached: a command must not count channels that order, or
+            # channel 1 shown here reaches another camera. No command has a
+            # channel until the sources are read again, whatever the profiles name: on
+            # an NVR listing B, A over profiles of A, channel 1 went to A.
+            self._source_tokens = None
+            self._sources_unreadable = self._media_service is not None
+            self._no_source_list = False
+            if self._sources_unreadable:
+                # No list either. Numbered by profile here, channel 1 of profiles that
+                # name A only was A, and a new adapter that read the sources B, A sent
+                # that channel's command to B (High). A channel listed is
+                # numbered as the commands number it, and with the sources unread they
+                # number none: a list by profile could change with the next read.
+                raise AdapterConnectionError(
+                    "The video sources could not be read; no channel is listed until they can be",
+                    adapter_id="onvif",
+                ) from exc
 
         # Fallback: use media profiles directly
-        for idx, profile in enumerate(self._profiles):
-            ch = {
-                "id": idx + 1,
-                "profile_token": _safe_str(profile.token),
-                "name": _safe_str(getattr(profile, "Name", f"Profile {idx + 1}")),
-                "online": True,
-            }
+        return [self._profile_channel(idx, profile) for idx, profile in enumerate(self._profiles)]
 
-            vsc = getattr(profile, "VideoSourceConfiguration", None)
-            if vsc:
-                ch["source_token"] = _safe_str(getattr(vsc, "SourceToken", ""))
+    @staticmethod
+    def _profile_channel(idx: int, profile: Any) -> dict[str, Any]:
+        """The channel list's entry for a profile shown as channel ``idx + 1``."""
+        ch: dict[str, Any] = {
+            "id": idx + 1,
+            "profile_token": _safe_str(profile.token),
+            "name": _safe_str(getattr(profile, "Name", f"Profile {idx + 1}")),
+            "online": True,
+        }
 
-            vec = getattr(profile, "VideoEncoderConfiguration", None)
-            if vec:
-                res = getattr(vec, "Resolution", None)
-                if res:
-                    ch["resolution_width"] = _safe_int(getattr(res, "Width", 0))
-                    ch["resolution_height"] = _safe_int(getattr(res, "Height", 0))
-                ch["encoding"] = _safe_str(getattr(vec, "Encoding", ""))
-                ch["bitrate"] = _safe_int(
-                    getattr(getattr(vec, "RateControl", None), "BitrateLimit", 0)
-                )
+        vsc = getattr(profile, "VideoSourceConfiguration", None)
+        if vsc:
+            ch["source_token"] = _safe_str(getattr(vsc, "SourceToken", ""))
 
-            channels.append(ch)
-
-        return channels
+        vec = getattr(profile, "VideoEncoderConfiguration", None)
+        if vec:
+            res = getattr(vec, "Resolution", None)
+            if res:
+                ch["resolution_width"] = _safe_int(getattr(res, "Width", 0))
+                ch["resolution_height"] = _safe_int(getattr(res, "Height", 0))
+            ch["encoding"] = _safe_str(getattr(vec, "Encoding", ""))
+            ch["bitrate"] = _safe_int(getattr(getattr(vec, "RateControl", None), "BitrateLimit", 0))
+        return ch
 
     async def get_channel_capabilities(
         self,
@@ -1894,7 +2146,7 @@ class ONVIFAdapter(BaseAdapter):
             await self.connect()
 
         try:
-            message = await self._run_in_executor(self._cam.devicemgmt.SystemReboot)
+            message = await self._write_in_executor(self._cam.devicemgmt.SystemReboot)
             return AdapterResult.ok(
                 {
                     "action": "reboot",
@@ -1925,10 +2177,12 @@ class ONVIFAdapter(BaseAdapter):
             if self._media2_service:
                 osds = await self._run_in_executor(self._media2_service.GetOSDs, {})
             elif self._media_service:
-                # Media1 uses GetOSDs with OSDToken
+                # Media1: GetOSDs takes the profile's video source CONFIGURATION token
+                # (the profile token got "The requested configuration does not exist").
                 try:
                     osds = await self._run_in_executor(
-                        self._media_service.GetOSDs, {"ConfigurationToken": self._profile_token}
+                        self._media_service.GetOSDs,
+                        {"ConfigurationToken": self._video_source_config_token(channel or 1)},
                     )
                 except Exception:
                     return {"error": "OSD query not supported by this camera"}
@@ -1968,51 +2222,243 @@ class ONVIFAdapter(BaseAdapter):
     # Motion Detection (via Analytics / Events)
     # =========================================================================
 
-    async def get_motion_detection(self, channel: int = 1) -> dict[str, Any]:
-        """
-        Get motion detection configuration.
+    async def _rule_engine(self) -> Any:
+        """The analytics service's rule engine (``GetRules``, ``ModifyRules``).
 
-        ONVIF motion detection is typically configured through analytics
-        rules or via vendor extensions.  This provides the best-effort
-        status via event properties.
+        analytics.wsdl defines two bindings at the same address, the analytics engine
+        and the rule engine; onvif-zeep builds only the first. This builds the second
+        from the library's own definition of the analytics service, with the camera's
+        login, clock offset and transport (one connection per call, 7185f5b2e).
+        """
+        if not self._cam:
+            raise AdapterConnectionError("Not connected — call connect() first", adapter_id="onvif")
+        if self._rule_engine_service is not None:
+            return self._rule_engine_service
+        from onvif.client import ONVIFService
+
+        cam = self._cam
+
+        def _build() -> Any:
+            xaddr, wsdl, binding = cam.get_definition("analytics")
+            return ONVIFService(
+                xaddr,
+                cam.user,
+                cam.passwd,
+                wsdl,
+                cam.encrypt,
+                cam.daemon,
+                no_cache=cam.no_cache,
+                dt_diff=cam.dt_diff,
+                binding_name=binding.replace("AnalyticsEngineBinding", "RuleEngineBinding"),
+                transport=cam.transport,
+            )
+
+        self._rule_engine_service = await self._run_in_executor(_build)
+        return self._rule_engine_service
+
+    def _analytics_config_token(self, channel: int = 1) -> str:
+        """The token of the VideoAnalyticsConfiguration in the channel's profile: what the
+        analytics and rule engine calls take (the profile token is refused)."""
+        profile_token = self._resolve_profile_token(channel)
+        for profile in self._profiles:
+            if _safe_str(getattr(profile, "token", "")) == profile_token:
+                vac = getattr(profile, "VideoAnalyticsConfiguration", None)
+                if vac is not None:
+                    return _safe_str(getattr(vac, "token", ""))
+        return ""
+
+    async def get_motion_detection(self, channel: int = 1) -> dict[str, Any]:
+        """Motion detection as the camera's ONVIF analytics hold it.
+
+        The cell motion detector rule (``tt:CellMotionDetector``, rule engine) and the
+        cell motion engine module (``tt:CellMotionEngine``, analytics engine) of the
+        channel's analytics configuration. ONVIF has no on/off switch for it: on both lab
+        Hikvision cameras the rule stays when motion detection is switched off and the
+        module's sensitivity then reads 0 (2026-12-09), so ``enabled`` is the rule
+        present with a sensitivity above 0, and ``sensitivity_level`` is the module's
+        own value (it follows the camera's level). ``grid_map`` stays None: ONVIF's cell
+        map is not the hex grid the cameras API carries.
+
+        This used to ask the analytics engine for ``GetRules`` (a rule engine operation)
+        with the profile token and swallow the error, so every ONVIF camera read "not
+        supported" and the cameras API showed motion off with no level.
         """
         if not self._connected:
             await self.connect()
+        what = "Motion detection is not offered by this camera over ONVIF"
+        if not self._onvif_caps.has_analytics:
+            return {"error": what, "unsupported": "no ONVIF analytics service"}
+        token = self._analytics_config_token(channel)
+        if not token:
+            return {"error": what, "unsupported": "no video analytics configuration"}
+        try:
+            rule_engine = await self._rule_engine()
+            rules = await self._run_in_executor(rule_engine.GetRules, token) or []
+            analytics = await self._get_service("analytics")
+            modules = (
+                await self._run_in_executor(analytics.GetAnalyticsModules, token) or []
+                if analytics
+                else []
+            )
+        except Exception as exc:
+            logger.error("get_motion_detection failed for %s: %s", self.host, exc)
+            return {"error": "Failed to read the camera's motion rules"}
 
-        result: dict[str, Any] = {"channel": channel, "supported": False}
-
-        if self._onvif_caps.has_analytics:
-            try:
-                analytics = await self._get_service("analytics")
-                if analytics:
-                    rules = await self._run_in_executor(
-                        analytics.GetRules,
-                        self._resolve_profile_token(channel),
-                    )
-                    for rule in rules or []:
-                        rule_type = _safe_str(getattr(rule, "Type", ""))
-                        if "motion" in rule_type.lower() or "CellMotionDetector" in rule_type:
-                            result["supported"] = True
-                            result["rule_name"] = _safe_str(getattr(rule, "Name", ""))
-                            result["rule_type"] = rule_type
-
-                            # Extract parameters
-                            params = getattr(rule, "Parameters", None)
-                            if params:
-                                items = getattr(params, "SimpleItem", []) or []
-                                for item in items:
-                                    name = _safe_str(getattr(item, "Name", ""))
-                                    value = _safe_str(getattr(item, "Value", ""))
-                                    result[f"param_{name}"] = value
-                            break
-            except Exception as exc:
-                logger.debug("Analytics motion detection query failed: %s", exc)
-
+        rule = next((r for r in rules if _local_name(getattr(r, "Type", "")) == _CELL_RULE), None)
+        module = next(
+            (m for m in modules if _local_name(getattr(m, "Type", "")) == _CELL_ENGINE), None
+        )
+        if rule is None and module is None:
+            return {"error": what, "unsupported": "no cell motion rule"}
+        level = _simple_items(module).get("Sensitivity", "") if module is not None else ""
+        sensitivity = int(level) if level.isdigit() else None
+        result: dict[str, Any] = {
+            "channel": channel,
+            "supported": True,
+            "enabled": rule is not None and (sensitivity is None or sensitivity > 0),
+            "sensitivity_level": sensitivity,
+            "grid_map": None,
+        }
+        if rule is not None:
+            result["rule_name"] = _safe_str(getattr(rule, "Name", ""))
+            result["rule_type"] = _safe_str(getattr(rule, "Type", ""))
+            for name, value in _simple_items(rule).items():
+                result[f"param_{name}"] = value
         return result
+
+    async def set_motion_detection(
+        self,
+        config: dict[str, Any],
+        channel: int = 1,
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Motion detection's sensitivity through the cell motion module. Write-gated.
+
+        ``ModifyAnalyticsModules`` with the camera's own module, only its Sensitivity
+        changed, then read back: a camera keeps its own steps (the newer lab camera stored
+        50 as 40, over ONVIF and ISAPI alike, 2026-12-09), so the result carries the level
+        the camera kept. ONVIF has no motion switch, so a change of ``enabled`` is refused
+        rather than faked, and so is a level change while motion is off (what that does on
+        a camera is unproven). ``grid_map`` is not written: ONVIF's cell map is not that
+        grid. The cameras API's PUT had no ONVIF write to call before.
+        """
+        _enforce_read_only(force=force, action="set motion detection")
+        current = await self.get_motion_detection(channel)
+        if "error" in current:
+            return {"success": False, "error": current["error"]}
+        wanted = config.get("enabled")
+        if wanted is not None and bool(wanted) != current["enabled"]:
+            return {
+                "success": False,
+                "error": "ONVIF has no motion detection switch: turn it on or off in the "
+                "camera's own settings",
+            }
+        level = config.get("sensitivity_level")
+        if level is None or level == current["sensitivity_level"]:
+            return {"success": True, "sensitivity_level": current["sensitivity_level"]}
+        if not current["enabled"]:
+            return {
+                "success": False,
+                "error": "Motion detection is off on the camera: turn it on in the camera's "
+                "own settings before changing its sensitivity",
+            }
+        if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= 100:
+            return {"success": False, "error": "Sensitivity must be a whole number, 0 to 100"}
+        token = self._analytics_config_token(channel)
+        try:
+            analytics = await self._get_service("analytics")
+            if not analytics:
+                return {"success": False, "error": "Analytics service not available"}
+            modules = await self._run_in_executor(analytics.GetAnalyticsModules, token) or []
+            module = next(
+                (m for m in modules if _local_name(getattr(m, "Type", "")) == _CELL_ENGINE), None
+            )
+            params = getattr(module, "Parameters", None)
+            items = getattr(params, "SimpleItem", None) or []
+            item = next(
+                (i for i in items if _safe_str(getattr(i, "Name", "")) == "Sensitivity"), None
+            )
+            if item is None:
+                return {"success": False, "error": "The camera's motion module has no sensitivity"}
+            item.Value = str(level)
+            request = {"ConfigurationToken": token, "AnalyticsModule": [module]}
+            await self._write_in_executor(analytics.ModifyAnalyticsModules, request)
+        except Exception as exc:
+            logger.error("set_motion_detection failed for %s: %s", self.host, exc)
+            return {"success": False, "error": "Failed to update motion detection"}
+        after = await self.get_motion_detection(channel)
+        return {"success": True, "sensitivity_level": after.get("sensitivity_level")}
 
     # =========================================================================
     # Profile Token Resolution
     # =========================================================================
+
+    def _may_have_several_sources(self) -> bool:
+        """The cached profiles name more than one video source, or a profile names
+        none: get_channels may then number channels by source (an NVR)."""
+        named = [_profile_source_token(profile) for profile in self._profiles]
+        return not all(named) or len(set(named)) > 1
+
+    async def _read_source_tokens(self) -> None:
+        """Read the video sources in the order get_channels numbers them."""
+        try:
+            sources = await self._run_in_executor(self._media_service.GetVideoSources)
+        except Exception as exc:
+            logger.debug("Video source enumeration failed: %s", exc)
+            if _not_implemented(exc):
+                self._number_by_profile()
+                return
+            self._source_tokens = None
+            self._sources_unreadable = True
+            self._no_source_list = False
+            return
+        self._source_tokens = [_safe_str(getattr(src, "token", "")) for src in sources or []]
+        self._sources_unreadable = False
+        self._no_source_list = False
+
+    def _number_by_profile(self) -> None:
+        """A device that implements no GetVideoSources: channel N is its Nth profile,
+        for the channel list and the commands alike, as 26.12.0 listed and commanded
+        it. Such a device had every per-channel command refused until a source read
+        succeeded, which never comes (F41). Numbered by the sources its profiles name
+        instead, a camera row 26.12.0 stored as channel 2 (camera 1's sub-stream)
+        sent its commands to camera 2. A read that failed for another reason still
+        numbers no channel."""
+        self._source_tokens = None
+        self._sources_unreadable = False
+        self._no_source_list = True
+
+    def _source_profiles(self) -> list[list[Any]] | None:
+        """Each channel's profiles (main first) when get_channels numbers channels by
+        video source; None when it numbers them by profile.
+
+        get_channels numbers by GetVideoSources only through Media1: with Media2, or
+        when the device lists no source, channel N is the Nth profile. A device whose
+        profiles name one source is a single camera: its first profile is channel 1.
+        An NVR whose sources could not be read has no channel known ([]): a channel
+        counted in another order would reach another camera. A source list read with
+        several sources numbers the channels even when the profiles name one: listed
+        sources B, A over profiles of A, get_channels shows B as channel 1, and a
+        command for it reached A.
+
+        A device whose last source read failed has no channel known, whatever its
+        profiles name: they cannot show that it has one source.
+        """
+        if self._media_service is None or self._no_source_list:
+            return None
+        if self._sources_unreadable:
+            return []
+        listed = self._source_tokens
+        if not (listed is not None and len(listed) > 1) and not self._may_have_several_sources():
+            return None
+        if listed is None:
+            return []
+        if not listed:
+            return None
+        return [
+            [p for p in self._profiles if _profile_source_token(p) == token] for token in listed
+        ]
 
     def _resolve_profile_token(self, channel: int | None = None, stream: str = "main") -> str:
         """
@@ -2025,34 +2471,69 @@ class ONVIFAdapter(BaseAdapter):
         if not self._profiles:
             return self._profile_token or ""
 
-        # For sub-stream, try to find a matching lower-resolution profile
-        if stream == "sub" and self._sub_profile_token:
-            return self._sub_profile_token
+        sources = self._source_profiles()
+        if sources is not None:
+            # Several video sources (an NVR): channel N is the Nth source, in the order
+            # get_channels numbers them (GetVideoSources), and its main and sub profiles
+            # are its own. Counted by profile, channel 2 was camera 1's sub-stream, and
+            # a PTZ stop for it went to camera 1 (12-18 recheck); counted by the
+            # profiles' order, a device listing its sources in another order moved
+            # another camera. A channel past the last source, or a source
+            # with no profile, has none: never another source's.
+            index = (channel or 1) - 1
+            if not 0 <= index < len(sources) or not sources[index]:
+                return ""
+            shown = sources[index]
+            chosen = shown[1] if stream == "sub" and len(shown) > 1 else shown[0]
+            return _safe_str(chosen.token)
 
+        # Numbered by profile (Media2, a single camera, no source listed): channel N
+        # is the Nth profile. A channel past the last profile has none; it fell back
+        # to the first, so a PTZ command for a channel the device does not list moved
+        # channel 1. Channel 1's sub-stream is the second profile; another
+        # channel's is its own profile, not channel 1's.
         ch_idx = max(0, (channel or 1) - 1)
+        if (
+            stream == "sub"
+            and ch_idx == 0
+            and self._sub_profile_token
+            and not self._may_have_several_sources()
+        ):
+            return self._sub_profile_token
 
         if ch_idx < len(self._profiles):
             return _safe_str(self._profiles[ch_idx].token)
 
-        # Fallback
-        return self._profile_token or ""
+        return ""
+
+    def _video_source_config_token(self, channel: int = 1) -> str:
+        """The token of the VideoSourceConfiguration in the channel's profile."""
+        profile_token = self._resolve_profile_token(channel)
+        for profile in self._profiles:
+            if _safe_str(getattr(profile, "token", "")) == profile_token:
+                vsc = getattr(profile, "VideoSourceConfiguration", None)
+                if vsc is not None:
+                    return _safe_str(getattr(vsc, "token", ""))
+        return ""
 
     def _get_video_source_token(self, channel: int = 1) -> str:
         """Get the VideoSourceToken for a channel from cached profiles."""
+        sources = self._source_profiles()
+        if sources is not None:
+            # Channel N is the Nth video source (see _resolve_profile_token).
+            index = channel - 1
+            if not 0 <= index < len(sources) or self._source_tokens is None:
+                return ""
+            return self._source_tokens[index]
         ch_idx = max(0, channel - 1)
 
         if ch_idx < len(self._profiles):
-            profile = self._profiles[ch_idx]
-            vsc = getattr(profile, "VideoSourceConfiguration", None)
-            if vsc:
-                return _safe_str(getattr(vsc, "SourceToken", ""))
+            # Media1 or Media2: through Media2 the source is in the profile's
+            # Configurations, and imaging for every channel was refused.
+            return _profile_source_token(self._profiles[ch_idx])
 
-        # Fallback: try first profile
-        if self._profiles:
-            vsc = getattr(self._profiles[0], "VideoSourceConfiguration", None)
-            if vsc:
-                return _safe_str(getattr(vsc, "SourceToken", ""))
-
+        # A channel past the last profile has no source: it fell back to the first
+        # profile's, so an imaging write for it reached channel 1.
         return ""
 
     # =========================================================================

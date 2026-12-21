@@ -10,10 +10,14 @@ sent with ``disabled`` (which it ignores) went live however it was asked for.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_type_hints
 
+import pytest
+from pydantic import ValidationError
+
+from app.modules.firewall import gateway_api
 from app.modules.firewall.gateway_service import GatewayService
-from app.modules.firewall.schemas import GatewayRulePushRequest
+from app.modules.firewall.schemas import GatewayRulePushRequest, GatewayRuleUpdateRequest
 
 
 def _rule(**fields: Any) -> dict[str, Any]:
@@ -85,3 +89,66 @@ def test_a_pfsense_edit_keeps_its_family_and_addresses() -> None:
 def test_a_new_rule_still_gets_the_whole_body() -> None:
     body = _vendor("opnsense", _rule())
     assert {"direction", "ipprotocol", "source_net", "destination_net", "enabled"} <= set(body)
+
+
+# --- An edit names only what it changes; the action included (2026-12-06) ---
+#
+# The edit route took the push body, whose ``action`` is required, so the edit
+# dialog had to restate the action to change a description or a port.
+
+
+def _update(**fields: Any) -> dict[str, Any]:
+    """What the edit route passes on, from the edit body."""
+    return GatewayRuleUpdateRequest(**fields).model_dump(exclude_unset=True)
+
+
+def test_the_edit_route_takes_the_edit_body() -> None:
+    hints = get_type_hints(gateway_api.update_firewall_rule)
+    assert hints["body"] is GatewayRuleUpdateRequest
+    assert _update(description="web") == {"description": "web"}
+
+
+@pytest.mark.parametrize(
+    ("vendor", "expected"),
+    [
+        ("opnsense", {"description": "web"}),
+        ("pfsense", {"descr": "web"}),
+        ("mikrotik", {"comment": "web"}),
+    ],
+)
+def test_an_edit_without_an_action_keeps_the_rules_action(
+    vendor: str, expected: dict[str, Any]
+) -> None:
+    # Before, the body carried a default action (pass): a block rule renamed
+    # from the dialog would have become a pass rule had the route allowed it.
+    assert _vendor(vendor, _update(description="web"), update=True) == expected
+
+
+def test_an_edit_that_names_an_action_sends_it() -> None:
+    assert _vendor("opnsense", _update(action="deny"), update=True) == {"action": "block"}
+    assert _vendor("pfsense", _update(action="reject"), update=True) == {"type": "reject"}
+    assert _vendor("mikrotik", _update(action="deny"), update=True) == {"action": "drop"}
+
+
+def test_a_null_action_or_flag_changes_nothing() -> None:
+    body = _vendor(
+        "opnsense",
+        _update(action=None, enabled=None, log=None, protocol=None, description="x"),
+        update=True,
+    )
+    assert body == {"description": "x"}
+
+
+def test_a_null_port_still_clears_it() -> None:
+    assert _vendor("opnsense", _update(dest_port=None), update=True) == {"destination_port": ""}
+
+
+def test_an_edit_that_names_nothing_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        GatewayRuleUpdateRequest()
+
+
+@pytest.mark.parametrize("bad", [{"action": "accept-all"}, {"source": "10.0.0.1"}])
+def test_an_unknown_action_or_field_is_refused(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        GatewayRuleUpdateRequest(**bad)

@@ -38,13 +38,18 @@ export interface ButtonProps
   asChild?: boolean;
 }
 
+/**
+ * A plain `<button>` inside a `<form>` submits it, so a "Show password", "Add row" or "Cancel" button in a form
+ * sent the form. Button is `type="button"` unless told otherwise: a form's submit button says `type="submit"`.
+ */
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
+  ({ className, variant, size, asChild = false, type, ...props }, ref) => {
     const Comp = asChild ? Slot : 'button';
     return (
       <Comp
         className={cn(buttonVariants({ variant, size, className }))}
         ref={ref}
+        type={asChild ? type : (type ?? 'button')}
         {...props}
       />
     );

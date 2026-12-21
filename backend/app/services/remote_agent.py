@@ -31,13 +31,15 @@ import logging
 import secrets
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.url_secrets import reply_text
 
 if TYPE_CHECKING:
     from app.models.agents import AgentHeartbeat, AgentTask, RemoteAgent
@@ -210,6 +212,18 @@ class AgentCommand:
             "created_at": self.created_at.isoformat(),
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AgentCommand":
+        """The inverse of to_dict, for a command relayed from another process."""
+        return cls(
+            id=str(data["id"]),
+            type=AgentCommandType(data["type"]),
+            payload=dict(data.get("payload") or {}),
+            correlation_id=data.get("correlation_id"),
+            priority=int(data.get("priority", 5)),
+            timeout_seconds=float(data.get("timeout_seconds", 30.0)),
+        )
+
 
 @dataclass
 class AgentReport:
@@ -227,6 +241,9 @@ class AgentReport:
     correlation_id: str | None = None
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     agent_id: str | None = None
+    #: The site of the connection that received it, stamped with ``agent_id``: a
+    #: report handled after its connection left the registry still knows its site.
+    site_id: UUID | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AgentReport":
@@ -328,6 +345,31 @@ class CommandResult:
 # =============================================================================
 
 
+class ReportNotSaved(Exception):  # noqa: N818 - says what happened, as the others do
+    """A report handler could not save the report for a reason a later send gets past
+    (the database could not be reached): the report is not acknowledged, so the agent
+    keeps it and sends it again on its next connection (R15)."""
+
+
+def _save_may_succeed_later(exc: BaseException) -> bool:
+    """Whether a failed save may succeed when tried again: the database or its pool
+    could not be reached, not a report that can never be saved. Such a report is
+    still acknowledged, so the agent does not send it on every connection."""
+    from sqlalchemy import exc as sa_exc
+
+    if isinstance(exc, sa_exc.DBAPIError) and exc.connection_invalidated:
+        return True
+    return isinstance(
+        exc,
+        sa_exc.OperationalError
+        | sa_exc.InterfaceError
+        | sa_exc.TimeoutError
+        | sa_exc.DisconnectionError
+        | OSError
+        | TimeoutError,
+    )
+
+
 class AgentError(Exception):
     """Base agent error."""
 
@@ -376,16 +418,19 @@ class AgentConnection:
 
         # Inbound throttle: the browser WS path is rate-limited but
         # the agent path was not — a compromised/buggy agent could flood frames or
-        # send a huge payload. 10/s allows heartbeats + bursts.
+        # send a huge payload. The receiver handles at most 10 frames a second;
+        # past that it waits (see _receive_forever) rather than hanging up.
         from app.core.ws_rbac import ConnectionRateLimiter
 
         self._rate_limiter = ConnectionRateLimiter(max_per_second=10)
+        self._rate_warned = False
         # Hard per-frame size cap (bytes). Big enough for a full 5000-host scan
         # batch, small enough to refuse a memory-bomb frame.
         self._max_frame_bytes = 16 * 1024 * 1024
 
-        # Command queue
-        self._command_queue: asyncio.Queue[AgentCommand] = asyncio.Queue()
+        # Command queue; also the acknowledgements of reports (R15), so one task
+        # writes to the socket.
+        self._command_queue: asyncio.Queue[AgentCommand | dict[str, Any]] = asyncio.Queue()
         self._pending_commands: dict[str, asyncio.Future[CommandResult]] = {}
 
         # Message handlers
@@ -393,6 +438,11 @@ class AgentConnection:
 
         # State
         self._running = False
+        # Set once the connection is being closed (detached, stopped, or its peer gone):
+        # it takes no command, also from a reference held from before.
+        self._detached = False
+        # Set while a report read from the socket is handled: a stop lets it finish.
+        self._handling = False
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._sender_task: asyncio.Task[None] | None = None
         self._receiver_task: asyncio.Task[None] | None = None
@@ -410,10 +460,28 @@ class AgentConnection:
 
         logger.info("Agent connection started for site %s", self.info.site_name)
 
+    #: How long a stop waits for the report being handled before it cancels it.
+    REPORT_GRACE_SECONDS = 5.0
+
+    def detach(self) -> None:
+        """Take no command from here on. A command sent through a reference taken before
+        the connection left the registry (an interactive scan that found it, then wrote
+        its task) was queued to the closing socket and its task left running, never
+        delivered (SORT F56)."""
+        self._detached = True
+
     async def stop(self) -> None:
-        """Stop connection handlers."""
+        """Stop connection handlers. A report already read from the socket is handled
+        first, for at most :data:`REPORT_GRACE_SECONDS`: cancelled, a scan result the
+        rate limiter held was lost although the agent had sent it (SORT F57)."""
         self._running = False
+        self._detached = True
         self.info.status = AgentStatus.OFFLINE
+
+        receiver = self._receiver_task
+        if receiver is not None and self._handling and not receiver.done():
+            with contextlib.suppress(Exception):
+                await asyncio.wait({receiver}, timeout=self.REPORT_GRACE_SECONDS)
 
         # Cancel tasks
         for task in [self._heartbeat_task, self._sender_task, self._receiver_task]:
@@ -434,7 +502,10 @@ class AgentConnection:
         command: AgentCommand,
         wait_result: bool = True,
     ) -> CommandResult | None:
-        """Send command to agent and optionally wait for result."""
+        """Send command to agent and optionally wait for result. Refused once the
+        connection is being closed (see :meth:`detach`)."""
+        if self._detached:
+            raise AgentNotFoundError(f"Agent {self.info.agent_id} is disconnecting")
         await self._command_queue.put(command)
 
         if wait_result:
@@ -498,10 +569,11 @@ class AgentConnection:
         while self._running:
             try:
                 command = await self._command_queue.get()
+                frame = command.to_dict() if isinstance(command, AgentCommand) else command
 
                 if self.websocket:
-                    await self.websocket.send_json(command.to_dict())
-                    logger.debug("Sent command %s to %s", command.type.value, self.info.site_name)
+                    await self.websocket.send_json(frame)
+                    logger.debug("Sent %s to %s", frame.get("type"), self.info.site_name)
                 else:
                     logger.error("Cannot send command, WebSocket closed")
 
@@ -513,8 +585,8 @@ class AgentConnection:
     async def _receiver_loop(self) -> None:
         """Receive and process messages from agent.
 
-        Exiting this loop means the peer is gone -- the socket closed, the
-        agent tripped the rate limit, or a frame could not be handled. Whatever
+        Exiting this loop means the peer is gone -- the socket closed or a
+        frame could not be handled. Whatever
         the reason, ``_running`` MUST be cleared on the way out.
 
         It was not, and the WebSocket endpoint parks on
@@ -525,7 +597,7 @@ class AgentConnection:
 
         Which matters because the registry is deliberately treated as ground
         truth over the DB status column -- ``run_interactive_scan`` says so in
-        as many words and dispatches on ``get_connection_for_site``. So an
+        as many words and dispatches on ``find_connection``. So an
         operator hitting Scan got their command written into a dead socket.
         Meanwhile the row never flipped to offline, ``disconnected_at`` stayed
         null, and every disconnect leaked one coroutine and one registry entry
@@ -535,6 +607,7 @@ class AgentConnection:
             await self._receive_forever()
         finally:
             self._running = False
+            self._detached = True
 
     async def _receive_forever(self) -> None:
         while self._running:
@@ -542,6 +615,7 @@ class AgentConnection:
                 # Read as text first so we can enforce a size cap + rate limit
                 # before parsing/dispatching.
                 raw = await self.websocket.receive_text()
+                self._handling = True
                 if len(raw) > self._max_frame_bytes:
                     logger.warning(
                         "Agent %s sent oversized frame (%d bytes) — dropping",
@@ -550,14 +624,33 @@ class AgentConnection:
                     )
                     continue
                 if not self._rate_limiter.check():
-                    logger.warning(
-                        "Agent %s exceeded inbound rate limit — closing",
-                        getattr(self.info, "agent_id", "?"),
-                    )
-                    break
+                    # Slow the agent down instead of hanging up on it. Closing
+                    # lost every report still in flight: ten scans reporting at
+                    # once (lab, 2026-12-10) cut the agent off and left five of
+                    # their tasks "running" for ever. A flooding agent is held
+                    # to the same rate either way.
+                    if not getattr(self, "_rate_warned", False):
+                        self._rate_warned = True
+                        logger.warning(
+                            "Agent %s sends more than %d messages a second; slowing it down",
+                            getattr(self.info, "agent_id", "?"),
+                            self._rate_limiter.max,
+                        )
+                    while not self._rate_limiter.check():
+                        await asyncio.sleep(max(self._rate_limiter.retry_after(), 0.01))
                 data = json.loads(raw)
                 report = AgentReport.from_dict(data)
-                await self._handle_report(report)
+                saved = await self._handle_report(report)
+                # The agent keeps a report that answers a command or carries a
+                # scan's result until it is acknowledged here, once handled (R15):
+                # one whose frame left the agent just before the connection dropped
+                # was counted as sent and lost. Only a report naming its id gets one,
+                # so an agent from before has nothing new to read. One a handler could
+                # not save for an unreachable database gets none: the agent keeps it
+                # and sends it again (12-19 review: it was acknowledged and dropped).
+                ack = report_ack(data, report) if saved else None
+                if ack is not None:
+                    self._command_queue.put_nowait(ack)
 
             except asyncio.CancelledError:
                 break
@@ -566,12 +659,16 @@ class AgentConnection:
             except Exception as e:
                 logger.error("Receiver error: %s", e)
                 break
+            finally:
+                self._handling = False
 
-    async def _handle_report(self, report: AgentReport) -> None:
-        """Process incoming report from agent."""
+    async def _handle_report(self, report: AgentReport) -> bool:
+        """Process incoming report from agent. False when a handler could not save it
+        for a reason a later send gets past (:class:`ReportNotSaved`)."""
         # Stamp the connection's agent_id onto the report so handlers
         # (which only see the dataclass) can attribute the payload.
         report.agent_id = self.info.agent_id
+        report.site_id = self.info.site_id
 
         # Update heartbeat time
         if report.type == AgentReportType.HEARTBEAT:
@@ -676,6 +773,7 @@ class AgentConnection:
                 future.set_result(result)
 
         # Call registered handlers
+        saved = True
         handlers = self._report_handlers.get(report.type, [])
         for handler in handlers:
             try:
@@ -683,8 +781,11 @@ class AgentConnection:
                     await handler(report)
                 else:
                     handler(report)
+            except ReportNotSaved:
+                saved = False
             except Exception as e:
                 logger.error("Report handler error: %s", e)
+        return saved
 
     async def _record_heartbeat_sample(self, payload: dict[str, Any]) -> None:
         """Append one ``agent_heartbeats`` row from a WS heartbeat.
@@ -821,6 +922,165 @@ async def _maybe_notify_schedule_run(
 # =============================================================================
 
 
+class RemoteAgentConnection:
+    """An agent whose socket another API process holds; commands go by relay.
+
+    Offers what callers use of AgentConnection: ``info`` and ``send_command``.
+    """
+
+    def __init__(self, info: AgentInfo, registry: "AgentRegistryService", bus: Any) -> None:
+        self.info = info
+        self._registry = registry
+        self._bus = bus
+
+    async def send_command(
+        self, command: AgentCommand, wait_result: bool = True
+    ) -> CommandResult | None:
+        try:
+            answer = await self._bus.relay_agent_command(
+                agent_id=self.info.agent_id,
+                site_id=str(self.info.site_id),
+                command=command.to_dict(),
+                wait_result=wait_result,
+                interactive=self._registry.is_interactive_task(command.id),
+                result_timeout=command.timeout_seconds + 5.0,
+            )
+        except TimeoutError:
+            return CommandResult(command_id=command.id, success=False, error="Command timed out")
+        if answer is None:
+            raise AgentNotFoundError(f"Agent {self.info.agent_id} is not connected")
+        if not wait_result:
+            return None
+        return CommandResult(
+            command_id=str(answer.get("command_id") or command.id),
+            success=bool(answer.get("success")),
+            result=answer.get("result"),
+            error=answer.get("error"),
+            duration_ms=float(answer.get("duration_ms") or 0.0),
+        )
+
+
+#: Reports that end an interactive task.
+_TERMINAL_REPORTS = frozenset(
+    {AgentReportType.SCAN_RESULT, AgentReportType.ACTION_RESULT, AgentReportType.ERROR}
+)
+#: The reports an agent keeps until they are acknowledged (R15): the agent's own
+#: KEPT_REPORT_TYPES. A report sent again is recorded once (a run by its id, a
+#: task by its first result).
+ACKNOWLEDGED_REPORTS = _TERMINAL_REPORTS
+#: The longest report id acknowledged; the agent sends 32 hex digits.
+_REPORT_ID_MAX = 64
+
+
+def report_ack(data: dict[str, Any], report: AgentReport) -> dict[str, Any] | None:
+    """The acknowledgement of a handled report the agent keeps until it gets one, or
+    None: another report, or one naming no id (an agent from before 27.01) or an id
+    that is not letters, digits, ``-`` and ``_``."""
+    report_id = data.get("report_id")
+    if report.type not in ACKNOWLEDGED_REPORTS or not isinstance(report_id, str):
+        return None
+    bare = report_id.replace("-", "").replace("_", "")
+    if not (0 < len(report_id) <= _REPORT_ID_MAX and bare.isascii() and bare.isalnum()):
+        return None
+    return {"type": "report_ack", "report_id": report_id}
+
+
+def _wire_uuid(value: Any) -> UUID | None:
+    """A UUID from the wire, or None. Never raises."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+def _wire_time(value: Any) -> datetime | None:
+    """An aware ISO time from the wire, or None. Never raises."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+#: How far an agent's clock may run ahead of the server's, and how old a report the
+#: agent held while it was offline may be, for its own times to be taken.
+_RUN_CLOCK_SKEW = timedelta(minutes=5)
+_RUN_REPORT_HELD = timedelta(days=30)
+_RUN_LONGEST = timedelta(days=1)
+
+
+def _run_times(
+    reported_start: datetime | None,
+    reported_end: datetime | None,
+    duration: float | None,
+    received: datetime,
+) -> tuple[datetime, datetime]:
+    """When a scheduled run started and ended, as the agent measured them.
+
+    The server wrote the time it received the report as both start and end, so a run
+    reported after a reconnect read as zero-length and as late as the reconnect
+    (baseline review B34). The agent's times are kept when they are plausible; the
+    receipt time stays on the row as ``created_at``."""
+    end = received
+    if reported_end is not None and received - _RUN_REPORT_HELD <= reported_end <= (
+        received + _RUN_CLOCK_SKEW
+    ):
+        end = reported_end
+    if reported_start is not None and end - _RUN_LONGEST <= reported_start <= end:
+        return reported_start, end
+    if duration is not None and 0 <= duration <= _RUN_LONGEST.total_seconds():
+        return end - timedelta(seconds=duration), end
+    return end, end
+
+
+async def _interactive_task_of(session: AsyncSession, report: Any) -> Any:
+    """The interactive task a scan result reports on, read locked: the task its command
+    id names, if it is the reporting agent's own. ``None`` for a scheduled or manual scan
+    (a command id no task has) and for another agent's task (R16)."""
+    from app.models.agents import AgentTask
+
+    command_id = getattr(report, "command_id", None)
+    if not command_id:
+        return None
+    try:
+        task_uuid = UUID(str(command_id))
+    except (ValueError, TypeError):
+        return None
+    task = (
+        await session.execute(select(AgentTask).where(AgentTask.id == task_uuid).with_for_update())
+    ).scalar_one_or_none()
+    if task is None or str(task.agent_id) != str(report.agent_id):
+        return None
+    return task
+
+
+#: The mark a cancelled interactive task gets in its result when the agent's late scan
+#: result is recorded: its hosts were saved, and a replay saves them no more (E66).
+LATE_RESULT_SAVED = "late_result_saved_at"
+
+
+def _result_recorded(task: Any) -> bool:
+    """Whether ``task`` has its scan result recorded: completed, or cancelled with its
+    late result's hosts saved."""
+    if task.status == "completed":
+        return True
+    return task.status == "cancelled" and LATE_RESULT_SAVED in (task.result or {})
+
+
+def _site_of(report: Any, connections: dict[str, Any]) -> UUID | None:
+    """The site of the connection that received ``report``: stamped on it, else the
+    registered connection's."""
+    site_id = getattr(report, "site_id", None)
+    if site_id is not None:
+        return cast(UUID, site_id)
+    connection = connections.get(str(getattr(report, "agent_id", None)))
+    return None if connection is None else cast(UUID, connection.info.site_id)
+
+
 class AgentRegistryService:
     """
     Service for managing all remote agents.
@@ -836,6 +1096,7 @@ class AgentRegistryService:
         # command_id isn't in this set, so scheduled-scan progress (which
         # uses a random UUID) doesn't pay the per-tick DB cost.
         self._interactive_tasks: set[str] = set()
+        self._relay_tasks: set[asyncio.Task[None]] = set()
 
     def register_interactive_task(self, task_id: str) -> None:
         """Mark an AgentTask as interactive — scan_progress/result reports
@@ -845,6 +1106,80 @@ class AgentRegistryService:
     def unregister_interactive_task(self, task_id: str) -> None:
         """Drop an interactive task ID once it's terminal (or cancelled)."""
         self._interactive_tasks.discard(task_id)
+
+    def is_interactive_task(self, task_id: str) -> bool:
+        return task_id in self._interactive_tasks
+
+    def find_connection(
+        self, agent_id: str, site_id: UUID, *, db_status: str | None = None
+    ) -> AgentConnection | RemoteAgentConnection | None:
+        """This agent's socket here, or a relay to the process that holds it.
+
+        An agent's socket lives in one API process; pro and max run several.
+        The relay is offered only when the agent's row says it is online, so an
+        offline agent is still refused before any task is recorded; whether a
+        process really holds the socket is settled by its acknowledgement when
+        the command is sent (no answer raises AgentNotFoundError). Looks the
+        agent up by id: the site lookup returned the site's first socket, so a
+        second agent at the same site was always "not connected".
+        """
+        local = self._connections.get(str(agent_id))
+        if local is not None:
+            return local if local.info.site_id == site_id else None
+        if db_status != AgentStatus.ONLINE.value:
+            return None
+        from app.services.websocket_pubsub import get_ws_pubsub
+
+        bus = get_ws_pubsub()
+        if not bus.connected:
+            return None
+        return RemoteAgentConnection(
+            AgentInfo(agent_id=str(agent_id), site_id=site_id, site_name=""), self, bus
+        )
+
+    async def run_relayed_command(self, order: dict[str, Any]) -> None:
+        """Carry out a command another process relayed, if this process holds the socket."""
+        from app.services.websocket_pubsub import get_ws_pubsub
+
+        connection = self._connections.get(str(order.get("agent_id")))
+        if connection is None or str(connection.info.site_id) != str(order.get("site_id")):
+            return
+        bus = get_ws_pubsub()
+        reply_to = str(order.get("reply_to") or "")
+        command = AgentCommand.from_dict(order["command"])
+        if order.get("interactive"):
+            # The agent's reports arrive here, so the mirror into the task row
+            # must know the task here.
+            self.register_interactive_task(command.id)
+        if not order.get("wait_result"):
+            await connection.send_command(command, wait_result=False)
+            await bus.reply_agent_command(reply_to, command.id, "ack")
+            return
+
+        async def _answer() -> None:
+            try:
+                result = await connection.send_command(command, wait_result=True)
+            except Exception as exc:
+                result = CommandResult(
+                    command_id=command.id, success=False, error=reply_text(str(exc))
+                )
+            payload = None
+            if result is not None:
+                payload = {
+                    "command_id": result.command_id,
+                    "success": result.success,
+                    "result": result.result,
+                    "error": reply_text(result.error),
+                    "duration_ms": result.duration_ms,
+                }
+            await bus.reply_agent_command(reply_to, command.id, "result", payload)
+
+        await bus.reply_agent_command(reply_to, command.id, "ack")
+        # Never wait in the bus's listener: the result may take the command's
+        # whole timeout, and every other reply would queue behind it.
+        task = asyncio.create_task(_answer())
+        self._relay_tasks.add(task)
+        task.add_done_callback(self._relay_tasks.discard)
 
     def generate_agent_token(self, site_id: UUID, site_name: str) -> tuple[str, str]:
         """
@@ -1013,6 +1348,14 @@ class AgentRegistryService:
             schedule_name = payload.get("schedule_name")
             if schedule_name is not None and not isinstance(schedule_name, str):
                 schedule_name = None
+            # The schedule's id and this run's id, from agents that send them (B34):
+            # a run is found by its schedule's id, so a rename while it ran or a reused
+            # name cannot move it, and a report sent again after a reconnect is
+            # recorded once. An older agent sends the name only.
+            schedule_id = _wire_uuid(payload.get("schedule_id"))
+            run_id = _wire_uuid(payload.get("run_id"))
+            reported_start = _wire_time(payload.get("started_at"))
+            reported_end = _wire_time(payload.get("timestamp"))
             # These land in typed columns on agent_schedule_runs, and the INSERT
             # is what records that a scheduled scan ran at all. A wire value of
             # the wrong type or length fails it, and the failure is swallowed by
@@ -1035,16 +1378,17 @@ class AgentRegistryService:
                 # cannot write an unbounded blob per scheduled run.
                 error_message = str(error_message)[:4000]
 
-            # Need the agent's site_id + organization_id. Look up the
-            # connection that owns this report.
-            connection = self._connections.get(report.agent_id)
-            if connection is None:
+            # Need the agent's site_id + organization_id: the site of the connection
+            # that received the report. Looked up in the registry, a result handled
+            # after its connection left it (a slow close) was dropped while its
+            # interactive task was marked completed (SORT F57).
+            site_id = _site_of(report, self._connections)
+            if site_id is None:
                 logger.warning(
                     "SCAN_RESULT from agent %s but no connection registered",
                     report.agent_id,
                 )
                 return
-            site_id = connection.info.site_id
 
             from datetime import UTC as _UTC
             from datetime import datetime as _dt
@@ -1068,8 +1412,63 @@ class AgentRegistryService:
                     )
                     return
 
+                # An interactive scan's result (its command id names the reporting
+                # agent's task): a report the agent sends again after a reconnect saved
+                # its hosts a second time, stamped with the replay's time (R16). The task
+                # is read locked, and a task that has its result saves nothing more; the
+                # hosts and the task's result are saved in one transaction below, so two
+                # workers handling one replay at once save them once. A task cancelled
+                # while it ran saves its late result's hosts once too: the task keeps a
+                # mark that they were saved (E66).
+                interactive_task = None
+                if not schedule_name and schedule_id is None:
+                    interactive_task = await _interactive_task_of(bg_session, report)
+                    if interactive_task is not None and _result_recorded(interactive_task):
+                        logger.info(
+                            "Scan result for task %s from agent %s is already recorded; its "
+                            "hosts were saved with it",
+                            interactive_task.id,
+                            report.agent_id,
+                        )
+                        return
+
+                # The schedule the run belongs to, and whether this report was recorded
+                # already: a report sent again (the agent holds a report across a
+                # reconnect until it is sent) is recorded once, its run id being the run
+                # row's. Judged before the report's hosts are saved: a replay saved them
+                # a second time (R8), stamped with the time of the replay.
+                schedule: AgentSchedule | None = None
+                if schedule_name or schedule_id is not None:
+                    sched_q = await bg_session.execute(
+                        _sel(AgentSchedule).where(
+                            AgentSchedule.site_id == site_id,
+                            AgentSchedule.id == schedule_id
+                            if schedule_id is not None
+                            else AgentSchedule.name == schedule_name,
+                            AgentSchedule.deleted_at.is_(None),
+                        )
+                    )
+                    schedule = sched_q.scalar_one_or_none()
+                    if schedule and run_id is not None:
+                        held = await bg_session.execute(
+                            _sel(AgentScheduleRun.schedule_id).where(AgentScheduleRun.id == run_id)
+                        )
+                        holder = held.scalar_one_or_none()
+                        if holder == schedule.id:
+                            logger.info(
+                                "Schedule run %s from agent %s is already recorded; its "
+                                "hosts were saved with it",
+                                run_id,
+                                report.agent_id,
+                            )
+                            return
+                        if holder is not None:
+                            run_id = None  # another schedule's run: not this one's id
+
                 # Persist devices (skipped if list is empty — still
-                # records the schedule run for empty-but-completed scans).
+                # records the schedule run for empty-but-completed scans). In the
+                # transaction that records the run: a replay that two workers handle at
+                # once fails on the run's id and takes its hosts back with it.
                 summary: dict[str, Any] = {"created": 0, "updated": 0, "skipped": 0, "routed": {}}
                 if hosts:
                     summary = await upsert_batch(
@@ -1089,17 +1488,11 @@ class AgentRegistryService:
                 # a scheduled scan.
                 schedule_to_notify: AgentSchedule | None = None
                 new_host_count = 0
-                if schedule_name:
-                    sched_q = await bg_session.execute(
-                        _sel(AgentSchedule).where(
-                            AgentSchedule.site_id == site_id,
-                            AgentSchedule.name == schedule_name,
-                            AgentSchedule.deleted_at.is_(None),
-                        )
-                    )
-                    schedule = sched_q.scalar_one_or_none()
+                if schedule_name or schedule_id is not None:
                     if schedule:
-                        now = _dt.now(_UTC)
+                        started, ended = _run_times(
+                            reported_start, reported_end, duration, _dt.now(_UTC)
+                        )
                         run = AgentScheduleRun(
                             schedule_id=schedule.id,
                             agent_id=UUID(report.agent_id),
@@ -1107,11 +1500,14 @@ class AgentRegistryService:
                             device_count=len(hosts),
                             duration_seconds=duration,
                             error_message=error_message,
-                            started_at=now,
-                            completed_at=now,
+                            started_at=started,
+                            completed_at=ended,
+                            **({"id": run_id} if run_id is not None else {}),
                         )
                         bg_session.add(run)
-                        schedule.last_fired_at = now
+                        # An older run reported late does not move it back.
+                        if schedule.last_fired_at is None or started > schedule.last_fired_at:
+                            schedule.last_fired_at = started
                         # Capture for after-commit notification dispatch
                         schedule_to_notify = schedule
                         # `summary["created"]` is brand-new discovered_hosts
@@ -1128,10 +1524,17 @@ class AgentRegistryService:
                         )
                     else:
                         logger.warning(
-                            "scan_result tagged schedule %r but no matching schedule at site %s",
+                            "scan_result tagged schedule %r (%s) but no matching schedule "
+                            "at site %s",
                             schedule_name,
+                            schedule_id,
                             site_id,
                         )
+
+                if interactive_task is not None:
+                    # The task's result with its hosts (R16): the interactive handler
+                    # that runs next finds it completed and changes nothing.
+                    await self._apply_interactive_report(bg_session, interactive_task.id, report)
 
                 await bg_session.commit()
 
@@ -1154,11 +1557,13 @@ class AgentRegistryService:
                         with contextlib.suppress(Exception):
                             await bg_session.rollback()
                         logger.warning("Scheduled scan notification persistence failed")
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "Failed to persist scan_result from agent %s",
                 report.agent_id,
             )
+            if _save_may_succeed_later(exc):
+                raise ReportNotSaved from exc
 
     async def _persist_topology_update(self, report: AgentReport) -> None:
         """Persist a topology_update WS report into devices.topology_edges.
@@ -1169,14 +1574,13 @@ class AgentRegistryService:
         """
         try:
             payload = report.payload or {}
-            connection = self._connections.get(report.agent_id)
-            if connection is None:
+            site_id = _site_of(report, self._connections)
+            if site_id is None:
                 logger.warning(
                     "TOPOLOGY_UPDATE from agent %s but no connection registered",
                     report.agent_id,
                 )
                 return
-            site_id = connection.info.site_id
 
             from sqlalchemy import select as _sel
 
@@ -1242,9 +1646,18 @@ class AgentRegistryService:
         (registry's ``self.db`` may be stale on long-lived WS connections).
         The split keeps the SQL-mutation logic testable independently of
         the session-management plumbing.
+
+        A terminal report (result, action result, error) is applied also when this
+        process does not know the id: the agent reconnected to another worker than
+        the one that dispatched the task, and its result was ignored there until the
+        task timed out. The task must be the reporting agent's own. The id leaves the
+        set only once the commit succeeded: dropped before it, a commit that failed
+        left the agent's replay of the report ignored (baseline review 19).
         """
         cmd_id = report.command_id
-        if not cmd_id or cmd_id not in self._interactive_tasks:
+        if not cmd_id:
+            return
+        if cmd_id not in self._interactive_tasks and report.type not in _TERMINAL_REPORTS:
             return
 
         try:
@@ -1256,25 +1669,30 @@ class AgentRegistryService:
 
         try:
             async with async_session_factory() as bg_session:
-                await self._apply_interactive_report(
+                ended = await self._apply_interactive_report(
                     bg_session,
                     task_uuid,
                     report,
                 )
                 await bg_session.commit()
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "Failed to update interactive task %s from %s report",
                 cmd_id,
                 report.type,
             )
+            if _save_may_succeed_later(exc):
+                raise ReportNotSaved from exc
+            return
+        if ended:
+            self._interactive_tasks.discard(cmd_id)
 
     async def _apply_interactive_report(
         self,
         session: AsyncSession,
         task_uuid: UUID,
         report: AgentReport,
-    ) -> None:
+    ) -> bool:
         """Apply a single scan_progress/result/error report to the task row.
 
         Pure DB logic — no commit. Caller owns the transaction so this
@@ -1288,19 +1706,29 @@ class AgentRegistryService:
         ``action_result`` is treated as a redundant terminal signal
         (``scan_result`` already wrote the data) but kept as a fallback
         in case the agent emits action_result without a prior scan_result.
+
+        True when the task is done with (terminal, or gone): the caller drops its id
+        from the interactive set once its commit succeeded. The first terminal result
+        stands: a duplicate (the agent's replay) changes nothing, and an error after a
+        completion no longer turns it into a failure. A report from another agent than
+        the task's own is ignored.
         """
         from app.models.agents import AgentTask
 
-        cmd_id = report.command_id
         payload = report.payload or {}
         report_type = report.type
 
         row_q = await session.execute(select(AgentTask).where(AgentTask.id == task_uuid))
         task = row_q.scalar_one_or_none()
         if task is None:
-            if cmd_id:
-                self._interactive_tasks.discard(cmd_id)
-            return
+            return True
+        if report.agent_id is not None and str(task.agent_id) != str(report.agent_id):
+            logger.warning(
+                "Agent %s reported on task %s of another agent; ignored",
+                report.agent_id,
+                task_uuid,
+            )
+            return False
 
         terminal_already = task.status in (
             "completed",
@@ -1310,7 +1738,7 @@ class AgentRegistryService:
 
         if report_type == AgentReportType.SCAN_PROGRESS:
             if terminal_already:
-                return
+                return False
             pct = int(payload.get("progress", task.progress or 0))
             task.progress = max(0, min(100, pct))
             if task.status == "pending":
@@ -1331,12 +1759,20 @@ class AgentRegistryService:
         elif report_type == AgentReportType.SCAN_RESULT:
             # If the operator cancelled the task while it was running,
             # don't resurrect it as "completed" when the agent's late
-            # scan_result eventually lands. Discard from the interactive
-            # set so any further reports are ignored too.
+            # scan_result eventually lands. Its id leaves the interactive
+            # set so any further reports are ignored too. A completed task
+            # keeps its first result (a replay of the report). A cancelled one is
+            # marked: the late result's hosts are saved with this report, and a
+            # replay of it saves them no more (E66).
             if task.status == "cancelled":
-                if cmd_id:
-                    self._interactive_tasks.discard(cmd_id)
-                return
+                if LATE_RESULT_SAVED not in (task.result or {}):
+                    task.result = {
+                        **(task.result or {}),
+                        LATE_RESULT_SAVED: datetime.now(UTC).isoformat(),
+                    }
+                return True
+            if task.status == "completed":
+                return True
             devices = payload.get("devices") or []
             task.status = "completed"
             task.progress = 100
@@ -1345,8 +1781,7 @@ class AgentRegistryService:
                 "devices": devices,
                 "total": payload.get("total", len(devices)),
             }
-            if cmd_id:
-                self._interactive_tasks.discard(cmd_id)
+            return True
 
         elif report_type == AgentReportType.ACTION_RESULT:
             if not terminal_already:
@@ -1356,22 +1791,40 @@ class AgentRegistryService:
                 inner = payload.get("result")
                 if inner is not None and not task.result:
                     task.result = inner if isinstance(inner, dict) else {"data": inner}
-            if cmd_id:
-                self._interactive_tasks.discard(cmd_id)
+            return True
 
         elif report_type == AgentReportType.ERROR:
-            task.status = "failed"
-            task.completed_at = datetime.now(UTC)
-            task.error_message = str(payload.get("message", "Agent reported error"))
-            if cmd_id:
-                self._interactive_tasks.discard(cmd_id)
+            if not terminal_already:
+                task.status = "failed"
+                task.completed_at = datetime.now(UTC)
+                task.error_message = str(payload.get("message", "Agent reported error"))
+            return True
+        return False
 
-    async def unregister_connection(self, agent_id: str) -> None:
-        """Unregister agent connection."""
-        connection = self._connections.pop(agent_id, None)
+    async def unregister_connection(
+        self, agent_id: str, connection: AgentConnection | None = None
+    ) -> None:
+        """Unregister agent connection. With ``connection``, that one only: a socket that
+        ends after its agent connected again stops its own connection and leaves the
+        newer one registered (12-18 recheck)."""
+        if connection is None:
+            connection = self._connections.pop(agent_id, None)
+        elif self._connections.get(agent_id) is connection:
+            del self._connections[agent_id]
         if connection:
             await connection.stop()
             logger.info("Agent unregistered: %s", agent_id)
+
+    def detach_connection(self, agent_id: str, connection: AgentConnection) -> None:
+        """Take ``connection`` out of the registry, if it is still the one registered
+        for ``agent_id``, without stopping it: a socket being closed takes no new
+        command. Nothing here awaits, so no command finds it meanwhile, and
+        the connection refuses commands sent through references taken before (F56)."""
+        if self._connections.get(agent_id) is connection:
+            del self._connections[agent_id]
+        detach = getattr(connection, "detach", None)
+        if callable(detach):
+            detach()
 
     def get_connection(self, agent_id: str) -> AgentConnection | None:
         """Get agent connection by ID."""
@@ -1413,11 +1866,45 @@ class AgentRegistryService:
         wait_result: bool = True,
     ) -> CommandResult | None:
         """Send command to agent for a specific site."""
-        connection = self.get_connection_for_site(site_id)
-        if not connection:
+        connection: AgentConnection | RemoteAgentConnection | None = self.get_connection_for_site(
+            site_id
+        )
+        if connection is None:
+            connection = await self._relay_for_site(site_id)
+        if connection is None:
             raise AgentNotFoundError(f"No agent connected for site {site_id}")
 
         return await connection.send_command(command, wait_result)
+
+    async def _relay_for_site(self, site_id: UUID) -> RemoteAgentConnection | None:
+        """A relay to an online agent of the site whose socket another process holds."""
+        from app.db import async_session_factory
+        from app.models.agents import RemoteAgent
+
+        async with async_session_factory() as session:
+            agent_ids = (
+                (
+                    await session.execute(
+                        select(RemoteAgent.id)
+                        .where(
+                            RemoteAgent.site_id == site_id,
+                            RemoteAgent.deleted_at.is_(None),
+                            RemoteAgent.is_approved.is_(True),
+                            RemoteAgent.is_enabled.is_(True),
+                            RemoteAgent.status == AgentStatus.ONLINE.value,
+                        )
+                        .order_by(RemoteAgent.last_heartbeat.desc().nulls_last())
+                        .limit(1)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for agent_id in agent_ids:
+            found = self.find_connection(str(agent_id), site_id, db_status=AgentStatus.ONLINE.value)
+            if isinstance(found, RemoteAgentConnection):
+                return found
+        return None
 
     async def proxy_http_via_site(
         self,
@@ -1503,7 +1990,7 @@ class AgentRegistryService:
                     results[agent_id] = CommandResult(
                         command_id=command.id,
                         success=False,
-                        error=str(e),
+                        error=reply_text(str(e)),
                     )
 
         return results
@@ -1898,32 +2385,70 @@ class PersistentAgentService:
     async def get_agent_stats(
         self,
         organization_id: UUID | None = None,
+        scope: Any = None,
     ) -> dict[str, Any]:
-        """Get aggregate agent statistics."""
+        """Aggregate agent statistics.
+
+        ``scope`` is an extra WHERE clause (a site-limited caller's
+        ``site_scope_filter``), so the endpoint keeps one query instead of a copy.
+        ``by_type`` and ``by_platform`` were declared in the response and never
+        filled, so they were always empty; an agent that has not sent a heartbeat
+        yet has no platform and counts as "unknown".
+        """
         from sqlalchemy import case
         from sqlalchemy import func as sa_func
 
         from app.models.agents import RemoteAgent
 
-        query = select(
-            sa_func.count(RemoteAgent.id).label("total"),
-            sa_func.count(case((RemoteAgent.status == "online", 1))).label("online"),
-            sa_func.count(case((RemoteAgent.status == "offline", 1))).label("offline"),
-            sa_func.count(case((RemoteAgent.status == "error", 1))).label("error"),
-            sa_func.count(case((RemoteAgent.is_approved == False, 1))).label("pending_approval"),  # noqa: E712
-        ).where(RemoteAgent.deleted_at.is_(None))
-
+        filters: list[Any] = [RemoteAgent.deleted_at.is_(None)]
         if organization_id:
-            query = query.where(RemoteAgent.organization_id == organization_id)
+            filters.append(RemoteAgent.organization_id == organization_id)
+        if scope is not None:
+            filters.append(scope)
 
-        row = (await self.db.execute(query)).one()
+        row = (
+            await self.db.execute(
+                select(
+                    sa_func.count(RemoteAgent.id).label("total"),
+                    sa_func.count(case((RemoteAgent.status == "online", 1))).label("online"),
+                    sa_func.count(case((RemoteAgent.status == "offline", 1))).label("offline"),
+                    sa_func.count(case((RemoteAgent.status == "error", 1))).label("error"),
+                    sa_func.count(case((RemoteAgent.is_approved == False, 1))).label(  # noqa: E712
+                        "pending_approval"
+                    ),
+                ).where(*filters)
+            )
+        ).one()
+
+        by_type: dict[str, int] = {}
+        for agent_type, count in (
+            await self.db.execute(
+                select(RemoteAgent.agent_type, sa_func.count(RemoteAgent.id))
+                .where(*filters)
+                .group_by(RemoteAgent.agent_type)
+            )
+        ).all():
+            by_type[str(agent_type)] = int(count)
+
+        by_platform: dict[str, int] = {}
+        for platform, count in (
+            await self.db.execute(
+                select(RemoteAgent.platform, sa_func.count(RemoteAgent.id))
+                .where(*filters)
+                .group_by(RemoteAgent.platform)
+            )
+        ).all():
+            key = str(platform) if platform else "unknown"
+            by_platform[key] = by_platform.get(key, 0) + int(count)
 
         return {
             "total": row.total,
             "online": row.online,
             "offline": row.offline,
-            "error": row.error,
+            "error": reply_text(row.error),
             "pending_approval": row.pending_approval,
+            "by_type": by_type,
+            "by_platform": by_platform,
         }
 
     # -------------------------------------------------------------------------
@@ -2135,10 +2660,12 @@ class PersistentAgentService:
             # rows, succeeds.
             await self.db.commit()
         if any(str(t.task_type) in DEVICE_WRITE_TASK_TYPES for t in due):
+            # The audit writes can wait past a switch to read-only: read it again
+            # (Postgres included: RO-1) before any device change is handed out.
+            from app.core.runtime_flags import refresh_adapter_read_only
             from app.services.adapter_staging import AdapterStagingService
 
-            # The audit writes can wait past a switch to read-only: read it again
-            # before any device change is handed out.
+            await refresh_adapter_read_only()
             if AdapterStagingService.is_read_only():
                 kept: list[AgentTask] = []
                 for task in due:

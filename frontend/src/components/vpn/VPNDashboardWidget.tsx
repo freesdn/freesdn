@@ -15,21 +15,19 @@ import {
   ArrowDownRight,
   ArrowUpRight,
 } from 'lucide-react';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatPercent } from '@/lib/number';
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes === 0) return '0 B';
-  if (!Number.isFinite(bytes)) return '-- B';
-  if (bytes < 0) return '-' + formatBytes(-bytes);
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+  return formatByteSize(bytes);
 }
 
 function healthColor(pct: number): string {
-  if (pct >= 90) return 'text-green-600 dark:text-green-400';
-  if (pct >= 70) return 'text-amber-600 dark:text-amber-400';
-  return 'text-red-600 dark:text-red-400';
+  if (pct >= 90) return 'text-success';
+  if (pct >= 70) return 'text-warning';
+  return 'text-destructive';
 }
 
 function LoadingSkeleton() {
@@ -90,7 +88,7 @@ export default function VPNDashboardWidget() {
         <CardContent>
           <p className="text-sm text-destructive">
             {t('VPNDashboardWidget.error.failedToLoad')}
-            {error instanceof Error ? `: ${error.message}` : '.'}
+            {`: ${getApiErrorMessage(error)}`}
           </p>
         </CardContent>
       </Card>
@@ -144,7 +142,7 @@ export default function VPNDashboardWidget() {
               <Wifi className="h-3 w-3" />
               {t('VPNDashboardWidget.stats.connections')}
             </p>
-            <p className="text-lg font-semibold text-green-600 dark:text-green-400">
+            <p className="text-lg font-semibold text-success">
               {active_connections}
             </p>
           </div>
@@ -156,7 +154,7 @@ export default function VPNDashboardWidget() {
               {t('VPNDashboardWidget.stats.healthy')}
             </p>
             <p className={`text-lg font-semibold ${healthColor(healthy_pct ?? 0)}`}>
-              {(healthy_pct ?? 0).toFixed(0)}%
+              {formatPercent(healthy_pct ?? 0, 0)}
             </p>
           </div>
 
@@ -164,7 +162,7 @@ export default function VPNDashboardWidget() {
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">{t('VPNDashboardWidget.stats.avgLatency')}</p>
             <p className="text-lg font-semibold">
-              {avg_latency_ms !== null ? `${avg_latency_ms.toFixed(0)} ms` : '--'}
+              {avg_latency_ms !== null ? `${avg_latency_ms.toFixed(0)} ms` : '-'}
             </p>
           </div>
 
@@ -178,7 +176,7 @@ export default function VPNDashboardWidget() {
         {/* Bandwidth row */}
         <div className="grid grid-cols-2 gap-3">
           <div className="flex items-center gap-2 rounded-md bg-muted/50 px-3 py-2">
-            <ArrowDownRight className="h-4 w-4 text-blue-500" />
+            <ArrowDownRight className="h-4 w-4 text-info" />
             <div>
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
                 {t('VPNDashboardWidget.bandwidth.rx')}

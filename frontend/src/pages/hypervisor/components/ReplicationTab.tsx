@@ -17,6 +17,10 @@ import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { ArrowRightLeft, ChevronDown, ChevronRight } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import { formatTimestamp } from './helpers';
+import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { cn } from '@/lib/utils';
+import { formatMeasure } from '@/lib/number';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface ReplicationTabProps {
   controllerId: string;
@@ -48,13 +52,13 @@ interface ReplicationLogEntry {
 function statusBadge(job: ReplicationJob, t: (key: string) => string) {
   if (job.disable) return <Badge variant="secondary">{t('ReplicationTab.status.disabled')}</Badge>;
   if (job.error) return <Badge variant="destructive">{t('ReplicationTab.status.error')}</Badge>;
-  if (job.fail_count && job.fail_count > 0) return <Badge className="bg-amber-500 text-white">{t('ReplicationTab.status.degraded')}</Badge>;
-  return <Badge className="bg-green-600 text-white">{t('ReplicationTab.status.ok')}</Badge>;
+  if (job.fail_count && job.fail_count > 0) return <Badge className="bg-warning text-warning-foreground">{t('ReplicationTab.status.degraded')}</Badge>;
+  return <Badge className="bg-success text-success-foreground">{t('ReplicationTab.status.ok')}</Badge>;
 }
 
 function ExpandableLog({ controllerId, replicationId }: { controllerId: string; replicationId: string }) {
   const { t } = useTranslation('hypervisor');
-  const { data: logResp, isLoading } = useQuery({
+  const { data: logResp, isLoading, error, refetch } = useQuery({
     queryKey: ['hypervisor', 'replication', 'log', controllerId, replicationId],
     queryFn: () => hypervisorApi.getReplicationLog(controllerId, replicationId),
     enabled: !!controllerId && !!replicationId,
@@ -62,6 +66,7 @@ function ExpandableLog({ controllerId, replicationId }: { controllerId: string; 
   const entries: ReplicationLogEntry[] = (logResp?.data as ReplicationLogEntry[] | undefined) || [];
 
   if (isLoading) return <Skeleton className="h-16 m-2" />;
+  if (error) return <ErrorState variant="compact" className="m-2" error={error} onRetry={() => void refetch()} />;
 
   return (
     <div className="bg-muted/50 rounded p-3 m-2 max-h-48 overflow-y-auto">
@@ -82,7 +87,7 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
   const { t } = useTranslation('hypervisor');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const { data: replResp, isLoading, isError } = useQuery({
+  const { data: replResp, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['hypervisor', 'replication', controllerId],
     queryFn: () => hypervisorApi.getClusterReplication(controllerId),
     enabled: !!controllerId,
@@ -94,7 +99,7 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
   }
 
   if (isError) {
-    return <ErrorState message={t('ReplicationTab.error.fetch')} />;
+    return <ErrorState message={getApiErrorMessage(error, t('ReplicationTab.error.fetch'))} onRetry={() => void refetch()} />;
   }
 
   return (
@@ -136,8 +141,8 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
                   return (
                     <React.Fragment key={id}>
                       <TableRow
-                        className="cursor-pointer hover:bg-muted/50"
-                        onClick={() => setExpandedId(isExpanded ? null : id)}
+                        className={cn('cursor-pointer hover:bg-muted/50', PRESSABLE_ROW_FOCUS)}
+                        onClick={() => setExpandedId(isExpanded ? null : id)} {...pressable(() => setExpandedId(isExpanded ? null : id), { role: null })}
                       >
                         <TableCell>
                           {isExpanded
@@ -145,12 +150,12 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
                             : <ChevronRight className="h-4 w-4" />}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{id}</TableCell>
-                        <TableCell><Badge variant="outline">{j.type || '--'}</Badge></TableCell>
-                        <TableCell className="text-sm">{j.source || '--'}</TableCell>
-                        <TableCell className="text-sm">{j.target || '--'}</TableCell>
-                        <TableCell className="text-sm">{j.guest ?? '--'}</TableCell>
-                        <TableCell className="font-mono text-xs">{j.schedule || '--'}</TableCell>
-                        <TableCell className="text-sm">{j.rate != null ? `${j.rate} MB/s` : '--'}</TableCell>
+                        <TableCell><Badge variant="outline">{j.type || '-'}</Badge></TableCell>
+                        <TableCell className="text-sm">{j.source || '-'}</TableCell>
+                        <TableCell className="text-sm">{j.target || '-'}</TableCell>
+                        <TableCell className="text-sm">{j.guest ?? '-'}</TableCell>
+                        <TableCell className="font-mono text-xs">{j.schedule || '-'}</TableCell>
+                        <TableCell className="text-sm">{formatMeasure(j.rate, 'MB/s')}</TableCell>
                         <TableCell>{statusBadge(j, t)}</TableCell>
                         <TableCell className="text-sm">{formatTimestamp(j.last_sync as string | number | null | undefined)}</TableCell>
                       </TableRow>

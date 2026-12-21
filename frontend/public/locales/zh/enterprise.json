@@ -10,7 +10,7 @@
       "newRule": "新建规则",
       "editRule": "编辑规则",
       "cancel": "取消",
-      "saving": "正在保存...",
+      "saving": "正在保存…",
       "updateRule": "更新规则",
       "createRule": "创建规则",
       "acknowledge": "确认",
@@ -34,9 +34,9 @@
       "clearFilters": "清除筛选"
     },
     "tabs": {
-      "rules": "规则（{{count}}）",
-      "alerts": "告警（{{count}}）",
-      "channels": "通知渠道（{{count}}）"
+      "rules": "规则",
+      "alerts": "告警",
+      "channels": "通知渠道"
     },
     "ruleColumns": {
       "rule": "规则",
@@ -158,7 +158,7 @@
       "ruleName": "规则名称 *",
       "ruleNamePlaceholder": "例如 CPU 过高告警",
       "description": "描述",
-      "descriptionPlaceholder": "可选的规则监控内容描述...",
+      "descriptionPlaceholder": "可选的规则监控内容描述…",
       "type": "类型",
       "severity": "严重程度",
       "scope": "范围",
@@ -201,7 +201,8 @@
       "teamsWebhookUrl": "Teams Webhook URL",
       "inAppHint": "应用内通知将显示在侧边栏徽标和通知中心。无需额外配置。",
       "noProviderConfigured": "未配置提供商",
-      "tags": "标签（用逗号分隔）"
+      "tags": "标签（用逗号分隔）",
+      "removeTag": "移除标签 {{tag}}"
     },
     "detail": {
       "status": "状态",
@@ -213,6 +214,15 @@
       "message": "消息",
       "tags": "标签",
       "details": "详情"
+    },
+    "paused": {
+      "badge": "已暂停",
+      "reasons": {
+        "author_cannot_edit": "其作者已无法编辑告警规则",
+        "author_lacks_all_sites": "其作者已无法编辑所有站点的规则",
+        "author_lacks_site": "其作者已无法编辑站点 {{site}} 的规则"
+      },
+      "banner": "已暂停：{{reason}}。在规则重新运行之前，其告警保持打开状态。保存规则即可使其重新运行。"
     }
   },
   "BulkOperationsPage": {
@@ -238,7 +248,7 @@
       "newOperation": "新建操作",
       "details": "详情",
       "cancel": "取消",
-      "creating": "创建中...",
+      "creating": "创建中…",
       "createAndRun": "创建并运行"
     },
     "stats": {
@@ -373,7 +383,7 @@
   },
   "DeviceHealthDrawer": {
     "title": "设备健康详情",
-    "loading": "加载中...",
+    "loading": "加载中…",
     "error": "无法加载设备健康数据。",
     "site": "站点",
     "notAvailable": "不适用",
@@ -512,7 +522,7 @@
     "title": "网络健康状况",
     "description": {
       "site": "站点健康监控 · {{devices}} 台设备",
-      "org": "全组织健康监控 · {{sites}} 个站点，{{devices}} 台设备"
+      "org": "全组织健康监控 · {{sites}}，{{devices}}"
     },
     "error": {
       "loadFailed": "加载健康数据失败。请重试。"
@@ -535,7 +545,7 @@
     },
     "orgHealth": {
       "heading": "组织健康状况",
-      "summary": "{{sites}} 个站点和 {{devices}} 台设备的综合健康状况。评分根据可达性、延迟、配置漂移、错误率、利用率和固件更新情况计算得出。"
+      "summary": "{{sites}}和{{devices}}的综合健康状况。评分根据可达性、延迟、配置漂移、错误率、利用率和固件更新情况计算得出。"
     },
     "actions": {
       "reconcileAll": "全部协调"
@@ -581,7 +591,10 @@
         "critical": "0-49 · 严重"
       }
     },
-    "measurementCoverage": "{{measured}} / {{total}} 条健康记录具有测量数据"
+    "measurementCoverage": "{{measured}} / {{total}} 条健康记录具有测量数据",
+    "unmeasured_one": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量已纳管的设备；通过发现找到的设备在纳管后才会被测量。",
+    "unmeasured_other": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量已纳管的设备；通过发现找到的设备在纳管后才会被测量。",
+    "unmeasuredLink": "查看设备"
   },
   "IncidentsPage": {
     "header": {
@@ -607,8 +620,9 @@
       }
     },
     "tabs": {
-      "incidents": "事故 ({{count}})",
-      "rules": "关联规则 ({{count}})"
+      "incidents": "事故",
+      "rules": "关联规则 ({{count}})",
+      "rulesLabel": "关联规则"
     },
     "columns": {
       "severity": "严重程度",
@@ -771,7 +785,7 @@
     "actions": {
       "history": "历史记录",
       "transition": "转换",
-      "transitioning": "转换中...",
+      "transitioning": "转换中…",
       "cancel": "取消"
     },
     "bulkActions": {
@@ -802,6 +816,12 @@
     }
   },
   "NotificationProvidersPage": {
+    "typeNames": {
+      "smtp": "SMTP 电子邮件",
+      "webhook": "通用 Webhook",
+      "twilio": "Twilio 短信",
+      "in_app": "应用内通知"
+    },
     "common": {
       "default": "默认",
       "never": "从不",
@@ -990,6 +1010,25 @@
       "neverCapitalized": "从不",
       "hideConfig": "隐藏配置",
       "viewConfig": "查看配置（已脱敏）"
+    },
+    "channels": {
+      "email": "电子邮件",
+      "slack": "Slack",
+      "sms": "短信",
+      "webhook": "Webhook",
+      "teams": "Teams",
+      "in_app": "应用内"
+    },
+    "ownerCheck": {
+      "title_one": "{{count}} 个提供程序需要检查所有者",
+      "title_other": "{{count}} 个提供程序需要检查所有者",
+      "description": "请检查其所有者：此提供程序没有所属组织，可能属于已删除的组织。请将其确认为平台提供程序，或将其移除。在此之前它会继续发送。",
+      "superAdminOnly": "只有超级管理员可以确认平台提供程序。",
+      "confirm": "确认",
+      "confirmNamed": "将 {{name}} 确认为平台提供程序",
+      "remove": "移除",
+      "removeNamed": "移除 {{name}}",
+      "confirmFailed": "确认所有者失败"
     }
   },
   "ReconciliationPage": {
@@ -1036,8 +1075,8 @@
     },
     "inspector": {
       "title": "配置检查器",
-      "description": "设备 {{id}} 的三态配置模型...",
-      "loading": "正在加载配置...",
+      "description": "设备 {{id}} 的三态配置模型…",
+      "loading": "正在加载配置…",
       "push": "推送：{{value}}",
       "neverPushed": "从未推送",
       "version": "版本：{{value}}",
@@ -1224,7 +1263,8 @@
     "tabs": {
       "overview": "概览",
       "policies": "策略（{{count}}）",
-      "breaches": "违规（{{count}}）",
+      "policiesLabel": "策略",
+      "breaches": "违规",
       "reports": "报告"
     },
     "overview": {
@@ -1316,6 +1356,19 @@
         "description": "这些策略的违规历史和合规快照将一并删除。此操作无法撤销。",
         "confirmLabel": "删除策略"
       }
+    },
+    "policyStatus": {
+      "active": "生效中",
+      "disabled": "已禁用",
+      "draft": "草稿"
+    },
+    "metrics": {
+      "health_score_min": "健康评分（最低）",
+      "uptime_percent_min": "可用率 %（最低）",
+      "latency_ms_max": "延迟 ms（最高）",
+      "packet_loss_percent_max": "丢包率 %（最高）",
+      "client_satisfaction_min": "客户端满意度（最低）",
+      "error_rate_max": "错误率（最高）"
     }
   },
   "ConfigTemplatesPage": {
@@ -1428,7 +1481,8 @@
       "deleteFailed": "删除模板失败",
       "duplicateFailed": "复制模板失败",
       "loadFailed": "加载配置模板失败"
-    }
+    },
+    "tableItemName": "模板"
   },
   "TopologyPage": {
     "header": {
@@ -1445,7 +1499,7 @@
       "types": "类型"
     },
     "toolbar": {
-      "searchPlaceholder": "搜索设备...",
+      "searchPlaceholder": "搜索设备…",
       "health": "健康状态",
       "exportPng": "导出为 PNG",
       "fullscreen": "全屏",
@@ -1459,12 +1513,12 @@
     },
     "actions": {
       "saveLayout": "保存布局",
-      "saving": "保存中...",
+      "saving": "保存中…",
       "viewDevice": "查看设备",
       "reboot": "重启",
-      "rebooting": "重启中..."
+      "rebooting": "重启中…"
     },
-    "loading": "正在加载拓扑...",
+    "loading": "正在加载拓扑…",
     "empty": {
       "title": "暂无拓扑数据",
       "description": "控制器同步并启用链路发现后，设备将显示在此处。"

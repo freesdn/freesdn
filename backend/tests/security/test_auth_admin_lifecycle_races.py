@@ -17,7 +17,6 @@ from app.db.session import create_test_engine, get_session
 from app.main import app
 from app.models.api_keys import APIKey, generate_api_key
 from app.models.core import Organization, User
-from app.models.security_audit import AuditLogRecord
 from app.setup.api import require_setup_incomplete
 from app.setup.service import SetupService
 
@@ -179,7 +178,6 @@ async def test_simultaneous_admin_removal_keeps_a_usable_administrator(
                     await asyncio.gather(*requests, return_exceptions=True)
     finally:
         async with AsyncSession(engine) as cleanup:
-            await cleanup.execute(delete(AuditLogRecord).where(AuditLogRecord.actor_id.in_([str(i) for i in owned_ids])))
             await cleanup.execute(delete(APIKey).where(APIKey.user_id.in_(owned_ids)))
             await cleanup.execute(delete(User).where(User.id.in_(owned_ids)))
             await cleanup.execute(delete(Organization).where(Organization.id.in_(org_ids)))

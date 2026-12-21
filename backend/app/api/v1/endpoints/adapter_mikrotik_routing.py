@@ -11,6 +11,7 @@ URL layout::
     GET   /api/v1/gateway-mikrotik-routing/{controller_id}/ospf/area-ranges
     GET   /api/v1/gateway-mikrotik-routing/{controller_id}/ospf/interface-templates
     GET   /api/v1/gateway-mikrotik-routing/{controller_id}/ospf/neighbors
+    GET   /api/v1/gateway-mikrotik-routing/{controller_id}/bgp/instances
     GET   /api/v1/gateway-mikrotik-routing/{controller_id}/bgp/connections
     GET   /api/v1/gateway-mikrotik-routing/{controller_id}/bgp/templates
     GET   /api/v1/gateway-mikrotik-routing/{controller_id}/bgp/sessions
@@ -30,6 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
+from app.core.query import MAX_PAGE
 from app.db.session import get_session
 from app.schemas.gateway_vpn import (
     PendingChangeRequest,
@@ -68,7 +70,7 @@ async def list_routes(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -87,7 +89,7 @@ async def list_ospf_instances(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -107,7 +109,7 @@ async def list_ospf_areas(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -127,7 +129,7 @@ async def list_ospf_area_ranges(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -147,7 +149,7 @@ async def list_ospf_interface_templates(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -167,7 +169,7 @@ async def list_ospf_neighbors(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -190,11 +192,32 @@ async def list_bgp_connections(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
         await svc.list_bgp_connections(
+            controller_id,
+            user.organization_id,
+            is_superuser=user.is_superuser,
+        ),
+        limit,
+        offset,
+    )
+
+
+@router.get("/{controller_id}/bgp/instances")
+async def list_bgp_instances(
+    controller_id: UUID,
+    user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    limit: Annotated[int, Query(ge=1, le=2000)] = 200,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
+) -> Any:
+    """BGP instances (newer RouterOS 7 releases; none on a release without them)."""
+    svc = GatewayMikrotikRoutingService(session)
+    return _paginate(
+        await svc.list_bgp_instances(
             controller_id,
             user.organization_id,
             is_superuser=user.is_superuser,
@@ -210,7 +233,7 @@ async def list_bgp_templates(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(
@@ -230,7 +253,7 @@ async def list_bgp_sessions(
     user: Annotated[CurrentUser, Depends(require_permissions("network:read"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
 ) -> Any:
     svc = GatewayMikrotikRoutingService(session)
     return _paginate(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import logging
 import random
@@ -20,13 +21,14 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 
 from app.adapters import io_policy
-from app.adapters.apply_context import in_apply_window
+from app.adapters.apply_context import count_device_read, count_device_write, in_apply_window
 from app.adapters.circuit_breaker import CircuitBreaker, CircuitOpenError
+from app.adapters.exceptions import AdapterOutcomeUnknownError
 from app.adapters.omada.constants import (
     CACHE_TTL_CLIENTS,
     CACHE_TTL_CONFIG,
@@ -45,10 +47,11 @@ from app.adapters.omada.constants import (
     LOCAL_SESSION_SUSPECT_CODES,
     MIN_SUPPORTED_MAJOR,
     OMADA_ERROR_GENERIC,
-    OMADA_ERROR_INVALID_PARAMS,
     OMADA_ERROR_INVALID_REQUEST,
-    OMADA_ERROR_NOT_FOUND,
     OMADA_ERROR_PERMISSION_DENIED,
+    OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS,
+    OMADA_ERROR_QUEUE_PROFILE_NOT_FOUND,
+    OMADA_ERROR_TO_DOMAIN,
     OMADA_ERROR_UNSUPPORTED_PATH,
     OMADA_SUCCESS,
     OPENAPI_PAGE_PARAM,
@@ -72,8 +75,12 @@ from app.adapters.omada.exceptions import (
     OmadaInvalidRequestError,
     OmadaNotFoundError,
     OmadaRateLimitError,
+    OmadaReadOnlyError,
     OmadaSessionExpiredError,
+    OmadaSiteSectionMissing,
     OmadaTimeoutError,
+    OmadaUnsettledConnectionError,
+    OmadaUnsettledWriteError,
     OmadaUnsupportedEndpointError,
     OmadaUnsupportedVersionError,
     OmadaValidationError,
@@ -85,12 +92,15 @@ from app.adapters.omada.utils import (
     is_version_below_fully_supported,
     parse_version,
 )
-from app.core.http_client import build_async_client
+from app.adapters.sent_secrets import own_secrets, without_sent_secrets
+from app.core.http_client import RedirectNotFollowed, build_async_client
 from app.core.metrics import (
     adapter_errors_total,
     adapter_request_duration,
     adapter_requests_total,
 )
+from app.core.redaction import secret_values, without_values
+from app.core.url_host import url_host
 
 logger_auth = logging.getLogger("adapter.omada.auth")
 logger_http = logging.getLogger("adapter.omada.http")
@@ -152,6 +162,1578 @@ def _omada_mac(mac: str) -> str:
 #: every five minutes. Keyed on the version so a firmware upgrade asks again.
 _UNSUPPORTED_ENDPOINTS: dict[str, set[str]] = {}
 
+#: What ``_write_settings_whole`` answers when the 6.3 write path itself answered -1600
+#: (nothing was written): the caller sends its change to the older path instead.
+_NEW_FORM_UNSERVED = object()
+
+#: Setting names whose values a controller may not read back (it may hide or drop
+#: them), so a whole-object write does not compare them after sending.
+_UNREAD_SECRET_WORDS = ("password", "community", "secret")
+
+#: What 6.3's site settings ``site`` section says about time (the rest is the site's
+#: name, key, region and the like, not time settings).
+_SITE_TIME_KEYS = ("timeZone", "ntpEnable", "ntpServers", "dst")
+
+#: The fields 6.3 needs on a new SSID that FreeSDN's request does not set: its web UI's
+#: form defaults (lab 6.3.0.111, 2026-12-15). ``pmfMode`` 3 is off (1 or 2 or 3 only).
+_SSID_DEFAULTS: dict[str, Any] = {
+    "type": 0,
+    "guestNetEnable": False,
+    "condBroadcastCtrl": {"enable": False},
+    "vlanSetting": {"mode": 0},
+    "wlanScheduleEnable": False,
+    "macFilterEnable": False,
+    "policy": 0,
+    "enable11r": False,
+    "pmfMode": 3,
+    "rateLimit": {"downLimitEnable": False, "upLimitEnable": False},
+    "ssidRateLimit": {"downLimitEnable": False, "upLimitEnable": False},
+    "multiCastSetting": {
+        "multiCastEnable": True,
+        "channelUtil": 100,
+        "arpCastEnable": False,
+        "filterEnable": False,
+    },
+    "loadBalance": {"enable": False},
+    "enhancedIotConnectivity": False,
+}
+
+#: A key's settings with it: WPA2 (``versionPsk`` 2; 1 WPA, 3 WPA/WPA2) and AES
+#: (``encryptionPsk`` 3; 1 auto), the web UI's default. 6.3 refuses a key alone.
+_SSID_PSK_DEFAULTS: dict[str, Any] = {
+    "versionPsk": 2,
+    "encryptionPsk": 3,
+    "gikRekeyPskEnable": False,
+    "rekeyPskInterval": 0,
+    "intervalPskType": 0,
+}
+
+
+def _pmf_for_key(psk: Any, pmf_mode: Any) -> Any:
+    """The PMF mode an SSID with this key setting is sent with: WPA2-PSK/WPA3-SAE
+    (``versionPsk`` 4) with PMF off (3) becomes PMF capable (2), the web UI's choice for
+    it; 6.3 refuses it with PMF off (-33254). A PMF already on is kept."""
+    if isinstance(psk, dict) and psk.get("versionPsk") == 4 and pmf_mode == 3:
+        return 2
+    return pmf_mode
+
+
+def _before_6_3(version: str | None) -> bool:
+    """True only for a controller version known to be before 6.3; one FreeSDN could not
+    read is taken as 6.3, whose rules are the recorded ones. The version may carry a
+    prefix (``v6.2.10``), as the login reader allows; matching only at the start took
+    such a 6.2 for 6.3 and refused its SSID on/off (12-17 evening review, Low)."""
+    found = re.search(r"(\d+)\.(\d+)", version or "")
+    return found is not None and (int(found[1]), int(found[2])) < (6, 3)
+
+
+def _ssid_form(config: dict[str, Any]) -> dict[str, Any]:
+    """FreeSDN's SSID request in the form 6.3 keeps: its VLAN (``vlanEnable`` /
+    ``vlanId``) as ``vlanEnable`` and ``vlanSetting`` (mode 1, a custom VLAN; mode 0,
+    none). 6.3 answers "Success" to ``vlanId`` alone and leaves the VLAN off."""
+    form = {key: value for key, value in config.items() if key != "vlanId"}
+    if "vlanEnable" in config or "vlanId" in config:
+        vlan_id = config.get("vlanId")
+        on = bool(config.get("vlanEnable", vlan_id is not None))
+        if on and vlan_id is None:
+            raise OmadaApiError("An SSID VLAN needs a VLAN ID; nothing was sent.")
+        form["vlanEnable"] = on
+        form["vlanSetting"] = (
+            {"mode": 1, "customConfig": {"vlanId": int(vlan_id)}} if on else {"mode": 0}
+        )
+    return form
+
+
+#: Where 6.3 keeps each profile list (lab 6.3.0.111, 2026-12-15): its path under
+#: ``sites/{site}/setting``, whether it is paged, and the key its rows are named by; then
+#: where FreeSDN read it before (-1600 or -1 "General error" on 6.3), kept for a firmware
+#: without the 6.3 home. 6.3 serves no read of one profile by its id (-1600): a profile is
+#: found in its list. The groups are one list by type (0 IP, 1 IP and port, 2 MAC, 3 IPv6,
+#: 4 IPv6 and port, 5 country, 7 domain; the web UI's enum). Port forwarding rules,
+#: static routes and gateway ACLs are such lists too; 6.3 reads the gateway's ACLs only
+#: with ``type=0`` (``_PROFILE_QUERY``) and answers -1 "General error" without it.
+#: The most rows a 6.3 paged list is read with (pages of 100). A longer list is refused,
+#: not read in part, and a create on a list already this long is refused first, as the
+#: row it made would not be read back.
+_WHOLE_LIST_ROWS = 5000
+
+#: The most devices a reboot schedule's device check reads from a firmware that pages the
+#: device list (6.3 answers it in one piece): 50 pages of 200. It read 20 pages, so a
+#: device past the 4,000th was refused as not in the site (SORT row 116).
+_DEVICE_CHECK_ROWS = 10_000
+
+#: The most pages that list read may take: the row bound at 200 rows a page. Bounded
+#: by rows alone, a firmware answering ten rows a page needed 1,000 requests for the
+#: bound, and the default 60 a minute (a burst of ten) serves about 100 in the check's
+#: 90 s (F19): a device past its first thousand was never reached.
+_DEVICE_CHECK_PAGES = 50
+
+#: The most named devices asked for alone when the list read stopped short of the
+#: controller's count. With the pages and the schedule reads, under 75 requests.
+_DEVICE_CHECK_LOOKUPS = 20
+
+#: How long the reads a reboot schedule's write is checked with may take together (the
+#: schedules, the site's devices, the schedule read again): half the device's write turn
+#: (180 s), so the write that follows them is still made within the turn. A slow
+#: controller's 50 pages outlasted the turn, and another write to the device could take
+#: it meanwhile (12-18 review); the schedule reads around the device read had no bound of
+#: their own (12-18 recheck).
+_DEVICE_CHECK_SECONDS = 90.0
+
+_PROFILE_HOMES: dict[str, tuple[str, bool, str, str]] = {
+    "ip_group": ("profiles/groups/0", False, "groupId", "firewall/ipGroups"),
+    "mac_group": ("profiles/groups/2", False, "groupId", "profiles/groups/mac"),
+    "domain_group": ("profiles/groups/7", False, "groupId", "profiles/groups/domain"),
+    "oui_profile": ("profiles/oui-profiles", True, "id", "profiles/groups/oui"),
+    "time_range": ("profiles/timeranges", False, "id", "profiles/timeRange"),
+    "rate_limit": ("profiles/rateLimits", False, "id", "profiles/rateLimit"),
+    "radius_profile": ("radiusProfiles", False, "radiusProfileId", "profiles/radius"),
+    "port_forward": (
+        "transmission/portForwardings",
+        True,
+        "id",
+        "transmission/portForwarding",
+    ),
+    "static_route": ("transmission/staticRoutings", True, "id", "routing/static"),
+    "gateway_acl": ("firewall/acls", True, "id", "firewall/rules"),
+    # 6.3 keeps gateway and AP URL filter rules in one home, each list read by its type.
+    "url_filter": ("firewall/urlfilterings", True, "id", "firewall/urlFilter"),
+    "url_filter_ap": ("firewall/urlfilterings", True, "id", "firewall/urlFilter"),
+    # The older reservations were per network: ``get_dhcp_reservations`` reads them.
+    "dhcp_reservation": ("service/dhcp", True, "id", "lan/networks"),
+    "policy_route": (
+        "transmission/policyRoutings",
+        True,
+        "id",
+        "transmission/policyRouting",
+    ),
+    "one_to_one_nat": ("transmission/otonats", True, "id", "transmission/oneToOneNat"),
+    # 6.3's WireGuard interfaces and peers; older firmware had one WireGuard setting.
+    "wireguard_interface": ("wireguard", True, "id", "vpn/wireguard"),
+    "wireguard_peer": ("wireguard/peer", True, "id", "vpn/wireguard/peers"),
+}
+
+#: The query a 6.3 list is read with, besides its pages (``_PROFILE_HOMES``).
+_PROFILE_QUERY: dict[str, dict[str, Any]] = {
+    "gateway_acl": {"type": 0},
+    "url_filter": {"type": "gateway"},
+    "url_filter_ap": {"type": "ap"},
+}
+
+#: 6.3's URL filter rule (``setting/firewall/urlfilterings``, read paged by ``type``,
+#: ``gateway`` or ``ap``; lab 6.3.0.111, 2026-12-16, a site with no gateway; the web UI's
+#: own form): ``sourceType`` with ``sourceIds`` (0: LAN networks), ``policy``, ``status``,
+#: and ``mode`` 0 with ``urls`` or 1 with ``keywords`` (or ``filterMode`` with
+#: ``categories``). 6.3 answers the new rule's id, -33006 for a name the site has, -33603
+#: for a source it does not hold, -33605 for a rule it does not hold and "Success" to
+#: another key, which it drops; it changes a rule only whole, by PUT (PATCH -1600, a
+#: partial PUT -1001), and reads none by id. Older firmware kept them at
+#: ``setting/firewall/urlFilter``.
+_URL_FILTER_KEYS = (
+    "name",
+    "status",
+    "policy",
+    "sourceType",
+    "sourceIds",
+    "mode",
+    "urls",
+    "keywords",
+    "filterMode",
+    "scenarioMode",
+    "timeRangeEnable",
+    "timeRangeId",
+)
+_URL_FILTER_KINDS = {"gateway": "url_filter", "ap": "url_filter_ap"}
+_URL_FILTER_TYPES: dict[str, type | tuple[type, ...]] = {
+    "name": str,
+    "status": bool,
+    "policy": int,
+    "sourceType": int,
+    "sourceIds": list,
+    "mode": int,
+    "urls": list,
+    "keywords": list,
+    "filterMode": int,
+    "scenarioMode": int,
+    "timeRangeEnable": bool,
+    "timeRangeId": str,
+}
+
+
+def _refuse_a_full_list(kind: str, rows: list[dict[str, Any]]) -> None:
+    """A paged list already holding as many rows as FreeSDN reads whole: a new row could
+    not be read back, so the create is refused before anything is sent."""
+    if _PROFILE_HOMES[kind][1] and len(rows) >= _WHOLE_LIST_ROWS:
+        raise OmadaApiError(
+            f"The controller's {kind.replace('_', ' ')} list holds {len(rows)} rows, the "
+            "most FreeSDN reads back, so a new one could not be checked. Nothing was sent."
+        )
+
+
+def _refuse_a_category_rule(rule: dict[str, Any]) -> None:
+    """6.3's web UI also filters by category; no real controller has shown FreeSDN how it
+    keeps one, so a category rule is not written: not made, and not changed (checked on
+    the rule as stored, before a change to its lists could rewrite its mode)."""
+    if "categories" in rule or rule.get("mode") not in (None, 0, 1):
+        raise OmadaApiError(
+            "FreeSDN writes URL filter rules by urls or keywords only; this one filters "
+            "by category. Nothing was sent."
+        )
+
+
+def _url_filter_change(config: dict[str, Any], *, made: bool) -> None:
+    """A URL filter rule's keys and their types, as 6.3 takes them (``type`` only when
+    the rule is made)."""
+    allowed = set(_URL_FILTER_KEYS) | ({"type"} if made else set())
+    other = sorted(set(config) - allowed)
+    if other:
+        raise OmadaApiError(
+            "A URL filter rule on this controller takes only "
+            f"{', '.join(_URL_FILTER_KEYS)}{' and type' if made else ''}; it named "
+            f"{', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError("A change to a URL filter rule names what to change. Nothing was sent.")
+    for key, value in config.items():
+        kind = _URL_FILTER_TYPES.get(key, str)
+        if isinstance(value, bool) and kind is not bool or not isinstance(value, kind):
+            raise OmadaApiError(
+                f"A URL filter rule's {key} is not a {getattr(kind, '__name__', kind)}. "
+                "Nothing was sent."
+            )
+        if isinstance(value, list) and not all(isinstance(v, str) and v for v in value):
+            raise OmadaApiError(f"A URL filter rule's {key} is a list of text. Nothing was sent.")
+
+
+def _url_filter_whole(body: dict[str, Any]) -> dict[str, Any]:
+    """A whole URL filter rule: refused when 6.3 would refuse it or keep it at odds
+    with itself (``urls`` under ``mode`` 1, or both lists)."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    if body.get("type") not in _URL_FILTER_KINDS:
+        refuse("A URL filter rule names its type, gateway or ap.")
+    for key in ("name", "policy", "sourceType", "sourceIds"):
+        if body.get(key) in (None, "", []):
+            refuse(f"A URL filter rule needs {key}.")
+    _refuse_a_category_rule(body)
+    lists = [key for key in ("urls", "keywords") if key in body]
+    if len(lists) != 1:
+        refuse("A URL filter rule filters either urls (mode 0) or keywords (mode 1).")
+    mode = 0 if lists == ["urls"] else 1
+    if body.setdefault("mode", mode) != mode:
+        refuse(f"A URL filter rule with {lists[0]} has mode {mode}.")
+    if not body[lists[0]]:
+        refuse(f"A URL filter rule's {lists[0]} names at least one.")
+    return body
+
+
+#: How a group kind is named in a refusal.
+_GROUP_NAMES = {"ip_group": "IP group", "mac_group": "MAC group", "domain_group": "domain group"}
+
+#: 6.3's form for the groups FreeSDN writes (the web UI's ``addGroup``; lab 6.3.0.111,
+#: 2026-12-15): the type, the list it keeps, the keys of one entry and those an entry
+#: needs. 6.3 answers "Success" to another key and drops it, drops a group's
+#: ``description`` and a MAC entry's ``description``, rewrites a MAC to its own form, and
+#: answers -1001 for an empty list and -33702 for a name the site has.
+_GROUP_FORMS: dict[str, tuple[int, str, tuple[str, ...], tuple[str, ...]]] = {
+    "ip_group": (0, "ipList", ("ip", "mask", "description"), ("ip", "mask")),
+    "mac_group": (2, "macAddressList", ("macAddress",), ("macAddress",)),
+    "domain_group": (7, "domainNamePort", ("address", "port", "description"), ("address",)),
+}
+
+
+def _refuse_bad_group(kind: str, config: dict[str, Any], *, whole: bool) -> None:
+    """What 6.3 would take and drop, or take for something else, refused before sending.
+    ``whole``: a create, which needs the name and the list."""
+    kind_type, field, entry_keys, needed = _GROUP_FORMS[kind]
+    what = kind.replace("_", " ")
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    other = sorted(set(config) - {"name", "type", field})
+    if other:
+        refuse(
+            f"A {what} on this controller takes only name and {field}; it named {', '.join(other)}."
+        )
+    if "type" in config and (type(config["type"]) is not int or config["type"] != kind_type):
+        refuse(f"A {what} is type {kind_type} on this controller, not {config['type']!r}.")
+    name = config.get("name")
+    if (whole or "name" in config) and not (isinstance(name, str) and name):
+        refuse(f"A {what} needs a name.")
+    if not whole and "name" not in config and field not in config:
+        refuse(f"A change to a {what} names name or {field}.")
+    if whole or field in config:
+        entries = config.get(field)
+        if not isinstance(entries, list) or not entries:
+            refuse(f"A {what} needs at least one entry in {field}.")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                refuse(f"Each {field} entry is an object with {', '.join(entry_keys)}.")
+            extra = sorted(set(entry) - set(entry_keys))
+            if extra:
+                refuse(
+                    f"A {field} entry takes only {', '.join(entry_keys)}; "
+                    f"it named {', '.join(extra)}."
+                )
+            missing = [key for key in needed if entry.get(key) in (None, "")]
+            if missing:
+                refuse(f"A {field} entry needs {', '.join(missing)}.")
+            mac = entry.get("macAddress")
+            if mac is not None and not (isinstance(mac, str) and _OMADA_MAC.fullmatch(mac)):
+                refuse(
+                    "A MAC group's macAddress is in the controller's form "
+                    f"(AA-BB-CC-DD-EE-FF), not {mac!r}."
+                )
+
+
+def _group_unkept(sent: dict[str, Any], row: dict[str, Any], field: str) -> list[str]:
+    """What a group read back did not keep of what was sent (6.3 adds ``ruleId`` to a MAC
+    entry: an entry keeps every key that was sent)."""
+    unkept = [] if row.get("name") == sent["name"] else ["name"]
+    after = row.get(field)
+    entries = sent[field]
+    if not (
+        isinstance(after, list)
+        and len(after) == len(entries)
+        and all(_setting_kept(a, e) for a, e in zip(after, entries, strict=True))
+    ):
+        unkept.append(field)
+    return unkept
+
+
+#: 6.3's port forwarding rule (``setting/transmission/portForwardings``, read paged; lab
+#: 6.3.0.111, 2026-12-15). ``protocol`` 0 all, 1 TCP, 2 UDP; ``from`` 0 any source, 1 only
+#: ``limitedAddresses`` (``0.0.0.0/0`` for all); ``interfaceWanPortId`` the WAN ports it
+#: forwards on (``setting/wan/networks`` names them as ``portUuids``); a DMZ rule
+#: (``dMZ``) forwards every port, without ports or protocol. 6.3 answers no id for a new
+#: rule, keeps ports as text, keeps ``limitedAddresses`` with ``from`` 0 (and forwards from
+#: any source), answers "Success" to another key and drops it, -33006 for a name the site
+#: has, -34261 for an external port a WAN port already forwards and -34201 for a second
+#: DMZ rule on a WAN port; it changes a rule only whole, by PUT (PATCH -1600).
+_PORT_FORWARD_KEYS = (
+    "name",
+    "status",
+    "dMZ",
+    "externalPort",
+    "forwardIp",
+    "forwardPort",
+    "protocol",
+    "from",
+    "limitedAddresses",
+    "interfaceWanPortId",
+)
+_PORT_FORWARD_PORTS = ("externalPort", "forwardPort", "protocol")
+_PORT_RANGE = re.compile(r"\d{1,5}(?:-\d{1,5})?")
+
+
+def _refuse_other_port_forward_keys(config: dict[str, Any]) -> None:
+    other = sorted(set(config) - set(_PORT_FORWARD_KEYS))
+    if other:
+        raise OmadaApiError(
+            "A port forwarding rule on this controller takes only "
+            f"{', '.join(_PORT_FORWARD_KEYS)}; it named {', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError(
+            "A change to a port forwarding rule names what to change. Nothing was sent."
+        )
+
+
+def _port_forward_whole(config: dict[str, Any], *, keep_limited: bool = False) -> dict[str, Any]:
+    """A whole port forwarding rule in 6.3's form (ports as text, as 6.3 keeps them):
+    refused when 6.3 would refuse it or keep it at odds with itself."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    body: dict[str, Any] = {}
+    for key in ("name", "forwardIp"):
+        if not (isinstance(config.get(key), str) and config[key]):
+            refuse(f"A port forwarding rule needs {key}.")
+        body[key] = config[key]
+    for key, default in (("status", True), ("dMZ", False)):
+        body[key] = config.get(key, default)
+        if not isinstance(body[key], bool):
+            refuse(f"A port forwarding rule's {key} is true or false, not {body[key]!r}.")
+    wans = config.get("interfaceWanPortId")
+    if not (isinstance(wans, list) and wans and all(isinstance(w, str) and w for w in wans)):
+        refuse(
+            "A port forwarding rule names interfaceWanPortId, the WAN ports it forwards on "
+            "(the controller's wan/networks lists them as portUuids)."
+        )
+    body["interfaceWanPortId"] = wans
+    source = config.get("from", 0)
+    if type(source) is not int or source not in (0, 1):
+        refuse("A port forwarding rule's from is 0 (any source) or 1 (limitedAddresses).")
+    body["from"] = source
+    limited = config.get("limitedAddresses")
+    if source == 1:
+        if not (isinstance(limited, list) and limited and all(isinstance(a, str) for a in limited)):
+            refuse("A port forwarding rule with from 1 names limitedAddresses (0.0.0.0/0 for all).")
+        body["limitedAddresses"] = limited
+    elif limited:
+        if not keep_limited:
+            refuse(
+                "limitedAddresses apply only with from 1; 6.3 keeps them with from 0 and "
+                "forwards from any source."
+            )
+        # The rule's own, stored with from 0 (6.3 keeps them): sent back as stored, so
+        # a change of another field neither drops them nor is refused (row 121).
+        if not (isinstance(limited, list) and all(isinstance(a, str) for a in limited)):
+            refuse("A port forwarding rule's limitedAddresses are a list of addresses.")
+        body["limitedAddresses"] = limited
+    if body["dMZ"]:
+        named = [key for key in _PORT_FORWARD_PORTS if config.get(key) is not None]
+        if named:
+            refuse(f"A DMZ rule forwards every port; it takes no {', '.join(named)}.")
+        return body
+    for key in ("externalPort", "forwardPort"):
+        value = config.get(key)
+        text = str(value) if type(value) is int else value
+        if not (isinstance(text, str) and _PORT_RANGE.fullmatch(text)):
+            refuse(
+                f"A port forwarding rule's {key} is a port or a range (8000-8010), not {value!r}."
+            )
+        body[key] = text
+    protocol = config.get("protocol", 0)
+    if type(protocol) is not int or protocol not in (0, 1, 2):
+        refuse(
+            f"A port forwarding rule's protocol is 0 (all), 1 (TCP) or 2 (UDP), not {protocol!r}."
+        )
+    body["protocol"] = protocol
+    return body
+
+
+#: 6.3's static route (``setting/transmission/staticRoutings``, read paged; lab 6.3.0.111,
+#: 2026-12-15): ``destinations`` (CIDRs), ``routeType`` 0 by ``nextHopIp`` or 1 out of
+#: ``interfaceId`` (``interfaceType`` 0, a WAN port that ``setting/wan/networks`` names),
+#: ``metric`` 0-15. 6.3 drops the interface of a next-hop route (and keeps the next hop of
+#: an interface route as ""), answers "Success" to another key and drops it, -33006 for a
+#: name the site has, -34256 for a destination a route with the same next hop has, and no
+#: id for a new route; it changes a route only whole, by PUT (PATCH -1600).
+_STATIC_ROUTE_KEYS = (
+    "name",
+    "status",
+    "destinations",
+    "routeType",
+    "nextHopIp",
+    "interfaceId",
+    "interfaceType",
+    "metric",
+)
+
+
+def _refuse_other_static_route_keys(config: dict[str, Any]) -> None:
+    other = sorted(set(config) - set(_STATIC_ROUTE_KEYS))
+    if other:
+        raise OmadaApiError(
+            "A static route on this controller takes only "
+            f"{', '.join(_STATIC_ROUTE_KEYS)}; it named {', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError("A change to a static route names what to change. Nothing was sent.")
+
+
+def _static_route_whole(config: dict[str, Any]) -> dict[str, Any]:
+    """A whole static route in 6.3's form: refused when 6.3 would refuse it or drop part
+    of it."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    name = config.get("name")
+    if not (isinstance(name, str) and name):
+        refuse("A static route needs a name.")
+    status = config.get("status", True)
+    if not isinstance(status, bool):
+        refuse(f"A static route's status is true or false, not {status!r}.")
+    destinations = config.get("destinations")
+    if not (
+        isinstance(destinations, list)
+        and destinations
+        and all(isinstance(d, str) and d for d in destinations)
+    ):
+        refuse("A static route needs destinations, a list of networks (10.77.0.0/16).")
+    metric = config.get("metric", 0)
+    if type(metric) is not int or not 0 <= metric <= 15:
+        refuse(f"A static route's metric is 0 to 15, not {metric!r}.")
+    body: dict[str, Any] = {
+        "name": name,
+        "status": status,
+        "destinations": destinations,
+        "metric": metric,
+    }
+    route_type = config.get("routeType", 0)
+    if route_type == 0 and type(route_type) is int:
+        named = [key for key in ("interfaceId", "interfaceType") if key in config]
+        if named:
+            refuse(f"6.3 drops the {', '.join(named)} of a next-hop route (routeType 0).")
+        hop = config.get("nextHopIp")
+        if not (isinstance(hop, str) and hop):
+            refuse("A next-hop route (routeType 0) needs nextHopIp.")
+        return {**body, "routeType": 0, "nextHopIp": hop}
+    if route_type == 1 and type(route_type) is int:
+        if config.get("nextHopIp"):
+            refuse("An interface route (routeType 1) has no nextHopIp.")
+        interface = config.get("interfaceId")
+        if not (isinstance(interface, str) and interface):
+            refuse(
+                "An interface route (routeType 1) needs interfaceId, a WAN port (the "
+                "controller's wan/networks lists them as portUuids)."
+            )
+        if config.get("interfaceType", 0) != 0:
+            refuse("An interface route goes out of a WAN port: interfaceType 0.")
+        return {
+            **body,
+            "routeType": 1,
+            "nextHopIp": "",
+            "interfaceId": interface,
+            "interfaceType": 0,
+        }
+    refuse(f"A static route's routeType is 0 (next hop) or 1 (interface), not {route_type!r}.")
+
+
+#: 6.3's gateway ACL (``setting/firewall/acls``, read paged with ``type=0``; lab
+#: 6.3.0.111, 2026-12-15): ``policy`` 0 deny or 1 permit, ``protocols`` (IP protocol
+#: numbers, 256 for all), ``sourceType`` / ``destinationType`` (0 network, 1 IP group, 2 IP
+#: and port group, 9 location group, 10 domain group; the web UI's enum) with
+#: ``sourceIds`` / ``destinationIds``, ``direction`` (``lanToWan``, ``lanToLan``,
+#: ``wanInIds``, ``vpnInIds``), ``syslog``, and ``stateMode`` 1 with the ``states`` it
+#: matches. 6.3 stores a rule sent without a direction as LAN to WAN, answers "Success" to
+#: another key and drops it (``ipSec``, ``biDirectional``), -33006 for a name the site
+#: has, -33609 for no source or destination, -33603 for an id it does not hold, -33608 for
+#: a protocol it does not know, -1001 for LAN to WAN and LAN to LAN together, and no id
+#: for a new rule, which goes last; it changes a rule only whole, by PUT (PATCH -1600),
+#: and the PUT keeps the rule's place.
+def _ip_protocols(value: Any) -> bool:
+    """6.3's protocol list for an ACL or a policy route: IP protocol numbers, or [256] for
+    all (-33608 for an empty list or one it does not know)."""
+    return value == [256] or (
+        isinstance(value, list)
+        and bool(value)
+        and all(type(p) is int and 0 <= p <= 255 for p in value)
+    )
+
+
+_GATEWAY_ACL_KEYS = (
+    "name",
+    "status",
+    "policy",
+    "protocols",
+    "sourceType",
+    "sourceIds",
+    "destinationType",
+    "destinationIds",
+    "direction",
+    "syslog",
+    "stateMode",
+    "states",
+    "type",
+)
+_ACL_END_TYPES = (0, 1, 2, 9, 10)
+_ACL_STATES = ("new", "established", "invalid", "related")
+
+
+def _refuse_other_gateway_acl_keys(config: dict[str, Any]) -> None:
+    other = sorted(set(config) - set(_GATEWAY_ACL_KEYS))
+    if other:
+        raise OmadaApiError(
+            "A gateway ACL on this controller takes only "
+            f"{', '.join(_GATEWAY_ACL_KEYS)}; it named {', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError("A change to a gateway ACL names what to change. Nothing was sent.")
+
+
+def _gateway_acl_whole(config: dict[str, Any]) -> dict[str, Any]:
+    """A whole gateway ACL in 6.3's form: refused when 6.3 would refuse it, drop part of
+    it or store it otherwise than sent."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    def number(value: Any) -> bool:
+        return type(value) is int
+
+    name = config.get("name")
+    if not (isinstance(name, str) and name):
+        refuse("A gateway ACL needs a name.")
+    status = config.get("status", True)
+    syslog = config.get("syslog", False)
+    if not (isinstance(status, bool) and isinstance(syslog, bool)):
+        refuse("A gateway ACL's status and syslog are true or false.")
+    # 0, the gateway's: a rule read back carries it (row 122); another is a switch or
+    # access point ACL, not written here.
+    acl_type = config.get("type", 0)
+    if not (number(acl_type) and acl_type == 0):
+        refuse(f"A gateway ACL is type 0, not {acl_type!r}.")
+    policy = config.get("policy")
+    if not (number(policy) and policy in (0, 1)):
+        refuse(f"A gateway ACL's policy is 0 (deny) or 1 (permit), not {policy!r}.")
+    protocols = config.get("protocols", [256])
+    if not _ip_protocols(protocols):
+        refuse(
+            "A gateway ACL's protocols are IP protocol numbers (6 TCP, 17 UDP) or [256] "
+            f"for all, not {protocols!r}."
+        )
+    body: dict[str, Any] = {
+        "name": name,
+        "status": status,
+        "policy": policy,
+        "protocols": protocols,
+        "syslog": syslog,
+        "type": 0,
+    }
+    for end in ("source", "destination"):
+        kind = config.get(f"{end}Type")
+        ids = config.get(f"{end}Ids")
+        if not (number(kind) and kind in _ACL_END_TYPES):
+            refuse(
+                f"A gateway ACL's {end}Type is 0 (network), 1 (IP group), 2 (IP and port "
+                f"group), 9 (location group) or 10 (domain group), not {kind!r}."
+            )
+        if not (isinstance(ids, list) and ids and all(isinstance(i, str) and i for i in ids)):
+            refuse(f"A gateway ACL needs {end}Ids, the ids of its {end} entries.")
+        body[f"{end}Type"] = kind
+        body[f"{end}Ids"] = ids
+    direction = config.get("direction")
+    if not isinstance(direction, dict):
+        refuse(
+            "A gateway ACL names its direction (lanToWan, lanToLan, wanInIds or vpnInIds); "
+            "6.3 stores one without it as LAN to WAN."
+        )
+    other = sorted(set(direction) - {"lanToWan", "lanToLan", "wanInIds", "vpnInIds"})
+    if other:
+        refuse(f"A gateway ACL's direction takes no {', '.join(other)}.")
+    lan_wan = direction.get("lanToWan", False)
+    lan_lan = direction.get("lanToLan", False)
+    wan_in = direction.get("wanInIds", [])
+    vpn_in = direction.get("vpnInIds", [])
+    if not (
+        isinstance(lan_wan, bool)
+        and isinstance(lan_lan, bool)
+        and isinstance(wan_in, list)
+        and isinstance(vpn_in, list)
+        and all(isinstance(i, str) and i for i in wan_in + vpn_in)
+    ):
+        refuse("A gateway ACL's direction is lanToWan and lanToLan (true or false) and lists.")
+    if lan_lan and (lan_wan or wan_in or vpn_in):
+        refuse("A LAN to LAN gateway ACL has no other direction.")
+    if not (lan_wan or lan_lan or wan_in or vpn_in):
+        refuse("A gateway ACL with no direction matches no traffic.")
+    body["direction"] = {
+        "lanToWan": lan_wan,
+        "lanToLan": lan_lan,
+        "wanInIds": wan_in,
+        "vpnInIds": vpn_in,
+    }
+    mode = config.get("stateMode")
+    states = config.get("states")
+    if mode is None:
+        if states is not None:
+            refuse("A gateway ACL's states go with stateMode 1.")
+        return body
+    if not (number(mode) and mode in (0, 1)):
+        refuse(f"A gateway ACL's stateMode is 0 (any state) or 1 (the states named), not {mode!r}.")
+    if mode == 0:
+        if states is not None:
+            refuse("A gateway ACL's states go with stateMode 1.")
+        return {**body, "stateMode": 0}
+    if not (
+        isinstance(states, dict)
+        and set(states) <= set(_ACL_STATES)
+        and all(isinstance(v, bool) for v in states.values())
+        and any(states.values())
+    ):
+        refuse(f"A gateway ACL with stateMode 1 names its states ({', '.join(_ACL_STATES)}).")
+    return {**body, "stateMode": 1, "states": {s: states.get(s, False) for s in _ACL_STATES}}
+
+
+#: 6.3's DHCP reservation (``setting/service/dhcp``: the site's in one paged list, each
+#: naming its ``netId``; lab 6.3.0.111, 2026-12-15): ``mac`` (6.3's form
+#: AA-BB-CC-DD-EE-FF, to which it rewrites another), ``ip``, ``netId``, ``status`` and
+#: ``description``. 6.3 answers the new reservation's id, -34515 for a MAC and -34514 for an
+#: IP another reservation has, -34520 for a network it does not hold and -35921 for the
+#: gateway's own address. It keeps an IP outside the network (a reservation never served),
+#: answers "Success" to another key and drops it, keeps ``exportToIpMacBinding`` true
+#: whatever is sent, and changes or deletes a reservation only by its MAC: a DELETE by its
+#: id answers "Success" and deletes nothing.
+_DHCP_RESERVATION_KEYS = ("mac", "ip", "description", "status")
+_MAC = re.compile(r"[0-9A-Fa-f]{2}(?:[-:]?[0-9A-Fa-f]{2}){5}")
+
+
+#: 6.3's policy route (``setting/transmission/policyRoutings``, read paged; lab 6.3.0.111,
+#: 2026-12-15): ``protocols`` (IP protocol numbers, 256 for all), ``sourceType`` /
+#: ``sourceIds`` (0 network, 1 IP group, 2 IP and port group), ``destinationType`` /
+#: ``destinationIds`` (also 9 location and 10 domain group), out of the WAN port
+#: ``interfaceId`` (``interfaceType`` 0, a port ``setting/wan/networks`` names) with
+#: ``backupInterface``. 6.3 answers "Success" to another key and drops it, stores
+#: ``interfaceIds`` (several WANs) as none on a site with one WAN, answers -1001 for
+#: another interface type, -33006 for a name the site has, -33608 for no protocol, and
+#: no id for a new route, which goes last; it changes a route only whole, by PUT (PATCH
+#: -1600, a partial PUT -1001), which keeps its place.
+_POLICY_ROUTE_KEYS = (
+    "name",
+    "status",
+    "protocols",
+    "sourceType",
+    "sourceIds",
+    "destinationType",
+    "destinationIds",
+    "interfaceId",
+    "backupInterface",
+    "interfaceType",
+)
+
+
+def _refuse_other_policy_route_keys(config: dict[str, Any]) -> None:
+    other = sorted(set(config) - set(_POLICY_ROUTE_KEYS))
+    if other:
+        raise OmadaApiError(
+            "A policy route on this controller takes only "
+            f"{', '.join(_POLICY_ROUTE_KEYS)}; it named {', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError("A change to a policy route names what to change. Nothing was sent.")
+
+
+def _policy_route_whole(config: dict[str, Any]) -> dict[str, Any]:
+    """A whole policy route in 6.3's form: refused when 6.3 would refuse it or drop part
+    of it."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    name = config.get("name")
+    if not (isinstance(name, str) and name):
+        refuse("A policy route needs a name.")
+    status = config.get("status", True)
+    backup = config.get("backupInterface", True)
+    if not (isinstance(status, bool) and isinstance(backup, bool)):
+        refuse("A policy route's status and backupInterface are true or false.")
+    protocols = config.get("protocols", [256])
+    if not _ip_protocols(protocols):
+        refuse(
+            "A policy route's protocols are IP protocol numbers (6 TCP, 17 UDP) or [256] "
+            f"for all, not {protocols!r}."
+        )
+    # 0, a WAN port: a route read back carries it (row 122); 6.3 answers -1001 for another.
+    interface_type = config.get("interfaceType", 0)
+    if not (type(interface_type) is int and interface_type == 0):
+        refuse(f"A policy route goes out of a WAN port: interfaceType 0, not {interface_type!r}.")
+    interface = config.get("interfaceId")
+    if not (isinstance(interface, str) and interface):
+        refuse(
+            "A policy route needs interfaceId, the WAN port it goes out of (the "
+            "controller's wan/networks lists them as portUuids)."
+        )
+    body: dict[str, Any] = {
+        "name": name,
+        "status": status,
+        "protocols": protocols,
+        "interfaceType": 0,
+        "interfaceId": interface,
+        "backupInterface": backup,
+    }
+    for end, kinds in (("source", (0, 1, 2)), ("destination", (0, 1, 2, 9, 10))):
+        kind = config.get(f"{end}Type")
+        ids = config.get(f"{end}Ids")
+        if not (type(kind) is int and kind in kinds):
+            refuse(
+                f"A policy route's {end}Type is one of {', '.join(map(str, kinds))} (0 "
+                "network, 1 IP group, 2 IP and port group, 9 location group, 10 domain "
+                f"group), not {kind!r}."
+            )
+        if not (isinstance(ids, list) and ids and all(isinstance(i, str) and i for i in ids)):
+            refuse(f"A policy route needs {end}Ids, the ids of its {end} entries.")
+        body[f"{end}Type"] = kind
+        body[f"{end}Ids"] = ids
+    return body
+
+
+#: 6.3's OUI profile (``setting/profiles/oui-profiles``; lab 6.3.0.111, 2026-12-15): a
+#: name and ``ouiCombine``, entries of ``oui`` (6, 7 or 9 hex digits in dashed pairs:
+#: ``00-11-22``, ``70-B3-D5-1``, ``70-B3-D5-30-0``), an optional ``description`` and
+#: ``ouiType``, which 6.3 sets to the number of digits whatever was sent. It answers -1001
+#: for a colon form, "Success" to another key (dropped) and to an empty list, -33781 for a
+#: name the site has, and changes a profile only whole, by PUT (a PATCH answers -1600).
+_OUI_PROFILE_KEYS = ("name", "ouiCombine")
+_OUI_ENTRY_KEYS = ("oui", "description", "ouiType")
+_OUI = re.compile(
+    r"[0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){2}"  # 6 digits
+    r"(?:-[0-9A-Fa-f]|-[0-9A-Fa-f]{2}-[0-9A-Fa-f])?"  # then 1 or 3 more
+)
+
+
+def _refuse_other_oui_keys(config: dict[str, Any]) -> None:
+    other = sorted(set(config) - set(_OUI_PROFILE_KEYS))
+    if other:
+        raise OmadaApiError(
+            "An OUI profile on this controller takes only name and ouiCombine (entries of "
+            f"oui, description, ouiType); it named {', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError("A change to an OUI profile names what to change. Nothing was sent.")
+
+
+def _oui_profile_whole(config: dict[str, Any], *, keep_empty: bool = False) -> dict[str, Any]:
+    """A whole OUI profile in 6.3's form, each entry with the ``ouiType`` 6.3 gives it:
+    refused when 6.3 would refuse it or keep it otherwise."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    name = config.get("name")
+    if not (isinstance(name, str) and name):
+        refuse("An OUI profile needs a name.")
+    entries = config.get("ouiCombine")
+    # A profile stored empty (6.3 keeps one) can still be renamed (row 123); a caller
+    # does not empty one.
+    if not isinstance(entries, list) or not (entries or keep_empty):
+        refuse("An OUI profile needs ouiCombine, at least one OUI (6.3 keeps an empty one).")
+    whole = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not set(entry) <= set(_OUI_ENTRY_KEYS):
+            refuse(f"An OUI entry takes only {', '.join(_OUI_ENTRY_KEYS)}.")
+        oui = entry.get("oui")
+        if not isinstance(oui, str) or not _OUI.fullmatch(oui):
+            refuse(
+                "An OUI is 6, 7 or 9 hex digits in dashed pairs (00-11-22, 70-B3-D5-1, "
+                f"70-B3-D5-30-0), not {oui!r}."
+            )
+        digits = len(oui.replace("-", ""))
+        if "ouiType" in entry and entry["ouiType"] != digits:
+            refuse(f"6.3 gives OUI {oui} ouiType {digits}, not {entry['ouiType']!r}.")
+        description = entry.get("description", "")
+        if not isinstance(description, str) or len(description) > 128:
+            refuse("An OUI entry's description is text of at most 128 characters.")
+        whole.append({**entry, "ouiType": digits})
+    return {"name": name, "ouiCombine": whole}
+
+
+def _oui_profile_unkept(sent: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    unkept = [] if row.get("name") == sent["name"] else ["name"]
+    after = row.get("ouiCombine")
+    entries = sent["ouiCombine"]
+    if not (
+        isinstance(after, list)
+        and len(after) == len(entries)
+        and all(_setting_kept(a, e) for a, e in zip(after, entries, strict=True))
+    ):
+        unkept.append("ouiCombine")
+    return unkept
+
+
+#: 6.3's time range profile (``setting/profiles/timeranges``; lab 6.3.0.111, 2026-12-15):
+#: ``dayMode`` 0 every day, 1 Monday to Friday, 2 the weekend, 3 chosen days; each slot of
+#: ``timeList`` carries the mode's ``dayType`` (0, -1, -2, or a day 1-7 from Monday) and its
+#: hours and minutes (an end of 24:00 is the day's end). The web UI sends a switch for each
+#: day with it, which 6.3 requires. 6.3 keeps a slot whose dayType disagrees with dayMode
+#: and switches that disagree with both, and answers "Success" to another key and drops it.
+#: It answers -33709 for a name the site has, -33731 for no slot, -33799 for an end before
+#: its start and -33723 once the site has as many as it takes.
+_TIME_RANGE_DAYS = ("dayMon", "dayTue", "dayWed", "dayThu", "dayFri", "daySat", "daySun")
+_TIME_RANGE_KEYS = ("name", "dayMode", "timeList", *_TIME_RANGE_DAYS)
+_TIME_SLOT_KEYS = ("dayType", "startTimeH", "startTimeM", "endTimeH", "endTimeM")
+_TIME_RANGE_DAY_TYPES = {0: (0,), 1: (-1,), 2: (-2,), 3: (1, 2, 3, 4, 5, 6, 7)}
+
+
+def _time_range_whole(config: dict[str, Any]) -> dict[str, Any]:
+    """A whole time range in 6.3's form, with the day switches its web UI sends: refused
+    when 6.3 would keep it at odds with itself."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    name = config.get("name")
+    if not (isinstance(name, str) and name):
+        refuse("A time range needs a name.")
+    mode = config.get("dayMode")
+    if type(mode) is not int or mode not in _TIME_RANGE_DAY_TYPES:
+        refuse(
+            "A time range's dayMode is 0 (every day), 1 (Monday to Friday), 2 (the weekend) "
+            f"or 3 (chosen days), not {mode!r}."
+        )
+    slots = config.get("timeList")
+    if not isinstance(slots, list) or not slots:
+        refuse("A time range needs timeList, at least one slot.")
+    for slot in slots:
+        if not isinstance(slot, dict) or set(slot) != set(_TIME_SLOT_KEYS):
+            refuse(f"A time range slot names exactly {', '.join(_TIME_SLOT_KEYS)}.")
+        if any(type(slot[key]) is not int for key in _TIME_SLOT_KEYS):
+            refuse("A time range slot's day, hours and minutes are whole numbers.")
+        if slot["dayType"] not in _TIME_RANGE_DAY_TYPES[mode]:
+            refuse(
+                f"A time range with dayMode {mode} takes slots with dayType "
+                f"{' or '.join(map(str, _TIME_RANGE_DAY_TYPES[mode]))}, not {slot['dayType']}."
+            )
+    on = {0: range(1, 8), 1: range(1, 6), 2: (6, 7)}.get(mode) or {
+        slot["dayType"] for slot in slots
+    }
+    days = {day: number in on for number, day in enumerate(_TIME_RANGE_DAYS, start=1)}
+    odd = sorted(day for day in _TIME_RANGE_DAYS if day in config and config[day] != days[day])
+    if odd:
+        refuse(
+            f"A time range's day switches follow its dayMode and slots; {', '.join(odd)} did not."
+        )
+    whole = {key: config[key] for key in ("name", "dayMode")}
+    whole["timeList"] = [{key: slot[key] for key in _TIME_SLOT_KEYS} for slot in slots]
+    return {**whole, **days}
+
+
+def _refuse_other_time_range_keys(config: dict[str, Any]) -> None:
+    other = sorted(set(config) - set(_TIME_RANGE_KEYS))
+    if other:
+        raise OmadaApiError(
+            "A time range on this controller takes only name, dayMode, timeList and the day "
+            f"switches dayMon to daySun; it named {', '.join(other)}. Nothing was sent."
+        )
+    if not config:
+        raise OmadaApiError("A change to a time range names what to change. Nothing was sent.")
+
+
+def _time_range_unkept(sent: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    """What a time range read back did not keep (6.3 adds ``ruleId`` to each slot)."""
+    unkept = [k for k, v in sent.items() if k != "timeList" and row.get(k) != v]
+    after = row.get("timeList")
+    slots = sent["timeList"]
+    if not (
+        isinstance(after, list)
+        and len(after) == len(slots)
+        and all(_setting_kept(a, s) for a, s in zip(after, slots, strict=True))
+    ):
+        unkept.append("timeList")
+    return sorted(unkept)
+
+
+#: 6.3's rate limit profile (``setting/profiles/rateLimits``; lab 6.3.0.111, 2026-12-15):
+#: a limit in Kbps for each way, sent and read only while its switch is on. The web UI's
+#: unit (``downLimitUnit``) is its own: the API takes Kbps and drops the unit, so a 5 sent
+#: as Mbps is kept as 5 Kbps. 6.3 answers -33733 for a name the site has and -1001 for
+#: FreeSDN's ``downKbps`` / ``upKbps``.
+_RATE_LIMIT_KEYS = ("name", "downLimitEnable", "downLimit", "upLimitEnable", "upLimit")
+
+
+def _refuse_bad_rate_limit(config: dict[str, Any], *, whole: bool) -> None:
+    """What 6.3 would drop or read otherwise, refused before sending."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    other = sorted(set(config) - set(_RATE_LIMIT_KEYS))
+    if other:
+        refuse(
+            f"A rate limit on this controller takes only {', '.join(_RATE_LIMIT_KEYS)} "
+            f"(limits in Kbps); it named {', '.join(other)}."
+        )
+    if not config:
+        refuse("A change to a rate limit names what to change.")
+    name = config.get("name")
+    if (whole or "name" in config) and not (isinstance(name, str) and name):
+        refuse("A rate limit needs a name.")
+    for way in ("down", "up"):
+        switch, limit = f"{way}LimitEnable", f"{way}Limit"
+        if whole and switch not in config:
+            refuse(f"A rate limit names {switch} (true or false).")
+        if switch in config and not isinstance(config[switch], bool):
+            refuse(f"A rate limit's {switch} is true or false, not {config[switch]!r}.")
+        value = config.get(limit)
+        if limit in config and (type(value) is not int or value <= 0):
+            refuse(f"A rate limit's {limit} is a whole number of Kbps above 0, not {value!r}.")
+        if limit in config and config.get(switch) is False:
+            refuse(f"A rate limit's {limit} is kept only while {switch} is true.")
+        if whole and config.get(switch) is True and limit not in config:
+            refuse(f"A rate limit with {switch} on needs {limit}.")
+
+
+#: 6.3's RADIUS profile, its web UI's form (``setting/radiusProfiles``; lab 6.3.0.111,
+#: 2026-12-16): ``authServer`` and, while ``radiusAccountingEnable`` is on, ``acctServer``,
+#: each a list of servers (an IPv4 address, a port and a shared secret of 1 to 128
+#: visible ASCII characters), and the profile's switches. 6.3 reads the secrets back in
+#: clear. It answers -34004 for a name the site has, -34011 for no server, and -1001 for
+#: FreeSDN's older form (``authServers`` of host, port and secret), a host name or an IPv6
+#: address, a name over 64 characters, an accounting timeout outside 1 to 30 s,
+#: accounting on with no server or without ``interimUpdateEnable`` (the web UI always
+#: sends it), and a CoA secret; it takes ``acctServer`` with accounting off and drops it. An edit is the web UI's whole body by PATCH, with
+#: ``radiusProfileId`` and each server's ``caCert`` and ``clientCert``: a partial body or
+#: a key 6.3 only reads (``builtInServer``, ``coaEnable``) answers -1001, a PUT -1600.
+_RADIUS_KEYS = (
+    "name",
+    "authServer",
+    "acctServer",
+    "radiusAccountingEnable",
+    "wirelessVlanAssignment",
+    "requireMessageAuthenticator",
+    "proxy",
+    "interimUpdateEnable",
+    "interimUpdateInterval",
+    "acctTimeout",
+)
+_RADIUS_SWITCHES = (
+    "radiusAccountingEnable",
+    "wirelessVlanAssignment",
+    "requireMessageAuthenticator",
+    "proxy",
+    "interimUpdateEnable",
+)
+_RADIUS_SERVERS = {
+    "authServer": ("radiusServerIp", "radiusPort", "radiusPwd"),
+    "acctServer": ("accountingServerIp", "accountingServerPort", "accountingServerPwd"),
+}
+#: What a profile set in the web UI can carry that FreeSDN cannot send back: RadSec's
+#: certificates and the CoA secret are not read back, the built-in server is the
+#: controller's own, and 6.3 answers -1001 for each of these switches in an edit, so
+#: whether an edit without them keeps one that is on is not known.
+_RADIUS_UNSENDABLE = (
+    "coaEnable",
+    "builtInServer",
+    "serverEnable",
+    "domainEnable",
+    "tunnelReplyEnable",
+)
+
+
+def _refuse_bad_radius(config: dict[str, Any], *, whole: bool) -> None:
+    """What 6.3 would refuse, drop or keep for something else, refused before sending."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    other = sorted(set(config) - set(_RADIUS_KEYS))
+    if other:
+        refuse(
+            f"A RADIUS profile on this controller takes only {', '.join(_RADIUS_KEYS)}; "
+            f"it named {', '.join(other)}."
+        )
+    if not config:
+        refuse("A change to a RADIUS profile names what to change.")
+    name = config.get("name")
+    if (whole or "name" in config) and not (isinstance(name, str) and 1 <= len(name) <= 64):
+        refuse("A RADIUS profile needs a name of 1 to 64 characters.")
+    if whole and "authServer" not in config:
+        refuse("A RADIUS profile names its authServer list.")
+    for key in _RADIUS_SWITCHES:
+        if key in config and not isinstance(config[key], bool):
+            refuse(f"A RADIUS profile's {key} is true or false, not {config[key]!r}.")
+    for key, (address, port, secret) in _RADIUS_SERVERS.items():
+        servers = config.get(key)
+        if key not in config:
+            continue
+        if not isinstance(servers, list) or not servers:
+            refuse(f"A RADIUS profile's {key} is a list of one or more servers.")
+        for server in servers:
+            if not isinstance(server, dict) or set(server) - {address, port, secret}:
+                refuse(f"A server in {key} names {address}, {port} and {secret} only.")
+            try:
+                ipaddress.IPv4Address(server.get(address))
+            except ValueError:
+                refuse(f"A server's {address} is an IPv4 address, not {server.get(address)!r}.")
+            value = server.get(port)
+            if type(value) is not int or not 1 <= value <= 65535:
+                refuse(f"A server's {port} is 1 to 65535, not {value!r}.")
+            shared = server.get(secret)
+            if not (
+                isinstance(shared, str)
+                and 1 <= len(shared) <= 128
+                and all("!" <= ch <= "~" for ch in shared)
+            ):
+                refuse(f"A server's {secret} is 1 to 128 visible ASCII characters.")
+    timeout = config.get("acctTimeout")
+    if "acctTimeout" in config and (type(timeout) is not int or not 1 <= timeout <= 30):
+        refuse(f"A RADIUS profile's acctTimeout is 1 to 30 seconds, not {timeout!r}.")
+    interval = config.get("interimUpdateInterval")
+    if "interimUpdateInterval" in config and (type(interval) is not int or interval <= 0):
+        refuse(f"A RADIUS profile's interimUpdateInterval is seconds above 0, not {interval!r}.")
+    if whole:
+        _refuse_radius_accounting(config)
+
+
+def _refuse_radius_accounting(body: dict[str, Any]) -> None:
+    """6.3 drops ``acctServer`` while accounting is off and refuses accounting with none."""
+    if body.get("radiusAccountingEnable") is True and not body.get("acctServer"):
+        raise OmadaApiError(
+            "A RADIUS profile with radiusAccountingEnable on needs acctServer. Nothing was sent."
+        )
+    if body.get("radiusAccountingEnable") is not True and "acctServer" in body:
+        raise OmadaApiError(
+            "A RADIUS profile's acctServer is kept only while radiusAccountingEnable is true. "
+            "Nothing was sent."
+        )
+
+
+def _radius_body(config: dict[str, Any]) -> dict[str, Any]:
+    """6.3's form: each server as its web UI sends it (no RadSec, so no certificates)."""
+    body = dict(config)
+    for key in _RADIUS_SERVERS:
+        if key in body:
+            body[key] = [
+                {**server, "radSecEnable": False, "caCert": "", "clientCert": ""}
+                for server in body[key]
+            ]
+    return body
+
+
+def _radius_unkept(body: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    """What a RADIUS profile read back does not hold of what was sent (6.3 reads no
+    certificate back, and sends none here)."""
+    unkept = []
+    for key, sent in body.items():
+        if key == "radiusProfileId":
+            continue
+        if key in _RADIUS_SERVERS:
+            after = row.get(key)
+            fields = (*_RADIUS_SERVERS[key], "radSecEnable")
+            if not (
+                isinstance(after, list)
+                and len(after) == len(sent)
+                and all(
+                    isinstance(a, dict) and all(a.get(f) == s[f] for f in fields)
+                    for a, s in zip(after, sent, strict=True)
+                )
+            ):
+                unkept.append(key)
+        elif not _setting_kept(row.get(key), sent):
+            unkept.append(key)
+    if "acctServer" not in body and row.get("acctServer"):
+        unkept.append("acctServer")
+    return sorted(unkept)
+
+
+def _vpn_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A 6.3 VPN row with the switch FreeSDN's VPN page reads: ``enabled``, from the
+    controller's ``status`` (lab, 2026-12-16)."""
+    out = dict(row)
+    if isinstance(row.get("status"), bool):
+        out.setdefault("enabled", row["status"])
+    return out
+
+
+def _wireguard_peer_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A 6.3 WireGuard peer with what the VPN page reads: ``allowedIps`` from
+    ``allowAddress`` and ``endpoint`` (host:port, an IPv6 host in brackets) from
+    ``endPoint`` and ``endPointPort``."""
+    out = _vpn_row(row)
+    if isinstance(row.get("allowAddress"), list):
+        out.setdefault("allowedIps", list(row["allowAddress"]))
+    host, port = row.get("endPoint"), row.get("endPointPort")
+    if isinstance(host, str) and host:
+        shown = f"[{host}]" if ":" in host else host
+        out.setdefault("endpoint", shown if port in (None, "") else f"{shown}:{port}")
+    return out
+
+
+#: A WireGuard key as 6.3 takes one: 44 characters of base64 ending in ``=`` (lab).
+_WG_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
+#: What 6.3 takes for a WireGuard interface (its row, less the ``publicKey`` it derives).
+_WG_INTERFACE_KEYS = ("name", "status", "mtu", "listenPort", "privateKey", "localIp")
+#: What 6.3 takes for a WireGuard peer (its row, less ``interfaceName``).
+_WG_PEER_KEYS = (
+    "name",
+    "status",
+    "interfaceId",
+    "publicKey",
+    "endPoint",
+    "endPointPort",
+    "allowAddress",
+    "presharedKey",
+    "keepAlive",
+    "comment",
+    "existDomain",
+)
+#: FreeSDN's names for a WireGuard field (create_wireguard_peer's), in 6.3's words.
+_WG_ALIASES = {
+    "enabled": "status",
+    "allowedIps": "allowAddress",
+    "persistentKeepalive": "keepAlive",
+}
+
+
+def _split_endpoint(value: Any) -> dict[str, Any]:
+    """FreeSDN's ``endpoint`` (``host:port``, an IPv6 host in brackets; empty for none)
+    as 6.3's ``endPoint`` and ``endPointPort``."""
+    if value in (None, ""):
+        return {"endPoint": "", "endPointPort": None}
+    text = value if isinstance(value, str) else ""
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+    elif text.count(":") == 1:
+        host, _, port = text.partition(":")
+    else:
+        host, port = text, ""
+    if not host or not port.isdigit():
+        raise OmadaApiError(
+            f"A WireGuard endpoint is host:port (an IPv6 host in brackets), not {value!r}. "
+            "Nothing was sent."
+        )
+    return {"endPoint": host, "endPointPort": int(port)}
+
+
+def _wireguard_form(config: dict[str, Any], keys: tuple[str, ...], what: str) -> dict[str, Any]:
+    """A WireGuard change in 6.3's words (``_WG_ALIASES``; a peer's ``endpoint`` split);
+    any other key is refused before sending."""
+    form: dict[str, Any] = {}
+    for key, value in config.items():
+        if key == "endpoint" and "endPoint" in keys:
+            parts = _split_endpoint(value)
+        else:
+            parts = {_WG_ALIASES.get(key, key): value}
+        for name, part in parts.items():
+            if name not in keys:
+                raise OmadaApiError(
+                    f"A WireGuard {what} on this controller takes only {', '.join(keys)}; "
+                    f"it named {key}. Nothing was sent."
+                )
+            if name in form:
+                raise OmadaApiError(
+                    f"A WireGuard {what} change named {name} twice. Nothing was sent."
+                )
+            form[name] = part
+    if not form:
+        raise OmadaApiError(
+            f"A change to a WireGuard {what} names what to change. Nothing was sent."
+        )
+    return form
+
+
+def _refuse_bad_wireguard(form: dict[str, Any], what: str, *, whole: bool) -> None:
+    """What 6.3 refuses in a WireGuard interface or peer, refused before sending. A key's
+    value is never echoed.
+
+    ``whole``: what the whole body needs (its keys; a peer's endpoint host and port set
+    together). Otherwise the values the caller sent: one read back or made by the
+    controller is the controller's own (and a recording holds its keys masked)."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"A WireGuard {what}'s {why} Nothing was sent.")
+
+    if whole:
+        needed = ("name", "listenPort", "localIp", "privateKey")
+        if what == "peer":
+            needed = ("name", "interfaceId", "publicKey", "allowAddress")
+        for key in needed:
+            if form.get(key) in (None, ""):
+                refuse(f"{key} is needed.")
+        host, port = form.get("endPoint", ""), form.get("endPointPort")
+        if what == "peer" and (not isinstance(host, str) or (host == "") != (port is None)):
+            refuse("endPoint and endPointPort are both set or both empty.")
+        return
+    name = form.get("name")
+    if "name" in form and not (isinstance(name, str) and name.strip() and len(name) <= 64):
+        refuse("name is 1 to 64 characters.")
+    for key in ("status", "existDomain"):
+        if key in form and not isinstance(form[key], bool):
+            refuse(f"{key} is true or false, not {form[key]!r}.")
+    for key in ("listenPort", "endPointPort"):
+        value = form.get(key)
+        if (
+            key in form
+            and value is not None
+            and (type(value) is not int or not 1 <= value <= 65535)
+        ):
+            refuse(f"{key} is 1 to 65535, not {value!r}.")
+    if "mtu" in form and (type(form["mtu"]) is not int or not 576 <= form["mtu"] <= 1500):
+        refuse(f"mtu is 576 to 1500, not {form['mtu']!r}.")
+    if "localIp" in form:
+        try:
+            ipaddress.IPv4Address(form["localIp"])
+        except ValueError:
+            refuse(f"localIp is an IPv4 address with no prefix, not {form['localIp']!r}.")
+    for key in ("privateKey", "publicKey"):
+        if key in form and not (isinstance(form[key], str) and _WG_KEY.fullmatch(form[key])):
+            refuse(f"{key} is 44 characters of base64 ending in '='.")
+    shared = form.get("presharedKey")
+    if (
+        "presharedKey" in form
+        and shared != ""
+        and not (isinstance(shared, str) and _WG_KEY.fullmatch(shared))
+    ):
+        refuse("presharedKey is empty or 44 characters of base64 ending in '='.")
+    if "allowAddress" in form:
+        allowed = form["allowAddress"]
+        if not isinstance(allowed, list) or not allowed:
+            refuse("allowAddress is a list of one or more networks.")
+        for network in allowed:
+            try:
+                ipaddress.ip_network(network, strict=False)
+            except (TypeError, ValueError):
+                refuse(f"allowAddress holds networks, not {network!r}.")
+    if "keepAlive" in form and (
+        type(form["keepAlive"]) is not int or not 0 <= form["keepAlive"] <= 65535
+    ):
+        refuse(f"keepAlive is 0 to 65535 seconds, not {form['keepAlive']!r}.")
+    if "comment" in form and not isinstance(form["comment"], str):
+        refuse("comment is text.")
+
+
+def _wireguard_unkept(body: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    """What a WireGuard interface or peer read back does not hold of what was sent
+    (6.3 leaves ``endPointPort`` out of a peer with no endpoint)."""
+    return sorted(
+        key
+        for key, sent in body.items()
+        if not (key == "endPointPort" and sent is None and row.get(key) is None)
+        and not _setting_kept(row.get(key), sent)
+    )
+
+
+#: 6.x's ALG switches, each required in its whole PUT at ``setting/transmission/alg``
+#: (lab 6.3.0.111, 2026-12-16: a body without one answers -1001 "Alg parameter [x]
+#: should not be null"; PATCH answers -1600). FreeSDN's ``ipsec`` is ``ipSec``.
+_ALG_SWITCHES = ("ftp", "h323", "pptp", "sip", "ipSec")
+_ALG_ALIASES = {"ipsec": "ipSec"}
+#: Keys of 6.3's attack-defense row that describe the controller, never a setting.
+_ATTACK_DEFENSE_READ_ONLY_PREFIXES = ("exist", "support")
+_ATTACK_DEFENSE_READ_ONLY = ("featureDescription", "resource")
+#: 6.3's IDS/IPS setting at ``setting/ips``: changed whole by PATCH (one key alone
+#: answers -1001); ``allCategories`` is the controller's list of what can be chosen.
+_IPS_KEYS = ("enable", "lowCategories", "mediumCategories", "highCategories")
+
+
+def _firewall_form(config: dict[str, Any], aliases: dict[str, str], what: str) -> dict[str, Any]:
+    """The caller's change in the controller's names: a key named twice is refused."""
+    form: dict[str, Any] = {}
+    for key, value in config.items():
+        name = aliases.get(key, key)
+        if name in form:
+            raise OmadaApiError(f"The {what} change named {name} twice. Nothing was sent.")
+        form[name] = value
+    if not form:
+        raise OmadaApiError(f"A change to the {what} names what to change. Nothing was sent.")
+    return form
+
+
+#: 6.3's site LED, the ``led`` section of its site settings (lab 6.3.0.111, 2026-12-15):
+#: on or off for every device of the site, with no schedule.
+_SITE_LED_KEYS = ("enable",)
+
+#: The older firmware's LED schedule (``setting/ledSchedule``) and the type of each key.
+_OLDER_LED_SCHEDULE: dict[str, type] = {"enabled": bool, "timeRangeId": str, "ledOn": bool}
+
+#: 6.3's ``mesh`` section of its site settings (``GET setting``; lab 6.3.0.111,
+#: 2026-12-16): four switches, taken only whole by PATCH of ``setting`` (one alone answers
+#: -1001 "Mesh setting parameter [meshEnable] should not be null", a non-bool -1001, another
+#: key "Success" and dropped).
+_SITE_MESH_KEYS = ("meshEnable", "autoFailoverEnable", "defGatewayEnable", "fullSector")
+
+
+#: 6.3's reboot schedule, its web UI's schedule form (``setting/service/rebootSchedules``;
+#: lab 6.3.0.111, 2026-12-15): ``type`` 0 runs once at ``nextExecute``, 1 repeats by
+#: ``occurrence`` (``timingType`` 1 daily, 2 weekly, 3 monthly, 4 yearly, with ``hour``,
+#: ``minute``, ``dayOfWeek``, ``dayOfMonth``, ``monthOfYear``); ``status`` on or off;
+#: ``deviceMacs`` the devices it reboots. 6.3 answers "Success" to any ``type`` (2
+#: included), to an unknown ``occurrence`` key (dropped) and to a malformed MAC (dropped),
+#: keeps a well-formed MAC the site does not have, and never reads ``type`` back
+#: (lab, 2026-12-15).
+_REBOOT_SCHEDULE_KEYS = ("name", "status", "type", "occurrence", "nextExecute", "deviceMacs")
+_REBOOT_OCCURRENCE_KEYS = ("timingType", "hour", "minute", "dayOfWeek", "dayOfMonth", "monthOfYear")
+_REBOOT_TYPES = (0, 1)
+_OMADA_MAC = re.compile(r"[0-9A-F]{2}(?:-[0-9A-F]{2}){5}")
+
+
+def _refuse_bad_reboot_schedule(config: dict[str, Any]) -> None:
+    """What 6.3 would take and drop, or take for something else, refused before sending."""
+
+    def refuse(why: str) -> NoReturn:
+        raise OmadaApiError(f"{why} Nothing was sent.")
+
+    other = sorted(set(config) - set(_REBOOT_SCHEDULE_KEYS))
+    if other:
+        refuse(
+            "A reboot schedule on this controller takes only "
+            f"{', '.join(_REBOOT_SCHEDULE_KEYS)}; it named {', '.join(other)}."
+        )
+    if "type" not in config:
+        refuse(
+            "This controller does not say whether a reboot schedule runs once or repeats; "
+            "a schedule must name type (0 once, 1 repeating)."
+        )
+    kind = config["type"]
+    if type(kind) is not int or kind not in _REBOOT_TYPES:
+        refuse(f"A reboot schedule's type is 0 (once) or 1 (repeating), not {kind!r}.")
+    if "status" in config and not isinstance(config["status"], bool):
+        refuse(f"A reboot schedule's status is true or false, not {config['status']!r}.")
+    occurrence = config.get("occurrence")
+    if "occurrence" in config:
+        if not isinstance(occurrence, dict):
+            refuse("A reboot schedule's occurrence is an object.")
+        other = sorted(set(occurrence) - set(_REBOOT_OCCURRENCE_KEYS))
+        if other:
+            refuse(
+                "A reboot schedule's occurrence takes only "
+                f"{', '.join(_REBOOT_OCCURRENCE_KEYS)}; it named {', '.join(other)}."
+            )
+        wrong = sorted(k for k, v in occurrence.items() if type(v) is not int)
+        if wrong:
+            refuse(f"A reboot schedule's occurrence takes whole numbers; {', '.join(wrong)} not.")
+    macs = config.get("deviceMacs", [])
+    if not isinstance(macs, list) or not all(
+        isinstance(mac, str) and _OMADA_MAC.fullmatch(mac) for mac in macs
+    ):
+        refuse(
+            "A reboot schedule's deviceMacs is a list of MACs in the controller's form "
+            "(AA-BB-CC-DD-EE-FF)."
+        )
+
+
+#: What FreeSDN's settings reads show in place of a password
+#: (``services/adapter_omada_system._scrub``): never sent as one.
+_REDACTED_PASSWORD = "***redacted***"
+
+
+#: FreeSDN's voucher request (``VoucherCreateIn``).
+_VOUCHER_REQUEST_KEYS = frozenset(
+    {"quantity", "duration_hours", "speed_limit_down", "speed_limit_up", "data_limit_mb", "note"}
+)
+
+
+def _voucher_stamp() -> str:
+    """When a voucher group is made (UTC, to the millisecond), for its name: 6.3 refuses a
+    name it already has (-42059 "Duplicated voucher group name"); the note goes in the
+    group's description."""
+    return datetime.now(UTC).strftime("%Y%m%d-%H%M%S.%f")[:-3]
+
+
+#: The longest voucher group description 6.3's web UI takes.
+_VOUCHER_NOTE_MAX = 256
+
+
+def _voucher_group_body(config: dict[str, Any]) -> dict[str, Any]:
+    """FreeSDN's voucher request as 6.3's voucher group (its web UI's form; lab 6.3.0.111).
+
+    One-use vouchers (``type`` 0, ``maxUsers`` 1) with six-digit codes, valid on every
+    portal at any time; ``duration`` in minutes, counted from a client's first use
+    (``durationType`` 1, the UI's default). Speeds go in Kbps, the unit the API takes
+    (the UI turns Mbps into Kbps itself); ``trafficLimitFrequency`` 0 is the total cap
+    (1 is the UI's ``Day``).
+    """
+    other = sorted(set(config) - _VOUCHER_REQUEST_KEYS)
+    if other:
+        raise OmadaApiError(
+            f"A voucher request names fields Omada vouchers do not have: {', '.join(other)}. "
+            "Nothing was sent."
+        )
+    note = str(config.get("note") or "")
+    if len(note) > _VOUCHER_NOTE_MAX:
+        raise OmadaApiError(
+            f"A voucher note can hold at most {_VOUCHER_NOTE_MAX} characters on the "
+            f"controller; this one has {len(note)}. Nothing was sent."
+        )
+    body: dict[str, Any] = {
+        "name": f"FreeSDN {_voucher_stamp()}",
+        "description": note,
+        "amount": int(config.get("quantity", 1)),
+        "codeLength": 6,
+        "codeForm": [0],
+        "type": 0,
+        "maxUsers": 1,
+        "logout": True,
+        "durationType": 1,
+        "duration": int(config.get("duration_hours", 24)) * 60,
+        "upTimeLimitEnable": False,
+        "voucherValidityEnable": False,
+        "validityType": 0,
+        "applyToAllPortals": True,
+        "portalIds": [],
+    }
+    for key, field in (("speed_limit_down", "downLimit"), ("speed_limit_up", "upLimit")):
+        value = config.get(key)
+        body[f"{field}Enable"] = value is not None
+        if value is not None:
+            body[field] = int(value)
+    data_mb = config.get("data_limit_mb")
+    body["trafficLimitEnable"] = data_mb is not None
+    if data_mb is not None:
+        body["trafficLimit"] = int(data_mb)
+        body["trafficLimitFrequency"] = 0
+    return body
+
+
+def _voucher_group_unkept(body: dict[str, Any], stored: dict[str, Any]) -> list[str]:
+    """What a voucher group read back did not keep of what was sent."""
+    unkept = [] if stored.get("totalCount") == body["amount"] else ["amount"]
+    checked = ["duration", "durationType", "downLimitEnable", "upLimitEnable"]
+    checked += ["trafficLimitEnable", "downLimit", "upLimit", "trafficLimit"]
+    # One use per code, and the cap's period: a voucher kept otherwise lets more in.
+    checked += ["type", "maxUsers", "trafficLimitFrequency", "description"]
+    unkept += [k for k in checked if k in body and stored.get(k) != body[k]]
+    return sorted(unkept)
+
+
+#: 6.3's controller general settings (``controller/setting`` ``general``).
+_GENERAL_KEYS = ("name", "timeZone", "region", "dst", "ntpEnable", "ntpServers")
+
+#: 6.3's mail server form (``controller/setting`` ``mailServer``; the web UI's fields).
+_MAIL_SERVER_KEYS = (
+    "smtpEnable",
+    "smtpServer",
+    "smtpPort",
+    "sslEnable",
+    "authEnable",
+    "username",
+    "password",
+    "senderAddress",
+)
+
+
+def _merged_settings(stored: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
+    """``stored`` with ``change`` applied, nested objects merged key by key (6.3 replaces
+    a settings object whole, so what the change does not name must be sent as it is)."""
+    merged = dict(stored)
+    for key, value in change.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merged_settings(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _setting_kept(after: Any, sent: Any) -> bool:
+    """Whether a value read back holds what was sent (a nested object: every key sent)."""
+    if isinstance(sent, dict):
+        return isinstance(after, dict) and all(
+            _setting_kept(after.get(key), value) for key, value in sent.items()
+        )
+    return bool(after == sent)
+
+
+#: The 6.x automatic backups (``autoBackup/*``): one memory per operation (the list,
+#: the export, the delete, the restore), so a firmware that lacks one keeps the others.
+_AUTO_BACKUP_FILES = "auto_backup_files"
+_AUTO_BACKUP_EXPORT = "auto_backup_export"
+_AUTO_BACKUP_DELETE = "auto_backup_delete"
+_AUTO_BACKUP_RESTORE = "auto_backup_restore"
+
+
+def _backup_row(row: dict[str, Any], *, automatic: bool) -> dict[str, Any]:
+    """A stored backup as FreeSDN lists it: ``id`` is what names it to the controller
+    (6.x: its ``fileName``, what the web UI exports, deletes and restores by),
+    ``createdAt`` and ``size`` when the controller gives them."""
+    out = dict(row)
+    # A 6.x automatic backup is exported, deleted and restored by its fileName,
+    # whatever else it carries; an older row (``/cmd/backup``) by its id.
+    if automatic:
+        name = row.get("fileName") or row.get("id") or row.get("backupId")
+    else:
+        name = row.get("id") or row.get("backupId") or row.get("fileName")
+    if name is not None:
+        out["id"] = str(name)
+    # 6.3's other row fields are not seen yet (the lab's software controller turns
+    # its schedule off, "Auto backup default path is null", so it made no file):
+    # a time or size is shown only under a name it is known by.
+    for key in ("createdAt", "created_at", "createTime", "backupTime", "time"):
+        if row.get(key) is not None:
+            out.setdefault("createdAt", row[key])
+            break
+    for key in ("size", "fileSize"):
+        if row.get(key) is not None:
+            out.setdefault("size", row[key])
+            break
+    return out
+
 
 def _is_login_redirect(response: Any) -> bool:
     """True when the controller bounced the request to its login page.
@@ -173,6 +1755,82 @@ def _is_login_redirect(response: Any) -> bool:
     url = getattr(response, "url", None)
     final_path = str(getattr(url, "path", "") or "")
     return _to_login(final_path)
+
+
+def _own_login_redirect(exc: RedirectNotFollowed, controller_id: str | None) -> bool:
+    """Whether a refused redirect is Omada's own word that a read's session expired: a
+    read (GET or HEAD), answered with a redirect to the controller's login page on the
+    request's own scheme, host and port, its body read (a route that could not follow it
+    refused the next hop). Anything else stays refused: a write so answered may have
+    been made, and a redirect elsewhere, or to another login page, is not the
+    controller's answer."""
+    request, response = exc.request, exc.response
+    if request.method not in ("GET", "HEAD") or not response.is_redirect:
+        return False
+    try:
+        response.content  # noqa: B018 - a redirect refused before it was read is not one
+    except httpx.ResponseNotRead:
+        return False
+    try:
+        there = request.url.join(response.headers["location"])
+    except Exception:  # no location, or one httpx cannot read
+        return False
+    here = request.url
+    if (there.scheme, (there.host or "").lower(), there.port) != (
+        here.scheme,
+        (here.host or "").lower(),
+        here.port,
+    ):
+        return False
+    login = there.path.rstrip("/")
+    return login == f"/{controller_id}/login" if controller_id else login.endswith("/login")
+
+
+async def _login_redirect_kept(
+    sent: Awaitable[httpx.Response], controller_id: str | None, *, local: bool = True
+) -> httpx.Response:
+    """The answer to ``sent``; the controller's own login redirect, refused by a route
+    that cannot follow a redirect to the address that answered it (an environment
+    proxy), is that answer (:func:`_own_login_redirect`). Refused, an expired session
+    read as a failed connection and never logged in again. The
+    redirect is only read, never followed: logging in again goes to the controller's
+    own address. Local sessions only (``local``): a cloud request carries an access
+    token and has no login page of its own, so a redirect there stays refused instead
+    of passing as an answer, skipping the session recovery.
+    """
+    try:
+        return await sent
+    except RedirectNotFollowed as exc:
+        if local and _own_login_redirect(exc, controller_id):
+            return exc.response
+        raise
+
+
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    scheme = url.scheme.lower()
+    return scheme, (url.host or "").lower(), url.port or {"https": 443, "http": 80}.get(scheme)
+
+
+def _is_session_redirect(response: Any, controller_id: str | None, base_url: str = "") -> bool:
+    """The controller's own "no session" answer, the one redirect after which a write
+    may be sent again: HTTP 302, unfollowed, to ``/{omadacId}/login`` (the lab 6.3.0.111
+    sends ``https://<its address>/{omadacId}/login``). The controller checks the session
+    before it handles a request, so the write was not made. A 307 or 308 asks for the
+    request again elsewhere, and another login page is not this check. An absolute
+    ``location`` must name the controller FreeSDN asked (``base_url``: scheme, host and
+    port): the same path on another server is not this controller's session check.
+    """
+    if not controller_id or getattr(response, "status_code", None) != 302:
+        return False
+    headers = getattr(response, "headers", None) or {}
+    try:
+        location = httpx.URL(str(headers.get("location") or ""))
+        if location.scheme or location.host:
+            if not base_url or _origin(location) != _origin(httpx.URL(base_url)):
+                return False
+    except Exception:
+        return False
+    return location.path == f"/{controller_id}/login"
 
 
 @dataclass
@@ -257,7 +1915,36 @@ class OmadaClientConfig:
         if host.startswith("http"):
             return host
         scheme = "https" if self.use_ssl else "http"
-        return f"{scheme}://{host}:{self.port}"
+        return f"{scheme}://{url_host(host)}:{self.port}"
+
+
+def _own_secrets(client: object) -> frozenset[str]:
+    """The controller login's password and OpenAPI client secret, for the mask of what
+    the controller answers (``own_secrets``)."""
+    config = getattr(client, "config", None)
+    return own_secrets(getattr(config, "password", None), getattr(config, "client_secret", None))
+
+
+async def _read_after_delete(
+    read: Awaitable[list[dict[str, Any]] | None], what: str, row_id: str
+) -> list[dict[str, Any]]:
+    """A list read again after a delete the controller answered. A read that fails or
+    answers no list says nothing of the delete, which may have been made: its outcome
+    is unknown, never failed (12-19 review: it was failed, which invites a retry of a
+    delete that may be done)."""
+    try:
+        rows = await read
+    except Exception as exc:
+        raise OmadaUnsettledWriteError(
+            f"The controller answered the delete of {what} {row_id} but its list could "
+            f"not be read again: {exc}"
+        ) from exc
+    if rows is None:
+        raise OmadaUnsettledWriteError(
+            f"The controller answered the delete of {what} {row_id} but its list could "
+            "not be read again."
+        )
+    return rows
 
 
 class OmadaApiClient:
@@ -672,16 +2359,21 @@ class OmadaApiClient:
             return None
         headers = {"Csrf-Token": self._csrf_token} if self._csrf_token else {}
         try:
-            response = await self._http.request(
-                "GET", self._api_path(PATH_LOGIN_STATUS), headers=headers
+            response = await _login_redirect_kept(
+                self._http.request("GET", self._api_path(PATH_LOGIN_STATUS), headers=headers),
+                self._controller_id,
             )
             if _is_login_redirect(response):
                 return False
+            if response.status_code != 200:
+                return None
             body = response.json()
         except Exception as exc:
             logger_auth.debug("loginStatus check failed: %s", exc)
             return None
-        result = body.get("result") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or body.get("errorCode") != 0:
+            return None
+        result = body.get("result")
         if isinstance(result, dict) and isinstance(result.get("login"), bool):
             return result["login"]
         return None
@@ -749,7 +2441,9 @@ class OmadaApiClient:
             prefix = PATH_API_PREFIX_TEMPLATE.format(controller_id=controller_id)
             path = f"{prefix}{PATH_LOGIN_STATUS}"
             try:
-                response = await http.get(path, headers={"Csrf-Token": token})
+                response = await _login_redirect_kept(
+                    http.get(path, headers={"Csrf-Token": token}), controller_id
+                )
                 body = None if _is_login_redirect(response) else response.json()
             except ValueError:
                 body = None
@@ -798,7 +2492,20 @@ class OmadaApiClient:
     def _endpoint_unsupported(self, endpoint: str) -> bool:
         return endpoint in _UNSUPPORTED_ENDPOINTS.get(self._unsupported_key(), set())
 
+    def _write_unserved(self, endpoint: str, exc: OmadaUnsupportedEndpointError) -> bool:
+        """Remember a write path as not served, only on -1600; True when it was. An HTTP
+        404 to a delete by id can name an object already gone: taken as the path, it sent
+        this delete to the older path and every later one too (tracked Medium 12)."""
+        if exc.omada_error_code != OMADA_ERROR_UNSUPPORTED_PATH:
+            return False
+        self._mark_endpoint_unsupported(endpoint, exc)
+        return True
+
     def _mark_endpoint_unsupported(self, endpoint: str, exc: Exception) -> None:
+        if isinstance(exc, OmadaSiteSectionMissing):
+            # One site's settings lack the section: the controller is not marked, or
+            # every other site's read went to the older path too (tracked Medium 8).
+            return
         known = _UNSUPPORTED_ENDPOINTS.setdefault(self._unsupported_key(), set())
         if endpoint in known:
             return
@@ -884,7 +2591,22 @@ class OmadaApiClient:
             separators=(",", ":"),
         )
 
-    async def _request(
+    async def _request(self, method: str, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """``_request_uncounted``, each write counted for the staged apply that sends
+        it (``count_device_write``), and every value it sent under a secret's name (an
+        SSID's ``securityKey``, a PPSK, a password) masked in the error it raises and
+        the answer it returns (``without_sent_secrets``): the controller's ``msg`` can
+        quote it, and it went as it came into the adapter's log.
+        """
+        sent = secret_values(kwargs.get("json_data")) | _own_secrets(self)
+        send = without_sent_secrets(
+            self._request_uncounted(method, path, *args, **kwargs), sent, "The Omada controller"
+        )
+        if method.upper() not in _WRITE_METHODS:
+            return await count_device_read(send)
+        return await count_device_write(send)
+
+    async def _request_uncounted(
         self,
         method: str,
         path: str,
@@ -910,7 +2632,7 @@ class OmadaApiClient:
         # + force). No-op when read-only is off (live-write deployments unaffected).
         if method.upper() in _WRITE_METHODS and _is_adapter_read_only() and not in_apply_window():
             _record_metric(method.upper(), "read_only_blocked")
-            raise OmadaApiError(
+            raise OmadaReadOnlyError(
                 "ADAPTER_READ_ONLY (or OMADA_READ_ONLY) is set — Omada write "
                 "refused outside an approved staged apply. Route the change "
                 "through AdapterStagingService (stage → apply), or set both "
@@ -1040,12 +2762,24 @@ class OmadaApiClient:
                 sent_generation = self._session_generation
                 start = time.monotonic()
                 try:
-                    response = await self._http.request(
-                        method_upper,
-                        api_path,
-                        params=params,
-                        json=json_data,
-                        headers=headers,
+                    # A write follows no redirect (a 307 would send it again, a
+                    # 302 would end in some other page's answer); the login-page
+                    # redirect is recognised unfollowed.
+                    response = await _login_redirect_kept(
+                        self._http.request(
+                            method_upper,
+                            api_path,
+                            params=params,
+                            json=json_data,
+                            headers=headers,
+                            **(
+                                {"follow_redirects": False}
+                                if method_upper in _WRITE_METHODS
+                                else {}
+                            ),
+                        ),
+                        self._controller_id,
+                        local=not self.config.is_cloud,
                     )
                 except httpx.TimeoutException as exc:
                     if not is_idempotent:
@@ -1064,7 +2798,17 @@ class OmadaApiClient:
                     raise OmadaTimeoutError("Request timed out", adapter_id="omada") from exc
                 except httpx.HTTPError as exc:
                     if not is_idempotent:
-                        raise OmadaConnectionError("Request failed", adapter_id="omada") from exc
+                        from app.services.adapter_staging import never_sent
+
+                        if never_sent(exc):
+                            raise OmadaConnectionError(
+                                "Request failed", adapter_id="omada"
+                            ) from exc
+                        # Sent, then the connection failed: the write may have been made.
+                        raise OmadaUnsettledConnectionError(
+                            "Request failed; the change may have been made, check the device",
+                            adapter_id="omada",
+                        ) from exc
                     self._error_count += 1
                     # Only a dropped connection is worth a second read; a refused
                     # or unreachable controller will not recover in seconds.
@@ -1103,6 +2847,16 @@ class OmadaApiClient:
             # request to its login page. This, not an errorCode, is the signal.
             if not self.config.is_cloud and _is_login_redirect(response):
                 self._error_count += 1
+                if method_upper in _WRITE_METHODS and not _is_session_redirect(
+                    response, self._controller_id, self.base_url
+                ):
+                    _record_metric(method_upper, f"http_{response.status_code}")
+                    raise OmadaUnsettledWriteError(
+                        f"Controller answered the write with HTTP {response.status_code} to "
+                        "a login page that is not its session check; the change may have "
+                        "been made, check the controller",
+                        error_code=response.status_code,
+                    )
                 if not reauth_attempted:
                     reauth_attempted = True
                     await self._reauthenticate(sent_generation, "login_redirect")
@@ -1130,8 +2884,11 @@ class OmadaApiClient:
                     ).inc()
                 except Exception:
                     pass
-                raise OmadaConnectionError(
-                    f"Controller unavailable (HTTP {response.status_code})",
+                # A write may have been made before the gateway gave up.
+                wrote = method_upper in _WRITE_METHODS
+                raise (OmadaUnsettledConnectionError if wrote else OmadaConnectionError)(
+                    f"Controller unavailable (HTTP {response.status_code})"
+                    + ("; the change may have been made, check the controller" if wrote else ""),
                     adapter_id="omada",
                 )
 
@@ -1139,7 +2896,27 @@ class OmadaApiClient:
                 # Locally a 401/403 is not proof the session died: the controller
                 # also answers 401 when a web session calls an Open API path. Ask
                 # loginStatus first; re-login unless the session is confirmed alive.
-                if self.config.is_cloud or await self._session_lost(sent_generation) is not False:
+                if self.config.is_cloud:
+                    lost: bool | None = True
+                elif method_upper in _WRITE_METHODS and sent_generation != self._session_generation:
+                    # Another request logged in again meanwhile, perhaps on an answer
+                    # that did not prove its session ended either: the newer session says
+                    # nothing about whether this write was refused.
+                    # Its outcome is unknown, as below.
+                    lost = None
+                else:
+                    lost = await self._session_lost(sent_generation)
+                if lost is None and method_upper in _WRITE_METHODS:
+                    # The controller could not say the session had ended, so nothing
+                    # says this write was refused: it is not sent again, and its outcome
+                    # is unknown.
+                    raise OmadaUnsettledConnectionError(
+                        f"The controller answered HTTP {response.status_code} to the change "
+                        "and could not say whether its session had ended; the change may "
+                        "have been made, check the controller",
+                        adapter_id="omada",
+                    )
+                if lost is not False:
                     reauth_attempted = True
                     await self._reauthenticate(sent_generation, f"http_{response.status_code}")
                     continue
@@ -1165,11 +2942,26 @@ class OmadaApiClient:
                 error_cls = (
                     OmadaUnsupportedEndpointError if response.status_code == 404 else OmadaApiError
                 )
+                if method_upper in _WRITE_METHODS and not 400 <= response.status_code < 500:
+                    # A server error, or a redirect other than to the login page.
+                    error_cls = OmadaUnsettledWriteError
                 raise error_cls(
                     f"HTTP error {response.status_code}",
                     error_code=response.status_code,
                 ) from exc
 
+            if method_upper in _WRITE_METHODS and response.status_code not in (200, 201):
+                # 202 is "accepted, to be done later" (or another 2xx that is no
+                # verdict): the controller may still fail the change, so an errorCode
+                # 0 in it is not a write made.
+                self._error_count += 1
+                _record_metric(method_upper, f"http_{response.status_code}")
+                raise OmadaUnsettledWriteError(
+                    f"Controller answered a write to {path} with HTTP "
+                    f"{response.status_code}, not a finished result; the change may have "
+                    "been made, check the controller",
+                    error_code=response.status_code,
+                )
             try:
                 payload = response.json()
             except ValueError as exc:
@@ -1180,9 +2972,14 @@ class OmadaApiClient:
                 # 500; OmadaApiError maps to a 502 that names the real cause.
                 # A login page served without a redirect would look the same, so
                 # ask loginStatus once before calling it an unsupported path.
+                # A write is never sent again on this answer: what the session
+                # says now cannot say whether the controller made the write
+                # before. Only a redirect to the login page, or a 401/403, is a
+                # refusal before anything was made.
                 if (
                     not self.config.is_cloud
                     and not reauth_attempted
+                    and method_upper not in _WRITE_METHODS
                     and await self._session_lost(sent_generation) is True
                 ):
                     reauth_attempted = True
@@ -1191,14 +2988,36 @@ class OmadaApiClient:
                 self._error_count += 1
                 _record_metric(method_upper, "non_json_body")
                 snippet = (response.text or "")[:120].replace("\n", " ").strip()
-                raise OmadaApiError(
+                raise (
+                    OmadaUnsettledWriteError if method_upper in _WRITE_METHODS else OmadaApiError
+                )(
                     "Controller returned HTTP "
                     f"{response.status_code} with a non-JSON body for {path} "
                     "(the firmware most likely does not implement this path): "
                     f"{snippet!r}",
                     error_code=response.status_code,
                 ) from exc
-            envelope = OmadaApiEnvelope.model_validate(payload)
+            try:
+                envelope = OmadaApiEnvelope.model_validate(payload)
+            except ValueError as exc:  # pydantic's ValidationError
+                if method_upper not in _WRITE_METHODS:
+                    raise
+                raise OmadaUnsettledWriteError(
+                    f"Controller answered a write to {path} with an envelope that could not "
+                    "be read; the change may have been made, check the controller",
+                    error_code=response.status_code,
+                ) from exc
+            if method_upper in _WRITE_METHODS and not (
+                isinstance(payload, dict) and type(payload.get("errorCode")) is int
+            ):
+                # Every Omada answer carries errorCode, a number; the envelope would
+                # read a missing one, or false, as 0: success for a write nothing
+                # confirmed.
+                raise OmadaUnsettledWriteError(
+                    f"Controller answered a write to {path} without its errorCode; the "
+                    "change may have been made, check the controller",
+                    error_code=response.status_code,
+                )
             code = envelope.errorCode
 
             if code == OMADA_SUCCESS:
@@ -1235,7 +3054,10 @@ class OmadaApiClient:
                 extra={
                     "path": path,
                     "errorCode": code,
-                    "omada_msg": envelope.msg,
+                    # Masked by what was sent: the msg can quote it (``_request``).
+                    "omada_msg": without_values(
+                        envelope.msg, secret_values(json_data) | _own_secrets(self)
+                    ),
                     "attempt": attempt,
                 },
             )
@@ -1250,6 +3072,15 @@ class OmadaApiClient:
             if code == OMADA_ERROR_UNSUPPORTED_PATH:
                 raise OmadaUnsupportedEndpointError(
                     envelope.msg or "Unsupported request path.", error_code=code
+                )
+            if code in LOCAL_SESSION_SUSPECT_CODES and method_upper in _WRITE_METHODS:
+                # Neither "general error" nor -1002 (unverified on real hardware) says a
+                # write was refused, in either mode: a write so answered is never sent
+                # again, under this session or a new one, nor at another path.
+                raise OmadaUnsettledWriteError(
+                    f"{envelope.msg or f'Omada error {code}'}: the controller did not say "
+                    f"whether the write to {path} was made; check the controller",
+                    error_code=code,
                 )
             if self.config.is_cloud and code in CLOUD_SESSION_EXPIRED_CODES:
                 if reauth_attempted:
@@ -1270,20 +3101,32 @@ class OmadaApiClient:
                 # perfectly good session. The -1 branch re-logged in on the theory
                 # that some firmware reports a lost session this way; keep that
                 # recovery, but only once the controller says the session is gone.
-                if await self._session_lost(sent_generation) is not False:
+                # (A write so answered has been raised above.)
+                lost = await self._session_lost(sent_generation) is not False
+                if lost:
                     reauth_attempted = True
                     await self._reauthenticate(sent_generation, f"omada_{code}")
                     continue
                 session_confirmed = True
             if code == OMADA_ERROR_PERMISSION_DENIED:
                 raise OmadaAuthorizationError("Insufficient permissions", error_code=code)
-            if code == OMADA_ERROR_INVALID_PARAMS:
-                raise OmadaValidationError(f"Invalid parameters: {envelope.msg}")
-            if code == OMADA_ERROR_NOT_FOUND:
-                raise OmadaNotFoundError("Resource not found", adapter_id="omada")
+            # 6.3's QoS queue profile refusals (row 118): the controller's own words.
+            if code == OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS:
+                raise OmadaValidationError(envelope.msg or "Queue profile name already exists.")
+            if code == OMADA_ERROR_QUEUE_PROFILE_NOT_FOUND:
+                raise OmadaNotFoundError(
+                    envelope.msg or "Queue profile ID does not exist.", adapter_id="omada"
+                )
             if code == OMADA_ERROR_GENERIC and retry and attempt < max_attempts:
                 await self._retry_sleep(attempt, "omada_generic", path)
                 continue
+            if method_upper in _WRITE_METHODS and code not in OMADA_ERROR_TO_DOMAIN:
+                raise OmadaUnsettledWriteError(
+                    f"{envelope.msg or f'Omada error {code}'}: the controller answered the "
+                    f"write to {path} with an error FreeSDN does not know, which does not "
+                    "say whether it was made; check the controller",
+                    error_code=code,
+                )
             raise OmadaApiError(envelope.msg or f"Omada error {code}", error_code=code)
 
         raise OmadaApiError("Request exhausted retries")
@@ -1307,6 +3150,9 @@ class OmadaApiClient:
         for index, path in enumerate(paths):
             try:
                 return await self._request(method, path, **kwargs)
+            except AdapterOutcomeUnknownError:
+                # The first path may have made it: another would do it twice.
+                raise
             except (OmadaNotFoundError, OmadaSessionExpiredError, OmadaApiError) as exc:
                 last_error = exc
                 if index < len(paths) - 1:
@@ -1344,9 +3190,18 @@ class OmadaApiClient:
         max_pages: int = 20,
         max_total_rows: int = 5000,
         cache_ttl: int | None = None,
+        whole: bool = False,
+        counted: list[int] | None = None,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
         """Fetch all pages from Omada paginated endpoint.
+
+        ``counted`` gets the controller's own row count, which tells a read stopped at
+        a bound from a complete one.
+
+        ``whole``: a list that stops at a bound before the controller's ``totalRows``
+        raises instead of returning part of it (a write checked against part of a list
+        could miss its own row).
 
         Defaults are bounded so a runaway controller (or a hostile
         cloud response) can't push us into an unbounded accumulate-
@@ -1369,6 +3224,8 @@ class OmadaApiClient:
         # loop kept them for page 1 only, so page 2 of a filtered list (e.g. the
         # client list with filters.active=true) went out unfiltered.
         base_params = dict(kwargs.pop("params", None) or {})
+        total = 0
+        seen: set[str] = set()
         while current_page <= max_pages:
             params = dict(base_params)
             params[page_key] = current_page
@@ -1380,7 +3237,20 @@ class OmadaApiClient:
                 cache_ttl=cache_ttl,
                 **kwargs,
             )
+            if whole and not isinstance(result.get("data"), list):
+                raise OmadaApiError(
+                    f"The controller answered the list at {path} without its rows; FreeSDN "
+                    "does not act on that."
+                )
+            if whole:
+                # Checked before the page is parsed: a page number the parser cannot
+                # read is refused as the controller's, not raised from the parser.
+                total = self._refuse_part_of_a_list(
+                    path, result, result["data"], current_page, total if rows else None, seen
+                )
             page_data = OmadaPaginatedData.model_validate(result)
+            if not whole:
+                total = page_data.totalRows
             rows.extend(page_data.data)
             if len(rows) >= page_data.totalRows:
                 break
@@ -1396,7 +3266,98 @@ class OmadaApiClient:
                 )
                 break
             current_page += 1
+        if current_page > max_pages and not whole and len(rows) < total:
+            # The page bound ended the read before the controller's count: said in the
+            # log as the row bound is (it stopped silently; a list read whole is
+            # refused just below instead).
+            logger_http.warning(
+                "_paginated_request hit max_pages guard (path=%s rows=%d of %d, pages=%d): "
+                "truncating",
+                path,
+                len(rows),
+                total,
+                max_pages,
+            )
+        if whole and len(rows) < total:
+            raise OmadaApiError(
+                f"The controller's list at {path} holds {total} rows and FreeSDN reads at most "
+                f"{len(rows)}; it does not act on part of it."
+            )
+        if whole and len(rows) != total:
+            raise OmadaApiError(
+                f"The controller's list at {path} gave {len(rows)} rows for a count of "
+                f"{total}; FreeSDN does not act on it."
+            )
+        if counted is not None:
+            counted.append(total)
         return rows
+
+    @staticmethod
+    def _page_number(value: Any) -> int | None:
+        """A page number as the controller wrote it (2, "2", 2.0), or None."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+        return None
+
+    @staticmethod
+    def _refuse_part_of_a_list(
+        path: str,
+        result: Any,
+        page: list[dict[str, Any]],
+        page_no: int,
+        count_before: int | None,
+        seen: set[str],
+    ) -> int:
+        """Check one page of a list read whole and return its row count. Every page names
+        the same count (a page without it could be one of many, and a count that changes
+        means the list changed while it was read); a page answered for another page
+        number, or a row given twice, hides others. A row is told apart by its id, else
+        by all it holds."""
+        count = result.get("totalRows")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise OmadaApiError(
+                f"The controller answered a page of the list at {path} without its row "
+                "count; FreeSDN does not act on part of a list."
+            )
+        if count_before is not None and count != count_before:
+            raise OmadaApiError(
+                f"The controller's list at {path} changed its row count from {count_before} "
+                f"to {count} while FreeSDN read it; it does not act on it."
+            )
+        # A page number the controller writes as text or as 2.0 (the cloud API, a
+        # proxy) is still the page it answered: compared as an integer only, such a page
+        # escaped the check (12-17 evening logic review, Medium). One that cannot be read
+        # as a page number is refused; none at all is left to the other checks. The
+        # OpenAPI spells it ``page``: read as ``currentPage`` only, its page escaped the
+        # check (12-18 review, Medium).
+        for key in ("currentPage", "page"):
+            answered = result.get(key)
+            if answered is not None and OmadaApiClient._page_number(answered) != page_no:
+                raise OmadaApiError(
+                    f"The controller answered page {answered!r} of the list at {path} when "
+                    f"asked for page {page_no}; FreeSDN does not act on it."
+                )
+        for row in page:
+            row_id = row.get("id") if isinstance(row, dict) else None
+            if isinstance(row_id, bool) or not isinstance(row_id, (str, int)):
+                identity = "row:" + json.dumps(row, sort_keys=True, default=str)
+                shown = "a row"
+            else:
+                identity = f"id:{row_id}"
+                shown = f"row {row_id}"
+            if identity in seen:
+                raise OmadaApiError(
+                    f"The controller's list at {path} gave {shown} twice; FreeSDN does not "
+                    "act on it."
+                )
+            seen.add(identity)
+        return count
 
     # Default invalidation patterns for the generic ``_invalidate_on_write()``
     # call shape. We previously cleared the entire cache on every write,
@@ -1423,6 +3384,52 @@ class OmadaApiClient:
         "*lldp*",
         "*vlans*",
         "*firmware*",
+        # Port profiles (``setting/lan/profiles``): a write left the list cached.
+        "*profiles*",
+        # 802.1X (``setting/dot1x``): a write left the settings cached.
+        "*dot1x*",
+        # Site settings: 6.3's whole ``setting`` (remoteLog, time, LED), ``setting/snmp``
+        # and the older ``setting/monitoring/*``. A write left them cached for the next
+        # read. The key holds the path as a JSON string, so ``setting"`` ends it.
+        '*/setting"*',
+        "*/setting/snmp*",
+        "*/setting/monitoring/*",
+        # 6.3's controller-wide settings (``controller/setting``: mail server and others).
+        "*/controller/setting*",
+        # Hotspot vouchers and voucher groups: a create left the voucher list cached.
+        "*voucher*",
+        # SSIDs (``setting/wlans/{group}/ssids``) and the older ``setting/time``: a write
+        # left the list or the time settings cached.
+        "*/setting/wlans*",
+        "*/setting/time*",
+        # Reboot schedules (6.3 ``setting/service/rebootSchedules``, older
+        # ``setting/rebootSchedule``).
+        "*rebootSchedule*",
+        # The older site LED schedule (``setting/ledSchedule``; 6.3's is in ``setting``).
+        "*/setting/ledSchedule*",
+        # The gateway's transmission lists (``setting/transmission/*``: port forwarding,
+        # routes, NAT): a port forwarding write left the list cached (lab, 2026-12-15).
+        "*/setting/transmission/*",
+        # The older firewall and routing lists (``setting/firewall/ipGroups``,
+        # ``setting/firewall/rules``, ``setting/routing/static``): a write on a firmware
+        # without the 6.3 homes left them cached.
+        "*/setting/firewall/*",
+        # The older wireless settings (``setting/wireless/mesh`` and others): a write on a
+        # firmware without 6.3's site settings left them cached.
+        "*/setting/wireless/*",
+        # 6.3's UPnP and IDS/IPS homes (setting/upnp, setting/ips).
+        "*/setting/upnp*",
+        "*/setting/ips*",
+        "*/setting/routing/*",
+        # 6.3's RADIUS profiles (``setting/radiusProfiles``): the match is case-sensitive,
+        # so ``*profiles*`` misses them.
+        "*/setting/radiusProfiles*",
+        # VPN: 6.3's WireGuard and SSL VPN lists and site VPNs, the older
+        # ``setting/vpn/*``. A write left them cached for the next read (lab, 2026-12-16).
+        "*/setting/wireguard*",
+        "*/setting/sslvpn*",
+        "*/setting/vpns*",
+        "*/setting/vpn/*",
     )
 
     def _invalidate_on_write(self, *patterns: str) -> None:
@@ -1566,6 +3573,7 @@ class OmadaApiClient:
         attempt, not one per form.
         """
         last_exc: Exception | None = None
+        refused: Exception | None = None
         for endpoint, call in forms:
             if self._endpoint_unsupported(endpoint):
                 continue
@@ -1578,7 +3586,11 @@ class OmadaApiClient:
                 logger_http.debug(
                     "read form refused", extra={"endpoint": endpoint, "error": str(exc)}
                 )
-                last_exc = exc
+                refused = exc
+        # A form the firmware serves but refused says more than one it does not
+        # serve: the read is there and failed (502), it is not missing (501).
+        if refused is not None:
+            raise refused
         if last_exc is not None:
             raise last_exc
         raise OmadaUnsupportedEndpointError(
@@ -1655,6 +3667,65 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
+    async def get_networks_fresh(self, site_id: str) -> list[dict[str, Any]]:
+        """The networks as the controller holds them now: never from the cache, and a
+        failed read raises (``get_networks`` answers it with an empty list).
+
+        A 6.3 PATCH replaces the whole network: a field it leaves out goes back to
+        its default (lab controller, 2026-12-15). An update sends the row back with
+        its change, and an update or delete by tag needs today's tag: a cached copy
+        would undo a change made since, or reach a network retagged since.
+
+        The list is read whole or not at all: a page that comes back empty before the
+        controller's ``totalRows`` raises, where the shared paged read stops (after
+        20 pages, too), so a network on a page not read is never "absent". Each page
+        is checked as the shared read checks a list read whole: an answer without its
+        rows or its row count, a count that changes, a page answered for another page
+        number or a row given twice raises. A malformed page parsed as an empty list,
+        so the networks read as none (tracked Medium 12).
+        """
+        if self.config.is_cloud:
+            page_key, size_key = OPENAPI_PAGE_PARAM, OPENAPI_PAGE_SIZE_PARAM
+        else:
+            page_key, size_key = LOCAL_PAGE_PARAM, LOCAL_PAGE_SIZE_PARAM
+        path = f"/sites/{site_id}/setting/lan/networks"
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        total: int | None = None
+        # 4094 tags at 100 a page: 41 pages; anything past that is not a whole list.
+        for page in range(1, 42):
+            result = await self._request(
+                "GET", path, params={page_key: page, size_key: 100}, cache_ttl=0
+            )
+            if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+                raise OmadaApiError(
+                    f"The controller answered the list at {path} without its rows; FreeSDN "
+                    "does not act on that.",
+                    adapter_id="omada",
+                )
+            total = self._refuse_part_of_a_list(path, result, result["data"], page, total, seen)
+            data = OmadaPaginatedData.model_validate(result)
+            rows.extend(data.data)
+            if len(rows) >= total:
+                if len(rows) != total:
+                    raise OmadaApiError(
+                        f"The controller's list at {path} gave {len(rows)} rows for a count "
+                        f"of {total}; FreeSDN does not act on it.",
+                        adapter_id="omada",
+                    )
+                return rows
+            if not data.data:
+                break
+        raise OmadaApiError(
+            f"the controller's network list could not be read whole ({len(rows)} rows read)",
+            adapter_id="omada",
+        )
+
+    async def get_network_for_write(self, site_id: str, network_id: str) -> dict[str, Any] | None:
+        """One network as the controller holds it now (``get_networks_fresh``)."""
+        rows = await self.get_networks_fresh(site_id)
+        return next((row for row in rows if str(row.get("id")) == str(network_id)), None)
+
     async def delete_network(self, site_id: str, network_id: str) -> dict[str, Any]:
         result = await self._request(
             "DELETE", f"/sites/{site_id}/setting/lan/networks/{network_id}"
@@ -1706,13 +3777,45 @@ class OmadaApiClient:
             wlan_id = groups[0]["id"] if groups else None
         if not wlan_id:
             raise OmadaApiError("No WLAN group available", adapter_id="omada")
+        # 6.3 needs fields FreeSDN's request does not set (lab 6.3.0.111, 2026-12-15:
+        # without them -1001 "rateLimit should not be null", "pmfMode should be 1 or 2 or
+        # 3", ...): its web UI's defaults fill them. A key goes with WPA2-AES, as 6.3
+        # refuses a key alone. The SSID is read back: what it did not keep is a failure.
+        form = _ssid_form(config)
+        body = _merged_settings(_SSID_DEFAULTS, form)
+        if isinstance(body.get("pskSetting"), dict):
+            body["pskSetting"] = {**_SSID_PSK_DEFAULTS, **body["pskSetting"]}
+        body["pmfMode"] = _pmf_for_key(body.get("pskSetting"), body.get("pmfMode"))
         result = await self._request(
             "POST",
             f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids",
-            json_data=config,
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        ssid_id = (result.get("ssidId") or result.get("id")) if isinstance(result, dict) else None
+        if not ssid_id:
+            raise OmadaApiError(
+                "The controller answered the SSID create but named no SSID; check its "
+                "wireless networks page for what it made."
+            )
+        stored = await self._ssid_row(site_id, wlan_id, ssid_id)
+        unkept = sorted(k for k, v in form.items() if not _setting_kept(stored.get(k), v))
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made SSID {ssid_id} but did not keep: {', '.join(unkept)}"
+            )
+        # ``id``: what FreeSDN keeps as the SSID's external id (6.3 answers ``ssidId``).
+        return {**result, "id": ssid_id}
+
+    async def _ssid_row(self, site_id: str, wlan_id: str, ssid_id: str) -> dict[str, Any]:
+        """One SSID as the controller holds it now (its list row: 6.3 takes it back whole)."""
+        rows = await self._paginated_request(
+            "GET", f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids", page_size=100, cache_ttl=0
+        )
+        for row in rows:
+            if row.get("id") == ssid_id:
+                return row
+        raise OmadaNotFoundError(f"SSID {ssid_id} not found", adapter_id="omada")
 
     async def update_ssid(
         self,
@@ -1741,12 +3844,39 @@ class OmadaApiClient:
                     continue
         if not wlan_id:
             raise OmadaApiError("WLAN group not found for SSID", adapter_id="omada")
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}",
-            json_data=config,
+        # 6.3 takes an SSID only whole (lab 6.3.0.111, 2026-12-15: a partial PATCH answers
+        # -1001 "rateLimit should not be null | wlanScheduleEnable ..."): the change is
+        # merged onto the SSID read fresh and read back. Its on/off is not a site-wide
+        # setting there (``ssidEnable`` is set per access point; the PATCH keeps nothing),
+        # so a change of it is refused before anything is sent. A firmware before 6.3
+        # took ``enable`` in this PATCH (unrecorded there): it is sent, and the read-back
+        # says whether it was kept (tracked Medium 10).
+        path = f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}"
+        stored = await self._ssid_row(site_id, wlan_id, ssid_id)
+        change = _ssid_form(config)
+        enable = None if _before_6_3(self._controller_version) else change.pop("enable", None)
+        if enable is not None and bool(enable) != bool(stored.get("ssidEnable", True)):
+            raise OmadaApiError(
+                "This controller does not turn an SSID on or off for the whole site "
+                "(6.3 sets it per access point); nothing was sent."
+            )
+        if isinstance(change.get("pskSetting"), dict):
+            change["pskSetting"] = {
+                **_SSID_PSK_DEFAULTS,
+                **(stored.get("pskSetting") or {}),
+                **change["pskSetting"],
+            }
+        pmf_mode = change.get("pmfMode", stored.get("pmfMode"))
+        lifted = _pmf_for_key(change.get("pskSetting") or stored.get("pskSetting"), pmf_mode)
+        if lifted != pmf_mode:
+            change["pmfMode"] = lifted
+        result: dict[str, Any] = await self._write_settings_whole(
+            "SSID",
+            stored,
+            change,
+            send=lambda body: self._request("PATCH", path, json_data=body),
+            read_back=lambda: self._ssid_row(site_id, wlan_id, ssid_id),
         )
-        self._invalidate_on_write()
         return result
 
     async def delete_ssid(
@@ -2465,14 +4595,8 @@ class OmadaApiClient:
         return result
 
     async def get_firewall_rules(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/rules",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        if isinstance(data, list):
-            return data
-        return data.get("data", [])
+        """The gateway's ACLs: 6.3's paged list (``type=0``), else the older path."""
+        return await self._profile_rows(site_id, "gateway_acl")
 
     async def get_vpn_config(self, site_id: str) -> dict[str, Any]:
         return await self._request(
@@ -2513,18 +4637,25 @@ class OmadaApiClient:
         )
         return self._rows_of(data)
 
-    async def get_port_profile(self, site_id: str, profile_id: str) -> dict[str, Any]:
-        """Get a single port profile by ID."""
+    async def get_port_profile(
+        self, site_id: str, profile_id: str, *, fresh: bool = False
+    ) -> dict[str, Any]:
+        """Get a single port profile by ID.
+
+        Profiles are written at ``/setting/lan/profiles``, where the controller's
+        own web UI writes them; ``profileOverrides`` answers -1600 "Unsupported
+        request path." to every method on 6.3 (lab controller, 2026-12-15).
+        """
         return await self._request(
             "GET",
-            f"/sites/{site_id}/setting/lan/profileOverrides/{profile_id}",
-            cache_ttl=self.config.cache_ttl_config,
+            f"/sites/{site_id}/setting/lan/profiles/{profile_id}",
+            cache_ttl=0 if fresh else self.config.cache_ttl_config,
         )
 
     async def create_port_profile(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         result = await self._request(
             "POST",
-            f"/sites/{site_id}/setting/lan/profileOverrides",
+            f"/sites/{site_id}/setting/lan/profiles",
             json_data=config,
         )
         self._invalidate_on_write()
@@ -2538,7 +4669,7 @@ class OmadaApiClient:
     ) -> dict[str, Any]:
         result = await self._request(
             "PATCH",
-            f"/sites/{site_id}/setting/lan/profileOverrides/{profile_id}",
+            f"/sites/{site_id}/setting/lan/profiles/{profile_id}",
             json_data=config,
         )
         self._invalidate_on_write()
@@ -2547,7 +4678,7 @@ class OmadaApiClient:
     async def delete_port_profile(self, site_id: str, profile_id: str) -> dict[str, Any]:
         result = await self._request(
             "DELETE",
-            f"/sites/{site_id}/setting/lan/profileOverrides/{profile_id}",
+            f"/sites/{site_id}/setting/lan/profiles/{profile_id}",
         )
         self._invalidate_on_write()
         return result
@@ -2680,80 +4811,470 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def get_dhcp_reservations(self, site_id: str, network_id: str) -> list[dict[str, Any]]:
-        """Get DHCP static reservations for a network."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/lan/networks/{network_id}/dhcpReservations",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        if isinstance(data, list):
+        """DHCP reservations of one network: those of 6.3's site list (``service/dhcp``)
+        that name it, else the older per-network list."""
+        older = f"/sites/{site_id}/setting/lan/networks/{network_id}/dhcpReservations"
+        ttl = self.config.cache_ttl_config
+        answered: list[str] = []
+
+        async def _site_list() -> Any:
+            data = await self._profile_home(site_id, "dhcp_reservation")
+            answered.append("site")
             return data
-        return data.get("data", [])
+
+        async def _network_list() -> Any:
+            data = await self._request("GET", older, cache_ttl=ttl)
+            answered.append("network")
+            return data
+
+        data = await self._read_first_supported(
+            [
+                ("profile_dhcp_reservation", _site_list),
+                ("profile_dhcp_reservation_older", _network_list),
+            ],
+            "the DHCP reservations",
+        )
+        # The older list is one network's and its rows do not name it; 6.3's is the
+        # site's, and a row there that names no network is no network's.
+        older_list = answered == ["network"]
+        return [
+            row
+            for row in self._rows_of(data)
+            if str(row.get("netId")) == str(network_id) or (older_list and "netId" not in row)
+        ]
+
+    async def _dhcp_reservation_body(
+        self, site_id: str, network_id: str, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A new reservation in 6.3's form (``_DHCP_RESERVATION_KEYS``, the network as
+        ``netId``): refused when 6.3 would drop part of it or keep one it never serves."""
+
+        def refuse(why: str) -> NoReturn:
+            raise OmadaApiError(f"{why} Nothing was sent.")
+
+        other = sorted(set(config) - set(_DHCP_RESERVATION_KEYS))
+        if other:
+            refuse(
+                "A DHCP reservation on this controller takes only "
+                f"{', '.join(_DHCP_RESERVATION_KEYS)}; it named {', '.join(other)}."
+            )
+        mac = config.get("mac")
+        if not (isinstance(mac, str) and _MAC.fullmatch(mac)):
+            refuse(f"A DHCP reservation needs a MAC address, not {mac!r}.")
+        ip = config.get("ip")
+        try:
+            address = ipaddress.IPv4Address(ip) if isinstance(ip, str) else None
+        except ValueError:
+            address = None
+        if address is None:
+            refuse(f"A DHCP reservation needs an IPv4 address, not {ip!r}.")
+        status = config.get("status", True)
+        description = config.get("description")
+        if not isinstance(status, bool) or not (
+            description is None or (isinstance(description, str) and description)
+        ):
+            refuse("A DHCP reservation's status is true or false and its description text.")
+        networks = await self.get_networks_fresh(site_id)
+        found = [n for n in networks if str(n.get("id")) == str(network_id)]
+        if not found:
+            raise OmadaNotFoundError(f"Network {network_id} not found", adapter_id="omada")
+        subnet = found[0].get("gatewaySubnet")
+        try:
+            inside = not isinstance(subnet, str) or (
+                address in ipaddress.ip_interface(subnet).network
+            )
+        except ValueError:
+            inside = True
+        if not inside:
+            refuse(
+                f"{address} is outside network {found[0].get('name') or network_id} "
+                f"({subnet}); 6.3 keeps such a reservation and never serves it."
+            )
+        digits = re.sub(r"[-:]", "", mac).upper()
+        body: dict[str, Any] = {
+            "mac": "-".join(digits[n : n + 2] for n in range(0, 12, 2)),
+            "ip": str(address),
+            "netId": network_id,
+            "status": status,
+        }
+        if description is not None:
+            body["description"] = description
+        return body
 
     async def create_dhcp_reservation(
         self, site_id: str, network_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """Create a DHCP static reservation."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/lan/networks/{network_id}/dhcpReservations",
-            json_data=config,
-        )
+        """6.3's form at ``service/dhcp``, read back; the caller's body at the older
+        per-network path on a firmware without it."""
+        if await self._rows_before_create(site_id, "dhcp_reservation") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_dhcp_reservation_older",
+                "POST",
+                f"/sites/{site_id}/setting/lan/networks/{network_id}/dhcpReservations",
+                config,
+                "DHCP reservations",
+            )
+            return older
+        body = await self._dhcp_reservation_body(site_id, network_id, config)
+        made = await self._request("POST", f"/sites/{site_id}/setting/service/dhcp", json_data=body)
         self._invalidate_on_write()
-        return result
+        made_id = await self._made_profile_id(
+            site_id, "dhcp_reservation", made, body["mac"], "DHCP reservation"
+        )
+        row = await self._profile_now(site_id, "dhcp_reservation", made_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made DHCP reservation {made_id} but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return {"id": made_id}
 
     async def delete_dhcp_reservation(
         self, site_id: str, network_id: str, reservation_id: str
     ) -> dict[str, Any]:
-        """Delete a DHCP static reservation."""
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/lan/networks/{network_id}/dhcpReservations/{reservation_id}",
+        """6.3 deletes a reservation only by its MAC (a DELETE by its id answers
+        "Success" and deletes nothing): it is found by its id in the network, deleted by
+        its MAC, and the list is read again to see it gone."""
+        rows = await self._group_rows_now(site_id, "dhcp_reservation")
+        if rows is None:
+            older: dict[str, Any] = await self._request(
+                "DELETE",
+                f"/sites/{site_id}/setting/lan/networks/{network_id}"
+                f"/dhcpReservations/{reservation_id}",
+            )
+            self._invalidate_on_write()
+            return older
+        found = [
+            row
+            for row in rows
+            if str(row.get("id")) == str(reservation_id)
+            and str(row.get("netId")) == str(network_id)
+        ]
+        if not found or not found[0].get("mac"):
+            raise OmadaNotFoundError(
+                f"DHCP reservation {reservation_id} not found in network {network_id}",
+                adapter_id="omada",
+            )
+        result: dict[str, Any] = await self._request(
+            "DELETE", f"/sites/{site_id}/setting/service/dhcp/{found[0]['mac']}"
         )
         self._invalidate_on_write()
+        left = await _read_after_delete(
+            self._group_rows_now(site_id, "dhcp_reservation"), "DHCP reservation", reservation_id
+        )
+        if any(str(row.get("id")) == str(reservation_id) for row in left):
+            raise OmadaApiError(
+                f"The controller answered the delete of DHCP reservation {reservation_id} "
+                "but still holds it"
+            )
         return result
 
     # ------------------------------------------------------------------
     # IP Groups / Network Groups
     # ------------------------------------------------------------------
 
-    async def get_ip_groups(self, site_id: str) -> list[dict[str, Any]]:
-        """Get IP groups for firewall / ACL rules."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/ipGroups",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        if isinstance(data, list):
-            return data
-        return data.get("data", [])
+    async def _profile_home(self, site_id: str, kind: str) -> Any:
+        """A profile list read at its 6.3 home only (``_PROFILE_HOMES``)."""
+        home, paged, _key, _older = _PROFILE_HOMES[kind]
+        path = f"/sites/{site_id}/setting/{home}"
+        ttl = self.config.cache_ttl_config
+        if paged:
+            return await self._paginated_request(
+                "GET",
+                path,
+                page_size=100,
+                max_pages=_WHOLE_LIST_ROWS // 100,
+                max_total_rows=_WHOLE_LIST_ROWS,
+                cache_ttl=ttl,
+                whole=True,
+                params=_PROFILE_QUERY.get(kind),
+            )
+        return await self._request("GET", path, cache_ttl=ttl)
 
-    async def create_ip_group(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/firewall/ipGroups",
-            json_data=config,
+    async def _profile_rows(self, site_id: str, kind: str) -> list[dict[str, Any]]:
+        """A profile list (``_PROFILE_HOMES``): the 6.3 home, else the older path."""
+        _home, _paged, key, older = _PROFILE_HOMES[kind]
+        setting = f"/sites/{site_id}/setting"
+        ttl = self.config.cache_ttl_config
+        data = await self._read_first_supported(
+            [
+                (f"profile_{kind}", lambda: self._profile_home(site_id, kind)),
+                (
+                    f"profile_{kind}_older",
+                    lambda: self._request("GET", f"{setting}/{older}", cache_ttl=ttl),
+                ),
+            ],
+            f"the {kind.replace('_', ' ')}s",
+        )
+        # A 6.3 row names itself by its own key (``groupId``, ``radiusProfileId``); it
+        # also carries ``id``, the name every other profile and vendor uses, so a reader
+        # and an edit or delete take the same field.
+        return [
+            {**row, "id": row[key]} if key in row and "id" not in row else row
+            for row in self._rows_of(data)
+        ]
+
+    async def _profile_row(self, site_id: str, kind: str, profile_id: str) -> dict[str, Any]:
+        """One profile: found in its 6.3 list (6.3 reads none by id), else read at the
+        older path by its id."""
+        _home, _paged, key, older = _PROFILE_HOMES[kind]
+
+        async def _found() -> dict[str, Any]:
+            for row in self._rows_of(await self._profile_home(site_id, kind)):
+                if str(row.get(key, row.get("id"))) == str(profile_id):
+                    return {**row, "id": row[key]} if key in row and "id" not in row else row
+            raise OmadaNotFoundError(
+                f"{kind.replace('_', ' ').capitalize()} {profile_id} not found", adapter_id="omada"
+            )
+
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                (f"profile_{kind}", _found),
+                (
+                    f"profile_{kind}_older_one",
+                    lambda: self._request(
+                        "GET",
+                        f"/sites/{site_id}/setting/{older}/{profile_id}",
+                        cache_ttl=self.config.cache_ttl_config,
+                    ),
+                ),
+            ],
+            f"the {kind.replace('_', ' ')}",
+        )
+        return result
+
+    async def _group_rows_now(self, site_id: str, kind: str) -> list[dict[str, Any]] | None:
+        """A group or profile list read fresh at its 6.3 home; None on a firmware without
+        it."""
+        key = f"profile_{kind}"
+        if self._endpoint_unsupported(key):
+            return None
+        home, paged = _PROFILE_HOMES[kind][:2]
+        path = f"/sites/{site_id}/setting/{home}"
+        try:
+            data: Any
+            if paged:
+                data = await self._paginated_request(
+                    "GET",
+                    path,
+                    page_size=100,
+                    max_pages=_WHOLE_LIST_ROWS // 100,
+                    max_total_rows=_WHOLE_LIST_ROWS,
+                    cache_ttl=0,
+                    whole=True,
+                    params=_PROFILE_QUERY.get(kind),
+                )
+            else:
+                data = await self._request("GET", path, cache_ttl=0)
+                if not isinstance(data, list) and not (
+                    isinstance(data, dict) and any(isinstance(v, list) for v in data.values())
+                ):
+                    raise OmadaApiError(
+                        f"The controller answered the list at {path} without its rows; "
+                        "FreeSDN does not act on that."
+                    )
+        except OmadaUnsupportedEndpointError as exc:
+            self._mark_endpoint_unsupported(key, exc)
+            return None
+        return self._rows_of(data)
+
+    async def _confirm_gone(self, site_id: str, kind: str, row_id: str, what: str) -> None:
+        """After a 6.3 delete, the kind's list read again: 6.3 answers "Success" for an id
+        it does not hold (RADIUS profiles, WireGuard rows), so the answer alone does not
+        say the row is gone, and a delete trusted on it was reported done (row 120).
+
+        A row still listed is a delete not made; a list not read again leaves its
+        outcome unknown (:func:`_read_after_delete`)."""
+        key = _PROFILE_HOMES[kind][2]
+        after = await _read_after_delete(self._group_rows_now(site_id, kind), what, row_id)
+        if any(str(row.get(key)) == str(row_id) for row in after):
+            raise OmadaApiError(
+                f"The controller answered the delete of {what} {row_id} but still holds it."
+            )
+
+    async def _rows_before_create(self, site_id: str, kind: str) -> list[dict[str, Any]] | None:
+        """``_group_rows_now`` before a create: a paged list already holding as many rows as
+        FreeSDN reads whole is refused first, as the row made could not be read back."""
+        rows = await self._group_rows_now(site_id, kind)
+        if rows is not None:
+            _refuse_a_full_list(kind, rows)
+        return rows
+
+    async def _group_now(self, site_id: str, kind: str, group_id: str) -> dict[str, Any]:
+        for row in await self._group_rows_now(site_id, kind) or []:
+            if str(row.get("groupId")) == str(group_id):
+                return row
+        raise OmadaNotFoundError(
+            f"{kind.replace('_', ' ').capitalize()} {group_id} not found", adapter_id="omada"
+        )
+
+    async def _create_group(self, site_id: str, kind: str, config: dict[str, Any]) -> Any:
+        """A group in 6.3's form (``_GROUP_FORMS``), POSTed to ``setting/profiles/groups``
+        and read back; the caller's body at the older path on a firmware without it."""
+        what = kind.replace("_", " ")
+        older = _PROFILE_HOMES[kind][3]
+        if await self._rows_before_create(site_id, kind) is None:
+            return await self._write_older_form(
+                f"profile_{kind}_older", "POST", f"/sites/{site_id}/setting/{older}", config, what
+            )
+        _refuse_bad_group(kind, config, whole=True)
+        kind_type, field, _keys, _needed = _GROUP_FORMS[kind]
+        body = {"name": config["name"], "type": kind_type, field: config[field]}
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/profiles/groups", json_data=body
         )
         self._invalidate_on_write()
+        # 6.3 answers an IP or domain group's new id as the whole result (``_request``
+        # hands back a result that is not an object under ``data``) and a MAC group's as
+        # ``profileId`` (lab, 2026-12-15). Without one, the name finds the group: it is
+        # the site's only one (-33702).
+        answer = made if isinstance(made, dict) else {}
+        group_id = answer.get("data") or answer.get("profileId") or answer.get("groupId")
+        if not isinstance(group_id, str) or not group_id:
+            named = [
+                row
+                for row in await self._group_rows_now(site_id, kind) or []
+                if row.get("name") == body["name"]
+            ]
+            if len(named) != 1 or not named[0].get("groupId"):
+                raise OmadaApiError(
+                    f"The controller answered the {what} create but holds no group named "
+                    f"{body['name']!r}; check its groups."
+                )
+            group_id = str(named[0]["groupId"])
+        unkept = _group_unkept(body, await self._group_now(site_id, kind, group_id), field)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made {what} {group_id} but did not keep: {', '.join(unkept)}"
+            )
+        return {"id": group_id, "groupId": group_id}
+
+    async def _update_group(
+        self, site_id: str, kind: str, group_id: str, config: dict[str, Any]
+    ) -> Any:
+        """6.3 takes a group only whole, by PATCH at ``setting/profiles/groups/{type}/{id}``
+        (a partial body answers -1001, a PUT -1600): the change is merged onto the group
+        read fresh and read back. The caller's body at the older path on a firmware
+        without it."""
+        what = kind.replace("_", " ")
+        older = _PROFILE_HOMES[kind][3]
+        rows = await self._group_rows_now(site_id, kind)
+        if rows is None:
+            return await self._write_older_form(
+                f"profile_{kind}_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/{older}/{group_id}",
+                config,
+                what,
+            )
+        _refuse_bad_group(kind, config, whole=False)
+        kind_type, field, entry_keys, _needed = _GROUP_FORMS[kind]
+        found = [row for row in rows if str(row.get("groupId")) == str(group_id)]
+        if not found:
+            raise OmadaNotFoundError(
+                f"{what.capitalize()} {group_id} not found", adapter_id="omada"
+            )
+        stored = {
+            "name": found[0].get("name"),
+            field: [
+                {key: entry[key] for key in entry_keys if key in entry}
+                for entry in found[0].get(field) or []
+                if isinstance(entry, dict)
+            ],
+        }
+        body = {**stored, **{key: config[key] for key in ("name", field) if key in config}}
+        result = await self._request(
+            "PATCH",
+            f"/sites/{site_id}/setting/profiles/groups/{kind_type}/{group_id}",
+            json_data={**body, "type": kind_type},
+        )
+        self._invalidate_on_write()
+        unkept = _group_unkept(body, await self._group_now(site_id, kind, group_id), field)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller answered the {what} write but did not keep: {', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
+
+    async def _delete_group(self, site_id: str, kind: str, group_id: str) -> Any:
+        what = kind.replace("_", " ")
+        older = _PROFILE_HOMES[kind][3]
+        if await self._group_rows_now(site_id, kind) is None:
+            write_key = f"profile_{kind}_older_write"
+            # Only this delete's own -1600 stops it, not the older read's memory, which
+            # an HTTP 404 to the list sets too (rows 117, 119).
+            if self._endpoint_unsupported(write_key):
+                raise OmadaUnsupportedEndpointError(
+                    f"this controller firmware serves no known endpoint for {what}s",
+                    adapter_id="omada",
+                )
+            try:
+                result = await self._request(
+                    "DELETE", f"/sites/{site_id}/setting/{older}/{group_id}"
+                )
+            except OmadaUnsupportedEndpointError as exc:
+                self._write_unserved(write_key, exc)
+                raise
+            self._invalidate_on_write()
+            return result
+        result = await self._request(
+            "DELETE",
+            f"/sites/{site_id}/setting/profiles/groups/{_GROUP_FORMS[kind][0]}/{group_id}",
+        )
+        self._invalidate_on_write()
+        await self._confirm_gone(site_id, kind, group_id, _GROUP_NAMES[kind])
+        return result
+
+    async def _profile_now(self, site_id: str, kind: str, row_id: str) -> dict[str, Any]:
+        """One profile found in its list read fresh at its 6.3 home."""
+        key = _PROFILE_HOMES[kind][2]
+        for row in await self._group_rows_now(site_id, kind) or []:
+            if str(row.get(key)) == str(row_id):
+                return row
+        what = kind.replace("_", " ").capitalize()
+        raise OmadaNotFoundError(f"{what} {row_id} not found", adapter_id="omada")
+
+    async def _made_profile_id(
+        self, site_id: str, kind: str, made: Any, name: str, what: str
+    ) -> str:
+        """The id 6.3 answered a profile create with (``id``, ``profileId`` or the whole
+        result, which ``_request`` hands back under ``data``), else that of the one
+        profile with its name, which is the site's only one."""
+        answer = made if isinstance(made, dict) else {}
+        made_id = answer.get("id") or answer.get("profileId") or answer.get("data")
+        if isinstance(made_id, str) and made_id:
+            return made_id
+        key = _PROFILE_HOMES[kind][2]
+        named = [
+            row
+            for row in await self._group_rows_now(site_id, kind) or []
+            if row.get("name") == name
+        ]
+        if len(named) != 1 or not named[0].get(key):
+            raise OmadaApiError(
+                f"The controller answered the {what} create but holds none named {name!r}; "
+                f"check its {what}s."
+            )
+        return str(named[0][key])
+
+    async def get_ip_groups(self, site_id: str) -> list[dict[str, Any]]:
+        """IP groups for firewall / ACL rules (6.3: type 0 of ``setting/profiles/groups``)."""
+        return await self._profile_rows(site_id, "ip_group")
+
+    async def create_ip_group(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """6.3's form: ``name`` and ``ipList`` (``_GROUP_FORMS``)."""
+        result: dict[str, Any] = await self._create_group(site_id, "ip_group", config)
         return result
 
     async def update_ip_group(
         self, site_id: str, group_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/firewall/ipGroups/{group_id}",
-            json_data=config,
-        )
-        self._invalidate_on_write()
+        result: dict[str, Any] = await self._update_group(site_id, "ip_group", group_id, config)
         return result
 
     async def delete_ip_group(self, site_id: str, group_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/firewall/ipGroups/{group_id}",
-        )
-        self._invalidate_on_write()
+        result: dict[str, Any] = await self._delete_group(site_id, "ip_group", group_id)
         return result
 
     # ------------------------------------------------------------------
@@ -2761,11 +5282,11 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def get_url_filter(self, site_id: str) -> dict[str, Any]:
-        """Get URL filter configuration."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/urlFilter",
-            cache_ttl=self.config.cache_ttl_config,
+        """The site's URL filter setting: 6.3 at ``setting/firewall/globalUrlFilter``
+        (on a site with no gateway it holds only ``resource``), older controllers at
+        ``setting/firewall/urlFilter``."""
+        return await self._firewall_setting(
+            site_id, "url_filter", "firewall/globalUrlFilter", "firewall/urlFilter"
         )
 
     async def update_url_filter(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -2782,31 +5303,92 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def create_firewall_rule(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/firewall/rules",
-            json_data=config,
+        """6.3's form (``_GATEWAY_ACL_KEYS``) at ``firewall/acls``, found by its name and
+        read back; it goes last. The caller's body at ``firewall/rules`` on a firmware
+        without it."""
+        if await self._rows_before_create(site_id, "gateway_acl") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_gateway_acl_older",
+                "POST",
+                f"/sites/{site_id}/setting/firewall/rules",
+                config,
+                "firewall rules",
+            )
+            return older
+        _refuse_other_gateway_acl_keys(config)
+        body = _gateway_acl_whole(config)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/firewall/acls", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        rule_id = await self._made_profile_id(
+            site_id, "gateway_acl", made, body["name"], "gateway ACL"
+        )
+        row = await self._profile_now(site_id, "gateway_acl", rule_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made gateway ACL {rule_id} but did not keep: {', '.join(unkept)}"
+            )
+        return {"id": rule_id}
 
     async def update_firewall_rule(
         self, site_id: str, rule_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a rule only whole, by PUT at ``firewall/acls/{id}`` (a PATCH answers
+        -1600, a partial PUT -1001): the change is merged onto the rule read fresh and
+        read back. A new ``direction`` replaces the rule's; ``stateMode`` 0 drops its
+        states."""
+        rows = await self._group_rows_now(site_id, "gateway_acl")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_gateway_acl_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/firewall/rules/{rule_id}",
+                config,
+                "firewall rules",
+            )
+            return older
+        _refuse_other_gateway_acl_keys(config)
+        found = [row for row in rows if str(row.get("id")) == str(rule_id)]
+        if not found:
+            raise OmadaNotFoundError(f"Gateway ACL {rule_id} not found", adapter_id="omada")
+        merged = {key: found[0][key] for key in _GATEWAY_ACL_KEYS if found[0].get(key) is not None}
+        if config.get("stateMode") == 0 and "states" not in config:
+            merged.pop("states", None)
+        change = dict(config)
+        stored_states = merged.get("states")
+        if isinstance(change.get("states"), dict) and isinstance(stored_states, dict):
+            # A change names the states it turns on or off; the others stay as stored.
+            change["states"] = {
+                **{k: v for k, v in stored_states.items() if k in _ACL_STATES},
+                **change["states"],
+            }
+        merged.update(change)
+        body = _gateway_acl_whole(merged)
         result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/firewall/rules/{rule_id}",
-            json_data=config,
+            "PUT", f"/sites/{site_id}/setting/firewall/acls/{rule_id}", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        row = await self._profile_now(site_id, "gateway_acl", rule_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                "The controller answered the gateway ACL write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_firewall_rule(self, site_id: str, rule_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/firewall/rules/{rule_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "gateway_acl") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/firewall/rules/{rule_id}"
+        else:
+            path = f"/sites/{site_id}/setting/firewall/acls/{rule_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "gateway_acl", rule_id, "gateway ACL")
         return result
 
     # ------------------------------------------------------------------
@@ -2814,41 +5396,96 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def get_static_routes(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/routing/static",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        if isinstance(data, list):
-            return data
-        return data.get("data", [])
+        """Static routes: 6.3's paged list, else the older path."""
+        return await self._profile_rows(site_id, "static_route")
 
     async def create_static_route(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/routing/static",
-            json_data=config,
+        """6.3's form (``_STATIC_ROUTE_KEYS``) at ``transmission/staticRoutings``, found by
+        its name and read back; the caller's body at ``routing/static`` on a firmware
+        without it."""
+        if await self._rows_before_create(site_id, "static_route") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_static_route_older",
+                "POST",
+                f"/sites/{site_id}/setting/routing/static",
+                config,
+                "static routes",
+            )
+            return older
+        _refuse_other_static_route_keys(config)
+        body = _static_route_whole(config)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/transmission/staticRoutings", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        route_id = await self._made_profile_id(
+            site_id, "static_route", made, body["name"], "static route"
+        )
+        row = await self._profile_now(site_id, "static_route", route_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made static route {route_id} but did not keep: {', '.join(unkept)}"
+            )
+        return {"id": route_id}
 
     async def update_static_route(
         self, site_id: str, route_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a route only whole, by PUT at ``staticRoutings/{id}`` (a PATCH answers
+        -1600, a partial PUT -1001): the change is merged onto the route read fresh and
+        read back. Turning it into a next-hop route drops its interface; into an
+        interface route, its next hop."""
+        rows = await self._group_rows_now(site_id, "static_route")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_static_route_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/routing/static/{route_id}",
+                config,
+                "static routes",
+            )
+            return older
+        _refuse_other_static_route_keys(config)
+        found = [row for row in rows if str(row.get("id")) == str(route_id)]
+        if not found:
+            raise OmadaNotFoundError(f"Static route {route_id} not found", adapter_id="omada")
+        merged = {key: found[0][key] for key in _STATIC_ROUTE_KEYS if found[0].get(key) is not None}
+        if config.get("routeType") == 0:
+            for key in ("interfaceId", "interfaceType"):
+                if key not in config:
+                    merged.pop(key, None)
+        if config.get("routeType") == 1 and "nextHopIp" not in config:
+            merged.pop("nextHopIp", None)
+        if merged.get("routeType") == 1 and merged.get("nextHopIp") == "":
+            merged.pop("nextHopIp")
+        merged.update(config)
+        body = _static_route_whole(merged)
         result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/routing/static/{route_id}",
-            json_data=config,
+            "PUT",
+            f"/sites/{site_id}/setting/transmission/staticRoutings/{route_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        row = await self._profile_now(site_id, "static_route", route_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                "The controller answered the static route write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_static_route(self, site_id: str, route_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/routing/static/{route_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "static_route") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/routing/static/{route_id}"
+        else:
+            path = f"/sites/{site_id}/setting/transmission/staticRoutings/{route_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "static_route", route_id, "static route")
         return result
 
     # ------------------------------------------------------------------
@@ -3034,22 +5671,49 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
-    async def get_dot1x_config(self, site_id: str) -> dict[str, Any]:
-        """Get site-level 802.1x / RADIUS configuration."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/lan/dot1x",
-            cache_ttl=self.config.cache_ttl_config,
+    async def get_dot1x_config(self, site_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """Get site-level 802.1x / RADIUS configuration.
+
+        6.3 serves it at ``setting/dot1x`` and answers -1600 for ``setting/lan/dot1x``.
+        ``fresh`` skips the cache: a write merges its change onto today's settings.
+        """
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        setting = f"/sites/{site_id}/setting"
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("dot1x", lambda: self._request("GET", f"{setting}/dot1x", cache_ttl=ttl)),
+                ("lan_dot1x", lambda: self._request("GET", f"{setting}/lan/dot1x", cache_ttl=ttl)),
+            ],
+            "the 802.1X settings",
         )
+        return result
 
     async def update_dot1x_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/lan/dot1x",
-            json_data=config,
+        """Write the site's 802.1X settings, whole.
+
+        6.3 takes them at ``setting/dot1x`` (lab 6.3.0.111, 2026-12-15: ``setting/lan/dot1x``
+        and a PUT answer -1600) and only as the whole object: a PATCH of one field is refused
+        ("Parameter [enable] should not be null"). ``setting/lan/dot1x`` stays for a firmware
+        without the first; a path the firmware does not serve wrote nothing.
+        """
+        setting = f"/sites/{site_id}/setting"
+        for endpoint, path in (
+            ("dot1x", f"{setting}/dot1x"),
+            ("lan_dot1x", f"{setting}/lan/dot1x"),
+        ):
+            if self._endpoint_unsupported(endpoint):
+                continue
+            try:
+                result = await self._request("PATCH", path, json_data=config)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported(endpoint, exc)
+                continue
+            self._invalidate_on_write()
+            return result
+        raise OmadaUnsupportedEndpointError(
+            "this controller firmware serves no known endpoint for the 802.1X settings",
+            adapter_id="omada",
         )
-        self._invalidate_on_write()
-        return result
 
     async def get_qos_config(self, site_id: str) -> dict[str, Any]:
         """Get site-level QoS configuration."""
@@ -3092,23 +5756,42 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def get_rogue_aps(self, site_id: str) -> list[dict[str, Any]]:
-        """Get detected rogue / neighboring APs."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/insight/rogueAps",
-            cache_ttl=60,
+        """Get detected rogue / neighboring APs (6.3: ``insight/rogueaps``, paged)."""
+        insight = f"/sites/{site_id}/insight"
+        data = await self._read_first_supported(
+            [
+                (
+                    "rogue_aps_paged",
+                    lambda: self._paginated_request(
+                        "GET", f"{insight}/rogueaps", page_size=100, max_pages=10, cache_ttl=60
+                    ),
+                ),
+                ("rogue_aps", lambda: self._request("GET", f"{insight}/rogueAps", cache_ttl=60)),
+            ],
+            "rogue APs",
         )
-        if isinstance(data, list):
-            return data
-        return data.get("data", [])
+        return self._rows_of(data)
 
     async def get_channel_utilization(self, site_id: str) -> list[dict[str, Any]]:
-        """Get RF channel utilization stats across all APs."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/stat/channelUtilization",
-            cache_ttl=30,
-        )
+        """Get RF channel utilization stats across all APs.
+
+        6.3 answers -1001 "Invalid request parameters" to every ``stat/`` path it does
+        not serve (lab 6.3.0.111, 2026-12-17: ``stat/channelUtilization`` with or without
+        paging or a time window, and a made-up ``stat/channel-utilization`` alike), so
+        that answer here means "not served" (501), not a controller failure (502).
+        """
+        try:
+            data = await self._request(
+                "GET",
+                f"/sites/{site_id}/stat/channelUtilization",
+                cache_ttl=30,
+            )
+        except OmadaInvalidRequestError as exc:
+            raise OmadaUnsupportedEndpointError(
+                "this controller firmware serves no channel utilization at "
+                f"stat/channelUtilization ({exc})",
+                error_code=exc.omada_error_code,
+            ) from exc
         if isinstance(data, list):
             return data
         return data.get("data", [])
@@ -3172,31 +5855,101 @@ class OmadaApiClient:
         return result
 
     async def get_vouchers(self, site_id: str) -> list[dict[str, Any]]:
-        """Get hotspot vouchers."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/hotspot/vouchers",
-            cache_ttl=self.config.cache_ttl_config,
+        """Get hotspot vouchers (6.3: ``/hotspot/sites/{site}/vouchers``, paged)."""
+        ttl = self.config.cache_ttl_config
+        data = await self._read_first_supported(
+            [
+                (
+                    "hotspot_vouchers_paged",
+                    lambda: self._paginated_request(
+                        "GET",
+                        f"/hotspot/sites/{site_id}/vouchers",
+                        page_size=100,
+                        max_pages=10,
+                        cache_ttl=ttl,
+                    ),
+                ),
+                (
+                    "site_hotspot_vouchers",
+                    lambda: self._request(
+                        "GET", f"/sites/{site_id}/hotspot/vouchers", cache_ttl=ttl
+                    ),
+                ),
+            ],
+            "hotspot vouchers",
         )
-        if isinstance(data, list):
-            return data
-        return data.get("data", [])
+        return self._rows_of(data)
 
     async def create_vouchers(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Generate hotspot vouchers."""
-        result = await self._request(
+        """Generate hotspot vouchers.
+
+        ``config`` is FreeSDN's request: ``quantity``, ``duration_hours`` and, optional,
+        ``speed_limit_down`` / ``speed_limit_up`` (Kbps), ``data_limit_mb`` (a total cap)
+        and ``note``. 6.3 makes vouchers as a voucher group (``POST
+        hotspot/sites/{site}/voucherGroups`` with its web UI's form fields; lab 6.3.0.111,
+        2026-12-15): ``sites/{site}/hotspot/vouchers`` answers -1600 there, and FreeSDN's
+        own field names are not a body it takes. The group is read back; a count, duration
+        or limit it did not keep is a failure. A firmware without voucher groups gets the
+        request at the older path, as before.
+        """
+        if not self._endpoint_unsupported("hotspot_voucher_groups"):
+            body = _voucher_group_body(config)
+            groups = f"/hotspot/sites/{site_id}/voucherGroups"
+            try:
+                made = await self._request("POST", groups, json_data=body)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("hotspot_voucher_groups", exc)
+            else:
+                self._invalidate_on_write()
+                group_id = made.get("id") if isinstance(made, dict) else None
+                if not group_id:
+                    raise OmadaApiError(
+                        "The controller answered the voucher request but named no voucher "
+                        "group; check its hotspot page for what it made."
+                    )
+                stored = await self._request("GET", f"{groups}/{group_id}", cache_ttl=0)
+                unkept = _voucher_group_unkept(body, stored if isinstance(stored, dict) else {})
+                if unkept:
+                    raise OmadaApiError(
+                        f"The controller made voucher group {group_id} but did not keep: "
+                        f"{', '.join(unkept)}"
+                    )
+                return {"id": group_id, "name": body["name"], "count": stored["totalCount"]}
+        return await self._write_older_form(
+            "site_hotspot_vouchers",
             "POST",
             f"/sites/{site_id}/hotspot/vouchers",
-            json_data=config,
+            config,
+            "hotspot vouchers",
         )
-        self._invalidate_on_write()
-        return result
 
     async def delete_voucher(self, site_id: str, voucher_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/hotspot/vouchers/{voucher_id}",
-        )
+        """Delete one voucher (6.3: ``DELETE hotspot/sites/{site}/vouchers/{id}``; the
+        older path answers -1600 there, lab 6.3.0.111, 2026-12-15)."""
+        if not self._endpoint_unsupported("hotspot_vouchers_paged_write"):
+            try:
+                result = await self._request(
+                    "DELETE", f"/hotspot/sites/{site_id}/vouchers/{voucher_id}"
+                )
+            except OmadaUnsupportedEndpointError as exc:
+                # Only -1600 sends the delete to the older path; a 404 is the voucher.
+                if not self._write_unserved("hotspot_vouchers_paged_write", exc):
+                    raise
+            else:
+                self._invalidate_on_write()
+                return result
+        if self._endpoint_unsupported("site_hotspot_vouchers_write"):
+            raise OmadaUnsupportedEndpointError(
+                "this controller firmware serves no known endpoint for a hotspot voucher",
+                adapter_id="omada",
+            )
+        try:
+            result = await self._request(
+                "DELETE", f"/sites/{site_id}/hotspot/vouchers/{voucher_id}"
+            )
+        except OmadaUnsupportedEndpointError as exc:
+            self._write_unserved("site_hotspot_vouchers_write", exc)
+            raise
         self._invalidate_on_write()
         return result
 
@@ -3204,25 +5957,34 @@ class OmadaApiClient:
     # Events / Alerts
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _log_window() -> dict[str, int]:
+        """The time window an events or alerts list needs: 6.3 answers a list without
+        one "Failed to init query." (events) or -1001 (alerts)."""
+        now = int(time.time() * 1000)
+        return {"filters.timeStart": now - 30 * 86_400_000, "filters.timeEnd": now}
+
     async def get_events(self, site_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        """Get recent events from the controller."""
+        """Get recent events from the controller (the last 30 days)."""
         data = await self._paginated_request(
             "GET",
             f"/sites/{site_id}/events",
             page_size=limit,
             max_pages=1,
             cache_ttl=15,
+            params=self._log_window(),
         )
         return data
 
     async def get_alerts(self, site_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        """Get active alerts from the controller."""
+        """Get active alerts from the controller (the last 30 days)."""
         data = await self._paginated_request(
             "GET",
             f"/sites/{site_id}/alerts",
             page_size=limit,
             max_pages=1,
             cache_ttl=15,
+            params=self._log_window(),
         )
         return data
 
@@ -3231,15 +5993,35 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def get_poe_schedules(self, site_id: str) -> list[dict[str, Any]]:
-        """Get PoE schedules for a site."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/lan/poeSchedule",
-            cache_ttl=self.config.cache_ttl_config,
+        """A site's PoE schedules.
+
+        6.3 keeps the switch port schedules unpaged at ``setting/port-schedules``
+        (``{data: [...]}``) and answers -1600 for ``setting/lan/poeSchedule`` (lab
+        6.3.0.111, probed 2026-12-15, not recorded), which stays for a firmware without
+        the first; FreeSDN read only that one, so 6.3 showed no PoE schedule (SORT row
+        62). 6.3's list holds PoE schedules (``scheduleType`` 0) and port on/off
+        schedules (1): only the PoE ones are returned.
+        """
+        ttl = self.config.cache_ttl_config
+        setting = f"/sites/{site_id}/setting"
+        data = await self._read_first_supported(
+            [
+                (
+                    "setting_port_schedules",
+                    lambda: self._request("GET", f"{setting}/port-schedules", cache_ttl=ttl),
+                ),
+                (
+                    "setting_lan_poe_schedule",
+                    lambda: self._request("GET", f"{setting}/lan/poeSchedule", cache_ttl=ttl),
+                ),
+            ],
+            "the PoE schedules",
         )
-        if isinstance(data, list):
-            return data
-        return data.get("data", [])
+        return [
+            row
+            for row in self._rows_of(data)
+            if isinstance(row, dict) and row.get("scheduleType", 0) == 0
+        ]
 
     async def create_poe_schedule(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         result = await self._request(
@@ -3295,8 +6077,22 @@ class OmadaApiClient:
     # ------------------------------------------------------------------
 
     async def create_controller_backup(self) -> dict[str, Any]:
-        """Trigger a controller backup."""
-        result = await self._request("POST", "/maintenance/backup")
+        """Trigger a controller backup (controllers before 6.x).
+
+        6.x keeps no manual backup on the controller: its web UI makes one to download
+        at once (``maintenance/backup/prepare``, then ``files/backup``), and the backups
+        it stores are its automatic ones. 6.3 answers ``/maintenance/backup`` with
+        -1600, refused before anything is done, and that is said in plain words.
+        """
+        try:
+            result = await self._request("POST", "/maintenance/backup")
+        except OmadaUnsupportedEndpointError as exc:
+            raise OmadaUnsupportedEndpointError(
+                "This Omada controller keeps no backup made on request: the ones it "
+                "stores are its automatic backups. Turn them on in the controller "
+                "(Settings, Maintenance, Auto Backup) and they show in the backups list.",
+                error_code=exc.omada_error_code,
+            ) from exc
         self._invalidate_on_write()
         return result
 
@@ -3730,29 +6526,214 @@ class OmadaApiClient:
     # ── WireGuard (added in Omada v5.14+) ───────────────────────────────────
 
     async def get_wireguard_config(self, site_id: str) -> dict[str, Any]:
-        """Server-mode WireGuard settings: listenPort, endpoint, MTU, dns."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/vpn/wireguard",
-            cache_ttl=self.config.cache_ttl_config,
+        """WireGuard settings.
+
+        6.3 has no one WireGuard setting: a site has WireGuard interfaces, a paged list
+        at ``setting/wireguard`` of {id, name, status, mtu, listenPort, localIp,
+        privateKey, publicKey}, returned here as ``interfaces`` (the private key in
+        clear: the service redacts it). Older controllers answer
+        ``setting/vpn/wireguard`` (lab, 2026-12-16).
+        """
+
+        async def _interfaces() -> dict[str, Any]:
+            rows = await self._paginated_request(
+                "GET",
+                f"/sites/{site_id}/setting/wireguard",
+                cache_ttl=self.config.cache_ttl_config,
+                whole=True,
+            )
+            return {"interfaces": [_vpn_row(row) for row in rows if isinstance(row, dict)]}
+
+        async def _older() -> dict[str, Any]:
+            data: dict[str, Any] = await self._request(
+                "GET",
+                f"/sites/{site_id}/setting/vpn/wireguard",
+                cache_ttl=self.config.cache_ttl_config,
+            )
+            return data
+
+        config: dict[str, Any] = await self._read_first_supported(
+            [("vpn_wireguard_interfaces", _interfaces), ("vpn_wireguard_older", _older)],
+            "WireGuard settings",
         )
+        return config
 
     async def update_wireguard_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        result = await self._request(
+        """The one WireGuard setting of firmware before 6.3. A 6.3 controller has
+        WireGuard interfaces instead (``create_wireguard_interface`` and the rest), so the
+        change is refused there."""
+        if await self._group_rows_now(site_id, "wireguard_interface") is not None:
+            raise OmadaApiError(
+                "This controller keeps WireGuard as interfaces, not one setting: change "
+                "an interface (vpn.wireguard.interface). Nothing was sent."
+            )
+        result: dict[str, Any] = await self._write_older_form(
+            "vpn_wireguard_older",
             "PATCH",
             f"/sites/{site_id}/setting/vpn/wireguard",
-            json_data=config,
+            config,
+            "WireGuard settings",
         )
-        self._invalidate_on_write()
         return result
 
-    async def list_wireguard_peers(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/vpn/wireguard/peers",
-            cache_ttl=self.config.cache_ttl_config,
+    async def _wireguard_rows(self, site_id: str, kind: str) -> list[dict[str, Any]]:
+        """A 6.3 WireGuard list read fresh; a firmware without it is refused."""
+        rows = await self._group_rows_now(site_id, kind)
+        if rows is None:
+            raise OmadaUnsupportedEndpointError(
+                "this controller firmware has no WireGuard interfaces (Omada 6.x has them)",
+                adapter_id="omada",
+            )
+        return rows
+
+    async def _wireguard_written(
+        self, site_id: str, kind: str, row_id: str, body: dict[str, Any], did: str
+    ) -> dict[str, Any]:
+        """A WireGuard interface or peer read back after a write; what it does not hold
+        is named (never its value: a key is a secret)."""
+        row = await self._profile_now(site_id, kind, row_id)
+        unkept = _wireguard_unkept(body, row)
+        if unkept:
+            what = kind.replace("_", " ")
+            raise OmadaApiError(
+                f"The controller {did} {what} {row_id} but did not keep: {', '.join(unkept)}"
+            )
+        return row
+
+    async def _wireguard_deleted(self, site_id: str, kind: str, row_id: str) -> dict[str, Any]:
+        """Delete a 6.3 WireGuard interface or peer that is there (6.3 answers success for
+        an id it does not hold) and read the list again to see it gone."""
+        what = kind.replace("_", " ")
+        if not any(
+            str(row.get("id")) == str(row_id) for row in await self._wireguard_rows(site_id, kind)
+        ):
+            raise OmadaNotFoundError(f"WireGuard {what} {row_id} not found", adapter_id="omada")
+        home = _PROFILE_HOMES[kind][0]
+        result: dict[str, Any] = await self._request(
+            "DELETE", f"/sites/{site_id}/setting/{home}/{row_id}"
         )
-        return data if isinstance(data, list) else data.get("data", [])
+        self._invalidate_on_write()
+        if any(
+            str(row.get("id")) == str(row_id) for row in await self._wireguard_rows(site_id, kind)
+        ):
+            raise OmadaApiError(
+                f"The controller answered the delete of WireGuard {what} {row_id} but still "
+                "holds it."
+            )
+        return result
+
+    async def create_wireguard_interface(
+        self, site_id: str, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A 6.3 WireGuard interface (``name``, ``listenPort``, ``localIp``, ``mtu``
+        1420 and ``status`` on unless named), POSTed to ``setting/wireguard`` and read
+        back. Without a ``privateKey`` the controller's own ``setting/wireguard/key``
+        makes the pair. Answers the new id and the interface's public key."""
+        if await self._rows_before_create(site_id, "wireguard_interface") is None:
+            await self._wireguard_rows(site_id, "wireguard_interface")  # refused there
+        form = _wireguard_form(config, _WG_INTERFACE_KEYS, "interface")
+        _refuse_bad_wireguard(form, "interface", whole=False)
+        body: dict[str, Any] = {"mtu": 1420, "status": True, **form}
+        if "privateKey" not in body:
+            pair = await self._request(
+                "GET", f"/sites/{site_id}/setting/wireguard/key", cache_ttl=0
+            )
+            body["privateKey"] = pair.get("privateKey") if isinstance(pair, dict) else None
+        _refuse_bad_wireguard(body, "interface", whole=True)
+        made = await self._request("POST", f"/sites/{site_id}/setting/wireguard", json_data=body)
+        self._invalidate_on_write()
+        interface_id = await self._made_profile_id(
+            site_id, "wireguard_interface", made, body["name"], "WireGuard interface"
+        )
+        row = await self._wireguard_written(
+            site_id, "wireguard_interface", interface_id, body, "made"
+        )
+        return {"id": interface_id, "publicKey": row.get("publicKey")}
+
+    async def update_wireguard_interface(
+        self, site_id: str, interface_id: str, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        """6.3 takes a WireGuard interface only whole, by PUT at ``wireguard/{id}`` (a
+        partial body answers -1001, PATCH -1600): the change is merged onto the
+        interface read fresh and read back."""
+        rows = await self._wireguard_rows(site_id, "wireguard_interface")
+        form = _wireguard_form(config, _WG_INTERFACE_KEYS, "interface")
+        _refuse_bad_wireguard(form, "interface", whole=False)
+        found = [row for row in rows if str(row.get("id")) == str(interface_id)]
+        if not found:
+            raise OmadaNotFoundError(
+                f"WireGuard interface {interface_id} not found", adapter_id="omada"
+            )
+        body = {key: found[0][key] for key in _WG_INTERFACE_KEYS if key in found[0]} | form
+        _refuse_bad_wireguard(body, "interface", whole=True)
+        await self._request(
+            "PUT", f"/sites/{site_id}/setting/wireguard/{interface_id}", json_data=body
+        )
+        self._invalidate_on_write()
+        await self._wireguard_written(site_id, "wireguard_interface", interface_id, body, "changed")
+        return {"id": interface_id}
+
+    async def delete_wireguard_interface(self, site_id: str, interface_id: str) -> dict[str, Any]:
+        """Delete a 6.3 WireGuard interface. 6.3 deletes its peers with it, so one that
+        still has peers is refused: they go first, each by its own change."""
+        peers = await self._wireguard_rows(site_id, "wireguard_peer")
+        if any(row.get("interfaceId") in (None, "") for row in peers):
+            raise OmadaApiError(
+                "The controller listed a WireGuard peer without its interface, so FreeSDN "
+                f"cannot tell whether interface {interface_id} has peers the controller would "
+                "delete with it. Nothing was sent."
+            )
+        held = [row for row in peers if str(row.get("interfaceId")) == str(interface_id)]
+        if held:
+            raise OmadaApiError(
+                f"WireGuard interface {interface_id} has {len(held)} peer(s), which the "
+                "controller would delete with it; delete or move them first. Nothing was sent."
+            )
+        return await self._wireguard_deleted(site_id, "wireguard_interface", interface_id)
+
+    async def _wireguard_interface_named(self, site_id: str, form: dict[str, Any]) -> None:
+        """The peer's interface: the one the change names, which the site must have. It is
+        never picked for the caller: a change staged while the site had one interface
+        would otherwise land on whichever replaced it."""
+        if form.get("interfaceId") in (None, ""):
+            raise OmadaApiError(
+                "A WireGuard peer on this controller names its interfaceId. Nothing was sent."
+            )
+        interfaces = await self._wireguard_rows(site_id, "wireguard_interface")
+        if str(form["interfaceId"]) not in {str(row.get("id")) for row in interfaces}:
+            raise OmadaNotFoundError(
+                f"WireGuard interface {form['interfaceId']} not found", adapter_id="omada"
+            )
+
+    async def list_wireguard_peers(self, site_id: str) -> list[dict[str, Any]]:
+        """WireGuard peers: 6.3 pages them at ``setting/wireguard/peer`` ({id, name,
+        status, interfaceId, interfaceName, publicKey, endPoint, endPointPort,
+        allowAddress, presharedKey, keepAlive, comment}); older controllers list
+        ``setting/vpn/wireguard/peers``."""
+
+        async def _peers() -> list[dict[str, Any]]:
+            rows = await self._paginated_request(
+                "GET",
+                f"/sites/{site_id}/setting/wireguard/peer",
+                cache_ttl=self.config.cache_ttl_config,
+                whole=True,
+            )
+            return [_wireguard_peer_row(row) for row in rows if isinstance(row, dict)]
+
+        async def _older() -> list[dict[str, Any]]:
+            data = await self._request(
+                "GET",
+                f"/sites/{site_id}/setting/vpn/wireguard/peers",
+                cache_ttl=self.config.cache_ttl_config,
+            )
+            rows: list[dict[str, Any]] = data if isinstance(data, list) else data.get("data", [])
+            return rows
+
+        peers: list[dict[str, Any]] = await self._read_first_supported(
+            [("vpn_wireguard_peers", _peers), ("vpn_wireguard_peers_older", _older)],
+            "WireGuard peers",
+        )
+        return peers
 
     async def get_wireguard_peer(self, site_id: str, peer_id: str) -> dict[str, Any]:
         return await self._request(
@@ -3764,36 +6745,92 @@ class OmadaApiClient:
     async def create_wireguard_peer(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         """Create a WireGuard peer.
 
-        ``config``: ``name``, ``publicKey`` (peer's, controller generates if
-        omitted), ``presharedKey`` (optional), ``allowedIps`` (CIDR list),
-        ``persistentKeepalive`` seconds, ``endpoint`` for site-to-site mode.
+        ``config``: ``name``, ``publicKey`` (the peer's), ``presharedKey`` (optional),
+        ``allowedIps`` (CIDR list), ``persistentKeepalive`` seconds, ``endpoint``
+        (host:port) for site-to-site mode.
+
+        On 6.3 the peer is POSTed to ``setting/wireguard/peer`` in its form
+        (``_WG_PEER_KEYS``; the names above are taken too) and read back. It belongs to an
+        interface, named by ``interfaceId``; the controller's web UI defaults fill the
+        rest (no endpoint, keepalive 25, on).
         """
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/vpn/wireguard/peers",
-            json_data=config,
+        if await self._rows_before_create(site_id, "wireguard_peer") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "vpn_wireguard_peers_older",
+                "POST",
+                f"/sites/{site_id}/setting/vpn/wireguard/peers",
+                config,
+                "WireGuard peers",
+            )
+            return older
+        form = _wireguard_form(config, _WG_PEER_KEYS, "peer")
+        _refuse_bad_wireguard(form, "peer", whole=False)
+        await self._wireguard_interface_named(site_id, form)
+        body: dict[str, Any] = {
+            "endPoint": "",
+            "endPointPort": None,
+            "presharedKey": "",
+            "keepAlive": 25,
+            "comment": "",
+            "status": True,
+            "existDomain": False,
+            **form,
+        }
+        _refuse_bad_wireguard(body, "peer", whole=True)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/wireguard/peer", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        peer_id = await self._made_profile_id(
+            site_id, "wireguard_peer", made, body["name"], "WireGuard peer"
+        )
+        await self._wireguard_written(site_id, "wireguard_peer", peer_id, body, "made")
+        return {"id": peer_id}
 
     async def update_wireguard_peer(
         self, site_id: str, peer_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/vpn/wireguard/peers/{peer_id}",
-            json_data=config,
+        """6.3 takes a peer only whole, by PUT at ``wireguard/peer/{id}`` (a partial body
+        answers -1001, PATCH -1600): the change is merged onto the peer read fresh (an
+        ``endpoint`` sets host and port together) and read back. It may move the peer to
+        another of the site's interfaces."""
+        rows = await self._group_rows_now(site_id, "wireguard_peer")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "vpn_wireguard_peers_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/vpn/wireguard/peers/{peer_id}",
+                config,
+                "WireGuard peers",
+            )
+            return older
+        form = _wireguard_form(config, _WG_PEER_KEYS, "peer")
+        _refuse_bad_wireguard(form, "peer", whole=False)
+        found = [row for row in rows if str(row.get("id")) == str(peer_id)]
+        if not found:
+            raise OmadaNotFoundError(f"WireGuard peer {peer_id} not found", adapter_id="omada")
+        if "interfaceId" in form:
+            await self._wireguard_interface_named(site_id, form)
+        body: dict[str, Any] = {"endPointPort": None}
+        body |= {key: found[0][key] for key in _WG_PEER_KEYS if key in found[0]} | form
+        _refuse_bad_wireguard(body, "peer", whole=True)
+        await self._request(
+            "PUT", f"/sites/{site_id}/setting/wireguard/peer/{peer_id}", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        await self._wireguard_written(site_id, "wireguard_peer", peer_id, body, "changed")
+        return {"id": peer_id}
 
     async def delete_wireguard_peer(self, site_id: str, peer_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/vpn/wireguard/peers/{peer_id}",
-        )
-        self._invalidate_on_write()
-        return result
+        """Delete a WireGuard peer: on 6.3 at ``wireguard/peer/{id}`` (one it holds, read
+        again to see it gone), else at the older path."""
+        if await self._group_rows_now(site_id, "wireguard_peer") is None:
+            result: dict[str, Any] = await self._request(
+                "DELETE", f"/sites/{site_id}/setting/vpn/wireguard/peers/{peer_id}"
+            )
+            self._invalidate_on_write()
+            return result
+        return await self._wireguard_deleted(site_id, "wireguard_peer", peer_id)
 
     async def export_wireguard_peer_config(self, site_id: str, peer_id: str) -> dict[str, Any]:
         """Generate the ``wg-quick`` peer config (and QR code) for a peer."""
@@ -3815,11 +6852,31 @@ class OmadaApiClient:
     # ── SSL-VPN (browser-friendly remote access; HTTPS-tunneled) ────────────
 
     async def get_sslvpn_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/vpn/sslVpn",
-            cache_ttl=self.config.cache_ttl_config,
+        """SSL VPN server settings: 6.3 at ``setting/sslvpn/server`` ({status,
+        supportRadius, existRadius, ...}); older controllers at
+        ``setting/vpn/sslVpn``."""
+
+        async def _server() -> dict[str, Any]:
+            data = await self._request(
+                "GET",
+                f"/sites/{site_id}/setting/sslvpn/server",
+                cache_ttl=self.config.cache_ttl_config,
+            )
+            return _vpn_row(data) if isinstance(data, dict) else {}
+
+        async def _older() -> dict[str, Any]:
+            data: dict[str, Any] = await self._request(
+                "GET",
+                f"/sites/{site_id}/setting/vpn/sslVpn",
+                cache_ttl=self.config.cache_ttl_config,
+            )
+            return data
+
+        config: dict[str, Any] = await self._read_first_supported(
+            [("vpn_sslvpn_server", _server), ("vpn_sslvpn_older", _older)],
+            "SSL VPN settings",
         )
+        return config
 
     async def update_sslvpn_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         result = await self._request(
@@ -3831,12 +6888,32 @@ class OmadaApiClient:
         return result
 
     async def list_sslvpn_users(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/vpn/sslVpn/users",
-            cache_ttl=self.config.cache_ttl_config,
+        """SSL VPN users: 6.3 pages them at ``setting/sslvpn/users``; older
+        controllers list ``setting/vpn/sslVpn/users``."""
+
+        async def _users() -> list[dict[str, Any]]:
+            rows = await self._paginated_request(
+                "GET",
+                f"/sites/{site_id}/setting/sslvpn/users",
+                cache_ttl=self.config.cache_ttl_config,
+                whole=True,
+            )
+            return [_vpn_row(row) for row in rows if isinstance(row, dict)]
+
+        async def _older() -> list[dict[str, Any]]:
+            data = await self._request(
+                "GET",
+                f"/sites/{site_id}/setting/vpn/sslVpn/users",
+                cache_ttl=self.config.cache_ttl_config,
+            )
+            rows: list[dict[str, Any]] = data if isinstance(data, list) else data.get("data", [])
+            return rows
+
+        users: list[dict[str, Any]] = await self._read_first_supported(
+            [("vpn_sslvpn_users", _users), ("vpn_sslvpn_users_older", _older)],
+            "SSL VPN users",
         )
-        return data if isinstance(data, list) else data.get("data", [])
+        return users
 
     async def create_sslvpn_user(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         result = await self._request(
@@ -3960,223 +7037,339 @@ class OmadaApiClient:
     # ── MAC groups ──────────────────────────────────────────────────────────
 
     async def list_mac_groups(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/groups/mac",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        return await self._profile_rows(site_id, "mac_group")
 
     async def get_mac_group(self, site_id: str, group_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/groups/mac/{group_id}",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+        return await self._profile_row(site_id, "mac_group", group_id)
 
     async def create_mac_group(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create MAC group. ``config``: ``name``, ``macList`` (list of MACs)."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/profiles/groups/mac",
-            json_data=config,
-        )
-        self._invalidate_on_write()
+        """6.3's form: ``name`` and ``macAddressList`` (``_GROUP_FORMS``)."""
+        result: dict[str, Any] = await self._create_group(site_id, "mac_group", config)
         return result
 
     async def update_mac_group(
         self, site_id: str, group_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/profiles/groups/mac/{group_id}",
-            json_data=config,
-        )
-        self._invalidate_on_write()
+        result: dict[str, Any] = await self._update_group(site_id, "mac_group", group_id, config)
         return result
 
     async def delete_mac_group(self, site_id: str, group_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/profiles/groups/mac/{group_id}",
-        )
-        self._invalidate_on_write()
+        result: dict[str, Any] = await self._delete_group(site_id, "mac_group", group_id)
         return result
 
     # ── Domain groups (used by URL filter + walled garden) ──────────────────
 
     async def list_domain_groups(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/groups/domain",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        return await self._profile_rows(site_id, "domain_group")
 
     async def get_domain_group(self, site_id: str, group_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/groups/domain/{group_id}",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+        return await self._profile_row(site_id, "domain_group", group_id)
 
     async def create_domain_group(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create domain group. ``config``: ``name``, ``domainList`` (list of
-        FQDNs; supports ``*.`` wildcard prefix)."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/profiles/groups/domain",
-            json_data=config,
-        )
-        self._invalidate_on_write()
+        """6.3's form: ``name`` and ``domainNamePort`` (``_GROUP_FORMS``)."""
+        result: dict[str, Any] = await self._create_group(site_id, "domain_group", config)
         return result
 
     async def update_domain_group(
         self, site_id: str, group_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/profiles/groups/domain/{group_id}",
-            json_data=config,
-        )
-        self._invalidate_on_write()
+        result: dict[str, Any] = await self._update_group(site_id, "domain_group", group_id, config)
         return result
 
     async def delete_domain_group(self, site_id: str, group_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/profiles/groups/domain/{group_id}",
-        )
-        self._invalidate_on_write()
+        result: dict[str, Any] = await self._delete_group(site_id, "domain_group", group_id)
         return result
 
     # ── OUI profiles (used by surveillance VLAN, voice VLAN) ────────────────
 
     async def list_oui_profiles(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/groups/oui",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        return await self._profile_rows(site_id, "oui_profile")
 
     async def create_oui_profile(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create OUI profile. ``config``: ``name``, ``ouiList`` (list of
-        24-bit MAC prefixes, ``XX:XX:XX``)."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/profiles/groups/oui",
-            json_data=config,
+        """6.3's form (``name``, ``ouiCombine``) at ``profiles/oui-profiles``, read back; the
+        caller's body at ``profiles/groups/oui`` on a firmware without it."""
+        if await self._rows_before_create(site_id, "oui_profile") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_oui_profile_older",
+                "POST",
+                f"/sites/{site_id}/setting/profiles/groups/oui",
+                config,
+                "OUI profiles",
+            )
+            return older
+        _refuse_other_oui_keys(config)
+        body = _oui_profile_whole(config)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/profiles/oui-profiles", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        profile_id = await self._made_profile_id(
+            site_id, "oui_profile", made, body["name"], "OUI profile"
+        )
+        row = await self._profile_now(site_id, "oui_profile", profile_id)
+        unkept = _oui_profile_unkept(body, row)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made OUI profile {profile_id} but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return {"id": profile_id}
 
     async def update_oui_profile(
         self, site_id: str, profile_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes an OUI profile only whole, by PUT at ``oui-profiles/{id}`` (a PATCH
+        answers -1600, a partial PUT -1): the change is merged onto the profile read
+        fresh and read back."""
+        rows = await self._group_rows_now(site_id, "oui_profile")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_oui_profile_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/profiles/groups/oui/{profile_id}",
+                config,
+                "OUI profiles",
+            )
+            return older
+        _refuse_other_oui_keys(config)
+        found = [row for row in rows if str(row.get("id")) == str(profile_id)]
+        if not found:
+            raise OmadaNotFoundError(f"OUI profile {profile_id} not found", adapter_id="omada")
+        merged = {key: found[0][key] for key in _OUI_PROFILE_KEYS if key in found[0]}
+        merged.update(config)
+        body = _oui_profile_whole(merged, keep_empty="ouiCombine" not in config)
         result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/profiles/groups/oui/{profile_id}",
-            json_data=config,
+            "PUT",
+            f"/sites/{site_id}/setting/profiles/oui-profiles/{profile_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        unkept = _oui_profile_unkept(
+            body, await self._profile_now(site_id, "oui_profile", profile_id)
+        )
+        if unkept:
+            raise OmadaApiError(
+                f"The controller answered the OUI profile write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_oui_profile(self, site_id: str, profile_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/profiles/groups/oui/{profile_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "oui_profile") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/profiles/groups/oui/{profile_id}"
+        else:
+            path = f"/sites/{site_id}/setting/profiles/oui-profiles/{profile_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "oui_profile", profile_id, "OUI profile")
         return result
 
     # ── Time range profiles ─────────────────────────────────────────────────
 
     async def list_time_ranges(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/timeRange",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        return await self._profile_rows(site_id, "time_range")
 
     async def get_time_range(self, site_id: str, range_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/timeRange/{range_id}",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+        return await self._profile_row(site_id, "time_range", range_id)
 
     async def create_time_range(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create time range. ``config``: ``name``, ``daysOfWeek`` (list of
-        Mon..Sun), ``startTime`` (HH:MM), ``endTime`` (HH:MM), ``timezone``."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/profiles/timeRange",
-            json_data=config,
+        """6.3's form (``_TIME_RANGE_KEYS``; the day switches follow dayMode and the slots)
+        at ``profiles/timeranges``, read back; the caller's body at ``profiles/timeRange``
+        on a firmware without it."""
+        if await self._rows_before_create(site_id, "time_range") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_time_range_older",
+                "POST",
+                f"/sites/{site_id}/setting/profiles/timeRange",
+                config,
+                "time ranges",
+            )
+            return older
+        _refuse_other_time_range_keys(config)
+        body = _time_range_whole(config)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/profiles/timeranges", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        range_id = await self._made_profile_id(
+            site_id, "time_range", made, body["name"], "time range"
+        )
+        unkept = _time_range_unkept(body, await self._profile_now(site_id, "time_range", range_id))
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made time range {range_id} but did not keep: {', '.join(unkept)}"
+            )
+        return {"id": range_id}
 
     async def update_time_range(
         self, site_id: str, range_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a time range only whole, by PATCH at ``profiles/timeranges/{id}`` (a
+        partial body answers -1001, a PUT -1600): the change is merged onto the range read
+        fresh, its day switches follow the result, and it is read back."""
+        rows = await self._group_rows_now(site_id, "time_range")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_time_range_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/profiles/timeRange/{range_id}",
+                config,
+                "time ranges",
+            )
+            return older
+        _refuse_other_time_range_keys(config)
+        found = [row for row in rows if str(row.get("id")) == str(range_id)]
+        if not found:
+            raise OmadaNotFoundError(f"Time range {range_id} not found", adapter_id="omada")
+        stored = found[0]
+        slots = stored.get("timeList")
+        merged = {
+            "name": stored.get("name"),
+            "dayMode": stored.get("dayMode"),
+            "timeList": [
+                {key: slot.get(key) for key in _TIME_SLOT_KEYS}
+                for slot in (slots if isinstance(slots, list) else [])
+                if isinstance(slot, dict)
+            ],
+        }
+        merged.update(config)
+        body = _time_range_whole(merged)
+        if not {"dayMode", "timeList"} & set(config):
+            # 6.3 keeps day switches at odds with the mode (one made elsewhere); a change
+            # of neither the mode nor the slots keeps those it does not name as stored
+            # rather than rewrite them unasked.
+            body.update(
+                {
+                    day: stored[day]
+                    for day in _TIME_RANGE_DAYS
+                    if day not in config and isinstance(stored.get(day), bool)
+                }
+            )
         result = await self._request(
             "PATCH",
-            f"/sites/{site_id}/setting/profiles/timeRange/{range_id}",
-            json_data=config,
+            f"/sites/{site_id}/setting/profiles/timeranges/{range_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        unkept = _time_range_unkept(body, await self._profile_now(site_id, "time_range", range_id))
+        if unkept:
+            raise OmadaApiError(
+                f"The controller answered the time range write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_time_range(self, site_id: str, range_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/profiles/timeRange/{range_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "time_range") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/profiles/timeRange/{range_id}"
+        else:
+            path = f"/sites/{site_id}/setting/profiles/timeranges/{range_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "time_range", range_id, "time range")
         return result
 
     # ── Rate limit profiles ─────────────────────────────────────────────────
 
     async def list_rate_limit_profiles(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/rateLimit",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        return await self._profile_rows(site_id, "rate_limit")
 
     async def create_rate_limit_profile(
         self, site_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """Create rate limit. ``config``: ``name``, ``downKbps``, ``upKbps``
-        (0 means unlimited)."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/profiles/rateLimit",
-            json_data=config,
+        """6.3's form (``_RATE_LIMIT_KEYS``, limits in Kbps) at ``profiles/rateLimits``,
+        read back; the caller's body at ``profiles/rateLimit`` on a firmware without it."""
+        if await self._rows_before_create(site_id, "rate_limit") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_rate_limit_older",
+                "POST",
+                f"/sites/{site_id}/setting/profiles/rateLimit",
+                config,
+                "rate limit profiles",
+            )
+            return older
+        _refuse_bad_rate_limit(config, whole=True)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/profiles/rateLimits", json_data=config
         )
         self._invalidate_on_write()
-        return result
+        profile_id = await self._made_profile_id(
+            site_id, "rate_limit", made, config["name"], "rate limit"
+        )
+        row = await self._profile_now(site_id, "rate_limit", profile_id)
+        unkept = sorted(k for k, v in config.items() if not _setting_kept(row.get(k), v))
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made rate limit {profile_id} but did not keep: {', '.join(unkept)}"
+            )
+        return {"id": profile_id}
 
     async def update_rate_limit_profile(
         self, site_id: str, profile_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a rate limit only whole, by PATCH at ``profiles/rateLimits/{id}`` (a
+        partial body answers -1001, a PUT -1600): the change is merged onto the profile
+        read fresh and read back. A switch turned off takes its limit with it."""
+        rows = await self._group_rows_now(site_id, "rate_limit")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_rate_limit_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/profiles/rateLimit/{profile_id}",
+                config,
+                "rate limit profiles",
+            )
+            return older
+        _refuse_bad_rate_limit(config, whole=False)
+        found = [row for row in rows if str(row.get("id")) == str(profile_id)]
+        if not found:
+            raise OmadaNotFoundError(f"Rate limit {profile_id} not found", adapter_id="omada")
+        body = {key: found[0][key] for key in _RATE_LIMIT_KEYS if key in found[0]}
+        body.update(config)
+        for way in ("down", "up"):
+            if body.get(f"{way}LimitEnable") is not True:
+                if f"{way}Limit" in config:
+                    raise OmadaApiError(
+                        f"A rate limit's {way}Limit is kept only while {way}LimitEnable is "
+                        "true, and this one's is off. Nothing was sent."
+                    )
+                body.pop(f"{way}Limit", None)
+            elif f"{way}Limit" not in body:
+                raise OmadaApiError(
+                    f"A rate limit with {way}LimitEnable on needs {way}Limit. Nothing was sent."
+                )
         result = await self._request(
             "PATCH",
-            f"/sites/{site_id}/setting/profiles/rateLimit/{profile_id}",
-            json_data=config,
+            f"/sites/{site_id}/setting/profiles/rateLimits/{profile_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        row = await self._profile_now(site_id, "rate_limit", profile_id)
+        unkept = sorted(k for k, v in body.items() if not _setting_kept(row.get(k), v))
+        for way in ("down", "up"):
+            if f"{way}Limit" not in body and row.get(f"{way}Limit") is not None:
+                unkept.append(f"{way}Limit")
+        if unkept:
+            raise OmadaApiError(
+                "The controller answered the rate limit write but did not keep: "
+                f"{', '.join(sorted(unkept))}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_rate_limit_profile(self, site_id: str, profile_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/profiles/rateLimit/{profile_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "rate_limit") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/profiles/rateLimit/{profile_id}"
+        else:
+            path = f"/sites/{site_id}/setting/profiles/rateLimits/{profile_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "rate_limit", profile_id, "rate limit profile")
         return result
 
     # ── PPSK (Private PSK) profiles — per-user WiFi pre-shared keys ─────────
@@ -4222,52 +7415,142 @@ class OmadaApiClient:
     # ── RADIUS profiles (auth + accounting servers) ─────────────────────────
 
     async def list_radius_profiles(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/radius",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        return await self._profile_rows(site_id, "radius_profile")
 
     async def get_radius_profile(self, site_id: str, profile_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/profiles/radius/{profile_id}",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+        return await self._profile_row(site_id, "radius_profile", profile_id)
 
     async def create_radius_profile(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create RADIUS profile.
-
-        ``config``: ``name``, ``authServers`` (list of {host, port, secret}),
-        ``acctServers`` (list of {host, port, secret}), ``acctEnabled``,
-        ``acctInterimUpdateInterval``, ``nasId``.
-        """
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/profiles/radius",
-            json_data=config,
+        """6.3's form (``_RADIUS_KEYS``: ``name``, ``authServer`` of {radiusServerIp,
+        radiusPort, radiusPwd}, ``radiusAccountingEnable`` and ``acctServer``, ...) at
+        ``setting/radiusProfiles``, read back; the caller's body at ``profiles/radius``
+        on a firmware without it. VLAN assignment, accounting and interim updates are off
+        unless named."""
+        if await self._rows_before_create(site_id, "radius_profile") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_radius_profile_older",
+                "POST",
+                f"/sites/{site_id}/setting/profiles/radius",
+                config,
+                "RADIUS profiles",
+            )
+            return older
+        _refuse_bad_radius(config, whole=True)
+        body = _radius_body(
+            {
+                "wirelessVlanAssignment": False,
+                "radiusAccountingEnable": False,
+                "interimUpdateEnable": False,
+                **config,
+            }
+        )
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/radiusProfiles", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        profile_id = await self._made_profile_id(
+            site_id, "radius_profile", made, config["name"], "RADIUS profile"
+        )
+        row = await self._profile_now(site_id, "radius_profile", profile_id)
+        unkept = _radius_unkept(body, row)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made RADIUS profile {profile_id} but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return {"id": profile_id}
 
     async def update_radius_profile(
         self, site_id: str, profile_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a RADIUS profile only whole, by PATCH at ``radiusProfiles/{id}``: the
+        change is merged onto the profile read fresh (its secrets included, which 6.3
+        reads back) and read back. A server list named replaces the one held; accounting
+        turned off takes its servers with it."""
+        rows = await self._group_rows_now(site_id, "radius_profile")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_radius_profile_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/profiles/radius/{profile_id}",
+                config,
+                "RADIUS profiles",
+            )
+            return older
+        _refuse_bad_radius(config, whole=False)
+        found = [row for row in rows if str(row.get("radiusProfileId")) == str(profile_id)]
+        if not found:
+            raise OmadaNotFoundError(f"RADIUS profile {profile_id} not found", adapter_id="omada")
+        held = [key for key in _RADIUS_UNSENDABLE if found[0].get(key)]
+        if any(
+            isinstance(server, dict) and server.get("radSecEnable")
+            for key in _RADIUS_SERVERS
+            for server in found[0].get(key) or []
+        ):
+            held.append("RadSec")
+        if held:
+            raise OmadaApiError(
+                f"RADIUS profile {profile_id} has {', '.join(held)} on, which the controller "
+                "does not read back for FreeSDN to send again; change it in the controller. "
+                "Nothing was sent."
+            )
+        merged = {key: found[0][key] for key in _RADIUS_KEYS if key in found[0]}
+        for key, fields in _RADIUS_SERVERS.items():
+            if key in merged:
+                merged[key] = [
+                    {field: server.get(field) for field in fields} for server in merged[key]
+                ]
+        merged.update(config)
+        # 6.3 reads interimUpdateEnable back only when it was sent, and refuses accounting
+        # without it.
+        merged.setdefault("interimUpdateEnable", False)
+        if merged.get("radiusAccountingEnable") is not True and "acctServer" not in config:
+            merged.pop("acctServer", None)
+        _refuse_radius_accounting(merged)
+        body = {"radiusProfileId": found[0]["radiusProfileId"], **_radius_body(merged)}
         result = await self._request(
             "PATCH",
-            f"/sites/{site_id}/setting/profiles/radius/{profile_id}",
-            json_data=config,
+            f"/sites/{site_id}/setting/radiusProfiles/{profile_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        row = await self._profile_now(site_id, "radius_profile", profile_id)
+        unkept = _radius_unkept(body, row)
+        if unkept:
+            raise OmadaApiError(
+                "The controller answered the RADIUS profile write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_radius_profile(self, site_id: str, profile_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/profiles/radius/{profile_id}",
+        """6.3 answers success for an id it does not hold, so the profile is looked up
+        first and the list read again after."""
+        rows = await self._group_rows_now(site_id, "radius_profile")
+        if rows is None:
+            older: dict[str, Any] = await self._request(
+                "DELETE", f"/sites/{site_id}/setting/profiles/radius/{profile_id}"
+            )
+            self._invalidate_on_write()
+            return older
+
+        def held(rows: list[dict[str, Any]] | None) -> bool:
+            return any(str(row.get("radiusProfileId")) == str(profile_id) for row in rows or [])
+
+        if not held(rows):
+            raise OmadaNotFoundError(f"RADIUS profile {profile_id} not found", adapter_id="omada")
+        result: dict[str, Any] = await self._request(
+            "DELETE", f"/sites/{site_id}/setting/radiusProfiles/{profile_id}"
         )
         self._invalidate_on_write()
+        after = await _read_after_delete(
+            self._group_rows_now(site_id, "radius_profile"), "RADIUS profile", profile_id
+        )
+        if held(after):
+            raise OmadaApiError(
+                f"The controller answered the delete of RADIUS profile {profile_id} but "
+                "still holds it."
+            )
         return result
 
     async def test_radius_profile(
@@ -4344,52 +7627,167 @@ class OmadaApiClient:
     # ── URL filter rules ────────────────────────────────────────────────────
 
     async def list_url_filter_rules(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/urlFilter",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        """URL filter rules: 6.3's gateway and AP lists (each read by its type), else the
+        older path."""
+        rows = await self._profile_rows(site_id, "url_filter")
+        if self._endpoint_unsupported("profile_url_filter"):
+            return rows
+        return rows + self._rows_of(await self._profile_home(site_id, "url_filter_ap"))
 
     async def get_url_filter_rule(self, site_id: str, rule_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/urlFilter/{rule_id}",
-            cache_ttl=self.config.cache_ttl_config,
+        """One rule, found in its list (6.3 reads none by id); older firmware reads it at
+        ``urlFilter/{id}``."""
+        rows = await self.list_url_filter_rules(site_id)
+        if self._endpoint_unsupported("profile_url_filter"):
+            older: dict[str, Any] = await self._request(
+                "GET",
+                f"/sites/{site_id}/setting/firewall/urlFilter/{rule_id}",
+                cache_ttl=self.config.cache_ttl_config,
+            )
+            return older
+        return self._one_url_filter_rule(rows, rule_id)
+
+    @staticmethod
+    def _one_url_filter_rule(rows: list[dict[str, Any]], rule_id: str) -> dict[str, Any]:
+        """The one row with ``rule_id`` in both lists: none is not found, two (a gateway
+        and an AP rule with one id) are refused, as FreeSDN would not know which to read,
+        change or delete."""
+        found = [row for row in rows if str(row.get("id")) == str(rule_id)]
+        if len(found) > 1:
+            raise OmadaApiError(
+                f"The controller holds {len(found)} URL filter rules with id {rule_id}; "
+                "FreeSDN does not pick one. Nothing was sent."
+            )
+        if not found:
+            raise OmadaNotFoundError(f"URL filter rule {rule_id} not found", adapter_id="omada")
+        return found[0]
+
+    async def _url_filter_rows_now(self, site_id: str) -> list[dict[str, Any]] | None:
+        """Both 6.3 URL filter lists read fresh; None on a firmware without them."""
+        gateway = await self._group_rows_now(site_id, "url_filter")
+        if gateway is None:
+            return None
+        return gateway + (await self._group_rows_now(site_id, "url_filter_ap") or [])
+
+    async def _url_filter_read_back(
+        self, site_id: str, rule_id: str, body: dict[str, Any], what: str
+    ) -> None:
+        kind = _URL_FILTER_KINDS[body["type"]]
+        row = await self._profile_now(site_id, kind, rule_id)
+        unkept = sorted(
+            [
+                key
+                for key, value in body.items()
+                if (key in _URL_FILTER_KEYS or key == "type") and row.get(key) != value
+            ]
+            # A rule filters urls or keywords: the list it no longer names must be gone.
+            + [key for key in ("urls", "keywords") if key not in body and row.get(key)]
         )
+        if unkept:
+            raise OmadaApiError(f"The controller {what} but did not keep: {', '.join(unkept)}")
 
     async def create_url_filter_rule(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create URL filter rule.
-
-        ``config``: ``name``, ``policy`` (block|allow), ``sourceType``
-        (ipGroup|network|all), ``sourceId``, ``domainGroupIds`` (list),
-        ``timeRangeId`` (optional), ``enabled``.
-        """
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/firewall/urlFilter",
-            json_data=config,
+        """6.3's form (``_URL_FILTER_KEYS`` and ``type``, gateway or ap; ``status``
+        defaults to on, ``mode`` follows ``urls`` or ``keywords``) at
+        ``firewall/urlfilterings``, read back; the caller's body at
+        ``firewall/urlFilter`` on a firmware without it."""
+        gateway = await self._group_rows_now(site_id, "url_filter")
+        if gateway is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_url_filter_older",
+                "POST",
+                f"/sites/{site_id}/setting/firewall/urlFilter",
+                config,
+                "URL filter",
+            )
+            return older
+        _url_filter_change(config, made=True)
+        body = _url_filter_whole({"status": True, **config})
+        kind = _URL_FILTER_KINDS[body["type"]]
+        rows = gateway if kind == "url_filter" else await self._group_rows_now(site_id, kind)
+        if rows is None:
+            raise OmadaApiError(
+                "This controller serves no AP URL filter list, so an AP rule made there "
+                "could not be read back. Nothing was sent."
+            )
+        _refuse_a_full_list(kind, rows)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/firewall/urlfilterings", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        rule_id = await self._made_profile_id(site_id, kind, made, body["name"], "URL filter rule")
+        await self._url_filter_read_back(site_id, rule_id, body, f"made URL filter rule {rule_id}")
+        return {"id": rule_id}
 
     async def update_url_filter_rule(
         self, site_id: str, rule_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a rule only whole, by PUT at ``urlfilterings/{id}`` (a PATCH answers
+        -1600, a partial PUT -1001): the change is merged onto the rule read fresh, as the
+        web UI sends it, and read back. Filtering keywords drops the rule's urls and the
+        other way round; a rule keeps its type."""
+        rows = await self._url_filter_rows_now(site_id)
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_url_filter_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/firewall/urlFilter/{rule_id}",
+                config,
+                "URL filter",
+            )
+            return older
+        _url_filter_change(config, made=False)
+        stored = self._one_url_filter_rule(rows, rule_id)
+        _refuse_a_category_rule(stored)
+        merged = {key: value for key, value in stored.items() if key != "id"}
+        for named, other, mode in (("keywords", "urls", 1), ("urls", "keywords", 0)):
+            if named in config and other not in config:
+                merged.pop(other, None)
+                merged["mode"] = mode
+        merged.update(config)
+        body = _url_filter_whole(merged)
         result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/firewall/urlFilter/{rule_id}",
-            json_data=config,
+            "PUT",
+            f"/sites/{site_id}/setting/firewall/urlfilterings/{rule_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        await self._url_filter_read_back(
+            site_id, rule_id, body, "answered the URL filter rule write"
+        )
+        return result if isinstance(result, dict) else {}
 
     async def delete_url_filter_rule(self, site_id: str, rule_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/firewall/urlFilter/{rule_id}",
+        """6.3: a rule it holds, at ``urlfilterings/{id}``; older firmware at
+        ``urlFilter/{id}``."""
+        rows = await self._url_filter_rows_now(site_id)
+        if rows is None:
+            older: dict[str, Any] = await self._request(
+                "DELETE", f"/sites/{site_id}/setting/firewall/urlFilter/{rule_id}"
+            )
+            self._invalidate_on_write()
+            return older
+
+        def held(rows: list[dict[str, Any]] | None) -> bool:
+            return any(str(row.get("id")) == str(rule_id) for row in rows or [])
+
+        kind = _URL_FILTER_KINDS.get(str(self._one_url_filter_rule(rows, rule_id).get("type")))
+        result: dict[str, Any] = await self._request(
+            "DELETE", f"/sites/{site_id}/setting/firewall/urlfilterings/{rule_id}"
         )
         self._invalidate_on_write()
+        # 6.3 answers success before a rule is gone as readily as after: its own list,
+        # read again, says which.
+        after = await _read_after_delete(
+            self._group_rows_now(site_id, kind) if kind else self._url_filter_rows_now(site_id),
+            "URL filter rule",
+            rule_id,
+        )
+        if held(after):
+            raise OmadaApiError(
+                f"The controller answered the delete of URL filter rule {rule_id} but "
+                "still holds it."
+            )
         return result
 
     # ── Application control / DPI ───────────────────────────────────────────
@@ -4449,52 +7847,107 @@ class OmadaApiClient:
     # ── Port forwarding (DNAT / Virtual Server) ─────────────────────────────
 
     async def list_port_forwards(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/transmission/portForwarding",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        """Port forwarding rules: 6.3's paged list, else the older path."""
+        return await self._profile_rows(site_id, "port_forward")
 
     async def get_port_forward(self, site_id: str, rule_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/transmission/portForwarding/{rule_id}",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+        """One rule, found in 6.3's list (6.3 reads none by id), else read by its id."""
+        return await self._profile_row(site_id, "port_forward", rule_id)
 
     async def create_port_forward(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create port-forward (virtual server).
-
-        ``config``: ``name``, ``protocol`` (tcp|udp|tcpUdp|all), ``wanInterface``
-        (wan1|wan2), ``externalPort`` or ``externalPortRange`` ``[start, end]``,
-        ``internalIp``, ``internalPort``, ``enabled``.
-        """
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/transmission/portForwarding",
-            json_data=config,
+        """6.3's form (``_PORT_FORWARD_KEYS``) at ``transmission/portForwardings``, read back;
+        the caller's body at ``transmission/portForwarding`` on a firmware without it."""
+        if await self._rows_before_create(site_id, "port_forward") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_port_forward_older",
+                "POST",
+                f"/sites/{site_id}/setting/transmission/portForwarding",
+                config,
+                "port forwarding",
+            )
+            return older
+        _refuse_other_port_forward_keys(config)
+        body = _port_forward_whole(config)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/transmission/portForwardings", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        rule_id = await self._made_profile_id(
+            site_id, "port_forward", made, body["name"], "port forwarding rule"
+        )
+        row = await self._profile_now(site_id, "port_forward", rule_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made port forwarding rule {rule_id} but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return {"id": rule_id}
 
     async def update_port_forward(
         self, site_id: str, rule_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a rule only whole, by PUT at ``portForwardings/{id}`` (a PATCH answers
+        -1600, a partial PUT -1001): the change is merged onto the rule read fresh and read
+        back. Turning the source to any drops the addresses; making it a DMZ rule drops its
+        ports and protocol."""
+        rows = await self._group_rows_now(site_id, "port_forward")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_port_forward_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/transmission/portForwarding/{rule_id}",
+                config,
+                "port forwarding",
+            )
+            return older
+        _refuse_other_port_forward_keys(config)
+        found = [row for row in rows if str(row.get("id")) == str(rule_id)]
+        if not found:
+            raise OmadaNotFoundError(
+                f"Port forwarding rule {rule_id} not found", adapter_id="omada"
+            )
+        merged = {key: found[0][key] for key in _PORT_FORWARD_KEYS if found[0].get(key) is not None}
+        # A switch to from 0 drops the addresses of from 1; a rule already stored with
+        # from 0 keeps its own, also when an edit repeats from 0 (12-17 evening logic
+        # review, Medium: they were dropped from the whole-rule write).
+        if (
+            config.get("from") == 0
+            and found[0].get("from") != 0
+            and "limitedAddresses" not in config
+        ):
+            merged.pop("limitedAddresses", None)
+        if config.get("dMZ") is True:
+            for key in _PORT_FORWARD_PORTS:
+                if key not in config:
+                    merged.pop(key, None)
+        merged.update(config)
+        body = _port_forward_whole(merged, keep_limited="limitedAddresses" not in config)
         result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/transmission/portForwarding/{rule_id}",
-            json_data=config,
+            "PUT",
+            f"/sites/{site_id}/setting/transmission/portForwardings/{rule_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        row = await self._profile_now(site_id, "port_forward", rule_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                "The controller answered the port forwarding write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_port_forward(self, site_id: str, rule_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/transmission/portForwarding/{rule_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "port_forward") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/transmission/portForwarding/{rule_id}"
+        else:
+            path = f"/sites/{site_id}/setting/transmission/portForwardings/{rule_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "port_forward", rule_id, "port forward")
         return result
 
     # ── DMZ ─────────────────────────────────────────────────────────────────
@@ -4519,12 +7972,10 @@ class OmadaApiClient:
     # ── One-to-One NAT ──────────────────────────────────────────────────────
 
     async def list_one_to_one_nat(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/transmission/oneToOneNat",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        """1:1 NAT rules: 6.3's paged list (``transmission/otonats``), else the older
+        path. 6.3 makes one only on a WAN port with a static IP (-34282), which the lab
+        controller has not got, so the writes below are not yet in 6.3's form."""
+        return await self._profile_rows(site_id, "one_to_one_nat")
 
     async def create_one_to_one_nat(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         """Create 1:1 NAT mapping.
@@ -4562,22 +8013,132 @@ class OmadaApiClient:
 
     # ── UPnP ────────────────────────────────────────────────────────────────
 
-    async def get_upnp_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/transmission/upnp",
-            cache_ttl=self.config.cache_ttl_config,
+    async def _firewall_setting(
+        self, site_id: str, key: str, home: str, older: str
+    ) -> dict[str, Any]:
+        """A firewall setting at its 6.3 home (``setting/{home}``) first, else where older
+        firmware kept it (``setting/{older}``)."""
+
+        def form(path: str) -> Callable[[], Awaitable[Any]]:
+            async def call() -> Any:
+                return await self._request(
+                    "GET",
+                    f"/sites/{site_id}/setting/{path}",
+                    cache_ttl=self.config.cache_ttl_config,
+                )
+
+            return call
+
+        data: dict[str, Any] = await self._read_first_supported(
+            [(f"firewall_{key}", form(home)), (f"firewall_{key}_older", form(older))],
+            f"the {key.replace('_', ' ')} setting",
         )
+        return data
+
+    async def _firewall_now(
+        self, site_id: str, key: str, home: str, what: str
+    ) -> dict[str, Any] | None:
+        """A firewall setting read fresh at its 6.3 home before a write. None only when
+        this firmware answers -1600 there, so the write goes to the older path; any other
+        answer stops the write, as an HTTP 404 or a refusal says nothing of where the
+        setting lives."""
+        try:
+            data = await self._request("GET", f"/sites/{site_id}/setting/{home}", cache_ttl=0)
+        except OmadaUnsupportedEndpointError as exc:
+            if exc.omada_error_code != OMADA_ERROR_UNSUPPORTED_PATH:
+                raise
+            self._mark_endpoint_unsupported(f"firewall_{key}", exc)
+            return None
+        if not isinstance(data, dict) or not data:
+            raise OmadaApiError(
+                f"The controller's {what} setting is not one object. Nothing was sent."
+            )
+        return data
+
+    async def _setting_read_back(
+        self, path: str, sent: dict[str, Any], what: str, if_held: tuple[str, ...] = ()
+    ) -> None:
+        """Read a setting again after a write: every key sent must hold what was sent (a
+        list of plain values in any order); a key in ``if_held`` only where the setting
+        read back holds it. A key not kept is named, never its value."""
+
+        def same(held: Any, value: Any) -> bool:
+            if (
+                isinstance(held, list)
+                and isinstance(value, list)
+                and not any(isinstance(v, (dict, list)) for v in [*held, *value])
+            ):
+                return sorted(held, key=repr) == sorted(value, key=repr)
+            return bool(held == value)
+
+        after = await self._request("GET", path, cache_ttl=0)
+        unkept = sorted(
+            key
+            for key, value in sent.items()
+            if not isinstance(after, dict)
+            or (key in after and not same(after[key], value))
+            or (key not in after and key not in if_held)
+        )
+        if unkept:
+            raise OmadaApiError(
+                f"The controller answered the {what} change but did not keep: {', '.join(unkept)}"
+            )
+
+    async def get_upnp_config(self, site_id: str) -> dict[str, Any]:
+        """UPnP: 6.3 at ``setting/upnp`` ({enable, wanPortIds, networkIds, resource});
+        older controllers at ``setting/transmission/upnp``."""
+        return await self._firewall_setting(site_id, "upnp", "upnp", "transmission/upnp")
 
     async def update_upnp_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Toggle UPnP. ``config``: ``enabled``, ``wanInterface``."""
-        result = await self._request(
-            "PUT",
-            f"/sites/{site_id}/setting/transmission/upnp",
-            json_data=config,
-        )
+        """Toggle UPnP. 6.3 takes ``setting/upnp`` by PUT of {enable, wanPortIds,
+        networkIds} (``enabled`` is taken for ``enable``); turning it on names the WAN
+        ports and networks and needs an adopted gateway (-33001 without one). The setting
+        is read fresh first and the change read back. A firmware that answers -1600 there
+        gets the caller's body at ``setting/transmission/upnp`` (``config``: ``enabled``,
+        ``wanInterface``)."""
+        now = await self._firewall_now(site_id, "upnp", "upnp", "UPnP")
+        if now is None:
+            return await self._write_older_form(
+                "firewall_upnp_older",
+                "PUT",
+                f"/sites/{site_id}/setting/transmission/upnp",
+                config,
+                "UPnP",
+            )
+        form = _firewall_form(config, {"enabled": "enable"}, "UPnP setting")
+        other = sorted(set(form) - {"enable", "wanPortIds", "networkIds"})
+        if other:
+            raise OmadaApiError(
+                "UPnP on this controller takes only enable, wanPortIds and networkIds; it "
+                f"named {', '.join(other)}. Nothing was sent."
+            )
+        if "enable" in form and not isinstance(form["enable"], bool):
+            raise OmadaApiError("UPnP's enable is true or false. Nothing was sent.")
+        for key in ("wanPortIds", "networkIds"):
+            if key in form and not (
+                isinstance(form[key], list) and all(isinstance(v, str) and v for v in form[key])
+            ):
+                raise OmadaApiError(f"UPnP's {key} is a list of ids. Nothing was sent.")
+        body = {k: now[k] for k in ("enable", "wanPortIds", "networkIds") if k in now} | form
+        if not isinstance(body.get("enable"), bool):
+            raise OmadaApiError("The controller's UPnP setting holds no switch. Nothing was sent.")
+        if body["enable"] and not (body.get("wanPortIds") and body.get("networkIds")):
+            raise OmadaApiError(
+                "UPnP turned on names its wanPortIds and networkIds. Nothing was sent."
+            )
+        named = sorted({"wanPortIds", "networkIds"} & set(form))
+        if not body["enable"] and named:
+            raise OmadaApiError(
+                f"UPnP left off keeps no {' or '.join(named)}; 6.3 drops them. Nothing was sent."
+            )
+        path = f"/sites/{site_id}/setting/upnp"
+        result = await self._request("PUT", path, json_data=body)
         self._invalidate_on_write()
-        return result
+        # 6.3 reads no ports or networks back while UPnP is off.
+        await self._setting_read_back(
+            path, body, "UPnP setting", if_held=("wanPortIds", "networkIds")
+        )
+        return result if isinstance(result, dict) else {}
 
     async def list_upnp_mappings(self, site_id: str) -> list[dict[str, Any]]:
         """Inspect dynamic UPnP mappings created by clients."""
@@ -4598,25 +8159,61 @@ class OmadaApiClient:
     # ── Attack defense (gateway DDoS protection) ────────────────────────────
 
     async def get_attack_defense_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/attackDefense",
-            cache_ttl=self.config.cache_ttl_config,
+        """Attack defense: 6.3 at ``setting/firewall/attackdefense`` (lower-case d);
+        older controllers at ``setting/firewall/attackDefense``."""
+        return await self._firewall_setting(
+            site_id, "attack_defense", "firewall/attackdefense", "firewall/attackDefense"
         )
 
     async def update_attack_defense_config(
         self, site_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """Configure attack defenses. ``config``: per-attack toggles for
+        """Configure attack defenses. 6.3 keeps them at ``setting/firewall/attackdefense``
+        and takes them only whole by PUT (one key alone answers -1001, PATCH -1600): the
+        change, in the row's own names and types, is merged onto a fresh read and every
+        settable key read back. A firmware that answers -1600 there gets the caller's body
+        at ``setting/firewall/attackDefense`` (``config``: per-attack toggles for
         ``synFlood``, ``udpFlood``, ``icmpFlood``, ``smurf``, ``pingOfDeath``,
-        ``teardrop``, ``land``, ``winNuke``, ``portScan``, ``ipSpoof``."""
-        result = await self._request(
-            "PUT",
-            f"/sites/{site_id}/setting/firewall/attackDefense",
-            json_data=config,
+        ``teardrop``, ``land``, ``winNuke``, ``portScan``, ``ipSpoof``)."""
+        now = await self._firewall_now(
+            site_id, "attack_defense", "firewall/attackdefense", "attack defense"
         )
+        if now is None:
+            return await self._write_older_form(
+                "firewall_attack_defense_older",
+                "PUT",
+                f"/sites/{site_id}/setting/firewall/attackDefense",
+                config,
+                "attack defense",
+            )
+        settable = {
+            key
+            for key in now
+            if key not in _ATTACK_DEFENSE_READ_ONLY
+            and not key.startswith(_ATTACK_DEFENSE_READ_ONLY_PREFIXES)
+        }
+        form = _firewall_form(config, {}, "attack defense setting")
+        other = sorted(set(form) - settable)
+        if other:
+            raise OmadaApiError(
+                f"The attack defense setting on this controller has no {', '.join(other)} "
+                "that FreeSDN can change. Nothing was sent."
+            )
+        wrong = sorted(key for key in form if type(form[key]) is not type(now[key]))
+        if wrong:
+            raise OmadaApiError(
+                f"The attack defense setting's {', '.join(wrong)} takes "
+                + ", ".join(type(now[key]).__name__ for key in wrong)
+                + ". Nothing was sent."
+            )
+        body = now | form
+        path = f"/sites/{site_id}/setting/firewall/attackdefense"
+        result = await self._request("PUT", path, json_data=body)
         self._invalidate_on_write()
-        return result
+        await self._setting_read_back(
+            path, {k: v for k, v in body.items() if k in settable}, "attack defense setting"
+        )
+        return result if isinstance(result, dict) else {}
 
     # ── ALG (Application Layer Gateway helpers) ─────────────────────────────
 
@@ -4628,35 +8225,97 @@ class OmadaApiClient:
         )
 
     async def update_alg_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Toggle NAT helpers. ``config``: per-protocol bool for
-        ``sip``, ``h323``, ``ftp``, ``pptp``, ``ipsec``, ``l2tp``."""
-        result = await self._request(
-            "PUT",
-            f"/sites/{site_id}/setting/transmission/alg",
-            json_data=config,
-        )
+        """Toggle NAT helpers. 6.x takes its five switches (``_ALG_SWITCHES``) only
+        whole, by PUT: the change is merged onto a fresh read and all five read back
+        (``ipsec`` is taken for ``ipSec``). A controller whose setting holds the older
+        per-protocol switches instead (``sip``, ``h323``, ``ftp``, ``pptp``, ``ipsec``,
+        ``l2tp``) gets the caller's body as before; anything else stops the write."""
+        path = f"/sites/{site_id}/setting/transmission/alg"
+        now = await self._request("GET", path, cache_ttl=0)
+        if not (isinstance(now, dict) and all(isinstance(now.get(k), bool) for k in _ALG_SWITCHES)):
+            older_keys = {"sip", "h323", "ftp", "pptp", "ipsec", "l2tp"}
+            if not (
+                isinstance(now, dict)
+                and {"ipsec", "l2tp"} & set(now)
+                and all(isinstance(now[k], bool) for k in older_keys & set(now))
+            ):
+                raise OmadaApiError(
+                    "The controller's ALG setting holds neither the five switches of 6.x nor "
+                    "the older per-protocol ones. Nothing was sent."
+                )
+            older: dict[str, Any] = await self._request("PUT", path, json_data=config)
+            self._invalidate_on_write()
+            return older
+        form = _firewall_form(config, _ALG_ALIASES, "ALG setting")
+        other = sorted(set(form) - set(_ALG_SWITCHES))
+        if other:
+            raise OmadaApiError(
+                f"The ALG setting on this controller takes only {', '.join(_ALG_SWITCHES)}; "
+                f"it named {', '.join(other)}. Nothing was sent."
+            )
+        wrong = sorted(key for key, value in form.items() if not isinstance(value, bool))
+        if wrong:
+            raise OmadaApiError(
+                f"The ALG switches are true or false; {', '.join(wrong)} is not. Nothing was sent."
+            )
+        body = {k: now[k] for k in _ALG_SWITCHES} | form
+        result = await self._request("PUT", path, json_data=body)
         self._invalidate_on_write()
-        return result
+        await self._setting_read_back(path, body, "ALG setting")
+        return result if isinstance(result, dict) else {}
 
     # ── IDS / IPS (intrusion detection / prevention) ────────────────────────
 
     async def get_ids_ips_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/firewall/idsIps",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+        """IDS/IPS: 6.3 at ``setting/ips`` ({enable, lowCategories, mediumCategories,
+        highCategories, allCategories}); older controllers at
+        ``setting/firewall/idsIps``."""
+        return await self._firewall_setting(site_id, "ids_ips", "ips", "firewall/idsIps")
 
     async def update_ids_ips_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Configure IDS/IPS. ``config``: ``mode`` (off|detect|prevent),
-        ``severityThreshold``, ``categories`` (list of enabled category IDs)."""
-        result = await self._request(
-            "PUT",
-            f"/sites/{site_id}/setting/firewall/idsIps",
-            json_data=config,
-        )
+        """Configure IDS/IPS. 6.3 keeps it at ``setting/ips`` and takes it whole by
+        PATCH (``_IPS_KEYS``): the change is merged onto a fresh read and all of it read
+        back, as 6.3 answers success for a category change on a site without a gateway
+        and keeps nothing. A firmware that answers -1600 there gets the caller's body at
+        ``setting/firewall/idsIps`` (``config``: ``mode`` (off|detect|prevent),
+        ``severityThreshold``, ``categories``)."""
+        now = await self._firewall_now(site_id, "ids_ips", "ips", "IDS/IPS")
+        if now is None:
+            return await self._write_older_form(
+                "firewall_ids_ips_older",
+                "PUT",
+                f"/sites/{site_id}/setting/firewall/idsIps",
+                config,
+                "IDS/IPS",
+            )
+        form = _firewall_form(config, {"enabled": "enable"}, "IDS/IPS setting")
+        other = sorted(set(form) - set(_IPS_KEYS))
+        if other:
+            raise OmadaApiError(
+                f"IDS/IPS on this controller takes only {', '.join(_IPS_KEYS)}; it named "
+                f"{', '.join(other)}. Nothing was sent."
+            )
+        if "enable" in form and not isinstance(form["enable"], bool):
+            raise OmadaApiError("IDS/IPS's enable is true or false. Nothing was sent.")
+        for key in _IPS_KEYS[1:]:
+            if key in form and not (
+                isinstance(form[key], list) and all(type(v) is int for v in form[key])
+            ):
+                raise OmadaApiError(
+                    f"IDS/IPS's {key} is a list of category numbers. Nothing was sent."
+                )
+        missing = [key for key in _IPS_KEYS if key not in now]
+        if missing:
+            raise OmadaApiError(
+                f"The controller's IDS/IPS setting holds no {', '.join(missing)}, which 6.3 "
+                "takes whole. Nothing was sent."
+            )
+        body = {k: now[k] for k in _IPS_KEYS if k in now} | form
+        path = f"/sites/{site_id}/setting/ips"
+        result = await self._request("PATCH", path, json_data=body)
         self._invalidate_on_write()
-        return result
+        await self._setting_read_back(path, body, "IDS/IPS setting")
+        return result if isinstance(result, dict) else {}
 
     async def update_ids_ips_signatures(self, site_id: str) -> dict[str, Any]:
         """Trigger an on-demand signature DB refresh from the cloud."""
@@ -4711,13 +8370,20 @@ class OmadaApiClient:
           ``multicastFiltering``   (true|false)
           ``mesh``                 (true|false)
           ``meshAutoFailover``     (true|false)
+
+        6.3 takes this object only whole: a PATCH replaces it, so a field left out goes
+        back to its default, and a partial SSID PATCH is refused (-1001, lab 6.3.0.111,
+        2026-12-15). The change is merged onto the object read fresh and read back; a
+        value not kept is a failure, never a change made (tracked Omada follow-up).
         """
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/wlans/{wlan_id}",
-            json_data=config,
+        path = f"/sites/{site_id}/setting/wlans/{wlan_id}"
+        result: dict[str, Any] = await self._write_settings_whole(
+            "WLAN group",
+            await self._request("GET", path, cache_ttl=0),
+            dict(config),
+            send=lambda body: self._request("PATCH", path, json_data=body),
+            read_back=lambda: self._request("GET", path, cache_ttl=0),
         )
-        self._invalidate_on_write()
         return result
 
     async def get_wlan_group_advanced(self, site_id: str, wlan_id: str) -> dict[str, Any]:
@@ -4766,13 +8432,20 @@ class OmadaApiClient:
           ``ppskProfileId``      (for per-user PSK)
           ``portalEnabled``      (route via captive portal)
           ``walledGardenIds``    (list of allowed domain group IDs pre-auth)
+
+        6.3 takes this object only whole: a PATCH replaces it, so a field left out goes
+        back to its default, and a partial SSID PATCH is refused (-1001, lab 6.3.0.111,
+        2026-12-15). The change is merged onto the object read fresh and read back; a
+        value not kept is a failure, never a change made (tracked Omada follow-up).
         """
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}",
-            json_data=config,
+        path = f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}"
+        result: dict[str, Any] = await self._write_settings_whole(
+            "SSID",
+            await self._ssid_row(site_id, wlan_id, ssid_id),
+            dict(config),
+            send=lambda body: self._request("PATCH", path, json_data=body),
+            read_back=lambda: self._ssid_row(site_id, wlan_id, ssid_id),
         )
-        self._invalidate_on_write()
         return result
 
     async def get_ssid_advanced(self, site_id: str, wlan_id: str, ssid_id: str) -> dict[str, Any]:
@@ -4802,13 +8475,20 @@ class OmadaApiClient:
 
         ``config``: ``mode`` (disabled|whitelist|blacklist),
         ``macGroupId`` (from list_mac_groups), ``macList`` (inline MACs).
+
+        6.3 takes this object only whole: a PATCH replaces it, so a field left out goes
+        back to its default, and a partial SSID PATCH is refused (-1001, lab 6.3.0.111,
+        2026-12-15). The change is merged onto the object read fresh and read back; a
+        value not kept is a failure, never a change made (tracked Omada follow-up).
         """
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}/macFilter",
-            json_data=config,
+        path = f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}/macFilter"
+        result: dict[str, Any] = await self._write_settings_whole(
+            "SSID MAC filter",
+            await self._request("GET", path, cache_ttl=0),
+            dict(config),
+            send=lambda body: self._request("PATCH", path, json_data=body),
+            read_back=lambda: self._request("GET", path, cache_ttl=0),
         )
-        self._invalidate_on_write()
         return result
 
     # ── Surveillance VLAN (auto-tag camera OUIs) ────────────────────────────
@@ -5392,45 +9072,87 @@ class OmadaApiClient:
     # ── Policy-based routing (the closest Omada gets to SD-WAN) ─────────────
 
     async def list_policy_routes(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/transmission/policyRouting",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
+        """Policy routes: 6.3's paged list, else the older path."""
+        return await self._profile_rows(site_id, "policy_route")
 
     async def create_policy_route(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """Create a PBR rule.
-
-        ``config``: ``name``, ``sourceType``, ``sourceId``, ``destType``,
-        ``destId``, ``protocol``, ``portRange``, ``wanInterface`` (wan1|wan2|
-        loadBalance), ``priority``, ``enabled``.
-        """
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/transmission/policyRouting",
-            json_data=config,
+        """6.3's form (``_POLICY_ROUTE_KEYS``) at ``transmission/policyRoutings``, found
+        by its name and read back; it goes last. The caller's body at the older path on a
+        firmware without it."""
+        if await self._rows_before_create(site_id, "policy_route") is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_policy_route_older",
+                "POST",
+                f"/sites/{site_id}/setting/transmission/policyRouting",
+                config,
+                "policy routes",
+            )
+            return older
+        _refuse_other_policy_route_keys(config)
+        body = _policy_route_whole(config)
+        made = await self._request(
+            "POST", f"/sites/{site_id}/setting/transmission/policyRoutings", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        route_id = await self._made_profile_id(
+            site_id, "policy_route", made, body["name"], "policy route"
+        )
+        row = await self._profile_now(site_id, "policy_route", route_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made policy route {route_id} but did not keep: {', '.join(unkept)}"
+            )
+        return {"id": route_id}
 
     async def update_policy_route(
         self, site_id: str, rule_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
+        """6.3 takes a route only whole, by PUT at ``policyRoutings/{id}`` (a PATCH
+        answers -1600, a partial PUT -1001): the change is merged onto the route read
+        fresh and read back."""
+        rows = await self._group_rows_now(site_id, "policy_route")
+        if rows is None:
+            older: dict[str, Any] = await self._write_older_form(
+                "profile_policy_route_older",
+                "PATCH",
+                f"/sites/{site_id}/setting/transmission/policyRouting/{rule_id}",
+                config,
+                "policy routes",
+            )
+            return older
+        _refuse_other_policy_route_keys(config)
+        found = [row for row in rows if str(row.get("id")) == str(rule_id)]
+        if not found:
+            raise OmadaNotFoundError(f"Policy route {rule_id} not found", adapter_id="omada")
+        merged = {key: found[0][key] for key in _POLICY_ROUTE_KEYS if found[0].get(key) is not None}
+        merged.update(config)
+        body = _policy_route_whole(merged)
         result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/transmission/policyRouting/{rule_id}",
-            json_data=config,
+            "PUT",
+            f"/sites/{site_id}/setting/transmission/policyRoutings/{rule_id}",
+            json_data=body,
         )
         self._invalidate_on_write()
-        return result
+        row = await self._profile_now(site_id, "policy_route", rule_id)
+        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        if unkept:
+            raise OmadaApiError(
+                "The controller answered the policy route write but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return result if isinstance(result, dict) else {}
 
     async def delete_policy_route(self, site_id: str, rule_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/transmission/policyRouting/{rule_id}",
-        )
+        on_6_3 = await self._group_rows_now(site_id, "policy_route") is not None
+        if not on_6_3:
+            path = f"/sites/{site_id}/setting/transmission/policyRouting/{rule_id}"
+        else:
+            path = f"/sites/{site_id}/setting/transmission/policyRoutings/{rule_id}"
+        result: dict[str, Any] = await self._request("DELETE", path)
         self._invalidate_on_write()
+        if on_6_3:
+            await self._confirm_gone(site_id, "policy_route", rule_id, "policy route")
         return result
 
     # ── OSPF ────────────────────────────────────────────────────────────────
@@ -5823,38 +9545,243 @@ class OmadaApiClient:
     # ─────────────────────────────────────────────────────────────────
 
     async def list_controller_backups(self) -> list[dict[str, Any]]:
-        """List controller-level config backups stored on the controller."""
-        data = await self._request("GET", "/cmd/backup")
-        return data if isinstance(data, list) else data.get("data", [])
+        """The config backups the controller stores.
 
-    async def download_controller_backup(self, backup_id: str) -> bytes:
-        """Stream a controller backup to bytes (caller saves to disk)."""
-        await self._ensure_session()
-        if not self._http:
-            raise OmadaConnectionError("HTTP client not initialized")
-        url = self._api_path(f"/cmd/backup/{backup_id}/download")
-        resp = await self._http.get(url)
-        resp.raise_for_status()
-        return resp.content
+        On 6.x they are its automatic backups, a paged list at
+        ``autoBackup/gridAutoBackupFiles`` named by file name (``id`` is set to it
+        for FreeSDN's list); older controllers list ``/cmd/backup``.
+        """
 
-    async def restore_controller_backup(self, backup_id: str) -> dict[str, Any]:
-        """Restore from a previously created backup. Triggers a controller
-        restart — handle the disconnect."""
-        return await self._request("POST", f"/cmd/backup/{backup_id}/restore")
+        async def _automatic() -> list[dict[str, Any]]:
+            rows = await self._paginated_request(
+                "GET", "/autoBackup/gridAutoBackupFiles", page_size=100, whole=True
+            )
+            return [_backup_row(row, automatic=True) for row in rows if isinstance(row, dict)]
 
-    async def delete_controller_backup(self, backup_id: str) -> dict[str, Any]:
-        return await self._request("DELETE", f"/cmd/backup/{backup_id}")
+        async def _older() -> list[dict[str, Any]]:
+            data = await self._request("GET", "/cmd/backup")
+            rows = data if isinstance(data, list) else self._rows_of(data, "data")
+            return [_backup_row(row, automatic=False) for row in rows if isinstance(row, dict)]
 
-    async def get_controller_smtp_config(self) -> dict[str, Any]:
-        """SMTP server settings for outbound notification email."""
-        return await self._request("GET", "/setting/system/email")
+        backups: list[dict[str, Any]] = await self._read_first_supported(
+            [(_AUTO_BACKUP_FILES, _automatic), ("cmd_backup", _older)],
+            "controller backups",
+        )
+        return backups
 
-    async def update_controller_smtp_config(self, config: dict[str, Any]) -> dict[str, Any]:
-        """``config``: ``server``, ``port``, ``security`` (none|tls|starttls),
-        ``username``, ``password``, ``fromAddress``, ``replyTo``."""
-        result = await self._request("PUT", "/setting/system/email", json_data=config)
+    async def _backup_write(
+        self,
+        endpoint: str,
+        new: Callable[[], Awaitable[dict[str, Any]]],
+        old: Callable[[], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        """A backup write at the 6.x path, else at the older one. Only errorCode -1600
+        moves on: the controller refuses an unknown path before it does anything, so the
+        write was not made. Any other answer stands, an HTTP 404 included (nothing says
+        what answered it): a write is never sent twice."""
+        if not self._endpoint_unsupported(endpoint):
+            try:
+                result = await new()
+            except OmadaUnsupportedEndpointError as exc:
+                if exc.omada_error_code != OMADA_ERROR_UNSUPPORTED_PATH:
+                    raise
+                self._mark_endpoint_unsupported(endpoint, exc)
+            else:
+                self._invalidate_on_write()
+                return result
+        result = await old()
         self._invalidate_on_write()
         return result
+
+    async def download_controller_backup(self, backup_id: str) -> bytes:
+        """A stored backup's bytes (the caller saves them; they hold the controller's
+        whole configuration, secrets included, so they are never logged)."""
+        if not self._endpoint_unsupported(_AUTO_BACKUP_EXPORT):
+            try:
+                return await self._download_file(
+                    "/autoBackup/autoBackupFile", params={"fileName": backup_id}
+                )
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported(_AUTO_BACKUP_EXPORT, exc)
+        return await self._download_file(f"/cmd/backup/{backup_id}/download")
+
+    async def _download_file(self, path: str, params: dict[str, str] | None = None) -> bytes:
+        """GET a file the controller sends as bytes.
+
+        A login-page redirect is a session that ended: logged in again once, as a read
+        is. A JSON answer is the controller's refusal, not the file (6.3 answers a
+        file name it does not have with an error envelope and HTTP 200), so it raises;
+        so do a text or HTML page (a login page served in place), an empty body and a
+        body shorter than its Content-Length: none of them is a backup.
+        """
+        from app.adapters._response_limits import check_response_size
+
+        for attempt in (1, 2):
+            await self._ensure_session()
+            if not self._http:
+                raise OmadaConnectionError("HTTP client not initialized")
+            headers: dict[str, str] = {}
+            if self.config.is_cloud:
+                if self._access_token:
+                    headers["Authorization"] = f"AccessToken={self._access_token}"
+            elif self._csrf_token:
+                headers["Csrf-Token"] = self._csrf_token
+            sent_generation = self._session_generation
+            try:
+                response = await _login_redirect_kept(
+                    self._http.request("GET", self._api_path(path), params=params, headers=headers),
+                    self._controller_id,
+                    local=not self.config.is_cloud,
+                )
+            except httpx.TimeoutException as exc:
+                raise OmadaTimeoutError("Request timed out", adapter_id="omada") from exc
+            except httpx.HTTPError as exc:
+                raise OmadaConnectionError("Request failed", adapter_id="omada") from exc
+            check_response_size(response)
+            if not self.config.is_cloud and _is_login_redirect(response):
+                if attempt == 1:
+                    await self._reauthenticate(sent_generation, "login_redirect")
+                    continue
+                raise OmadaSessionExpiredError(
+                    "Controller still redirects to its login page after logging in again",
+                    adapter_id="omada",
+                )
+            if response.status_code != 200:
+                raise OmadaApiError(
+                    f"The controller answered the download with HTTP {response.status_code}",
+                    error_code=response.status_code,
+                )
+            if "json" in response.headers.get("content-type", "").lower():
+                try:
+                    envelope = response.json()
+                except ValueError:
+                    envelope = {}
+                code = envelope.get("errorCode") if isinstance(envelope, dict) else None
+                msg = str(envelope.get("msg") or "") if isinstance(envelope, dict) else ""
+                if code == OMADA_ERROR_UNSUPPORTED_PATH:
+                    raise OmadaUnsupportedEndpointError(
+                        msg or "Unsupported request path.", error_code=code
+                    )
+                raise OmadaApiError(
+                    f"The controller sent no file: {msg or f'Omada error {code}'}",
+                    error_code=code if isinstance(code, int) else None,
+                )
+            kind = response.headers.get("content-type", "").lower()
+            if kind.startswith("text/") or "html" in kind:
+                raise OmadaApiError(
+                    f"The controller sent a page ({kind.split(';')[0]}), not a backup"
+                )
+            content = response.content
+            # Content-Length counts the bytes sent: a compressed body is longer once
+            # decoded, so only a plain one is measured against it.
+            declared = response.headers.get("content-length")
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                declared = None
+            if not content or (
+                declared is not None and declared.isdigit() and int(declared) != len(content)
+            ):
+                raise OmadaApiError(
+                    f"The controller's backup came {len(content)} bytes long"
+                    + (f", not the {declared} it announced" if declared else "")
+                    + "; it is not kept"
+                )
+            return content
+        raise OmadaSessionExpiredError(
+            "Controller session could not be renewed", adapter_id="omada"
+        )
+
+    async def restore_controller_backup(self, backup_id: str) -> dict[str, Any]:
+        """Restore a stored backup. The controller restarts: handle the disconnect.
+        6.x restores an automatic backup by file name, devices' settings included
+        (``skipDevice`` false, as its web UI sends by default)."""
+        return await self._backup_write(
+            _AUTO_BACKUP_RESTORE,
+            lambda: self._request(
+                "POST",
+                "/autoBackup/restore",
+                json_data={"fileName": backup_id, "skipDevice": False},
+            ),
+            lambda: self._request("POST", f"/cmd/backup/{backup_id}/restore"),
+        )
+
+    async def delete_controller_backup(self, backup_id: str) -> dict[str, Any]:
+        """Delete a stored backup (6.x: an automatic backup, by file name)."""
+        return await self._backup_write(
+            _AUTO_BACKUP_DELETE,
+            lambda: self._request(
+                "DELETE", "/autoBackup/autoBackupFile", params={"fileName": backup_id}
+            ),
+            lambda: self._request("DELETE", f"/cmd/backup/{backup_id}"),
+        )
+
+    async def get_controller_smtp_config(self) -> dict[str, Any]:
+        """SMTP server settings for outbound notification email.
+
+        6.3 keeps them as the ``mailServer`` section of its controller settings (``GET
+        controller/setting``) and answers -1600 for ``setting/system/email`` (lab
+        6.3.0.111, 2026-12-15), which stays for a firmware without the first.
+        """
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("controller_setting_mail", lambda: self._controller_section("mailServer")),
+                ("system_email", lambda: self._request("GET", "/setting/system/email")),
+            ],
+            "the mail server settings",
+        )
+        return result
+
+    async def update_controller_smtp_config(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Change the controller's mail server settings.
+
+        6.3 takes the ``mailServer`` section of ``controller/setting`` only whole, by PATCH
+        (lab 6.3.0.111, 2026-12-15: a partial one answers -1001 "smtpEnable should not be
+        null"; ``setting/system/email`` answers -1600). The change is merged onto the
+        section read fresh and read back. The read holds the SMTP password, so a change
+        keeps it; a section sent without it clears it. 6.3's keys are its form's
+        (``_MAIL_SERVER_KEYS``); another key is refused before anything is sent, as 6.3
+        drops it silently. A firmware without the section gets the caller's body
+        (``server``, ``port``, ``security``, ``username``, ``password``, ``fromAddress``,
+        ``replyTo``) at ``setting/system/email``.
+
+        A password of ``***redacted***`` (what FreeSDN's read shows in its place) is not
+        a new password: it is dropped, so a form sending the read back keeps the stored one.
+        """
+        config = {
+            key: value
+            for key, value in config.items()
+            if not (key.lower() == "password" and value == _REDACTED_PASSWORD)
+        }
+        if not self._endpoint_unsupported("controller_setting_mail"):
+            try:
+                stored = await self._controller_section("mailServer", fresh=True)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("controller_setting_mail", exc)
+            else:
+                other = sorted(set(config) - set(_MAIL_SERVER_KEYS) - set(stored))
+                if other:
+                    raise OmadaApiError(
+                        "A mail server change on this controller may set only "
+                        f"{', '.join(_MAIL_SERVER_KEYS)}; it named {', '.join(other)}. "
+                        "Nothing was sent."
+                    )
+                written = await self._write_settings_whole(
+                    "mail server settings",
+                    stored,
+                    config,
+                    send=lambda body: self._request(
+                        "PATCH", "/controller/setting", json_data={"mailServer": body}
+                    ),
+                    # 6.3 reads the password back: a password change it did not keep is
+                    # a failure, not a success.
+                    secrets_read_back=True,
+                    read_back=lambda: self._controller_section("mailServer", fresh=True),
+                    fallback_key="controller_setting_mail_write",
+                )
+                if written is not _NEW_FORM_UNSERVED:
+                    return written
+        return await self._write_older_form(
+            "system_email", "PUT", "/setting/system/email", config, "the mail server settings"
+        )
 
     async def test_controller_smtp(self, recipient: str) -> dict[str, Any]:
         """Send a probe email to ``recipient`` — verifies SMTP works."""
@@ -5877,7 +9804,16 @@ class OmadaApiClient:
         return result
 
     async def get_controller_ssl_cert(self) -> dict[str, Any]:
-        return await self._request("GET", "/setting/system/sslCert")
+        # 6.3: the ``certificate`` section of its controller settings; -1600 for
+        # ``setting/system/sslCert`` (lab 6.3.0.111, 2026-12-15).
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("controller_setting_cert", lambda: self._controller_section("certificate")),
+                ("system_ssl_cert", lambda: self._request("GET", "/setting/system/sslCert")),
+            ],
+            "the controller certificate settings",
+        )
+        return result
 
     async def upload_controller_ssl_cert(
         self,
@@ -5919,13 +9855,79 @@ class OmadaApiClient:
 
     async def get_controller_global_settings(self) -> dict[str, Any]:
         """Controller-wide preferences: language, theme, login banner,
-        session timeout, idle timeout, log retention, etc."""
-        return await self._request("GET", "/setting/global")
+        session timeout, idle timeout, log retention, etc.
+
+        6.3 has no ``setting/global`` (-1600, lab 6.3.0.111, 2026-12-15); its controller-wide
+        general settings are the ``general`` section of ``controller/setting`` (controller
+        name, time zone, region, NTP, daylight saving), read there first.
+        """
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("controller_setting_general", lambda: self._controller_section("general")),
+                ("setting_global", lambda: self._request("GET", "/setting/global")),
+            ],
+            "the controller's general settings",
+        )
+        return result
+
+    async def _controller_section(self, name: str, *, fresh: bool = False) -> dict[str, Any]:
+        """One section of 6.3's controller settings (``GET controller/setting``: general,
+        mailServer, certificate, webPort, the built-in RADIUS server and others)."""
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        settings = await self._request("GET", "/controller/setting", cache_ttl=ttl)
+        section = settings.get(name) if isinstance(settings, dict) else None
+        if not isinstance(section, dict):
+            raise OmadaUnsupportedEndpointError(
+                f"this controller's settings hold no {name} section", adapter_id="omada"
+            )
+        return section
 
     async def update_controller_global_settings(self, config: dict[str, Any]) -> dict[str, Any]:
-        result = await self._request("PUT", "/setting/global", json_data=config)
-        self._invalidate_on_write()
-        return result
+        """Change the controller's general settings.
+
+        6.3 takes the ``general`` section of ``controller/setting`` only whole, by PATCH
+        (lab 6.3.0.111, 2026-12-15: a partial one answers -1 "General error";
+        ``setting/global`` answers -1600). The change is merged onto the section read
+        fresh and read back, so a value the controller drops is a failure: the lab, a
+        software controller (``hardware: false``), keeps the name but not the NTP fields,
+        which are most likely a hardware controller's (OC300). A server name is sent as
+        ``{"address": name}``, the form 6.3 uses. Only the section's keys
+        (``_GENERAL_KEYS``); another key is refused before anything is sent. A firmware
+        without the section gets the caller's body at ``setting/global``.
+        """
+        if not self._endpoint_unsupported("controller_setting_general"):
+            try:
+                stored = await self._controller_section("general", fresh=True)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("controller_setting_general", exc)
+            else:
+                other = sorted(set(config) - set(_GENERAL_KEYS))
+                if other:
+                    raise OmadaApiError(
+                        "A general settings change on this controller may set only "
+                        f"{', '.join(_GENERAL_KEYS)}; it named {', '.join(other)}. "
+                        "Nothing was sent."
+                    )
+                change = dict(config)
+                if isinstance(change.get("ntpServers"), list):
+                    change["ntpServers"] = [
+                        {"address": s} if isinstance(s, str) else s for s in change["ntpServers"]
+                    ]
+                written = await self._write_settings_whole(
+                    "general settings",
+                    stored,
+                    change,
+                    send=lambda body: self._request(
+                        "PATCH", "/controller/setting", json_data={"general": body}
+                    ),
+                    read_back=lambda: self._controller_section("general", fresh=True),
+                    fallback_key="controller_setting_general_write",
+                )
+                if written is not _NEW_FORM_UNSERVED:
+                    return written
+        return await self._write_older_form(
+            "setting_global", "PUT", "/setting/global", config, "the controller's general settings"
+        )
 
     async def get_controller_maintenance_window(self) -> dict[str, Any]:
         return await self._request("GET", "/setting/system/maintenance")
@@ -5952,72 +9954,510 @@ class OmadaApiClient:
     # ─────────────────────────────────────────────────────────────────
 
     async def get_site_time_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/time",
-            cache_ttl=self.config.cache_ttl_config,
+        """A site's time zone, NTP and daylight saving settings.
+
+        6.3 keeps them in the ``site`` section of its site settings (``GET setting``:
+        timeZone, ntpEnable, ntpServers, dst) and answers -1600 for ``setting/time`` (lab
+        6.3.0.111, 2026-12-15), which stays for a firmware without the first.
+        """
+        ttl = self.config.cache_ttl_config
+
+        async def site_section() -> dict[str, Any]:
+            site = await self._site_section(site_id)
+            return {key: site[key] for key in _SITE_TIME_KEYS if key in site}
+
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("setting_site_time", site_section),
+                (
+                    "setting_time",
+                    lambda: self._request("GET", f"/sites/{site_id}/setting/time", cache_ttl=ttl),
+                ),
+            ],
+            "the site time settings",
         )
+        return result
+
+    async def _site_section(self, site_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """The ``site`` section of 6.3's site settings (``GET setting``): the site's name,
+        key, region and scenario with its time zone, NTP and daylight saving."""
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        settings = await self._request("GET", f"/sites/{site_id}/setting", cache_ttl=ttl)
+        site = settings.get("site") if isinstance(settings, dict) else None
+        if not isinstance(site, dict) or "timeZone" not in site:
+            raise OmadaSiteSectionMissing(
+                "this controller's site settings hold no time zone", adapter_id="omada"
+            )
+        return site
 
     async def update_site_time_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """``config``: ``timezone`` (Olson), ``ntpServers`` (list of host),
-        ``manualTime`` (epoch seconds, used when ``mode=manual``),
-        ``mode`` (auto|manual)."""
-        result = await self._request("PUT", f"/sites/{site_id}/setting/time", json_data=config)
-        self._invalidate_on_write()
-        return result
+        """Change a site's time zone, NTP or daylight saving settings.
+
+        6.3 takes them only as the whole ``site`` section, by PATCH of ``setting`` (lab
+        6.3.0.111, 2026-12-15: a partial section answers -1001 "Parameter [region] is
+        null"), so the change is merged onto the section read fresh and read back after
+        the write. It may name only the keys the read returns (timeZone, ntpEnable,
+        ntpServers, dst), never the site's name or region; an NTP server may be a name
+        or the {"address": ...} the read gives. A firmware without it gets the
+        caller's body (``timezone``, ``ntpServers``, ``manualTime``, ``mode``) at
+        ``setting/time``.
+        """
+        if not self._endpoint_unsupported("setting_site_time"):
+            try:
+                stored = await self._site_section(site_id, fresh=True)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("setting_site_time", exc)
+            else:
+                other = sorted(set(config) - set(_SITE_TIME_KEYS))
+                if other:
+                    raise OmadaApiError(
+                        "A site time change on this controller may set only "
+                        f"{', '.join(_SITE_TIME_KEYS)}; it named {', '.join(other)}. "
+                        "Nothing was sent."
+                    )
+                change = dict(config)
+                if isinstance(change.get("ntpServers"), list):
+                    # 6.3 keeps a server as {"address": ...} and stores a bare name that
+                    # way too (lab, 2026-12-15), so a name is sent as the read gives it.
+                    change["ntpServers"] = [
+                        {"address": server} if isinstance(server, str) else server
+                        for server in change["ntpServers"]
+                    ]
+                written = await self._write_settings_whole(
+                    "site time settings",
+                    stored,
+                    change,
+                    send=lambda body: self._request(
+                        "PATCH", f"/sites/{site_id}/setting", json_data={"site": body}
+                    ),
+                    read_back=lambda: self._site_section(site_id, fresh=True),
+                    fallback_key="setting_site_time_write",
+                )
+                if written is not _NEW_FORM_UNSERVED:
+                    return written
+        return await self._write_older_form(
+            "setting_time",
+            "PUT",
+            f"/sites/{site_id}/setting/time",
+            config,
+            "the site time settings",
+        )
+
+    async def _site_led(self, site_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """The ``led`` section of 6.3's site settings (``GET setting``)."""
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        settings = await self._request("GET", f"/sites/{site_id}/setting", cache_ttl=ttl)
+        if not isinstance(settings, dict) or not settings:
+            raise OmadaApiError("The controller's site settings could not be read")
+        if "led" not in settings:
+            raise OmadaSiteSectionMissing(
+                "this controller's site settings hold no LED setting", adapter_id="omada"
+            )
+        # A section there but not in the 6.3 form is this firmware answering oddly, not a
+        # firmware without it: it fails this request and leaves the 6.3 path in use.
+        led = settings["led"]
+        if not isinstance(led, dict) or not isinstance(led.get("enable"), bool):
+            raise OmadaApiError("The controller's site LED setting could not be read")
+        return led
 
     async def get_led_schedule(self, site_id: str) -> dict[str, Any]:
-        """Site-wide LED on/off schedule (applied to all APs/switches)."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/ledSchedule",
-            cache_ttl=self.config.cache_ttl_config,
+        """A site's device LEDs.
+
+        6.3 keeps them as the ``led`` section of its site settings (``enable``: on or off
+        for every device of the site, with no schedule) and answers -1600 for
+        ``setting/ledSchedule`` (lab 6.3.0.111, 2026-12-15), which stays for a firmware
+        without the first.
+        """
+        ttl = self.config.cache_ttl_config
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("setting_site_led", lambda: self._site_led(site_id)),
+                (
+                    "setting_led_schedule",
+                    lambda: self._request(
+                        "GET", f"/sites/{site_id}/setting/ledSchedule", cache_ttl=ttl
+                    ),
+                ),
+            ],
+            "the site LED settings",
         )
+        return result
 
     async def update_led_schedule(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """``config``: ``enabled``, ``timeRangeId``, ``ledOn`` (in-window
-        behavior, on|off|blink)."""
-        result = await self._request(
-            "PUT", f"/sites/{site_id}/setting/ledSchedule", json_data=config
+        """Turn a site's device LEDs on or off.
+
+        6.3 takes ``enable`` in the ``led`` section of its site settings, by PATCH of
+        ``setting`` (lab 6.3.0.111, 2026-12-15: an empty section answers -1001; an unknown
+        key is answered "Success" and dropped), so another key is refused before anything
+        is sent and the section is read back; 6.3 has no LED schedule. A firmware without
+        the section gets the caller's body (``enabled``, ``timeRangeId``, ``ledOn``) at
+        ``setting/ledSchedule``; a body in 6.3's form is refused there.
+        """
+        # A firmware known to refuse 6.3's write goes to the older form before 6.3's
+        # check refuses the older body (12-17 evening logic review, Medium).
+        refused = self._endpoint_unsupported("setting_site_led_write")
+        if not self._endpoint_unsupported("setting_site_led") and not refused:
+            try:
+                stored = await self._site_led(site_id, fresh=True)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("setting_site_led", exc)
+            else:
+                other = sorted(set(config) - set(_SITE_LED_KEYS))
+                if other or not config:
+                    raise OmadaApiError(
+                        "The site LED setting on this controller takes only enable (on or "
+                        "off for every device; it has no schedule); it named "
+                        f"{', '.join(other) or 'nothing'}. Nothing was sent."
+                    )
+                if not isinstance(config["enable"], bool):
+                    raise OmadaApiError(
+                        f"The site LED setting's enable is true or false, not "
+                        f"{config['enable']!r}. Nothing was sent."
+                    )
+                written = await self._write_settings_whole(
+                    "site LED setting",
+                    stored,
+                    config,
+                    send=lambda body: self._request(
+                        "PATCH", f"/sites/{site_id}/setting", json_data={"led": body}
+                    ),
+                    read_back=lambda: self._site_led(site_id, fresh=True),
+                    fallback_key="setting_site_led_write",
+                )
+                if written is not _NEW_FORM_UNSERVED:
+                    return written
+        # 6.3's form is not the older schedule's: sent there, enable is a key the
+        # controller may answer "Success" for and drop (12-17 evening logic review). A
+        # mixed body (enable with timeRangeId) passed a check that refused 6.3's keys
+        # only when they were all it named (12-18 review): the older form's own keys
+        # and types are checked.
+        other = sorted(set(config) - set(_OLDER_LED_SCHEDULE))
+        if other or not config:
+            raise OmadaApiError(
+                "The site LED schedule on this controller takes enabled, timeRangeId and "
+                f"ledOn; it named {', '.join(other) or 'nothing'}. Nothing was changed."
+            )
+        for key, kind in _OLDER_LED_SCHEDULE.items():
+            if key in config and type(config[key]) is not kind:
+                raise OmadaApiError(
+                    f"The site LED schedule's {key} is a {kind.__name__}, not "
+                    f"{config[key]!r}. Nothing was changed."
+                )
+        return await self._write_older_form(
+            "setting_led_schedule",
+            "PUT",
+            f"/sites/{site_id}/setting/ledSchedule",
+            config,
+            "the site LED schedule",
         )
-        self._invalidate_on_write()
-        return result
 
     async def list_reboot_schedules(self, site_id: str) -> list[dict[str, Any]]:
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/rebootSchedule",
-            cache_ttl=self.config.cache_ttl_config,
+        """A site's device reboot schedules.
+
+        6.3 serves them paged at ``setting/service/rebootSchedules`` and answers -1600 for
+        ``setting/rebootSchedule`` (lab 6.3.0.111, 2026-12-15), which stays for a firmware
+        without the first.
+        """
+        ttl = self.config.cache_ttl_config
+        setting = f"/sites/{site_id}/setting"
+        data = await self._read_first_supported(
+            [
+                (
+                    "service_reboot_schedules_paged",
+                    lambda: self._paginated_request(
+                        "GET",
+                        f"{setting}/service/rebootSchedules",
+                        page_size=100,
+                        max_pages=10,
+                        cache_ttl=ttl,
+                    ),
+                ),
+                (
+                    "setting_reboot_schedule",
+                    lambda: self._request("GET", f"{setting}/rebootSchedule", cache_ttl=ttl),
+                ),
+            ],
+            "the reboot schedules",
         )
-        return data if isinstance(data, list) else data.get("data", [])
+        return self._rows_of(data)
+
+    async def _reboot_schedules_now(self, site_id: str) -> list[dict[str, Any]] | None:
+        """The site's reboot schedules read fresh from 6.3's path, or None on a firmware
+        without it (remembered, so the older path is used from then on)."""
+        if self._endpoint_unsupported("service_reboot_schedules_paged"):
+            return None
+        try:
+            return await self._paginated_request(
+                "GET",
+                f"/sites/{site_id}/setting/service/rebootSchedules",
+                page_size=100,
+                max_pages=10,
+                cache_ttl=0,
+            )
+        except OmadaUnsupportedEndpointError as exc:
+            self._mark_endpoint_unsupported("service_reboot_schedules_paged", exc)
+            return None
 
     async def create_reboot_schedule(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """``config``: ``name``, ``cron``, ``deviceMacs`` (or
-        ``deviceModels``), ``timezone``, ``maintenanceWindowMinutes``."""
+        """A device reboot schedule.
+
+        6.3 takes its web UI's form (``_REBOOT_SCHEDULE_KEYS``) at
+        ``setting/service/rebootSchedules`` and answers -1600 at ``setting/rebootSchedule``
+        (lab 6.3.0.111, 2026-12-15: without ``type`` -1 "General error"; a name the site
+        has, -33006). Another key is refused before anything is sent. The create answers
+        no id: the schedule is found by its name and read back. A firmware without the 6.3
+        path gets the caller's body at ``setting/rebootSchedule``.
+        """
+
+        async def _check() -> bool:
+            if await self._reboot_schedules_now(site_id) is None:
+                return False
+            _refuse_bad_reboot_schedule(config)
+            await self._refuse_devices_not_in_site(site_id, config.get("deviceMacs", []))
+            return True
+
+        if not await self._checked_before_write(_check):
+            return await self._write_older_form(
+                "setting_reboot_schedule",
+                "POST",
+                f"/sites/{site_id}/setting/rebootSchedule",
+                config,
+                "reboot schedules",
+            )
+        body = {"deviceMacs": [], **config}
         result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/rebootSchedule",
-            json_data=config,
+            "POST", f"/sites/{site_id}/setting/service/rebootSchedules", json_data=body
         )
         self._invalidate_on_write()
-        return result
+        rows = await self._reboot_schedules_now(site_id) or []
+        made = [row for row in rows if row.get("name") == body.get("name")]
+        if len(made) != 1:
+            raise OmadaApiError(
+                "The controller answered the reboot schedule create but holds no schedule "
+                f"named {body.get('name')!r}; check its reboot schedules."
+            )
+        unkept = sorted(
+            key
+            for key, value in body.items()
+            if key != "type" and not _setting_kept(made[0].get(key), value)
+        )
+        if unkept:
+            raise OmadaApiError(
+                f"The controller made reboot schedule {made[0].get('id')} but did not keep: "
+                f"{', '.join(unkept)}"
+            )
+        return {**(result if isinstance(result, dict) else {}), "id": made[0].get("id")}
+
+    async def _checked_before_write[T](self, check: Callable[[], Awaitable[T]]) -> T:
+        """``check``: every read a reboot schedule's write is checked with, within
+        ``_DEVICE_CHECK_SECONDS`` together. Only the device read was bounded, and the
+        schedule reads before and after it could take the write past the device's turn
+        (12-18 recheck, High). A check that runs out of time sends nothing, and says so
+        to the staged apply (``count_device_read``): the timeout it was raised from is
+        the check's, which the apply read as a write whose answer was lost (12-18
+        recheck, Medium)."""
+
+        async def _bounded() -> T:
+            bound = asyncio.timeout(_DEVICE_CHECK_SECONDS)
+            try:
+                async with bound:
+                    return await check()
+            except TimeoutError:
+                if not bound.expired():
+                    raise
+                raise OmadaApiError(
+                    "The reboot schedules and the site's devices could not be read within "
+                    f"{_DEVICE_CHECK_SECONDS:.0f} s to check a reboot schedule. Nothing was "
+                    "sent."
+                ) from None
+
+        return await count_device_read(_bounded())
+
+    async def _refuse_devices_not_in_site(self, site_id: str, macs: list[str]) -> None:
+        """6.3 keeps a reboot schedule for a MAC the site does not have (lab, 2026-12-15):
+        it would reboot nothing, so it is refused before anything is sent. Read within the
+        check's bound (``_checked_before_write``)."""
+        if not macs:
+            return
+        counted: list[int] = []
+        # Bounded by pages that fit the default rate (``_DEVICE_CHECK_PAGES``): a
+        # firmware answering fewer rows than asked for is read in part, and the named
+        # devices past that part are asked for alone below (F19). The time bound still
+        # ends a slow one.
+        devices = await self._paginated_request(
+            "GET",
+            f"/sites/{site_id}/devices",
+            page_size=200,
+            max_pages=_DEVICE_CHECK_PAGES,
+            max_total_rows=_DEVICE_CHECK_ROWS,
+            cache_ttl=0,
+            counted=counted,
+        )
+        known = {str(d.get("mac", "")).upper() for d in devices if isinstance(d, dict)}
+        unknown = sorted(set(macs) - known)
+        # The read stopped at its bound when the controller counts more than it gave:
+        # a device not seen may be past it. Told by the row count alone, a site of
+        # exactly 10,000 devices, read whole, was said to have more (12-18 review).
+        if unknown and counted and len(devices) < counted[-1]:
+            asked = len(unknown) <= _DEVICE_CHECK_LOOKUPS
+            if asked:
+                unknown = await self._devices_not_confirmed_alone(site_id, unknown)
+            if not unknown:
+                return
+            alone = ", nor confirmed when asked for alone" if asked else ""
+            raise OmadaApiError(
+                f"The site has {counted[-1]} devices and FreeSDN read {len(devices)} of them "
+                f"to check a reboot schedule's devices ({', '.join(unknown)} not among them"
+                f"{alone}). Nothing was sent."
+            )
+        if unknown:
+            raise OmadaApiError(
+                "A reboot schedule names devices this site does not have: "
+                f"{', '.join(unknown)}. Nothing was sent."
+            )
+
+    async def _devices_not_confirmed_alone(self, site_id: str, macs: list[str]) -> list[str]:
+        """Of ``macs``, those the controller does not answer as this site's device when
+        each is asked for alone (``GET /sites/{site}/devices/{mac}``, fresh). Only an
+        answer naming the MAC confirms one; an error or any other answer leaves it
+        unconfirmed, and the write is refused as before. No lab recording of this read
+        exists (6.3 answers the device list in one piece and never comes here), so no
+        error is taken to mean the device is absent."""
+        unconfirmed: list[str] = []
+        for mac in macs:
+            try:
+                answer = await self._request("GET", f"/sites/{site_id}/devices/{mac}", cache_ttl=0)
+            except (OmadaApiError, OmadaNotFoundError):
+                unconfirmed.append(mac)
+                continue
+            named = answer.get("mac") if isinstance(answer, dict) else None
+            if str(named or "").upper() != mac.upper():
+                unconfirmed.append(mac)
+        return unconfirmed
 
     async def update_reboot_schedule(
         self, site_id: str, schedule_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/setting/rebootSchedule/{schedule_id}",
-            json_data=config,
+        """Change a reboot schedule.
+
+        6.3 takes it only whole, by PUT (lab 6.3.0.111, 2026-12-15: a partial PUT answers
+        -1001, a PATCH -1600): the change is merged onto the schedule read fresh and read
+        back, the whole schedule compared. 6.3 does not read back ``type`` (once or
+        repeating), so a change names it, and a change of it alone is refused: it could
+        not be confirmed. A firmware without the 6.3 path gets the caller's body
+        at ``setting/rebootSchedule/{id}``.
+        """
+        checked = await self._checked_before_write(
+            lambda: self._check_reboot_schedule_update(site_id, schedule_id, config)
         )
-        self._invalidate_on_write()
-        return result
+        if checked is None:
+            return await self._write_older_form(
+                "setting_reboot_schedule",
+                "PATCH",
+                f"/sites/{site_id}/setting/rebootSchedule/{schedule_id}",
+                config,
+                "reboot schedules",
+            )
+        stored, whole, change = checked
+        path = f"/sites/{site_id}/setting/service/rebootSchedules/{schedule_id}"
+
+        async def _read_back() -> dict[str, Any]:
+            for row in await self._reboot_schedules_now(site_id) or []:
+                if row.get("id") == schedule_id:
+                    return row
+            raise OmadaNotFoundError(f"Reboot schedule {schedule_id} not found", adapter_id="omada")
+
+        # The whole schedule is compared, not only what changed: a PUT that dropped the
+        # devices of a renamed schedule is a failure. The controller works out
+        # ``nextExecute`` itself, so it is compared only when the change names it.
+        if "nextExecute" not in change:
+            whole.pop("nextExecute", None)
+        result = await self._write_settings_whole(
+            "reboot schedule",
+            stored,
+            whole,
+            send=lambda body: self._request(
+                "PUT", path, json_data={**body, "type": config["type"]}
+            ),
+            read_back=_read_back,
+        )
+        return result if isinstance(result, dict) else {}
+
+    async def _check_reboot_schedule_update(
+        self, site_id: str, schedule_id: str, config: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
+        """What :meth:`update_reboot_schedule` sends, checked: the schedule as stored, the
+        whole schedule to send and the change; None on a firmware without 6.3's path."""
+        rows = await self._reboot_schedules_now(site_id)
+        if rows is None:
+            return None
+        _refuse_bad_reboot_schedule(config)
+        change = {key: value for key, value in config.items() if key != "type"}
+        if not change:
+            raise OmadaApiError(
+                "This controller does not read back whether a reboot schedule runs once or "
+                "repeats, so a change of that alone could not be confirmed. Nothing was sent."
+            )
+        found = [row for row in rows if row.get("id") == schedule_id]
+        if not found:
+            raise OmadaNotFoundError(f"Reboot schedule {schedule_id} not found", adapter_id="omada")
+        stored = {key: found[0][key] for key in _REBOOT_SCHEDULE_KEYS if key in found[0]}
+        whole = _merged_settings(stored, change)
+        # A schedule left on must reboot devices the site has, those it had included (one
+        # may have left the site since); one turned off is checked for the MACs it names.
+        macs = (
+            whole.get("deviceMacs") or [] if whole.get("status") else config.get("deviceMacs", [])
+        )
+        if not macs:
+            # No device to read: nothing slow stands between the read and the write, so
+            # it is not read again (the lab recording of this write has no re-read). The
+            # schedules come in pages of 100 (up to ten): a change made between the read
+            # of this schedule's page and the write, a later page's read included, is the
+            # whole-object PUT's own race, which a second read would only move, not close
+            # (kept as a Low; corrected this note). FreeSDN's own applies
+            # to one controller take its write turn one at a time (``acquire_write_turn``
+            # on the controller's slot), so only a change made on the controller itself
+            # can fall in it, and 6.3's rows carry no version to refuse that with (F18).
+            return stored, whole, change
+        await self._refuse_devices_not_in_site(site_id, macs)
+        # Read again after the check: the schedule is sent whole, so a change another
+        # operator made while the devices were read (one turning it off) was reversed
+        # by the copy read before (12-18 review).
+        again = [
+            row
+            for row in await self._reboot_schedules_now(site_id) or []
+            if row.get("id") == schedule_id
+        ]
+        if not again:
+            raise OmadaNotFoundError(f"Reboot schedule {schedule_id} not found", adapter_id="omada")
+        if {key: again[0][key] for key in _REBOOT_SCHEDULE_KEYS if key in again[0]} != stored:
+            raise OmadaApiError(
+                f"Reboot schedule {schedule_id} changed on the controller while its devices "
+                "were checked. Nothing was sent; read it again and retry."
+            )
+        return stored, whole, change
 
     async def delete_reboot_schedule(self, site_id: str, schedule_id: str) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/rebootSchedule/{schedule_id}",
-        )
+        """6.3 deletes at ``setting/service/rebootSchedules/{id}``; a firmware without that
+        path at ``setting/rebootSchedule/{id}``."""
+        if await self._reboot_schedules_now(site_id) is not None:
+            result = await self._request(
+                "DELETE", f"/sites/{site_id}/setting/service/rebootSchedules/{schedule_id}"
+            )
+            self._invalidate_on_write()
+            return result
+        if self._endpoint_unsupported("setting_reboot_schedule_write"):
+            raise OmadaUnsupportedEndpointError(
+                "this controller firmware serves no known endpoint for reboot schedules",
+                adapter_id="omada",
+            )
+        try:
+            result = await self._request(
+                "DELETE", f"/sites/{site_id}/setting/rebootSchedule/{schedule_id}"
+            )
+        except OmadaUnsupportedEndpointError as exc:
+            self._write_unserved("setting_reboot_schedule_write", exc)
+            raise
         self._invalidate_on_write()
         return result
 
@@ -6269,27 +10709,86 @@ class OmadaApiClient:
         )
         return data if isinstance(data, list) else data.get("data", [])
 
+    async def _site_mesh(self, site_id: str, *, fresh: bool = False) -> dict[str, Any] | None:
+        """The ``mesh`` section of 6.3's site settings (``GET setting``), or None when
+        this site's settings hold none (a firmware before 6.3). That is asked of each site
+        every time, never remembered for the controller; a failed read fails the request
+        (only -1600 for ``setting`` itself means a firmware without it)."""
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        try:
+            settings = await self._request("GET", f"/sites/{site_id}/setting", cache_ttl=ttl)
+        except OmadaUnsupportedEndpointError as exc:
+            if exc.omada_error_code == OMADA_ERROR_UNSUPPORTED_PATH:
+                return None
+            raise
+        if not isinstance(settings, dict) or not settings:
+            raise OmadaApiError("The controller's site settings could not be read")
+        if "mesh" not in settings:
+            return None
+        mesh = settings["mesh"]
+        if not isinstance(mesh, dict) or not all(
+            isinstance(mesh.get(key), bool) for key in _SITE_MESH_KEYS
+        ):
+            raise OmadaApiError("The controller's site mesh setting could not be read")
+        return {key: mesh[key] for key in _SITE_MESH_KEYS}
+
     async def get_mesh_detail_config(self, site_id: str) -> dict[str, Any]:
-        """Mesh tuning: max hops, root selection, RSSI thresholds."""
-        return await self._request(
+        """A site's mesh setting. 6.3 keeps it as the ``mesh`` section of its site
+        settings (``_SITE_MESH_KEYS``) and answers -1600 for ``setting/wireless/mesh``,
+        which stays for a firmware without the first."""
+        mesh = await self._site_mesh(site_id)
+        if mesh is not None:
+            return mesh
+        older: dict[str, Any] = await self._request(
             "GET",
             f"/sites/{site_id}/setting/wireless/mesh",
             cache_ttl=self.config.cache_ttl_config,
         )
+        return older
 
     async def update_mesh_detail_config(
         self, site_id: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """``config``: ``enabled``, ``rootSelection`` (auto|manual),
-        ``rootMacs``, ``maxHops``, ``meshOnlyApMacs``, ``minLinkRssi``,
-        ``autoFailoverThreshold``, ``failoverGraceSec``."""
-        result = await self._request(
+        """Change a site's mesh setting. 6.3 takes its four switches (``_SITE_MESH_KEYS``)
+        only whole, in the ``mesh`` section of its site settings by PATCH of ``setting``:
+        the change is merged onto the section read fresh and all four switches are read
+        back (one the change did not name must not move either); another key or a value
+        that is not true or false is refused before anything is sent. A site whose
+        settings hold no such section (a firmware before 6.3) gets the caller's body at
+        ``setting/wireless/mesh`` (``enabled``, ``rootSelection``, ``rootMacs``,
+        ``maxHops``, ``meshOnlyApMacs``, ``minLinkRssi``, ``autoFailoverThreshold``,
+        ``failoverGraceSec``)."""
+        stored = await self._site_mesh(site_id, fresh=True)
+        if stored is not None:
+            other = sorted(set(config) - set(_SITE_MESH_KEYS))
+            if other or not config:
+                raise OmadaApiError(
+                    "The site mesh setting on this controller takes only "
+                    f"{', '.join(_SITE_MESH_KEYS)}; it named "
+                    f"{', '.join(other) or 'nothing'}. Nothing was sent."
+                )
+            wrong = sorted(k for k, v in config.items() if not isinstance(v, bool))
+            if wrong:
+                raise OmadaApiError(
+                    f"The site mesh switches are true or false; {', '.join(wrong)} is "
+                    "not. Nothing was sent."
+                )
+            return await self._write_settings_whole(
+                "site mesh setting",
+                stored,
+                {**stored, **config},
+                send=lambda body: self._request(
+                    "PATCH", f"/sites/{site_id}/setting", json_data={"mesh": body}
+                ),
+                read_back=lambda: self._site_mesh(site_id, fresh=True),
+            )
+        return await self._write_older_form(
+            "setting_wireless_mesh",
             "PUT",
             f"/sites/{site_id}/setting/wireless/mesh",
-            json_data=config,
+            config,
+            "the site mesh setting",
         )
-        self._invalidate_on_write()
-        return result
 
     async def get_regulatory_domain(self, site_id: str) -> dict[str, Any]:
         """Country code / regulatory domain (per site)."""
@@ -6363,13 +10862,34 @@ class OmadaApiClient:
 
     async def list_hotspot_operators(self, site_id: str) -> list[dict[str, Any]]:
         """Hotspot operator accounts (separate from controller admins —
-        can issue vouchers but not change site config)."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/hotspot/operators",
-            cache_ttl=self.config.cache_ttl_config,
+        can issue vouchers but not change site config).
+
+        6.3 serves them at ``/hotspot/sites/{site}/operators``, paged, and answers -1600
+        for ``setting/hotspot/operators`` (lab 6.3.0.111, 2026-12-15), which stays for a
+        firmware without the first."""
+        ttl = self.config.cache_ttl_config
+        data = await self._read_first_supported(
+            [
+                (
+                    "hotspot_operators_paged",
+                    lambda: self._paginated_request(
+                        "GET",
+                        f"/hotspot/sites/{site_id}/operators",
+                        page_size=100,
+                        max_pages=10,
+                        cache_ttl=ttl,
+                    ),
+                ),
+                (
+                    "setting_hotspot_operators",
+                    lambda: self._request(
+                        "GET", f"/sites/{site_id}/setting/hotspot/operators", cache_ttl=ttl
+                    ),
+                ),
+            ],
+            "hotspot operators",
         )
-        return data if isinstance(data, list) else data.get("data", [])
+        return self._rows_of(data)
 
     async def create_hotspot_operator(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         """``config``: ``username``, ``password``, ``portalIds`` (scope),
@@ -6635,41 +11155,190 @@ class OmadaApiClient:
     # SNMP / Syslog forwarding (controller-level monitoring agents)
     # ─────────────────────────────────────────────────────────────────
 
-    async def get_snmp_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/monitoring/snmp",
-            cache_ttl=self.config.cache_ttl_config,
-        )
+    async def get_snmp_config(self, site_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """A site's SNMP settings.
 
-    async def update_snmp_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """``config``: ``enabled``, ``version`` (v2c|v3), ``community``,
-        ``v3Users`` (list), ``trapServers`` (list), ``contact``,
-        ``location``."""
-        result = await self._request(
-            "PUT",
-            f"/sites/{site_id}/setting/monitoring/snmp",
-            json_data=config,
+        6.3 serves them at ``setting/snmp`` and answers -1600 for
+        ``setting/monitoring/snmp`` (lab 6.3.0.111, 2026-12-15), which stays for a firmware
+        without the first. ``fresh`` skips the cache: a write merges onto today's settings.
+        """
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        setting = f"/sites/{site_id}/setting"
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("snmp", lambda: self._request("GET", f"{setting}/snmp", cache_ttl=ttl)),
+                (
+                    "monitoring_snmp",
+                    lambda: self._request("GET", f"{setting}/monitoring/snmp", cache_ttl=ttl),
+                ),
+            ],
+            "the SNMP settings",
         )
-        self._invalidate_on_write()
         return result
 
-    async def get_syslog_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/monitoring/syslog",
-            cache_ttl=self.config.cache_ttl_config,
+    async def update_snmp_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Change a site's SNMP settings.
+
+        6.3 takes them only whole, by PUT at ``setting/snmp`` (lab 6.3.0.111, 2026-12-15: a
+        PATCH answers -1600, a PUT of one field -1001 "must not be null"), so the change is
+        merged onto the settings read fresh and read back after the write. A firmware
+        without ``setting/snmp`` gets the caller's body at ``setting/monitoring/snmp``.
+        """
+        setting = f"/sites/{site_id}/setting"
+        if not self._endpoint_unsupported("snmp"):
+            try:
+                stored = await self._request("GET", f"{setting}/snmp", cache_ttl=0)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("snmp", exc)
+            else:
+                written = await self._write_settings_whole(
+                    "SNMP settings",
+                    stored,
+                    config,
+                    send=lambda body: self._request("PUT", f"{setting}/snmp", json_data=body),
+                    read_back=lambda: self._request("GET", f"{setting}/snmp", cache_ttl=0),
+                    fallback_key="snmp_write",
+                )
+                if written is not _NEW_FORM_UNSERVED:
+                    return written
+        return await self._write_older_form(
+            "monitoring_snmp", "PUT", f"{setting}/monitoring/snmp", config, "the SNMP settings"
         )
 
+    async def _remote_log(self, site_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """The ``remoteLog`` section of 6.3's site settings (``GET setting``)."""
+        ttl = 0 if fresh else self.config.cache_ttl_config
+        settings = await self._request("GET", f"/sites/{site_id}/setting", cache_ttl=ttl)
+        section = settings.get("remoteLog") if isinstance(settings, dict) else None
+        if not isinstance(section, dict):
+            raise OmadaSiteSectionMissing(
+                "this controller's site settings hold no remote log section", adapter_id="omada"
+            )
+        return section
+
+    async def get_syslog_config(self, site_id: str) -> dict[str, Any]:
+        """A site's remote logging (syslog) settings.
+
+        6.3 keeps them in its site settings as ``remoteLog`` (enable, port, moreClientLog,
+        and the server once it is on) and answers -1600 for ``setting/monitoring/syslog``
+        (lab 6.3.0.111, 2026-12-15), which stays for a firmware without the first.
+        """
+        ttl = self.config.cache_ttl_config
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("setting_remote_log", lambda: self._remote_log(site_id)),
+                (
+                    "monitoring_syslog",
+                    lambda: self._request(
+                        "GET", f"/sites/{site_id}/setting/monitoring/syslog", cache_ttl=ttl
+                    ),
+                ),
+            ],
+            "the remote logging settings",
+        )
+        return result
+
     async def update_syslog_config(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        """``config``: ``enabled``, ``servers`` (list of {host, port,
-        protocol, severity, facility}), ``includeAuthEvents``,
-        ``includeFirewallEvents``."""
-        result = await self._request(
+        """Change a site's remote logging (syslog) settings.
+
+        6.3 takes ``remoteLog`` only whole, by PATCH of the site settings (lab 6.3.0.111,
+        2026-12-15: one field alone answers -1001 "Remote log parameter [enable] should not
+        be null"), so the change is merged onto the section read fresh and read back after
+        the write. A firmware without it gets the caller's body at
+        ``setting/monitoring/syslog``.
+        """
+        if not self._endpoint_unsupported("setting_remote_log"):
+            try:
+                stored = await self._remote_log(site_id, fresh=True)
+            except OmadaUnsupportedEndpointError as exc:
+                self._mark_endpoint_unsupported("setting_remote_log", exc)
+            else:
+                written = await self._write_settings_whole(
+                    "remote logging settings",
+                    stored,
+                    config,
+                    send=lambda body: self._request(
+                        "PATCH", f"/sites/{site_id}/setting", json_data={"remoteLog": body}
+                    ),
+                    read_back=lambda: self._remote_log(site_id, fresh=True),
+                    fallback_key="setting_remote_log_write",
+                )
+                if written is not _NEW_FORM_UNSERVED:
+                    return written
+        return await self._write_older_form(
+            "monitoring_syslog",
             "PUT",
             f"/sites/{site_id}/setting/monitoring/syslog",
-            json_data=config,
+            config,
+            "the remote logging settings",
         )
+
+    async def _write_settings_whole(
+        self,
+        what: str,
+        stored: Any,
+        change: dict[str, Any],
+        *,
+        send: Callable[[dict[str, Any]], Awaitable[Any]],
+        read_back: Callable[[], Awaitable[Any]],
+        secrets_read_back: bool = False,
+        fallback_key: str | None = None,
+    ) -> Any:
+        """Send ``change`` merged onto ``stored`` (the whole object the controller wants)
+        and read it back: a value the controller did not keep is a failure, never a change
+        made. Secret values (a password or community the controller may not read back) are
+        not compared, unless ``secrets_read_back`` says this object reads them back (the
+        failure names the key, never the value).
+
+        ``fallback_key`` is given by a caller with an older path for the change: a send
+        this firmware answers -1600 wrote nothing, so it is remembered under that key and
+        ``_NEW_FORM_UNSERVED`` answered (a 6.3 read served with its write refused went
+        nowhere, tracked Medium 13); any other refusal is raised."""
+        if not isinstance(stored, dict) or not stored:
+            raise OmadaApiError(f"The controller's {what} could not be read; nothing was sent")
+        if fallback_key is not None and self._endpoint_unsupported(fallback_key):
+            return _NEW_FORM_UNSERVED
+        try:
+            result = await send(_merged_settings(stored, change))
+        except OmadaUnsupportedEndpointError as exc:
+            if fallback_key is None or not self._write_unserved(fallback_key, exc):
+                raise
+            return _NEW_FORM_UNSERVED
+        self._invalidate_on_write()
+        after = await read_back()
+        unkept = sorted(
+            key
+            for key, value in change.items()
+            if (secrets_read_back or not any(word in key.lower() for word in _UNREAD_SECRET_WORDS))
+            and not _setting_kept(after.get(key) if isinstance(after, dict) else None, value)
+        )
+        if unkept:
+            raise OmadaApiError(
+                f"The controller answered the {what} write but did not keep: {', '.join(unkept)}"
+            )
+        return result
+
+    async def _write_older_form(
+        self, endpoint: str, method: str, path: str, config: dict[str, Any], what: str
+    ) -> Any:
+        """The caller's body at the path firmware before 6.3 used, unless a write of this
+        method there was answered -1600. Only -1600 is remembered, under the write's own
+        method: an HTTP 404 can name a stale object, and a refused change says nothing
+        of a create. The older read's memory (``endpoint``) is not consulted: a list GET
+        answered HTTP 404 is remembered too, and it stopped every later older write on
+        the controller until the process restarted (rows 117, 119)."""
+        write_key = f"{endpoint}_write_{method.lower()}"
+        if self._endpoint_unsupported(write_key):
+            raise OmadaUnsupportedEndpointError(
+                f"this controller firmware serves no known endpoint for {what}",
+                adapter_id="omada",
+            )
+        try:
+            result = await self._request(method, path, json_data=config)
+        except OmadaUnsupportedEndpointError as exc:
+            if exc.omada_error_code == OMADA_ERROR_UNSUPPORTED_PATH:
+                self._mark_endpoint_unsupported(write_key, exc)
+            raise
         self._invalidate_on_write()
         return result
 

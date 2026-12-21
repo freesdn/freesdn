@@ -116,7 +116,8 @@
       "agentStatus": "Estado del agente",
       "noAgentsDeployed": "Sin agentes implementados",
       "deviceHealthSummary": "Resumen del estado de los dispositivos",
-      "devicesOnlineRatio": "{{online}} de {{total}} dispositivos en línea"
+      "devicesOnlineRatio": "{{online}} de {{total}} dispositivos en línea",
+      "devicesOnlineRatio_one": "{{online}} de {{total}} dispositivo en línea"
     },
     "devices": {
       "titleAt": "Dispositivos en {{name}}",
@@ -193,7 +194,7 @@
       "lastHealthCheck": "Última comprobación de estado",
       "advertisedSubnets": "Subredes anunciadas",
       "noVpnTitle": "Sin VPN configurada",
-      "noVpnDesc": "Configura una conexión VPN para llegar a los dispositivos de la red local de este sitio. FreeSDN admite Tailscale, WireGuard, OpenVPN, Netbird, ZeroTier e IPsec.",
+      "noVpnDesc": "Configura una conexión VPN para llegar a los dispositivos de la red local de este sitio. FreeSDN admite Tailscale, WireGuard, OpenVPN, NetBird, ZeroTier e IPsec.",
       "connectViaBrain": "Conectar vía Brain",
       "manualSetup": "Configuración manual",
       "vpnEnabled": "VPN habilitada",
@@ -201,14 +202,14 @@
       "loadFailedTitle": "Error al cargar la configuración de VPN",
       "loadFailedDesc": "Verifica que la API de VPN sea accesible y luego intenta actualizar.",
       "preflight": {
-        "checking": "Comprobando conectividad VPN...",
+        "checking": "Comprobando conectividad VPN…",
         "directAccess": "Acceso directo (sin VPN)",
-        "skipped": "omitido",
+        "skipped": "Omitido",
         "connected": "VPN conectada",
-        "connectedWithLatency": "VPN conectada ({{ms}}ms)",
-        "active": "activa",
-        "unreachable": "VPN inaccesible · revisa la configuración de VPN",
-        "unreachableBadge": "inaccesible"
+        "connectedWithLatency": "VPN conectada ({{ms}})",
+        "active": "Activa",
+        "unreachable": "VPN inaccesible: revisa la configuración de VPN",
+        "unreachableBadge": "Inaccesible"
       },
       "brain": {
         "title": "Conectar vía Brain (puerta de enlace)",
@@ -490,6 +491,7 @@
     },
     "errors": {
       "loadFailed": "No se pudieron cargar los sitios"
-    }
+    },
+    "tableItemName": "sitios"
   }
 }

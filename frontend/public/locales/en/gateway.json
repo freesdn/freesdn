@@ -13,19 +13,13 @@
       "up": "Up",
       "down": "Down"
     },
-    "time": {
-      "never": "Never",
-      "justNow": "Just now",
-      "minutesAgo": "{{n}}m ago",
-      "hoursAgo": "{{n}}h ago",
-      "daysAgo": "{{n}}d ago"
-    },
     "status": {
       "pending": "Pending",
       "executing": "Executing",
       "completed": "Completed",
       "failed": "Failed",
-      "rolledBack": "Rolled Back"
+      "rolledBack": "Rolled back",
+      "kept": "Kept"
     },
     "toast": {
       "error": "Error",
@@ -54,7 +48,23 @@
       "retractDistributionFailed": "Failed to retract distribution",
       "triggerDriftCheckFailed": "Failed to trigger drift check",
       "retryDistributionFailed": "Failed to retry distribution",
-      "rollbackDistributionFailed": "Failed to rollback distribution"
+      "rollbackDistributionFailed": "Failed to rollback distribution",
+      "rollbackStarted": "Rollback started",
+      "rollbackFailed": "The rollback could not start",
+      "distributionDone": "Distribution finished",
+      "distributionStepFailed": "A step failed. The Distribution tab lists each step.",
+      "driftCheckNone": "Drift check finished: no new drift",
+      "driftCheckFound_one": "Drift check finished: {{count}} new drift event",
+      "driftCheckFound_other": "Drift check finished: {{count}} new drift events",
+      "distributionPartial": {
+        "title": "Distribution incomplete",
+        "description": "{{distributed}} limb devices took the VLANs and keep them; {{failed}} did not: {{reasons}}",
+        "noneTook": "No limb device took the VLANs ({{failed}} failed): {{reasons}}",
+        "noReason": "no reason given",
+        "retry": "Retry failed devices",
+        "unresolved_one": "{{count}} write's answer was lost, so its limb may have the VLAN: check that limb and discard its pending change before retrying it.",
+        "unresolved_other": "{{count}} writes' answers were lost, so their limbs may have the VLAN: check those limbs and discard their pending changes before retrying them."
+      }
     },
     "tabs": {
       "dashboard": "Dashboard",
@@ -62,30 +72,30 @@
       "distribution": "Distribution",
       "drift": "Drift",
       "templates": "Templates",
-      "fwRules": "FW Rules",
+      "fwRules": "FW rules",
       "nat": "NAT",
       "vpn": "VPN",
       "interfaces": "Interfaces",
-      "dhcpLeases": "DHCP Leases",
+      "dhcpLeases": "DHCP leases",
       "reconciliation": "Reconciliation"
     },
     "dashboard": {
       "stats": {
         "canonicalVlans": "Canonical VLANs",
-        "siteRoleMaps": "Site Role Maps",
+        "siteRoleMaps": "Site role maps",
         "distributions": "Distributions",
-        "openDriftEvents": "Open Drift Events"
+        "openDriftEvents": "Open drift events"
       },
       "driftSummary": {
-        "title": "Drift Summary",
+        "title": "Drift summary",
         "description": "Configuration drift across all managed devices"
       },
       "quickActions": {
-        "title": "Quick Actions",
+        "title": "Quick actions",
         "manageVlans": "Manage VLANs",
-        "importWizard": "Import Wizard",
-        "vlanTemplates": "VLAN Templates",
-        "driftEvents": "Drift Events"
+        "importWizard": "Import wizard",
+        "vlanTemplates": "VLAN templates",
+        "driftEvents": "Drift events"
       }
     },
     "driftSummary": {
@@ -115,7 +125,7 @@
       "deleteAction": "Delete VLAN"
     },
     "vlans": {
-      "searchPlaceholder": "Search VLANs...",
+      "searchPlaceholder": "Search VLANs…",
       "createVlan": "Create VLAN"
     },
     "distColumns": {
@@ -128,11 +138,22 @@
     },
     "distActions": {
       "retry": "Retry",
-      "rollback": "Rollback"
+      "rollback": "Rollback",
+      "rollbackTitle": "Roll back this distribution?",
+      "rollbackBody": "FreeSDN removes from the devices only what this distribution created. Anything that was already there stays. The removal is recorded as a new entry in this log."
     },
     "distribution": {
-      "stepDetails": "Step Details · {{action}} {{resource}}",
-      "loadingSteps": "Loading step details..."
+      "stepDetails": "Step details · {{action}} {{resource}}",
+      "loadingSteps": "Loading step details…",
+      "created": "Created by this distribution.",
+      "alreadyExisted": "Already there; left as it was.",
+      "undoes": "Undoes: {{action}}",
+      "rollsBack": "Removes what this distribution created:",
+      "retries": "Retries the removal:",
+      "keptTitle": "Left in place",
+      "keptDescription": "The rollback did not remove these, for the reason under each.",
+      "notLoaded": "Saved on the gateway but not loaded: it is not running until the gateway reloads.",
+      "carriedNote": "From the run this retries: {{note}}"
     },
     "driftColumns": {
       "severity": "Severity",
@@ -150,15 +171,15 @@
     "drift": {
       "severityPlaceholder": "Severity",
       "resolutionPlaceholder": "Resolution",
-      "allSeverity": "All Severity",
-      "allStatus": "All Status",
-      "runDriftCheck": "Run Drift Check",
+      "allSeverity": "All severity",
+      "allStatus": "All status",
+      "runDriftCheck": "Run drift check",
       "selectSiteHint": "Select a site from the header filter to run a drift check."
     },
     "templateColumns": {
       "name": "Name",
       "vlanId": "VLAN ID",
-      "subnetTemplate": "Subnet Template",
+      "subnetTemplate": "Subnet template",
       "purpose": "Purpose",
       "dhcp": "DHCP"
     },
@@ -170,7 +191,7 @@
       "deleteAction": "Delete template"
     },
     "templates": {
-      "createTemplate": "Create Template"
+      "createTemplate": "Create template"
     },
     "fwRuleColumns": {
       "index": "#",
@@ -203,8 +224,8 @@
       "mac": "MAC"
     },
     "dhcpColumns": {
-      "ipAddress": "IP Address",
-      "macAddress": "MAC Address",
+      "ipAddress": "IP address",
+      "macAddress": "MAC address",
       "hostname": "Hostname",
       "interface": "Interface",
       "status": "Status"
@@ -215,7 +236,7 @@
       "importFromBrain": "Import from Brain",
       "distributeToLimbs": "Distribute to Limbs",
       "refresh": "Refresh",
-      "alignmentScore": "Alignment Score",
+      "alignmentScore": "Alignment score",
       "totalVlans": "Total VLANs",
       "aligned": "Aligned",
       "missing": "Missing",
@@ -229,7 +250,7 @@
       "status": "Status"
     },
     "createVlanDialog": {
-      "title": "Create Canonical VLAN",
+      "title": "Create canonical VLAN",
       "description": "Define a new VLAN to distribute across your brain/limb topology.",
       "submitLabel": "Create VLAN",
       "site": "Site",
@@ -244,30 +265,113 @@
       "gatewayIpPlaceholder": "e.g. 10.30.0.1",
       "purpose": "Purpose",
       "enableDhcp": "Enable DHCP",
-      "dhcpRangeStart": "DHCP Range Start",
+      "dhcpRangeStart": "DHCP range start",
       "dhcpRangeStartPlaceholder": "e.g. 10.30.0.100",
-      "dhcpRangeEnd": "DHCP Range End",
+      "dhcpRangeEnd": "DHCP range end",
       "dhcpRangeEndPlaceholder": "e.g. 10.30.0.254"
     },
     "createTemplateDialog": {
-      "title": "Create VLAN Template",
+      "title": "Create VLAN template",
       "description": "Templates can be applied to any site to quickly create canonical VLANs.",
-      "submitLabel": "Create Template",
+      "submitLabel": "Create template",
       "name": "Name",
-      "namePlaceholder": "e.g. Standard Guest VLAN",
+      "namePlaceholder": "e.g. Standard guest VLAN",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional description",
       "vlanId": "VLAN ID",
-      "subnetTemplate": "Subnet Template",
+      "subnetTemplate": "Subnet template",
       "subnetTemplatePlaceholder": "e.g. 10.{site}.30.0/24",
       "purpose": "Purpose",
       "enableDhcp": "Enable DHCP"
+    },
+    "enums": {
+      "purpose": {
+        "general": "General",
+        "management": "Management",
+        "guest": "Guest",
+        "iot": "IoT",
+        "voip": "VoIP",
+        "cameras": "Cameras",
+        "servers": "Servers",
+        "dmz": "DMZ"
+      },
+      "managementState": {
+        "managed": "Managed",
+        "adopted": "Adopted",
+        "monitored": "Monitored",
+        "ignored": "Ignored"
+      },
+      "severity": {
+        "critical": "Critical",
+        "warning": "Warning",
+        "info": "Info"
+      },
+      "driftType": {
+        "resource_missing": "Resource missing",
+        "resource_modified": "Resource modified",
+        "resource_added": "Resource added",
+        "suppression_violated": "Suppression violated",
+        "tag_removed": "Tag removed"
+      },
+      "resolution": {
+        "pending": "Pending",
+        "auto_fixed": "Auto-fixed",
+        "manually_fixed": "Manually fixed",
+        "accepted": "Accepted",
+        "ignored": "Ignored"
+      },
+      "action": {
+        "create": "Create",
+        "update": "Update",
+        "delete": "Delete",
+        "suppress": "Suppress",
+        "verify_reachable": "Check the device answers",
+        "verify_all": "Verify every device",
+        "create_vlan_interface": "Create VLAN interface",
+        "create_dhcp_scope": "Create DHCP scope",
+        "create_alias": "Create alias",
+        "create_vlan": "Create VLAN",
+        "suppress_dhcp": "Turn off DHCP here",
+        "delete_vlan_interface": "Remove VLAN interface",
+        "delete_dhcp_scope": "Remove DHCP scope",
+        "delete_alias": "Remove alias",
+        "delete_vlan": "Remove VLAN",
+        "manual_review": "Needs a manual check"
+      },
+      "direction": {
+        "in": "In",
+        "out": "Out"
+      },
+      "ruleAction": {
+        "pass": "Pass",
+        "block": "Block",
+        "reject": "Reject"
+      },
+      "natType": {
+        "dnat": "Destination NAT",
+        "snat": "Source NAT"
+      },
+      "leaseStatus": {
+        "active": "Active",
+        "expired": "Expired"
+      }
+    },
+    "itemNames": {
+      "vlans": "VLANs",
+      "distributions": "distributions",
+      "driftEvents": "drift events",
+      "templates": "templates",
+      "firewallRules": "firewall rules",
+      "natRules": "NAT rules",
+      "vpnTunnels": "VPN tunnels",
+      "interfaces": "interfaces",
+      "dhcpLeases": "DHCP leases"
     }
   },
   "ImportWizardPage": {
     "header": {
       "title": "Import Wizard",
-      "subtitleSession": "Session {{id}}… · Step {{step}}/6",
+      "subtitleSession": "Session {{id}}… · step {{step}}/6",
       "subtitleDefault": "Brownfield gateway configuration import"
     },
     "steps": {
@@ -276,7 +380,7 @@
         "description": "Discover gateway devices at the site"
       },
       "assignRoles": {
-        "label": "Assign Roles",
+        "label": "Assign roles",
         "description": "Designate brain and limb devices"
       },
       "scan": {
@@ -298,22 +402,22 @@
     },
     "actions": {
       "cancel": "Cancel",
-      "cancelImport": "Cancel Import",
-      "backToGateway": "Back to Gateway"
+      "cancelImport": "Cancel import",
+      "backToGateway": "Back to gateway"
     },
     "siteSelection": {
-      "title": "Start Brownfield Import",
+      "title": "Start brownfield import",
       "description": "Import existing gateway configurations. The wizard will discover devices, let you assign brain/limb roles, scan for VLANs, and create canonical resources.",
-      "selectSite": "Select Site",
-      "sitePlaceholder": "Choose a site...",
-      "discovering": "Discovering...",
-      "startImport": "Start Import",
+      "selectSite": "Select site",
+      "sitePlaceholder": "Choose a site…",
+      "discovering": "Discovering…",
+      "startImport": "Start import",
       "startError": "Failed to start import. Please check gateway connections for this site."
     },
     "assignRoles": {
-      "noDevicesTitle": "No Devices Discovered",
+      "noDevicesTitle": "No devices discovered",
       "noDevicesDescription": "No gateway connections found at this site. Add gateway connections first.",
-      "title": "Assign Device Roles",
+      "title": "Assign device roles",
       "descriptionBefore": "Designate one device as the",
       "brain": "brain",
       "descriptionMiddle": "(authoritative L3 gateway) and the rest as",
@@ -324,15 +428,15 @@
       "roleBrain": "Brain",
       "roleLimb": "Limb",
       "brainRequired": "You must assign at least one device as the brain.",
-      "scanning": "Scanning...",
-      "scanDevices": "Scan Devices"
+      "scanning": "Scanning…",
+      "scanDevices": "Scan devices"
     },
     "scanning": {
-      "title": "Scanning Devices",
-      "description": "Pulling VLANs, interfaces, DHCP pools, and DNS records from the brain device..."
+      "title": "Scanning devices",
+      "description": "Pulling VLANs, interfaces, DHCP pools, and DNS records from the brain device…"
     },
     "reconcile": {
-      "conflictsTitle": "Conflicts Detected ({{count}})",
+      "conflictsTitle": "Conflicts detected ({{count}})",
       "conflictsDescription": "These resources have conflicting configurations between brain and limb devices.",
       "conflictItem": "{{type}} · VLAN {{tag}}",
       "discoveredVlansTitle": "Discovered VLANs",
@@ -343,39 +447,40 @@
       "decisionImport": "Import",
       "decisionAdoptBrain": "Adopt Brain",
       "decisionAdoptLimb": "Adopt Limb",
-      "decisionKeepBoth": "Keep Both",
+      "decisionKeepBoth": "Keep both",
       "decisionIgnore": "Ignore",
-      "applying": "Applying...",
-      "applyVerify": "Apply & Verify"
+      "applying": "Applying…",
+      "applyVerify": "Apply & verify"
     },
     "applying": {
-      "title": "Applying Configuration",
-      "description": "Creating canonical VLANs and distributing to limb devices..."
+      "title": "Applying configuration",
+      "description": "Creating canonical VLANs and distributing to limb devices…"
     },
     "complete": {
-      "verifiedTitle": "Import Verified",
+      "verifiedTitle": "Import verified",
       "verifiedDescription": "All canonical VLANs have been successfully distributed and verified.",
-      "mismatchTitle": "Import Complete with Mismatches",
+      "mismatchTitle": "Import complete with mismatches",
       "mismatchDescription": "Some configurations could not be verified. Review the mismatches below.",
       "mismatchesTitle": "Mismatches ({{count}})",
-      "distributionRecordsTitle": "Distribution Records",
-      "distributionQueued": "{{count}} distribution(s) queued.",
+      "distributionRecordsTitle": "Distribution records",
+      "distributionQueued_one": "{{count}} distribution queued.",
+      "distributionQueued_other": "{{count}} distributions queued.",
       "distributionViewDetails": "View details on the",
       "distributionTab": "Distribution tab",
-      "viewCanonicalVlans": "View Canonical VLANs"
+      "viewCanonicalVlans": "View canonical VLANs"
     },
     "failed": {
-      "cancelledTitle": "Import Cancelled",
-      "failedTitle": "Import Failed",
+      "cancelledTitle": "Import cancelled",
+      "failedTitle": "Import failed",
       "cancelledDescription": "This import session was cancelled. No changes were made.",
       "failedDescription": "An error occurred during the import. Please try again.",
       "retry": "Retry"
     },
     "cancelDialog": {
-      "title": "Cancel Import?",
+      "title": "Cancel import?",
       "description": "This will cancel the current import session. No changes that haven't been applied will be saved. This action cannot be undone.",
-      "continue": "Continue Importing",
-      "cancelling": "Cancelling..."
+      "continue": "Continue importing",
+      "cancelling": "Cancelling…"
     }
   },
   "GatewayBulkPage": {
@@ -441,9 +546,9 @@
       }
     },
     "tabs": {
-      "speed": "Speed Test",
-      "stats": "Session Stats",
-      "active": "Active Sessions"
+      "speed": "Speed test",
+      "stats": "Session stats",
+      "active": "Active sessions"
     },
     "speedTest": {
       "title": "WAN speed test",
@@ -479,7 +584,7 @@
   },
   "GatewayFirewallPage": {
     "header": {
-      "title": "Firewall Depth",
+      "title": "Gateway Firewall",
       "description": "Inspect controller-side firewall config blobs (DMZ, UPnP, attack defense, ALG, IDS/IPS). All edits are staged, apply explicitly via Pending Changes."
     },
     "target": {
@@ -497,7 +602,7 @@
     "configCards": {
       "dmz": "DMZ",
       "upnp": "UPnP",
-      "attackDefense": "Attack Defense",
+      "attackDefense": "Attack defense",
       "alg": "ALG",
       "idsIps": "IDS / IPS",
       "loadError": "Could not load {{label}} config"
@@ -520,7 +625,9 @@
     "controller": {
       "label": "Controller",
       "placeholder": "Choose controller",
-      "empty": "No controllers configured for this site."
+      "empty": "No Omada controller for this site. These gateway pages work with Omada controllers only.",
+      "loading": "Loading controllers…",
+      "loadFailed": "Could not load the controllers."
     },
     "site": {
       "label": "Site",
@@ -616,8 +723,8 @@
     },
     "tabs": {
       "operators": "Operators",
-      "sms": "SMS Gateway",
-      "freeAuth": "Free Auth",
+      "sms": "SMS gateway",
+      "freeAuth": "Free auth",
       "pending": "Pending"
     },
     "operators": {
@@ -678,10 +785,10 @@
       }
     },
     "tabs": {
-      "topTalkers": "Top Talkers",
+      "topTalkers": "Top talkers",
       "anomalies": "Anomalies",
-      "aiSuggestions": "AI Suggestions",
-      "meshTopology": "Mesh Topology"
+      "aiSuggestions": "AI suggestions",
+      "meshTopology": "Mesh topology"
     },
     "topTalkers": {
       "title": "Top talkers",
@@ -734,11 +841,11 @@
       "description": "Profiles are per-site. Select both to load live state."
     },
     "tabs": {
-      "macGroups": "MAC Groups",
-      "domainGroups": "Domain Groups",
-      "ouiProfiles": "OUI Profiles",
-      "timeRanges": "Time Ranges",
-      "rateLimits": "Rate Limits",
+      "macGroups": "MAC groups",
+      "domainGroups": "Domain groups",
+      "ouiProfiles": "OUI profiles",
+      "timeRanges": "Time ranges",
+      "rateLimits": "Rate limits",
       "ppsk": "PPSK",
       "radius": "RADIUS",
       "ldap": "LDAP",
@@ -786,9 +893,9 @@
     "readTabs": {
       "vrrp": "VRRP",
       "bgp": "BGP",
-      "bgpNeighbors": "BGP Neighbors",
-      "ipv6Static": "IPv6 Static",
-      "routingTable": "Routing Table"
+      "bgpNeighbors": "BGP neighbors",
+      "ipv6Static": "IPv6 static",
+      "routingTable": "Routing table"
     },
     "tabs": {
       "pending": "Pending"
@@ -810,7 +917,7 @@
   },
   "GatewaySwitchAdvancedPage": {
     "header": {
-      "title": "Switch Advanced",
+      "title": "Advanced Switching",
       "description": "Inspect per-switch sFlow, mirror sessions and MSTP. All edits are staged, apply explicitly via Pending Changes."
     },
     "target": {
@@ -832,7 +939,7 @@
     },
     "tabs": {
       "sflow": "sFlow",
-      "mirror": "Mirror Sessions",
+      "mirror": "Mirror sessions",
       "mstp": "MSTP",
       "pending": "Pending"
     },
@@ -884,10 +991,10 @@
     "configLabels": {
       "smtp": "SMTP",
       "notifications": "Notifications",
-      "sslCert": "SSL Cert",
+      "sslCert": "SSL cert",
       "global": "Global",
       "maintenance": "Maintenance",
-      "cloudAccess": "Cloud Access"
+      "cloudAccess": "Cloud access"
     },
     "tabs": {
       "backups": "Backups",

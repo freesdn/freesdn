@@ -85,7 +85,29 @@ NOT_A_REQUEST_RETRY: dict[str, str] = {
     ),
 }
 
+#: Single loops that are not a device-request retry, pinned by their exact line in
+#: a file that is otherwise still scanned: exempting the whole file would let a
+#: later retry loop in it through unseen.
+NOT_A_REQUEST_RETRY_LOOPS: dict[tuple[str, str], str] = {
+    (
+        "opnsense/adapter.py",
+        "for attempt in range(_IDS_SETTLE_READS if until else 1):",
+    ): (
+        "IDS settle poll (decfd671b): re-reads Suricata's status, a GET, until the "
+        "applied settings show; the settings write before it is sent once."
+    ),
+}
+
 RETRY_LOOP = re.compile(r"for attempt in range\(|while attempt\b")
+
+
+def _unpinned_loops(rel: str, src: str) -> list[str]:
+    pinned = {line for (file, line) in NOT_A_REQUEST_RETRY_LOOPS if file == rel}
+    return [
+        line.strip()
+        for line in src.splitlines()
+        if RETRY_LOOP.search(line) and line.strip() not in pinned
+    ]
 
 
 def _transport_files_with_retry_loops() -> list[Path]:
@@ -95,7 +117,7 @@ def _transport_files_with_retry_loops() -> list[Path]:
             src = path.read_text(encoding="utf-8")
         except OSError:  # pragma: no cover
             continue
-        if RETRY_LOOP.search(src):
+        if _unpinned_loops(_rel(path), src):
             out.append(path)
     return out
 
@@ -127,8 +149,7 @@ def test_no_transport_retry_loop_is_unaccounted_for() -> None:
         "Adapter transport(s) with a retry loop that is neither guarded nor "
         "documented as exempt. An unguarded loop will replay a mutation the "
         "device may already have applied -- bound it by method (see "
-        "proxmox/client.py) and add it to GUARDED_TRANSPORTS:\n  "
-        + "\n  ".join(unaccounted)
+        "proxmox/client.py) and add it to GUARDED_TRANSPORTS:\n  " + "\n  ".join(unaccounted)
     )
 
 
@@ -150,3 +171,16 @@ def test_exemptions_still_exist_and_are_explained() -> None:
     for rel, reason in NOT_A_REQUEST_RETRY.items():
         assert (ADAPTERS_DIR / rel).exists(), f"{rel} is exempt but no longer exists"
         assert len(reason) > 40, f"{rel}: exemption needs a real reason"
+    for (rel, line), reason in NOT_A_REQUEST_RETRY_LOOPS.items():
+        src = (ADAPTERS_DIR / rel).read_text(encoding="utf-8")
+        assert line in {s.strip() for s in src.splitlines()}, (
+            f"{rel}: the pinned loop {line!r} is gone; drop its exemption"
+        )
+        assert len(reason) > 40, f"{rel}: exemption needs a real reason"
+
+
+def test_a_pinned_loop_does_not_exempt_another_loop_in_its_file() -> None:
+    [(rel, line)] = NOT_A_REQUEST_RETRY_LOOPS
+    assert _unpinned_loops(rel, f"    {line}\n") == []
+    later = "        for attempt in range(3):"
+    assert _unpinned_loops(rel, f"    {line}\n{later}\n") == [later.strip()]

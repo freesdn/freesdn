@@ -16,18 +16,18 @@ interface TopIssuesPanelProps {
 }
 
 function scoreColor(score: number): string {
-  if (score >= 90) return 'text-green-500';
-  if (score >= 70) return 'text-amber-500';
-  if (score >= 50) return 'text-orange-500';
-  return 'text-red-500';
+  if (score >= 90) return 'text-success';
+  if (score >= 70) return 'text-warning';
+  if (score >= 50) return 'text-degraded';
+  return 'text-destructive';
 }
 
 function componentBadgeColor(score: number | null, name: string | null): string {
   if (score == null || name == null) return 'text-muted-foreground';
-  if (score >= 90) return 'bg-green-500/10 text-green-500 border-green-500/20';
-  if (score >= 70) return 'bg-amber-500/10 text-amber-500 border-amber-500/20';
-  if (score >= 50) return 'bg-orange-500/10 text-orange-500 border-orange-500/20';
-  return 'bg-red-500/10 text-red-500 border-red-500/20';
+  if (score >= 90) return 'bg-success/10 text-success border-success/20';
+  if (score >= 70) return 'bg-warning/10 text-warning border-warning/20';
+  if (score >= 50) return 'bg-degraded/10 text-degraded border-degraded/20';
+  return 'bg-destructive/10 text-destructive border-destructive/20';
 }
 
 export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
@@ -86,7 +86,7 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
                 <div className="flex flex-wrap items-center gap-3 sm:ml-3 sm:shrink-0">
                   <Badge variant="outline" className={componentBadgeColor(issue.worst_component_score, issue.worst_component)}>
                     {issue.worst_component == null || issue.worst_component_score == null
-                      ? 'N/A'
+                      ? t('common:Value.notAvailable')
                       : `${issue.worst_component}: ${issue.worst_component_score}`}
                   </Badge>
                   <span className={cn('text-lg font-bold tabular-nums', scoreColor(issue.health_score))}>

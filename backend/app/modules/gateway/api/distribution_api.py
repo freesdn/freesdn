@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.models import DistributionStatus
 from app.modules.gateway.schemas import (
@@ -35,20 +36,7 @@ from app.modules.gateway.services.role_map_service import RoleMapService
 
 router = APIRouter(prefix="/distribution", tags=["Gateway Distribution"])
 
-# 26.12.0: a rollback removes the VLAN by its number and name, not what the
-# distribution created, so it could remove configuration that was there before
-# or that sits on a device replaced since. Paused until it removes only what the
-# distribution's own steps created.
-ROLLBACK_PAUSED = (
-    "Rolling back a VLAN distribution from FreeSDN is paused in this release: a "
-    "rollback removes the VLAN by its number and name, so it could also remove "
-    "configuration the distribution did not create. Nothing was removed. Remove the "
-    "VLAN on the devices themselves"
-)
-RETRY_REMOVAL_PAUSED = (
-    "Retrying a VLAN removal is paused in this release: a retry distributes the "
-    "VLAN again. Nothing was written"
-)
+RETRY_NOT_A_DISTRIBUTION = "Only a distribution or a rollback can be retried. Nothing was written"
 RETRY_NOT_FAILED = "Only a failed distribution can be retried. Nothing was written"
 
 
@@ -167,9 +155,9 @@ async def trigger_distribution(
         )
         return DistributionResponse.model_validate(record)
     except DistributionLockError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
     except DistributionError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc)))
 
 
 # ── POST  /gateway/distribution/{record_id}/retry ───────────────────────
@@ -189,8 +177,17 @@ async def retry_distribution(
     if record is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Distribution not found")
     assert_can_access_site(current_user, record.site_id, detail="Distribution not found")
+    if record.action == "delete":
+        # A failed rollback is retried as a removal of what is still left.
+        try:
+            undo = await svc.retry_removal(record, triggered_by=current_user.id)
+        except DistributionLockError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        except DistributionError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc)))
+        return DistributionResponse.model_validate(undo)
     if record.action != "create":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, RETRY_REMOVAL_PAUSED)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, RETRY_NOT_A_DISTRIBUTION)
     if record.status != DistributionStatus.FAILED:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, RETRY_NOT_FAILED)
     try:
@@ -205,10 +202,11 @@ async def retry_distribution(
             vlan=vlan,
             role_map=role_map,
             triggered_by=current_user.id,
+            retries=record,
         )
         return DistributionResponse.model_validate(new_record)
     except (DistributionLockError, DistributionError) as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
 
 
 # ── POST  /gateway/distribution/{record_id}/rollback ────────────────────
@@ -220,10 +218,23 @@ async def rollback_distribution(
     current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.distribute"))],
     svc: Annotated[DistributionService, Depends(_svc)],
 ):
-    """Rollback (retract) a completed distribution: paused in 26.12.0."""
+    """Undo a VLAN distribution: remove what its own steps created, nothing else.
+
+    Paused in 26.12.0 (the old rollback removed the VLAN by its number and name);
+    since 27.01 the undo is built from the distribution's step results and runs as
+    a new removal record, which this answers with (``DistributionService.
+    rollback_distribution``). Its step results say what was removed and what was
+    left in place, and why.
+    """
     org_id = _org_id(current_user)
     record = await svc.get_distribution(record_id, org_id=org_id)
     if record is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Distribution not found")
     assert_can_access_site(current_user, record.site_id, detail="Distribution not found")
-    raise HTTPException(status.HTTP_400_BAD_REQUEST, ROLLBACK_PAUSED)
+    try:
+        undo = await svc.rollback_distribution(record, triggered_by=current_user.id)
+    except DistributionLockError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+    except DistributionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc)))
+    return DistributionResponse.model_validate(undo)

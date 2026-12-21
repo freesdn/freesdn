@@ -4,6 +4,7 @@
  * FreeSDN - Setup Wizard: Controllers Step
  * Includes site-binding step for mapping Omada sites to FreeSdn sites.
  */
+import { distinctLabel } from '@/lib/distinctLabel';
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type ControllerType, type ControllerAddRequest, type ControllerTestResult } from '@/lib/setup-api';
@@ -16,6 +17,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
+import { vendorLabel } from '@/components/ui/type-badge';
 import { 
   Loader2, 
   Network,
@@ -351,7 +353,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                   className="flex items-center justify-between p-3 rounded-lg bg-accent/50"
                 >
                   <div className="flex items-center gap-3">
-                    <CheckCircle2 className="h-5 w-5 text-green-500" />
+                    <CheckCircle2 className="h-5 w-5 text-success" />
                     <div>
                       <p className="font-medium">{controller.name}</p>
                       <p className="text-sm text-muted-foreground">{controller.host}</p>
@@ -400,7 +402,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                       value={formData.adapter_id}
                       onValueChange={(value) => handleChange('adapter_id', value)}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-required="true" aria-label={t('ControllersStep.fields.controllerType')}>
                         <SelectValue placeholder={t('ControllersStep.fields.controllerTypePlaceholder')} />
                       </SelectTrigger>
                       <SelectContent>
@@ -408,7 +410,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                           <SelectItem key={type.adapter_id} value={type.adapter_id}>
                             <div className="flex flex-col">
                               <span>{type.name}</span>
-                              <span className="text-xs text-muted-foreground">{type.vendor}</span>
+                              <span className="text-xs text-muted-foreground">{vendorLabel(type.vendor)}</span>
                             </div>
                           </SelectItem>
                         ))}
@@ -437,6 +439,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                           {t('ControllersStep.fields.modeLocal')}
                         </button>
                         <button
+                          aria-pressed={isCloudMode}
                           type="button"
                           className={`flex items-center justify-center gap-2 rounded-md border p-3 text-sm transition-colors ${
                             isCloudMode
@@ -460,6 +463,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                   <div className="space-y-2">
                     <Label htmlFor="name">{t('ControllersStep.fields.displayName')}</Label>
                     <Input
+                      aria-required="true"
                       id="name"
                       placeholder={t('ControllersStep.fields.displayNamePlaceholder')}
                       value={formData.name}
@@ -472,7 +476,8 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                     <>
                       <div className="space-y-2">
                         <Label htmlFor="host">{t('ControllersStep.fields.host')}</Label>
-                        <Input
+                        <Input inputMode="url" verbatim
+                          aria-required="true"
                           id="host"
                           placeholder="https://192.168.1.1:8043"
                           value={formData.host}
@@ -484,6 +489,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         <div className="space-y-2">
                           <Label htmlFor="username">{t('ControllersStep.fields.username')}</Label>
                           <Input
+                            aria-required="true"
                             id="username"
                             placeholder={t('ControllersStep.fields.usernamePlaceholder')}
                             value={formData.username}
@@ -493,8 +499,10 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         <div className="space-y-2">
                           <Label htmlFor="password">{t('ControllersStep.fields.password')}</Label>
                           <Input
+                            aria-required="true"
                             id="password"
                             type="password"
+                            autoComplete="new-password"
                             placeholder="••••••••"
                             value={formData.password}
                             onChange={(e) => handleChange('password', e.target.value)}
@@ -513,7 +521,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                           value={formData.cloud_region || ''}
                           onValueChange={(value) => handleChange('cloud_region', value)}
                         >
-                          <SelectTrigger>
+                          <SelectTrigger id="cloud_region" aria-required="true" aria-label={t('ControllersStep.fields.cloudRegion')}>
                             <SelectValue placeholder={t('ControllersStep.fields.cloudRegionPlaceholder')} />
                           </SelectTrigger>
                           <SelectContent>
@@ -527,6 +535,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                       <div className="space-y-2">
                         <Label htmlFor="client_id">{t('ControllersStep.fields.clientId')}</Label>
                         <Input
+                          aria-required="true"
                           id="client_id"
                           placeholder={t('ControllersStep.fields.clientIdPlaceholder')}
                           value={formData.client_id || ''}
@@ -537,8 +546,10 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                       <div className="space-y-2">
                         <Label htmlFor="client_secret">{t('ControllersStep.fields.clientSecret')}</Label>
                         <Input
+                          aria-required="true"
                           id="client_secret"
                           type="password"
+                          autoComplete="new-password"
                           placeholder="••••••••"
                           value={formData.client_secret || ''}
                           onChange={(e) => handleChange('client_secret', e.target.value)}
@@ -548,6 +559,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                       <div className="space-y-2">
                         <Label htmlFor="omada_id">{t('ControllersStep.fields.omadaId')}</Label>
                         <Input
+                          aria-required="true"
                           id="omada_id"
                           placeholder={t('ControllersStep.fields.omadaIdPlaceholder')}
                           value={formData.omada_id || ''}
@@ -588,16 +600,16 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                   {testResult && (
                     <div className={`p-3 rounded-lg ${
                       testResult.success 
-                        ? 'bg-green-500/10 border border-green-500/20' 
+                        ? 'bg-success/10 border border-success/20' 
                         : 'bg-destructive/10 border border-destructive/20'
                     }`}>
                       <div className="flex items-center gap-2">
                         {testResult.success ? (
-                          <CheckCircle2 className="h-5 w-5 text-green-500" />
+                          <CheckCircle2 className="h-5 w-5 text-success" />
                         ) : (
                           <XCircle className="h-5 w-5 text-destructive" />
                         )}
-                        <span className={testResult.success ? 'text-green-600 dark:text-green-400' : 'text-destructive'}>
+                        <span className={testResult.success ? 'text-success' : 'text-destructive'}>
                           {testResult.success
                             ? t('ControllersStep.testSuccess', { count: testResult.devices_found })
                             : testResult.error}
@@ -670,13 +682,13 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         <div className="flex items-center gap-2">
                           <MapPin className="h-4 w-4 text-primary" />
                           <span className="font-medium text-sm">{rs.name}</span>
-                          <span className="text-xs text-muted-foreground">({rs.id})</span>
+                          {distinctLabel(rs.name, rs.id) && <span className="text-xs text-muted-foreground">({rs.id})</span>}
                         </div>
                         <Select
                           value={formData.site_mappings?.[rs.id] || '__skip__'}
                           onValueChange={(value) => handleSiteMappingChange(rs.id, value === '__skip__' ? '' : value)}
                         >
-                          <SelectTrigger className="h-9">
+                          <SelectTrigger aria-label={t('common:filterLabels.site')} className="h-9">
                             <SelectValue placeholder={t('ControllersStep.binding.selectSitePlaceholder')} />
                           </SelectTrigger>
                           <SelectContent>

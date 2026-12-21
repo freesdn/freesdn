@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from app.adapters.unifi import UniFiAdapter
@@ -62,8 +62,6 @@ async def get_controller_info(
 ) -> UniFiControllerInfo:
     try:
         info = await adapter.get_controller_info()
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiControllerInfo(**info)
@@ -85,8 +83,6 @@ async def get_sysinfo(
 ) -> UniFiSysinfoResponse:
     try:
         info = await adapter.get_sysinfo(site)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiSysinfoResponse(site=site, sysinfo=info)
@@ -109,8 +105,6 @@ async def list_alerts(
 ) -> UniFiAlertsResponse:
     try:
         alerts = await adapter.list_alerts(site, limit=limit)
-    except Exception as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
     finally:
         await adapter.disconnect()
     return UniFiAlertsResponse(site=site, alerts=alerts, count=len(alerts))

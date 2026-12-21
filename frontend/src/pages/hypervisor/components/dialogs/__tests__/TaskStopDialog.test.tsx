@@ -6,10 +6,12 @@ import userEvent from '@testing-library/user-event';
 import { AxiosHeaders } from 'axios';
 import { TaskStopDialog } from '../TaskStopDialog';
 import { hypervisorApi } from '@/lib/api';
+import { listChangesForGateway } from '@/lib/api/pendingChanges';
 import { useUIStore } from '@/stores';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
 vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewTaskStop: vi.fn(), stopTask: vi.fn() } }));
+vi.mock('@/lib/api/pendingChanges', () => ({ listChangesForGateway: vi.fn() }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 const target = { controllerId: 'controller', node: 'pve1', upid: 'UPID:pve1:00001234:00ABCDEF:00000000:qmstart:101:root@pam!audit:' };
 const review = { expected_digest: 'a'.repeat(64), snapshot: { node: target.node, upid: target.upid, task_type: 'qmstart', status: 'running' as const }, warnings: [] };
@@ -28,6 +30,29 @@ async function confirm(user: ReturnType<typeof userEvent.setup>) {
   await user.type(await screen.findByLabelText('Type the node name to confirm: pve1'), 'pve1');
 }
 describe('reviewed task termination', () => {
+  it('a 202 whose change failed stays open, says why and is not tracked as done', async () => {
+    const reason = 'Proxmox refused this and wrote nothing: the configuration changed since FreeSDN read it. Read it again and review the change again.';
+    vi.mocked(hypervisorApi.stopTask).mockResolvedValue(ok({ node: 'pve1', upid: target.upid, request_id: 'request', change_id: 'change-3', status: 'failed', provider_task: null, message: 'Recorded' }));
+    vi.mocked(listChangesForGateway).mockResolvedValue([{ id: 'change-3', failure_reason: reason }] as never);
+    const { user, onTracked } = setup();
+    await confirm(user);
+    const submit = screen.getByRole('button', { name: 'Submit tracked stop request' });
+    await user.click(submit);
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.getByText('This change failed.')).toBeInTheDocument();
+    expect(onTracked).not.toHaveBeenCalled();
+    expect(submit).toBeDisabled();
+  });
+  it('shows the reason the receipt carries without reading the change list', async () => {
+    const reason = 'FreeSDN refused this: the task already ended.';
+    vi.mocked(hypervisorApi.stopTask).mockResolvedValue(ok({ node: 'pve1', upid: target.upid, request_id: 'request', change_id: 'change-4', status: 'failed', failure_reason: reason, provider_task: null, message: 'Recorded' }));
+    const { user, onTracked } = setup();
+    await confirm(user);
+    await user.click(screen.getByRole('button', { name: 'Submit tracked stop request' }));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(listChangesForGateway).not.toHaveBeenCalled();
+    expect(onTracked).not.toHaveBeenCalled();
+  });
   it('requires review and typed confirmation and tracks the receipt', async () => {
     vi.mocked(hypervisorApi.stopTask).mockResolvedValue(ok({ node: 'pve1', upid: target.upid, request_id: 'request', change_id: 'receipt', status: 'applied', provider_task: { status: 'pending' }, message: 'Recorded' }));
     const { user, onTracked } = setup();

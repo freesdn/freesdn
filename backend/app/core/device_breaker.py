@@ -282,6 +282,11 @@ def nvr_key(nvr_id: Any) -> str:
     return f"nvr:{nvr_id}"
 
 
+def camera_key(camera_id: Any) -> str:
+    """A camera polled on its own (no NVR); it shares ``nvr_breaker``'s settings."""
+    return f"camera:{camera_id}"
+
+
 def phone_key(phone_id: Any) -> str:
     return f"phone:{phone_id}"
 

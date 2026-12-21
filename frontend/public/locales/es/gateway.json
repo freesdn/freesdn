@@ -13,19 +13,13 @@
       "up": "Activo",
       "down": "Inactivo"
     },
-    "time": {
-      "never": "Nunca",
-      "justNow": "Justo ahora",
-      "minutesAgo": "hace {{n}} min",
-      "hoursAgo": "hace {{n}} h",
-      "daysAgo": "hace {{n}} d"
-    },
     "status": {
       "pending": "Pendiente",
       "executing": "Ejecutando",
       "completed": "Completado",
       "failed": "Fallido",
-      "rolledBack": "Revertido"
+      "rolledBack": "Revertido",
+      "kept": "Conservado"
     },
     "toast": {
       "error": "Error",
@@ -54,7 +48,24 @@
       "retractDistributionFailed": "No se pudo retirar la distribución",
       "triggerDriftCheckFailed": "No se pudo iniciar la verificación de desviación",
       "retryDistributionFailed": "No se pudo reintentar la distribución",
-      "rollbackDistributionFailed": "No se pudo revertir la distribución"
+      "rollbackDistributionFailed": "No se pudo revertir la distribución",
+      "rollbackStarted": "Reversión iniciada",
+      "rollbackFailed": "No se pudo iniciar la reversión",
+      "distributionDone": "Distribución terminada",
+      "distributionStepFailed": "Un paso falló. La pestaña Distribución muestra cada paso.",
+      "driftCheckNone": "Comprobación de desviaciones terminada: ninguna desviación nueva",
+      "driftCheckFound_one": "Comprobación de desviaciones terminada: {{count}} desviación nueva",
+      "driftCheckFound_other": "Comprobación de desviaciones terminada: {{count}} desviaciones nuevas",
+      "distributionPartial": {
+        "title": "Distribución incompleta",
+        "description": "{{distributed}} dispositivos extremidad recibieron las VLAN y las conservan; {{failed}} no: {{reasons}}",
+        "noneTook": "Ningún dispositivo extremidad recibió las VLAN ({{failed}} fallaron): {{reasons}}",
+        "noReason": "sin motivo indicado",
+        "retry": "Reintentar los dispositivos fallidos",
+        "unresolved_one": "Se perdió la respuesta de {{count}} escritura, así que su dispositivo puede tener la VLAN: compruébalo y descarta su cambio pendiente antes de reintentarlo.",
+        "unresolved_many": "Se perdieron las respuestas de {{count}} escrituras, así que sus dispositivos pueden tener la VLAN: compruébalos y descarta sus cambios pendientes antes de reintentarlos.",
+        "unresolved_other": "Se perdieron las respuestas de {{count}} escrituras, así que sus dispositivos pueden tener la VLAN: compruébalos y descarta sus cambios pendientes antes de reintentarlos."
+      }
     },
     "tabs": {
       "dashboard": "Panel",
@@ -115,7 +126,7 @@
       "deleteAction": "Eliminar VLAN"
     },
     "vlans": {
-      "searchPlaceholder": "Buscar VLAN...",
+      "searchPlaceholder": "Buscar VLAN…",
       "createVlan": "Crear VLAN"
     },
     "distColumns": {
@@ -128,11 +139,22 @@
     },
     "distActions": {
       "retry": "Reintentar",
-      "rollback": "Revertir"
+      "rollback": "Revertir",
+      "rollbackTitle": "¿Revertir esta distribución?",
+      "rollbackBody": "FreeSDN quita de los dispositivos solo lo que creó esta distribución. Lo que ya existía se queda. La eliminación queda registrada como una entrada nueva en este registro."
     },
     "distribution": {
       "stepDetails": "Detalles del paso · {{action}} {{resource}}",
-      "loadingSteps": "Cargando detalles de los pasos..."
+      "loadingSteps": "Cargando detalles de los pasos…",
+      "created": "Creado por esta distribución.",
+      "alreadyExisted": "Ya existía; se dejó como estaba.",
+      "undoes": "Deshace: {{action}}",
+      "rollsBack": "Quita lo que creó esta distribución:",
+      "retries": "Reintenta la eliminación:",
+      "keptTitle": "Conservado en su sitio",
+      "keptDescription": "La reversión no quitó estos elementos, por el motivo indicado en cada uno.",
+      "notLoaded": "Guardado en la puerta de enlace pero no cargado: no funciona hasta que la puerta de enlace se recargue.",
+      "carriedNote": "De la ejecución que esto reintenta: {{note}}"
     },
     "driftColumns": {
       "severity": "Gravedad",
@@ -262,6 +284,89 @@
       "subnetTemplatePlaceholder": "p. ej. 10.{site}.30.0/24",
       "purpose": "Propósito",
       "enableDhcp": "Habilitar DHCP"
+    },
+    "enums": {
+      "purpose": {
+        "general": "General",
+        "management": "Gestión",
+        "guest": "Invitados",
+        "iot": "IoT",
+        "voip": "VoIP",
+        "cameras": "Cámaras",
+        "servers": "Servidores",
+        "dmz": "DMZ"
+      },
+      "managementState": {
+        "managed": "Gestionada",
+        "adopted": "Adoptada",
+        "monitored": "Supervisada",
+        "ignored": "Ignorada"
+      },
+      "severity": {
+        "critical": "Crítica",
+        "warning": "Advertencia",
+        "info": "Información"
+      },
+      "driftType": {
+        "resource_missing": "Recurso ausente",
+        "resource_modified": "Recurso modificado",
+        "resource_added": "Recurso añadido",
+        "suppression_violated": "Supresión incumplida",
+        "tag_removed": "Etiqueta eliminada"
+      },
+      "resolution": {
+        "pending": "Pendiente",
+        "auto_fixed": "Corregida automáticamente",
+        "manually_fixed": "Corregida manualmente",
+        "accepted": "Aceptada",
+        "ignored": "Ignorada"
+      },
+      "action": {
+        "create": "Crear",
+        "update": "Actualizar",
+        "delete": "Eliminar",
+        "suppress": "Suprimir",
+        "verify_reachable": "Comprobar que el dispositivo responde",
+        "verify_all": "Verificar todos los dispositivos",
+        "create_vlan_interface": "Crear interfaz VLAN",
+        "create_dhcp_scope": "Crear ámbito DHCP",
+        "create_alias": "Crear alias",
+        "create_vlan": "Crear VLAN",
+        "suppress_dhcp": "Desactivar DHCP aquí",
+        "delete_vlan_interface": "Quitar interfaz VLAN",
+        "delete_dhcp_scope": "Quitar ámbito DHCP",
+        "delete_alias": "Quitar alias",
+        "delete_vlan": "Quitar VLAN",
+        "manual_review": "Requiere revisión manual"
+      },
+      "direction": {
+        "in": "Entrada",
+        "out": "Salida"
+      },
+      "ruleAction": {
+        "pass": "Permitir",
+        "block": "Bloquear",
+        "reject": "Rechazar"
+      },
+      "natType": {
+        "dnat": "NAT de destino",
+        "snat": "NAT de origen"
+      },
+      "leaseStatus": {
+        "active": "Activa",
+        "expired": "Caducada"
+      }
+    },
+    "itemNames": {
+      "vlans": "VLAN",
+      "distributions": "distribuciones",
+      "driftEvents": "eventos de deriva",
+      "templates": "plantillas",
+      "firewallRules": "reglas de firewall",
+      "natRules": "reglas NAT",
+      "vpnTunnels": "túneles VPN",
+      "interfaces": "interfaces",
+      "dhcpLeases": "concesiones DHCP"
     }
   },
   "ImportWizardPage": {
@@ -305,8 +410,8 @@
       "title": "Iniciar importación de configuración existente",
       "description": "Importa configuraciones de puerta de enlace existentes. El asistente descubrirá dispositivos, te permitirá asignar roles cerebro/extremidad, escaneará VLAN y creará recursos canónicos.",
       "selectSite": "Seleccionar sitio",
-      "sitePlaceholder": "Elige un sitio...",
-      "discovering": "Descubriendo...",
+      "sitePlaceholder": "Elige un sitio…",
+      "discovering": "Descubriendo…",
       "startImport": "Iniciar importación",
       "startError": "No se pudo iniciar la importación. Comprueba las conexiones de la puerta de enlace de este sitio."
     },
@@ -324,12 +429,12 @@
       "roleBrain": "Cerebro",
       "roleLimb": "Extremidad",
       "brainRequired": "Debes asignar al menos un dispositivo como cerebro.",
-      "scanning": "Escaneando...",
+      "scanning": "Escaneando…",
       "scanDevices": "Escanear dispositivos"
     },
     "scanning": {
       "title": "Escaneando dispositivos",
-      "description": "Obteniendo VLAN, interfaces, grupos DHCP y registros DNS del dispositivo cerebro..."
+      "description": "Obteniendo VLAN, interfaces, grupos DHCP y registros DNS del dispositivo cerebro…"
     },
     "reconcile": {
       "conflictsTitle": "Conflictos detectados ({{count}})",
@@ -345,12 +450,12 @@
       "decisionAdoptLimb": "Adoptar extremidad",
       "decisionKeepBoth": "Mantener ambos",
       "decisionIgnore": "Ignorar",
-      "applying": "Aplicando...",
+      "applying": "Aplicando…",
       "applyVerify": "Aplicar y verificar"
     },
     "applying": {
       "title": "Aplicando configuración",
-      "description": "Creando VLAN canónicas y distribuyéndolas a los dispositivos extremidad..."
+      "description": "Creando VLAN canónicas y distribuyéndolas a los dispositivos extremidad…"
     },
     "complete": {
       "verifiedTitle": "Importación verificada",
@@ -359,7 +464,8 @@
       "mismatchDescription": "Algunas configuraciones no se pudieron verificar. Revisa las discrepancias a continuación.",
       "mismatchesTitle": "Discrepancias ({{count}})",
       "distributionRecordsTitle": "Registros de distribución",
-      "distributionQueued": "{{count}} distribución(es) en cola.",
+      "distributionQueued_one": "{{count}} distribución en cola.",
+      "distributionQueued_other": "{{count}} distribuciónes en cola.",
       "distributionViewDetails": "Ver detalles en la",
       "distributionTab": "pestaña Distribución",
       "viewCanonicalVlans": "Ver VLAN canónicas"
@@ -375,7 +481,7 @@
       "title": "¿Cancelar importación?",
       "description": "Esto cancelará la sesión de importación actual. No se guardarán los cambios que no se hayan aplicado. Esta acción no se puede deshacer.",
       "continue": "Continuar importando",
-      "cancelling": "Cancelando..."
+      "cancelling": "Cancelando…"
     }
   },
   "GatewayBulkPage": {
@@ -479,7 +585,7 @@
   },
   "GatewayFirewallPage": {
     "header": {
-      "title": "Profundidad del firewall",
+      "title": "Firewall de gateway",
       "description": "Inspeccione los bloques de configuración del firewall del lado del controlador (DMZ, UPnP, defensa contra ataques, ALG, IDS/IPS). Todas las ediciones se preparan: aplíquelas explícitamente mediante Cambios pendientes."
     },
     "target": {
@@ -520,7 +626,9 @@
     "controller": {
       "label": "Controlador",
       "placeholder": "Elegir controlador",
-      "empty": "No hay controladores configurados para este sitio."
+      "empty": "No hay ningún controlador Omada en este sitio. Estas páginas de gateway solo funcionan con controladores Omada.",
+      "loading": "Cargando controladores…",
+      "loadFailed": "No se pudieron cargar los controladores."
     },
     "site": {
       "label": "Sitio",
@@ -810,7 +918,7 @@
   },
   "GatewaySwitchAdvancedPage": {
     "header": {
-      "title": "Conmutador avanzado",
+      "title": "Conmutación avanzada",
       "description": "Inspeccione sFlow, sesiones de duplicación y MSTP por conmutador. Todos los cambios se preparan; aplíquelos explícitamente mediante Cambios pendientes."
     },
     "target": {

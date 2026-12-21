@@ -9,11 +9,12 @@ Pydantic v2 request / response schemas for the Gateway module API.
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Shared
@@ -380,13 +381,29 @@ class DistributionRequest(BaseModel):
 
 
 class DistributionStepResult(BaseModel):
+    """One step of a distribution or a removal.
+
+    ``status`` is ``success``, ``failed`` or, in a rollback, ``kept`` (left in
+    place, ``reason`` says why). A create step says whether it made the thing
+    (``created``) or the device already had it (``already_existed``); a rollback's
+    delete names the create it undoes (``undoes``). The final ``verify_all`` step
+    names no device. A success step whose change the device saved but did not load
+    (a refused reload) lists why in ``not_loaded``; ``verify_all`` then lists them all.
+    """
+
     tier: int
-    device_id: str
+    device_id: str | None = None
     action: str
     status: str
     external_id: str | None = None
     duration_ms: int | None = None
     error: str | None = None
+    created: bool | None = None
+    already_existed: bool | None = None
+    undoes: str | None = None
+    reason: str | None = None
+    # Saved on the device, but its reload was refused: it runs after the next reload.
+    not_loaded: list[str] | None = None
 
 
 class DistributionResponse(BaseModel):
@@ -583,6 +600,17 @@ class GatewayDashboardResponse(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _stored_side(value: Any) -> Any:
+    """A rule side or NAT target stored before the sync shaped it: a vendor's plain
+    value (pfSense's ``"any"``, OPNsense's ``"wanip"``) failed the reply, and one row
+    turned the whole list into a 500 (fsdn-lab, 2026-12-19)."""
+    if value is None or value == "":
+        return {}
+    if isinstance(value, dict):
+        return value
+    return {"address": value}
+
+
 class ImportedRuleResponse(BaseModel):
     id: UUID
     external_id: str
@@ -600,6 +628,11 @@ class ImportedRuleResponse(BaseModel):
     last_synced_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("source", "destination", mode="before")
+    @classmethod
+    def _side_as_dict(cls, value: Any) -> Any:
+        return _stored_side(value)
 
 
 class ImportedRuleListResponse(PaginatedResponse):
@@ -619,6 +652,11 @@ class ImportedNATResponse(BaseModel):
     last_synced_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("source", "destination", "translation", mode="before")
+    @classmethod
+    def _side_as_dict(cls, value: Any) -> Any:
+        return _stored_side(value)
 
 
 class ImportedNATListResponse(PaginatedResponse):
@@ -757,6 +795,33 @@ class FirmwareStatusResponse(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def template_subnet(value: str) -> str:
+    """A template's subnet: CIDR, used as it is at every site the template is applied to.
+
+    The page suggested ``10.{site}.30.0/24``, but nothing fills a placeholder in: the
+    applied VLAN carried it to the brain, which took an interface with no address and
+    a DHCP scope before the run failed (fsdn-lab, 2026-12-09).
+    """
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        raise ValueError(
+            f"Invalid CIDR subnet: {value}. A template's subnet is used as it is at every "
+            "site it is applied to; placeholders are not filled in"
+        ) from None
+    return value
+
+
+def template_gateway(value: str) -> str:
+    """A template's gateway address, or "" for the subnet's first host."""
+    if value:
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            raise ValueError(f"Invalid gateway address: {value}") from None
+    return value
+
+
 class VLANTemplateCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     description: str | None = None
@@ -767,6 +832,27 @@ class VLANTemplateCreate(BaseModel):
     dhcp_enabled: bool = True
     dhcp_options: dict[str, Any] = Field(default_factory=dict)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("subnet_template")
+    @classmethod
+    def _subnet(cls, v: str) -> str:
+        return template_subnet(v)
+
+    @field_validator("gateway_ip_template")
+    @classmethod
+    def _gateway(cls, v: str) -> str:
+        return template_gateway(v)
+
+    @model_validator(mode="after")
+    def _gateway_in_subnet(self) -> VLANTemplateCreate:
+        network = ipaddress.ip_network(self.subnet_template, strict=False)
+        if self.gateway_ip_template and ipaddress.ip_address(self.gateway_ip_template) not in (
+            network
+        ):
+            raise ValueError(
+                f"Gateway {self.gateway_ip_template} is outside {self.subnet_template}"
+            )
+        return self
 
 
 class VLANTemplateUpdate(BaseModel):
@@ -779,6 +865,16 @@ class VLANTemplateUpdate(BaseModel):
     dhcp_enabled: bool | None = None
     dhcp_options: dict[str, Any] | None = None
     settings: dict[str, Any] | None = None
+
+    @field_validator("subnet_template")
+    @classmethod
+    def _subnet(cls, v: str | None) -> str | None:
+        return None if v is None else template_subnet(v)
+
+    @field_validator("gateway_ip_template")
+    @classmethod
+    def _gateway(cls, v: str | None) -> str | None:
+        return None if v is None else template_gateway(v)
 
 
 class VLANTemplateResponse(BaseModel):

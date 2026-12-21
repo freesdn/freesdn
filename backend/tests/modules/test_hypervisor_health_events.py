@@ -141,6 +141,44 @@ def test_snapshot_carries_prev_quorate_forward_when_unknown() -> None:
     assert snap["nodes"] == {"s1": "online"}
 
 
+# ── R6: a node the cluster no longer lists ──
+
+
+def test_a_node_removed_from_the_cluster_fires_offline() -> None:
+    """R6: only a node the cluster listed as offline fired; one it no longer listed
+    (removed from it) was never told to an automation on node.offline."""
+    prev = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    events = _transitions(prev, {"quorate": True, "nodes": {"pve1": "online"}}, True, _CTRL, _ORG)
+    assert [e.event_type for e in events] == ["hypervisor.node.offline"]
+    assert events[0].payload["node"] == "pve2"
+
+
+def test_a_removed_node_fires_once_and_back_in_the_cluster_fires_online() -> None:
+    prev = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    removed = {"quorate": True, "nodes": {"pve1": "online"}}
+    snap = _snapshot(True, removed, prev)
+    assert snap["nodes"] == {"pve1": "online", "pve2": "offline"}
+
+    assert _types(snap, removed) == []  # the next poll: told already
+    assert _snapshot(True, removed, snap)["nodes"] == snap["nodes"]
+
+    back = {"quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    assert _types(snap, back) == ["hypervisor.node.online"]
+    assert _snapshot(True, back, snap)["nodes"] == back["nodes"]
+
+
+def test_a_node_already_offline_when_removed_fires_nothing_more() -> None:
+    prev = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "offline"}}
+    assert _types(prev, {"quorate": True, "nodes": {"pve1": "online"}}) == []
+
+
+def test_a_reading_after_an_unreachable_spell_judges_only_what_it_lists() -> None:
+    # An unreachable snapshot keeps no nodes: nothing is taken as removed.
+    assert _types({"reachable": False}, {"quorate": True, "nodes": {"pve1": "online"}}) == [
+        "hypervisor.controller.online"
+    ]
+
+
 def test_catalog_declares_exactly_what_the_poller_emits() -> None:
     """Drift guard: every advertised hypervisor.* trigger is one the poller can
     actually fire, and vice-versa — no declared-but-never-fired events."""
@@ -156,3 +194,32 @@ def test_catalog_declares_exactly_what_the_poller_emits() -> None:
         "hypervisor.controller.online",
     }
     assert declared == emittable
+
+
+def test_a_node_missed_for_a_day_leaves_the_snapshot() -> None:
+    """12-19 review: a node its cluster stopped listing stayed offline for ever."""
+    from datetime import UTC, datetime, timedelta
+
+    prev = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    removed = {"quorate": True, "nodes": {"pve1": "online"}}
+    start = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    snap = _snapshot(True, removed, prev, start)
+    assert snap["unlisted"] == {"pve2": start.isoformat()}
+
+    later = _snapshot(True, removed, snap, start + timedelta(hours=23))
+    assert later["nodes"] == {"pve1": "online", "pve2": "offline"}
+    assert later["unlisted"] == {"pve2": start.isoformat()}  # first missed, kept
+
+    gone = _snapshot(True, removed, later, start + timedelta(hours=25))
+    assert gone["nodes"] == {"pve1": "online"} and "unlisted" not in gone
+    assert _types(gone, removed) == []
+
+
+def test_a_reading_of_another_cluster_drops_the_old_nodes_silently() -> None:
+    """The controller pointed at another cluster: each old node fired node.offline
+    and stayed in the snapshot."""
+    prev = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    other = {"quorate": True, "nodes": {"lab1": "online", "lab2": "offline"}}
+
+    assert _types(prev, other) == ["hypervisor.node.offline"]  # lab2 only
+    assert _snapshot(True, other, prev)["nodes"] == other["nodes"]

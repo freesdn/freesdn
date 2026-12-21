@@ -14,14 +14,16 @@ import {
 import { useAuthStore } from "@/stores/authStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { IntegerInput } from "@/components/ui/integer-input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
 
 const PAGE_SIZE = 25;
 const stamp = (value?: string | null) =>
-  value ? new Date(value).toLocaleString() : "-";
+  value ? formatDateTime(new Date(value)) : "-";
 const emptySchedule = (): ReportScheduleInput => ({
   name: "",
   frequency: "monthly",
@@ -357,6 +359,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                 </select>
               </label>
               <Button
+                type="submit"
                 disabled={generate.isPending || !start || !end || end <= start}
               >
                 {t("SLAReportsPanel.generate.submit")}
@@ -400,10 +403,10 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="text-xs text-muted-foreground">
-                  <th className="py-2 font-medium">
+                  <th className="py-2 pr-3 font-medium">
                     {t("SLAReportsPanel.archive.columns.report")}
                   </th>
-                  <th className="py-2 font-medium">
+                  <th className="py-2 pr-3 font-medium">
                     {t("SLAReportsPanel.archive.columns.generated")}
                   </th>
                   <th className="py-2 font-medium">
@@ -414,7 +417,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
               <tbody>
                 {reportRows.map((report) => (
                   <tr key={report.id} className="border-t">
-                    <td className="py-3">
+                    <td className="py-3 pr-3">
                       {report.title}
                       <p className="text-xs text-muted-foreground">
                         {t("SLAReportsPanel.archive.period", {
@@ -423,24 +426,26 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                         })}
                       </p>
                     </td>
-                    <td>{stamp(report.generated_at)}</td>
-                    <td>
-                      <Button
-                        variant="outline"
-                        onClick={() => void download(report)}
-                      >
-                        {t("SLAReportsPanel.archive.download", {
-                          format: report.format.toUpperCase(),
-                        })}
-                      </Button>
-                      {canWrite && (
+                    <td className="py-3 pr-3 whitespace-nowrap">{stamp(report.generated_at)}</td>
+                    <td className="py-3">
+                      <div className="flex flex-wrap gap-2">
                         <Button
-                          variant="ghost"
-                          onClick={() => setParams({ report: report.id })}
+                          variant="outline"
+                          onClick={() => void download(report)}
                         >
-                          {t("SLAReportsPanel.archive.deliveryStatus")}
+                          {t("SLAReportsPanel.archive.download", {
+                            format: report.format.toUpperCase(),
+                          })}
                         </Button>
-                      )}
+                        {canWrite && (
+                          <Button
+                            variant="ghost"
+                            onClick={() => setParams({ report: report.id })}
+                          >
+                            {t("SLAReportsPanel.archive.deliveryStatus")}
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -642,16 +647,15 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                 ) : (
                   <label className="text-sm">
                     {t("SLAReportsPanel.form.dayOfMonth")}
-                    <Input
-                      type="number"
+                    <IntegerInput
                       min={1}
                       max={31}
                       required
                       value={form.day_of_month ?? 1}
-                      onChange={(e) =>
+                      onValueChange={(n) =>
                         setForm({
                           ...form,
-                          day_of_month: Number(e.target.value),
+                          day_of_month: n,
                         })
                       }
                     />
@@ -754,7 +758,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                 </select>
               </label>
               <div className="flex gap-3">
-                <Button disabled={save.isPending}>
+                <Button type="submit" disabled={save.isPending}>
                   {editing
                     ? t("SLAReportsPanel.form.saveReapprove")
                     : t("SLAReportsPanel.form.create")}

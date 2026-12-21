@@ -24,6 +24,7 @@
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
+import { addressOk } from '@/lib/netInput';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
@@ -61,6 +62,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Badge } from '@/components/ui/badge';
+import { typeLabel } from '@/components/ui/type-badge';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { FormDialog } from '@/components/ui/form-dialog';
 import {
@@ -87,11 +89,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import { relativeTimeOrNever } from '@/lib/relativeTime';
 import { PageHeader } from '@/components/layout';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   gatewayOrchApi,
-  sitesApiV2,
+  sitePickerQuery,
   type CanonicalVLANResponse,
   type CanonicalVLANCreate,
   type DistributionResponse,
@@ -107,6 +110,15 @@ import {
   type ImportedDHCPLeaseResponse,
   type Site,
 } from '@/lib/api';
+import { formatLocale } from '@/lib/formatLocale';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { DistributionSteps } from './DistributionSteps';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { vpnTypeLabel } from '@/lib/vpnType';
+import { formatPercent } from '@/lib/number';
+import { Checkbox } from '@/components/ui/checkbox';
+import { readLimbDistribution } from './limbDistribution';
 
 // =============================================================================
 // Tab ↔ URL mapping
@@ -145,48 +157,49 @@ function resolveTabFromPath(pathname: string): string {
 
 type TFunc = (key: string, options?: Record<string, unknown>) => string;
 
-function timeAgo(t: TFunc, dateStr?: string | null): string {
-  if (!dateStr) return t('GatewayPage.time.never');
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return t('GatewayPage.time.justNow');
-  if (mins < 60) return t('GatewayPage.time.minutesAgo', { n: mins });
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return t('GatewayPage.time.hoursAgo', { n: hours });
-  const days = Math.floor(hours / 24);
-  return t('GatewayPage.time.daysAgo', { n: days });
-}
-
 function severityBadge(severity: string) {
   const map: Record<string, string> = {
-    critical: 'bg-red-500/10 text-red-500 border-red-500/20',
-    warning: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20',
-    info: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
+    critical: 'bg-destructive/10 text-destructive border-destructive/20',
+    warning: 'bg-warning/10 text-warning border-warning/20',
+    info: 'bg-info/10 text-info border-info/20',
   };
   return map[severity] || 'bg-muted text-muted-foreground';
 }
 
 function statusBadge(t: TFunc, status: string) {
   const map: Record<string, { cls: string; label: string }> = {
-    pending: { cls: 'bg-yellow-500/10 text-yellow-500', label: t('GatewayPage.status.pending') },
-    executing: { cls: 'bg-blue-500/10 text-blue-500', label: t('GatewayPage.status.executing') },
-    completed: { cls: 'bg-green-500/10 text-green-500', label: t('GatewayPage.status.completed') },
-    failed: { cls: 'bg-red-500/10 text-red-500', label: t('GatewayPage.status.failed') },
-    rolled_back: { cls: 'bg-orange-500/10 text-orange-500', label: t('GatewayPage.status.rolledBack') },
+    pending: { cls: 'bg-warning/10 text-warning', label: t('GatewayPage.status.pending') },
+    executing: { cls: 'bg-info/10 text-info', label: t('GatewayPage.status.executing') },
+    completed: { cls: 'bg-success/10 text-success', label: t('GatewayPage.status.completed') },
+    failed: { cls: 'bg-destructive/10 text-destructive', label: t('GatewayPage.status.failed') },
+    rolled_back: { cls: 'bg-warning/10 text-warning', label: t('GatewayPage.status.rolledBack') },
   };
   return map[status] || { cls: 'bg-muted text-muted-foreground', label: status };
 }
 
 function purposeBadge(purpose: string) {
+  // A colour per purpose (a category, not a state). The -400 text was written for the dark theme only: on the light
+  // card amber, cyan, green and sky read at about 2:1, so light mode takes the -700 shade.
   const map: Record<string, string> = {
     general: 'bg-muted-foreground/10 text-muted-foreground',
-    management: 'bg-purple-500/10 text-purple-400',
-    iot: 'bg-cyan-500/10 text-cyan-400',
-    guest: 'bg-amber-500/10 text-amber-400',
-    voip: 'bg-green-500/10 text-green-400',
-    security: 'bg-red-500/10 text-red-400',
+    management: 'bg-purple-500/10 text-purple-700 dark:text-purple-400',
+    iot: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
+    guest: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+    voip: 'bg-green-500/10 text-green-700 dark:text-green-400',
+    cameras: 'bg-sky-500/10 text-sky-700 dark:text-sky-400',
+    servers: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-400',
+    dmz: 'bg-red-500/10 text-red-700 dark:text-red-400',
   };
   return map[purpose] || 'bg-muted text-muted-foreground';
+}
+
+/** VLANPurpose in app/modules/gateway/models.py; the create schema rejects anything else. */
+const VLAN_PURPOSES = ['general', 'management', 'guest', 'iot', 'voip', 'cameras', 'servers', 'dmz'] as const;
+
+/** An API enum value through i18n (GatewayPage.enums.<group>.<value>); unknown values fall back to a readable label. */
+function enumLabel(t: (key: string, opts?: { defaultValue: string }) => string, group: string, value: string | null | undefined): string {
+  if (!value) return '-';
+  return t(`GatewayPage.enums.${group}.${value}`, { defaultValue: typeLabel(value) });
 }
 
 // =============================================================================
@@ -194,6 +207,8 @@ function purposeBadge(purpose: string) {
 // =============================================================================
 
 export default function GatewayPage() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('gateway');
   const location = useLocation();
   const navigate = useNavigate();
@@ -210,8 +225,8 @@ export default function GatewayPage() {
   const [showCreateTemplate, setShowCreateTemplate] = useState(false);
   const [applyingTemplate, setApplyingTemplate] = useState<VLANTemplateResponse | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [driftSeverityFilter, setDriftSeverityFilter] = useState<string>('all');
-  const [driftResolutionFilter, setDriftResolutionFilter] = useState<string>('all');
+  const [driftSeverityFilter, setDriftSeverityFilter] = useRememberedState<string>('driftSeverityFilter', 'all');
+  const [driftResolutionFilter, setDriftResolutionFilter] = useRememberedState<string>('driftResolutionFilter', 'all');
   const [expandedDistId, setExpandedDistId] = useState<string | null>(null);
 
   // Derive active tab from URL
@@ -224,13 +239,9 @@ export default function GatewayPage() {
   const siteParam = siteFilter !== 'all' ? siteFilter : undefined;
 
   // ── Sites (for VLAN create dialog) ──────────────────────────────────
-  const { data: sitesData } = useQuery({
-    queryKey: ['sites'],
-    queryFn: async () => {
-      const response = await sitesApiV2.list();
-      return response.data;
-    },
-  });
+  // The shared site-list query: one key, one fetch, one page size (the bare ['sites'] key was
+  // fetched at 20 here and at 100 on the VPN page, so the first page to load decided for all).
+  const { data: sitesData } = useQuery(sitePickerQuery);
   const sites: Site[] = sitesData?.items ?? [];
 
   // ── Dashboard ────────────────────────────────────────────────────────
@@ -246,17 +257,18 @@ export default function GatewayPage() {
     open_drift_events: 0,
   };
 
-  const { data: driftSummaryRes } = useQuery({
+  const { data: driftSummaryRes, isLoading: driftSummaryLoading } = useQuery({
     queryKey: ['gateway', 'drift-summary', siteParam],
     queryFn: () => gatewayOrchApi.getDriftSummary({ site_id: siteParam }),
     enabled: activeTab === 'dashboard' || activeTab === 'drift',
   });
+  // Until the summary answers, its counters read "-" (not six zeros that say "no drift").
   const driftSummary: DriftSummaryResponse = driftSummaryRes?.data ?? {
     total: 0, critical: 0, warning: 0, info: 0, pending: 0, resolved: 0,
   };
 
   // ── Canonical VLANs ──────────────────────────────────────────────────
-  const { data: vlansRes, isLoading: vlansLoading, isError: vlansError } = useQuery({
+  const { data: vlansRes, isLoading: vlansLoading, isError: vlansError, error: vlansLoadError, refetch: refetchVlans } = useQuery({
     queryKey: ['gateway', 'vlans', siteParam],
     queryFn: () => gatewayOrchApi.getVlans({ site_id: siteParam, limit: 200 }),
     enabled: activeTab === 'vlans',
@@ -264,7 +276,7 @@ export default function GatewayPage() {
   const vlans: CanonicalVLANResponse[] = vlansRes?.data?.items ?? [];
 
   // ── Distribution Records ─────────────────────────────────────────────
-  const { data: distRes, isLoading: distLoading, isError: distError } = useQuery({
+  const { data: distRes, isLoading: distLoading, isError: distError, error: distLoadError, refetch: refetchDist } = useQuery({
     queryKey: ['gateway', 'distribution', siteParam],
     queryFn: () => gatewayOrchApi.getDistributions({ site_id: siteParam, limit: 100 }),
     enabled: activeTab === 'distribution',
@@ -284,7 +296,7 @@ export default function GatewayPage() {
   });
 
   // ── Drift Events ─────────────────────────────────────────────────────
-  const { data: driftRes, isLoading: driftLoading, isError: driftError } = useQuery({
+  const { data: driftRes, isLoading: driftLoading, isError: driftError, error: driftLoadError, refetch: refetchDrift } = useQuery({
     queryKey: ['gateway', 'drift-events', siteParam],
     queryFn: () => gatewayOrchApi.getDriftEvents({ site_id: siteParam, limit: 100 }),
     enabled: activeTab === 'drift',
@@ -292,7 +304,7 @@ export default function GatewayPage() {
   const driftEvents: DriftEventResponse[] = driftRes?.data?.items ?? [];
 
   // ── Templates ────────────────────────────────────────────────────────
-  const { data: templatesRes, isLoading: templatesLoading, isError: templatesError } = useQuery({
+  const { data: templatesRes, isLoading: templatesLoading, isError: templatesError, error: templatesLoadError, refetch: refetchTemplates } = useQuery({
     queryKey: ['gateway', 'templates'],
     queryFn: () => gatewayOrchApi.getTemplates({ limit: 200 }),
     enabled: activeTab === 'templates',
@@ -300,35 +312,35 @@ export default function GatewayPage() {
   const templates: VLANTemplateResponse[] = templatesRes?.data?.items ?? [];
 
   // ── Imported Resources (dashboard tabs) ──────────────────────────────
-  const { data: fwRulesRes, isLoading: fwRulesLoading, isError: fwRulesError } = useQuery({
+  const { data: fwRulesRes, isLoading: fwRulesLoading, isError: fwRulesError, error: fwRulesLoadError, refetch: refetchFwRules } = useQuery({
     queryKey: ['gateway', 'firewall-rules', siteParam],
     queryFn: () => gatewayOrchApi.getFirewallRules({ site_id: siteParam }),
     enabled: activeTab === 'firewall-rules',
   });
   const fwRules: ImportedFirewallRuleResponse[] = fwRulesRes?.data?.items ?? [];
 
-  const { data: natRes, isLoading: natLoading, isError: natError } = useQuery({
+  const { data: natRes, isLoading: natLoading, isError: natError, error: natLoadError, refetch: refetchNat } = useQuery({
     queryKey: ['gateway', 'nat-rules', siteParam],
     queryFn: () => gatewayOrchApi.getNatRules({ site_id: siteParam }),
     enabled: activeTab === 'nat',
   });
   const natRules: ImportedNATRuleResponse[] = natRes?.data?.items ?? [];
 
-  const { data: vpnRes, isLoading: vpnLoading, isError: vpnError } = useQuery({
+  const { data: vpnRes, isLoading: vpnLoading, isError: vpnError, error: vpnLoadError, refetch: refetchVpn } = useQuery({
     queryKey: ['gateway', 'vpn-tunnels', siteParam],
     queryFn: () => gatewayOrchApi.getVpnTunnels({ site_id: siteParam }),
     enabled: activeTab === 'vpn',
   });
   const vpnTunnels: ImportedVPNTunnelResponse[] = vpnRes?.data?.items ?? [];
 
-  const { data: ifacesRes, isLoading: ifacesLoading, isError: ifacesError } = useQuery({
+  const { data: ifacesRes, isLoading: ifacesLoading, isError: ifacesError, error: ifacesLoadError, refetch: refetchIfaces } = useQuery({
     queryKey: ['gateway', 'interfaces', siteParam],
     queryFn: () => gatewayOrchApi.getInterfaces({ site_id: siteParam }),
     enabled: activeTab === 'interfaces',
   });
   const interfaces: ImportedInterfaceResponse[] = ifacesRes?.data?.items ?? [];
 
-  const { data: dhcpRes, isLoading: dhcpLoading, isError: dhcpError } = useQuery({
+  const { data: dhcpRes, isLoading: dhcpLoading, isError: dhcpError, error: dhcpLoadError, refetch: refetchDhcp } = useQuery({
     queryKey: ['gateway', 'dhcp-leases', siteParam],
     queryFn: () => gatewayOrchApi.getDhcpLeases({ site_id: siteParam }),
     enabled: activeTab === 'dhcp',
@@ -355,17 +367,50 @@ export default function GatewayPage() {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'alignment'] });
       toast({ title: t('GatewayPage.toast.importComplete.title'), description: t('GatewayPage.toast.importComplete.description') });
     },
-    onError: () => toast({ title: t('GatewayPage.toast.importFailed.title'), description: t('GatewayPage.toast.importFailed.description'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.importFailed.title'), description: getApiErrorMessage(err, t('GatewayPage.toast.importFailed.description')), variant: 'destructive' }),
   });
 
   const distributeToLimbsMutation = useMutation({
-    mutationFn: ({ siteId, vlanIds, dryRun }: { siteId: string; vlanIds?: number[]; dryRun?: boolean }) =>
-      gatewayOrchApi.distributeToLimbs(siteId, { vlan_ids: vlanIds, dry_run: dryRun }),
-    onSuccess: () => {
+    mutationFn: ({ siteId, vlanIds, dryRun, deviceIds }: { siteId: string; vlanIds?: number[]; dryRun?: boolean; deviceIds?: string[] }) =>
+      gatewayOrchApi.distributeToLimbs(siteId, {
+        vlan_ids: vlanIds,
+        dry_run: dryRun,
+        ...(deviceIds ? { device_ids: deviceIds } : {}),
+      }),
+    onSuccess: (res, vars) => {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'alignment'] });
-      toast({ title: t('GatewayPage.toast.distributionComplete.title'), description: t('GatewayPage.toast.distributionComplete.description') });
+      // The reply answers 200 when some limbs refused: limbs that took the VLANs keep them. Say which failed,
+      // with the reasons, and offer a retry of just those limbs when the reply names them.
+      const outcome = readLimbDistribution(res);
+      if (outcome.kind === 'complete') {
+        toast({ title: t('GatewayPage.toast.distributionComplete.title'), description: t('GatewayPage.toast.distributionComplete.description') });
+        return;
+      }
+      const reasons = outcome.errors.join('; ') || t('GatewayPage.toast.distributionPartial.noReason');
+      const failedDevices = outcome.failedDevices;
+      // Writes whose answer was lost may be on the limb: said apart from the failed ones, and not retried.
+      const unresolved = outcome.unresolved > 0
+        ? ` ${t('GatewayPage.toast.distributionPartial.unresolved', { count: outcome.unresolved })}`
+        : '';
+      toast({
+        title: outcome.kind === 'partial'
+          ? t('GatewayPage.toast.distributionPartial.title')
+          : t('GatewayPage.toast.distributionFailed.title'),
+        description: (outcome.kind === 'partial'
+          ? t('GatewayPage.toast.distributionPartial.description', { distributed: outcome.distributed, failed: outcome.failed, reasons })
+          : t('GatewayPage.toast.distributionPartial.noneTook', { failed: outcome.failed, reasons })) + unresolved,
+        variant: 'destructive',
+        // Long enough to read the reasons and reach Retry (the toast closes itself; 0 would close it at once).
+        duration: 15000,
+        action: failedDevices
+          ? {
+              label: t('GatewayPage.toast.distributionPartial.retry'),
+              onClick: () => distributeToLimbsMutation.mutate({ siteId: vars.siteId, vlanIds: vars.vlanIds, deviceIds: failedDevices }),
+            }
+          : undefined,
+      });
     },
-    onError: () => toast({ title: t('GatewayPage.toast.distributionFailed.title'), description: t('GatewayPage.toast.distributionFailed.description'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.distributionFailed.title'), description: getApiErrorMessage(err, t('GatewayPage.toast.distributionFailed.description')), variant: 'destructive' }),
   });
 
   // ── Mutations ────────────────────────────────────────────────────────
@@ -376,7 +421,7 @@ export default function GatewayPage() {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'overview'] });
       setShowCreateVlan(false);
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.createVlanFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.createVlanFailed')), variant: 'destructive' }),
   });
 
   const deleteVlanMutation = useMutation({
@@ -385,16 +430,31 @@ export default function GatewayPage() {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'vlans'] });
       queryClient.invalidateQueries({ queryKey: ['gateway', 'overview'] });
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.deleteVlanFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.deleteVlanFailed')), variant: 'destructive' }),
   });
+
+  // A distribution (and its retry) runs inline and answers with the finished record: say how it ended, with the
+  // record's own error when a step failed.
+  const distributionOutcome = (record?: { status?: string; error_message?: string | null }) => {
+    if (record?.status === 'failed') {
+      toast({
+        title: t('GatewayPage.toast.distributionFailed.title'),
+        description: record.error_message || t('GatewayPage.toast.distributionStepFailed'),
+        variant: 'destructive',
+      });
+    } else if (record?.status === 'completed') {
+      toast({ title: t('GatewayPage.toast.distributionDone') });
+    }
+  };
 
   const triggerDistMutation = useMutation({
     mutationFn: (data: { vlan_id: string; site_id: string }) =>
       gatewayOrchApi.triggerDistribution(data),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
+      distributionOutcome(res?.data);
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.triggerDistributionFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.triggerDistributionFailed')), variant: 'destructive' }),
   });
 
   const resolveDriftMutation = useMutation({
@@ -404,7 +464,7 @@ export default function GatewayPage() {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'drift'] });
       queryClient.invalidateQueries({ queryKey: ['gateway', 'overview'] });
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.resolveDriftFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.resolveDriftFailed')), variant: 'destructive' }),
   });
 
   const createTemplateMutation = useMutation({
@@ -413,7 +473,7 @@ export default function GatewayPage() {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'templates'] });
       setShowCreateTemplate(false);
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.createTemplateFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.createTemplateFailed')), variant: 'destructive' }),
   });
 
   const deleteTemplateMutation = useMutation({
@@ -421,7 +481,7 @@ export default function GatewayPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'templates'] });
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.deleteTemplateFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.deleteTemplateFailed')), variant: 'destructive' }),
   });
 
   const applyTemplateMutation = useMutation({
@@ -431,24 +491,43 @@ export default function GatewayPage() {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'vlans'] });
       setApplyingTemplate(null);
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.createVlanFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.createVlanFailed')), variant: 'destructive' }),
   });
 
   const triggerDriftCheckMutation = useMutation({
     mutationFn: (siteId: string) => gatewayOrchApi.triggerDriftCheck(siteId),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      // The check runs inline and answers with the count of new drift events.
+      const found = res?.data?.new_events ?? 0;
+      toast({ title: found ? t('GatewayPage.toast.driftCheckFound', { count: found }) : t('GatewayPage.toast.driftCheckNone') });
       queryClient.invalidateQueries({ queryKey: ['gateway', 'drift'] });
       queryClient.invalidateQueries({ queryKey: ['gateway', 'drift-summary'] });
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.triggerDriftCheckFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.triggerDriftCheckFailed')), variant: 'destructive' }),
   });
 
+  // A refusal (400) is FreeSDN's own sentence (a record from before 27.01, a second retry of a removal), and a busy
+  // site answers 409: the toast shows that sentence, not a generic failure.
   const retryDistMutation = useMutation({
     mutationFn: (id: string) => gatewayOrchApi.retryDistribution(id),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
+      distributionOutcome(res?.data);
+      if (res?.data?.id) setExpandedDistId(res.data.id);
     },
-    onError: () => toast({ title: t('GatewayPage.toast.error'), description: t('GatewayPage.toast.retryDistributionFailed'), variant: 'destructive' }),
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.retryDistributionFailed')), variant: 'destructive' }),
+  });
+
+  // Rollback (27.01, 28fde7cc1) removes from the devices only what this distribution created; what was already
+  // there stays, and the removal is a new record of its own.
+  const rollbackDistMutation = useMutation({
+    mutationFn: (id: string) => gatewayOrchApi.rollbackDistribution(id),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
+      toast({ title: t('GatewayPage.toast.rollbackStarted') });
+      if (res?.data?.id) setExpandedDistId(res.data.id);
+    },
+    onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.rollbackFailed')), variant: 'destructive' }),
   });
 
 
@@ -510,14 +589,14 @@ export default function GatewayPage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
               {([
                 [t('GatewayPage.driftSummary.total'), driftSummary.total, 'text-foreground'],
-                [t('GatewayPage.driftSummary.critical'), driftSummary.critical, 'text-red-500'],
-                [t('GatewayPage.driftSummary.warning'), driftSummary.warning, 'text-yellow-500'],
-                [t('GatewayPage.driftSummary.info'), driftSummary.info, 'text-blue-500'],
-                [t('GatewayPage.driftSummary.pending'), driftSummary.pending, 'text-orange-500'],
-                [t('GatewayPage.driftSummary.resolved'), driftSummary.resolved, 'text-green-500'],
+                [t('GatewayPage.driftSummary.critical'), driftSummary.critical, 'text-destructive'],
+                [t('GatewayPage.driftSummary.warning'), driftSummary.warning, 'text-warning'],
+                [t('GatewayPage.driftSummary.info'), driftSummary.info, 'text-info'],
+                [t('GatewayPage.driftSummary.pending'), driftSummary.pending, 'text-warning'],
+                [t('GatewayPage.driftSummary.resolved'), driftSummary.resolved, 'text-success'],
               ] as const).map(([label, val, color]) => (
                 <div key={label} className="text-center">
-                  <p className={cn('text-2xl font-bold', color)}>{val}</p>
+                  <p className={cn('text-2xl font-bold', driftSummaryLoading ? 'text-muted-foreground' : color)}>{driftSummaryLoading ? '-' : val}</p>
                   <p className="text-xs text-muted-foreground">{label}</p>
                 </div>
               ))}
@@ -565,6 +644,7 @@ export default function GatewayPage() {
     () => [
       {
         id: 'vlan_id',
+        accessorKey: 'vlan_id',
         header: t('GatewayPage.vlanColumns.vlan'),
         cell: (row: CanonicalVLANResponse) => (
           <span className="font-mono font-medium">{row.vlan_id}</span>
@@ -573,12 +653,13 @@ export default function GatewayPage() {
       },
       {
         id: 'name',
+        accessorKey: 'name',
         header: t('GatewayPage.vlanColumns.name'),
         cell: (row: CanonicalVLANResponse) => (
           <div>
             <p className="font-medium">{row.name}</p>
             {row.description && (
-              <p className="text-xs text-muted-foreground truncate max-w-[200px]">{row.description}</p>
+              <p title={row.description} className="text-xs text-muted-foreground truncate max-w-[200px]">{row.description}</p>
             )}
           </div>
         ),
@@ -598,8 +679,8 @@ export default function GatewayPage() {
         id: 'purpose',
         header: t('GatewayPage.vlanColumns.purpose'),
         cell: (row: CanonicalVLANResponse) => (
-          <Badge variant="outline" className={cn('capitalize', purposeBadge(row.purpose))}>
-            {row.purpose}
+          <Badge variant="outline" className={purposeBadge(row.purpose)}>
+            {enumLabel(t, 'purpose', row.purpose)}
           </Badge>
         ),
       },
@@ -608,7 +689,7 @@ export default function GatewayPage() {
         header: t('GatewayPage.vlanColumns.dhcp'),
         cell: (row: CanonicalVLANResponse) =>
           row.dhcp_enabled ? (
-            <Badge variant="outline" className="bg-green-500/10 text-green-500">{t('GatewayPage.common.on')}</Badge>
+            <Badge variant="outline" className="bg-success/10 text-success">{t('GatewayPage.common.on')}</Badge>
           ) : (
             <Badge variant="outline" className="bg-muted text-muted-foreground">{t('GatewayPage.common.off')}</Badge>
           ),
@@ -617,7 +698,7 @@ export default function GatewayPage() {
         id: 'management_state',
         header: t('GatewayPage.vlanColumns.state'),
         cell: (row: CanonicalVLANResponse) => (
-          <Badge variant="outline" className="capitalize">{row.management_state}</Badge>
+          <Badge variant="outline">{enumLabel(t, 'managementState', row.management_state)}</Badge>
         ),
       },
       {
@@ -626,19 +707,18 @@ export default function GatewayPage() {
         cell: (row: CanonicalVLANResponse) => (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8">
+              <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => triggerDistMutation.mutate({ vlan_id: row.id, site_id: row.site_id })}>
+              <DropdownMenuItem disabled={triggerDistMutation.isPending} onClick={() => triggerDistMutation.mutate({ vlan_id: row.id, site_id: row.site_id })}>
                 <Play className="h-4 w-4 mr-2" />
                 {t('GatewayPage.vlanActions.distribute')}
               </DropdownMenuItem>
-              {/* No retract here: removing a distributed VLAN from the devices
-                  (POST /distribution/{id}/rollback) is paused in 26.12.0, so it is
-                  removed on the devices themselves. The old VLAN-row retract
-                  posted to a nonexistent /distribution/retract route. */}
+              {/* No retract here: a distributed VLAN is removed from the devices by rolling back its
+                  distribution in the Distribution log, which removes only what that distribution created.
+                  The old VLAN-row retract posted to a nonexistent /distribution/retract route. */}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="text-destructive"
@@ -675,7 +755,8 @@ export default function GatewayPage() {
               placeholder={t('GatewayPage.vlans.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-64"
+              aria-label={t('GatewayPage.vlans.searchPlaceholder')}
+              className="w-full sm:w-64"
             />
           </div>
           <Button onClick={() => setShowCreateVlan(true)}>
@@ -692,7 +773,12 @@ export default function GatewayPage() {
               (v.name ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
               String(v.vlan_id).includes(searchQuery),
           )}
+          searchable={false}
+          searchQuery={searchQuery}
+          itemName={t('GatewayPage.itemNames.vlans')}
           isLoading={vlansLoading}
+          error={vlansLoadError}
+          onRetry={() => void refetchVlans()}
         />
       </div>
     );
@@ -708,7 +794,7 @@ export default function GatewayPage() {
         id: 'expand',
         header: '',
         cell: (row: DistributionResponse) => (
-          <Button
+          <Button aria-label={expandedDistId === row.id ? t('common:collapseRow') : t('common:expandRow')} aria-expanded={expandedDistId === row.id}
             variant="ghost"
             size="icon"
             className="h-6 w-6"
@@ -722,14 +808,14 @@ export default function GatewayPage() {
         id: 'resource_type',
         header: t('GatewayPage.distColumns.resource'),
         cell: (row: DistributionResponse) => (
-          <Badge variant="outline" className="capitalize">{row.resource_type}</Badge>
+          <Badge variant="outline">{typeLabel(row.resource_type)}</Badge>
         ),
       },
       {
         id: 'action',
         header: t('GatewayPage.distColumns.action'),
         cell: (row: DistributionResponse) => (
-          <span className="capitalize font-medium">{row.action}</span>
+          <span className="font-medium">{enumLabel(t, 'action', row.action)}</span>
         ),
       },
       {
@@ -744,7 +830,7 @@ export default function GatewayPage() {
         id: 'started_at',
         header: t('GatewayPage.distColumns.started'),
         cell: (row: DistributionResponse) => (
-          <span className="text-sm text-muted-foreground">{timeAgo(t, row.started_at)}</span>
+          <span className="text-sm text-muted-foreground">{relativeTimeOrNever(row.started_at)}</span>
         ),
         sortable: true,
       },
@@ -752,7 +838,7 @@ export default function GatewayPage() {
         id: 'completed_at',
         header: t('GatewayPage.distColumns.completed'),
         cell: (row: DistributionResponse) => (
-          <span className="text-sm text-muted-foreground">{timeAgo(t, row.completed_at)}</span>
+          <span className="text-sm text-muted-foreground">{relativeTimeOrNever(row.completed_at)}</span>
         ),
       },
       {
@@ -760,7 +846,7 @@ export default function GatewayPage() {
         header: t('GatewayPage.distColumns.error'),
         cell: (row: DistributionResponse) =>
           row.error_message ? (
-            <span className="text-xs text-red-500 truncate max-w-[200px] block">{row.error_message}</span>
+            <span className="text-xs text-destructive line-clamp-3 break-words max-w-xs" title={row.error_message}>{row.error_message}</span>
           ) : (
             <span className="text-muted-foreground">-</span>
           ),
@@ -769,30 +855,55 @@ export default function GatewayPage() {
         id: 'actions',
         header: '',
         cell: (row: DistributionResponse) => {
-          // Rollback is paused in 26.12.0 (the backend refuses it): it removed
-          // the VLAN by number and name, not what the distribution created. A
-          // failed removal is not retried: a retry distributes the VLAN again.
-          if (row.status === 'failed' && row.action === 'create') {
-            return (
-              <Button variant="ghost" size="sm" onClick={() => retryDistMutation.mutate(row.id)}>
-                <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('GatewayPage.distActions.retry')}
-              </Button>
-            );
-          }
-          return null;
+          // Retry: a failed distribution, or a failed removal (it retries what is still left). Rollback: a VLAN
+          // create that completed or failed; the backend allows it once and says why when it cannot.
+          const canRetry = row.status === 'failed' && (row.action === 'create' || row.action === 'delete');
+          const canRollback = row.resource_type === 'vlan' && row.action === 'create'
+            && (row.status === 'completed' || row.status === 'failed');
+          if (!canRetry && !canRollback) return null;
+          return (
+            <div className="flex justify-end gap-1">
+              {canRetry && (
+                <Button disabled={retryDistMutation.isPending} variant="ghost" size="sm" onClick={() => retryDistMutation.mutate(row.id)}>
+                  {retryDistMutation.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1" />} {t('GatewayPage.distActions.retry')}
+                </Button>
+              )}
+              {canRollback && (
+                <Button
+                  disabled={rollbackDistMutation.isPending}
+                  variant="ghost"
+                  size="sm"
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: t('GatewayPage.distActions.rollbackTitle'),
+                      description: t('GatewayPage.distActions.rollbackBody'),
+                      confirmLabel: t('GatewayPage.distActions.rollback'),
+                      destructive: true,
+                    });
+                    if (ok) rollbackDistMutation.mutate(row.id);
+                  }}
+                >
+                  {rollbackDistMutation.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5 mr-1" />} {t('GatewayPage.distActions.rollback')}
+                </Button>
+              )}
+            </div>
+          );
         },
       },
     ],
-    [t, expandedDistId, retryDistMutation],
+    [t, expandedDistId, retryDistMutation, rollbackDistMutation, confirm],
   );
 
   function renderDistribution() {
     return (
       <div className="space-y-4">
         <DataTable
+          itemName={t('GatewayPage.itemNames.distributions')}
           columns={distColumns}
           data={distributions}
           isLoading={distLoading}
+          error={distLoadError}
+          onRetry={() => void refetchDist()}
         />
 
         {/* Expanded step details */}
@@ -815,27 +926,23 @@ export default function GatewayPage() {
           return (
             <Card className="border-dashed">
               <CardHeader className="py-3 px-4">
-                <CardTitle className="text-sm">{t('GatewayPage.distribution.stepDetails', { action: dist.action, resource: dist.resource_type })}</CardTitle>
+                <CardTitle className="text-sm">{t('GatewayPage.distribution.stepDetails', { action: enumLabel(t, 'action', dist.action), resource: typeLabel(dist.resource_type) })}</CardTitle>
               </CardHeader>
-              <CardContent className="px-4 pb-4">
-                <div className="space-y-2">
-                  {dist.step_results.map((step, i) => (
-                    <div key={i} className="flex items-center gap-3 text-sm border rounded-md px-3 py-2">
-                      <Badge variant="outline" className="font-mono text-xs">T{step.tier}</Badge>
-                      <span className="font-medium capitalize">{(step.action ?? '').replace(/_/g, ' ')}</span>
-                      <span className="text-xs text-muted-foreground font-mono truncate max-w-[120px]">{step.device_id}</span>
-                      <Badge variant="outline" className={cn('ml-auto', statusBadge(t, step.status).cls)}>
-                        {statusBadge(t, step.status).label}
-                      </Badge>
-                      {step.duration_ms != null && (
-                        <span className="text-xs text-muted-foreground">{step.duration_ms}ms</span>
-                      )}
-                      {step.error && (
-                        <span className="text-xs text-red-500 truncate max-w-[150px]">{step.error}</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              <CardContent className="px-4 pb-4 space-y-3">
+                {/* A removal names the distribution it rolls back; a retried removal, the removal it retries. */}
+                {(['rolls_back', 'retries'] as const).map((key) => {
+                  const other = typeof dist.plan?.[key] === 'string' ? (dist.plan[key] as string) : null;
+                  if (!other) return null;
+                  return (
+                    <p key={key} className="text-xs text-muted-foreground">
+                      {t(key === 'rolls_back' ? 'GatewayPage.distribution.rollsBack' : 'GatewayPage.distribution.retries')}{' '}
+                      <Button variant="link" size="sm" className="h-auto p-0 font-mono text-xs" onClick={() => setExpandedDistId(other)}>
+                        {other.slice(0, 8)}
+                      </Button>
+                    </p>
+                  );
+                })}
+                <DistributionSteps steps={dist.step_results} actionLabel={(action) => enumLabel(t, 'action', action)} />
               </CardContent>
             </Card>
           );
@@ -854,8 +961,8 @@ export default function GatewayPage() {
         id: 'severity',
         header: t('GatewayPage.driftColumns.severity'),
         cell: (row: DriftEventResponse) => (
-          <Badge variant="outline" className={cn('capitalize', severityBadge(row.severity))}>
-            {row.severity}
+          <Badge variant="outline" className={severityBadge(row.severity)}>
+            {enumLabel(t, 'severity', row.severity)}
           </Badge>
         ),
         sortable: true,
@@ -864,21 +971,21 @@ export default function GatewayPage() {
         id: 'drift_type',
         header: t('GatewayPage.driftColumns.type'),
         cell: (row: DriftEventResponse) => (
-          <span className="text-sm capitalize">{(row.drift_type ?? '').replace(/_/g, ' ')}</span>
+          <span className="text-sm">{enumLabel(t, 'driftType', row.drift_type)}</span>
         ),
       },
       {
         id: 'resource_type',
         header: t('GatewayPage.driftColumns.resource'),
         cell: (row: DriftEventResponse) => (
-          <Badge variant="outline" className="capitalize">{row.resource_type}</Badge>
+          <Badge variant="outline">{typeLabel(row.resource_type)}</Badge>
         ),
       },
       {
         id: 'message',
         header: t('GatewayPage.driftColumns.message'),
         cell: (row: DriftEventResponse) => (
-          <p className="text-sm truncate max-w-[300px]">{row.message}</p>
+          <p className="text-sm line-clamp-3 break-words max-w-[300px]" title={row.message}>{row.message}</p>
         ),
       },
       {
@@ -886,16 +993,16 @@ export default function GatewayPage() {
         header: t('GatewayPage.driftColumns.resolution'),
         cell: (row: DriftEventResponse) => {
           if (row.resolution === 'pending') {
-            return <Badge variant="outline" className="bg-yellow-500/10 text-yellow-500">{t('GatewayPage.status.pending')}</Badge>;
+            return <Badge variant="outline" className="bg-warning/10 text-warning">{t('GatewayPage.status.pending')}</Badge>;
           }
-          return <Badge variant="outline" className="bg-green-500/10 text-green-500 capitalize">{(row.resolution ?? '').replace(/_/g, ' ')}</Badge>;
+          return <Badge variant="outline" className="bg-success/10 text-success">{enumLabel(t, 'resolution', row.resolution)}</Badge>;
         },
       },
       {
         id: 'created_at',
         header: t('GatewayPage.driftColumns.detected'),
         cell: (row: DriftEventResponse) => (
-          <span className="text-sm text-muted-foreground">{timeAgo(t, row.created_at)}</span>
+          <span className="text-sm text-muted-foreground">{relativeTimeOrNever(row.created_at)}</span>
         ),
         sortable: true,
       },
@@ -906,20 +1013,20 @@ export default function GatewayPage() {
           row.resolution === 'pending' ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-8 w-8">
+                <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
                   <MoreHorizontal className="h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => resolveDriftMutation.mutate({ id: row.id, resolution: 'reapply' })}>
+                <DropdownMenuItem disabled={resolveDriftMutation.isPending} onClick={() => resolveDriftMutation.mutate({ id: row.id, resolution: 'reapply' })}>
                   <RotateCcw className="h-4 w-4 mr-2" />
                   {t('GatewayPage.driftActions.reapply')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => resolveDriftMutation.mutate({ id: row.id, resolution: 'accept' })}>
+                <DropdownMenuItem disabled={resolveDriftMutation.isPending} onClick={() => resolveDriftMutation.mutate({ id: row.id, resolution: 'accept' })}>
                   <CheckCircle className="h-4 w-4 mr-2" />
                   {t('GatewayPage.driftActions.accept')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => resolveDriftMutation.mutate({ id: row.id, resolution: 'ignore' })}>
+                <DropdownMenuItem disabled={resolveDriftMutation.isPending} onClick={() => resolveDriftMutation.mutate({ id: row.id, resolution: 'ignore' })}>
                   <XCircle className="h-4 w-4 mr-2" />
                   {t('GatewayPage.driftActions.ignore')}
                 </DropdownMenuItem>
@@ -945,7 +1052,7 @@ export default function GatewayPage() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Select value={driftSeverityFilter} onValueChange={setDriftSeverityFilter}>
-              <SelectTrigger className="w-[130px]">
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-[130px]">
                 <SelectValue placeholder={t('GatewayPage.drift.severityPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -956,7 +1063,7 @@ export default function GatewayPage() {
               </SelectContent>
             </Select>
             <Select value={driftResolutionFilter} onValueChange={setDriftResolutionFilter}>
-              <SelectTrigger className="w-[130px]">
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[130px]">
                 <SelectValue placeholder={t('GatewayPage.drift.resolutionPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -988,15 +1095,15 @@ export default function GatewayPage() {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {([
             [t('GatewayPage.driftSummary.total'), driftSummary.total, 'text-foreground'],
-            [t('GatewayPage.driftSummary.critical'), driftSummary.critical, 'text-red-500'],
-            [t('GatewayPage.driftSummary.warning'), driftSummary.warning, 'text-yellow-500'],
-            [t('GatewayPage.driftSummary.info'), driftSummary.info, 'text-blue-500'],
-            [t('GatewayPage.driftSummary.pending'), driftSummary.pending, 'text-orange-500'],
-            [t('GatewayPage.driftSummary.resolved'), driftSummary.resolved, 'text-green-500'],
+            [t('GatewayPage.driftSummary.critical'), driftSummary.critical, 'text-destructive'],
+            [t('GatewayPage.driftSummary.warning'), driftSummary.warning, 'text-warning'],
+            [t('GatewayPage.driftSummary.info'), driftSummary.info, 'text-info'],
+            [t('GatewayPage.driftSummary.pending'), driftSummary.pending, 'text-warning'],
+            [t('GatewayPage.driftSummary.resolved'), driftSummary.resolved, 'text-success'],
           ] as const).map(([label, val, color]) => (
             <Card key={label}>
               <CardContent noOffset className="p-3 text-center">
-                <p className={cn('text-xl font-bold', color)}>{val}</p>
+                <p className={cn('text-xl font-bold', driftSummaryLoading ? 'text-muted-foreground' : color)}>{driftSummaryLoading ? '-' : val}</p>
                 <p className="text-xs text-muted-foreground">{label}</p>
               </CardContent>
             </Card>
@@ -1008,9 +1115,12 @@ export default function GatewayPage() {
         )}
 
         <DataTable
+          itemName={t('GatewayPage.itemNames.driftEvents')}
           columns={driftColumns}
           data={filteredDriftEvents}
           isLoading={driftLoading}
+          error={driftLoadError}
+          onRetry={() => void refetchDrift()}
         />
       </div>
     );
@@ -1029,7 +1139,7 @@ export default function GatewayPage() {
           <div>
             <p className="font-medium">{row.name}</p>
             {row.description && (
-              <p className="text-xs text-muted-foreground truncate max-w-[200px]">{row.description}</p>
+              <p title={row.description} className="text-xs text-muted-foreground truncate max-w-[200px]">{row.description}</p>
             )}
           </div>
         ),
@@ -1050,8 +1160,8 @@ export default function GatewayPage() {
         id: 'purpose',
         header: t('GatewayPage.templateColumns.purpose'),
         cell: (row: VLANTemplateResponse) => (
-          <Badge variant="outline" className={cn('capitalize', purposeBadge(row.purpose))}>
-            {row.purpose}
+          <Badge variant="outline" className={purposeBadge(row.purpose)}>
+            {enumLabel(t, 'purpose', row.purpose)}
           </Badge>
         ),
       },
@@ -1060,7 +1170,7 @@ export default function GatewayPage() {
         header: t('GatewayPage.templateColumns.dhcp'),
         cell: (row: VLANTemplateResponse) =>
           row.dhcp_enabled ? (
-            <Badge variant="outline" className="bg-green-500/10 text-green-500">{t('GatewayPage.common.on')}</Badge>
+            <Badge variant="outline" className="bg-success/10 text-success">{t('GatewayPage.common.on')}</Badge>
           ) : (
             <Badge variant="outline" className="bg-muted text-muted-foreground">{t('GatewayPage.common.off')}</Badge>
           ),
@@ -1071,7 +1181,7 @@ export default function GatewayPage() {
         cell: (row: VLANTemplateResponse) => (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8">
+              <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -1118,9 +1228,12 @@ export default function GatewayPage() {
         </div>
 
         <DataTable
+          itemName={t('GatewayPage.itemNames.templates')}
           columns={templateColumns}
           data={templates}
           isLoading={templatesLoading}
+          error={templatesLoadError}
+          onRetry={() => void refetchTemplates()}
 
         />
       </div>
@@ -1146,7 +1259,7 @@ export default function GatewayPage() {
           <div>
             <p className="font-medium text-sm">{row.name}</p>
             {row.description && (
-              <p className="text-xs text-muted-foreground truncate max-w-[180px]">{row.description}</p>
+              <p title={row.description} className="text-xs text-muted-foreground truncate max-w-[180px]">{row.description}</p>
             )}
           </div>
         ),
@@ -1154,18 +1267,18 @@ export default function GatewayPage() {
       {
         id: 'direction',
         header: t('GatewayPage.fwRuleColumns.dir'),
-        cell: (row: ImportedFirewallRuleResponse) => <Badge variant="outline" className="capitalize text-xs">{row.direction}</Badge>,
+        cell: (row: ImportedFirewallRuleResponse) => <Badge variant="outline" className="text-xs">{enumLabel(t, 'direction', row.direction)}</Badge>,
       },
       {
         id: 'action',
         header: t('GatewayPage.fwRuleColumns.action'),
         cell: (row: ImportedFirewallRuleResponse) => {
           const color = row.action === 'pass' || row.action === 'allow'
-            ? 'bg-green-500/10 text-green-500'
+            ? 'bg-success/10 text-success'
             : row.action === 'block' || row.action === 'deny'
-              ? 'bg-red-500/10 text-red-500'
+              ? 'bg-destructive/10 text-destructive'
               : 'bg-muted text-muted-foreground';
-          return <Badge variant="outline" className={cn('capitalize text-xs', color)}>{row.action}</Badge>;
+          return <Badge variant="outline" className={cn('text-xs', color)}>{enumLabel(t, 'ruleAction', row.action)}</Badge>;
         },
       },
       {
@@ -1178,7 +1291,7 @@ export default function GatewayPage() {
         header: t('GatewayPage.fwRuleColumns.enabled'),
         cell: (row: ImportedFirewallRuleResponse) =>
           row.is_enabled ? (
-            <CheckCircle className="h-4 w-4 text-green-500" />
+            <CheckCircle className="h-4 w-4 text-success" />
           ) : (
             <XCircle className="h-4 w-4 text-muted-foreground" />
           ),
@@ -1186,13 +1299,13 @@ export default function GatewayPage() {
       {
         id: 'hit_count',
         header: t('GatewayPage.fwRuleColumns.hits'),
-        cell: (row: ImportedFirewallRuleResponse) => <span className="font-mono text-xs">{(row.hit_count ?? 0).toLocaleString()}</span>,
+        cell: (row: ImportedFirewallRuleResponse) => <span className="font-mono text-xs">{(row.hit_count ?? 0).toLocaleString(formatLocale())}</span>,
         sortable: true,
       },
       {
         id: 'last_synced_at',
         header: t('GatewayPage.fwRuleColumns.synced'),
-        cell: (row: ImportedFirewallRuleResponse) => <span className="text-xs text-muted-foreground">{timeAgo(t, row.last_synced_at)}</span>,
+        cell: (row: ImportedFirewallRuleResponse) => <span className="text-xs text-muted-foreground">{relativeTimeOrNever(row.last_synced_at)}</span>,
       },
     ],
     [t],
@@ -1201,9 +1314,12 @@ export default function GatewayPage() {
   function renderFirewallRules() {
     return (
       <DataTable
+        itemName={t('GatewayPage.itemNames.firewallRules')}
         columns={fwRuleColumns}
         data={fwRules}
         isLoading={fwRulesLoading}
+        error={fwRulesLoadError}
+        onRetry={() => void refetchFwRules()}
 
       />
     );
@@ -1223,14 +1339,14 @@ export default function GatewayPage() {
       {
         id: 'nat_type',
         header: t('GatewayPage.natColumns.type'),
-        cell: (row: ImportedNATRuleResponse) => <Badge variant="outline" className="capitalize text-xs">{row.nat_type}</Badge>,
+        cell: (row: ImportedNATRuleResponse) => <Badge variant="outline" className="text-xs">{enumLabel(t, 'natType', row.nat_type)}</Badge>,
       },
       {
         id: 'is_enabled',
         header: t('GatewayPage.natColumns.enabled'),
         cell: (row: ImportedNATRuleResponse) =>
           row.is_enabled ? (
-            <CheckCircle className="h-4 w-4 text-green-500" />
+            <CheckCircle className="h-4 w-4 text-success" />
           ) : (
             <XCircle className="h-4 w-4 text-muted-foreground" />
           ),
@@ -1238,7 +1354,7 @@ export default function GatewayPage() {
       {
         id: 'last_synced_at',
         header: t('GatewayPage.natColumns.synced'),
-        cell: (row: ImportedNATRuleResponse) => <span className="text-xs text-muted-foreground">{timeAgo(t, row.last_synced_at)}</span>,
+        cell: (row: ImportedNATRuleResponse) => <span className="text-xs text-muted-foreground">{relativeTimeOrNever(row.last_synced_at)}</span>,
       },
     ],
     [t],
@@ -1247,9 +1363,12 @@ export default function GatewayPage() {
   function renderNAT() {
     return (
       <DataTable
+        itemName={t('GatewayPage.itemNames.natRules')}
         columns={natColumns}
         data={natRules}
         isLoading={natLoading}
+        error={natLoadError}
+        onRetry={() => void refetchNat()}
 
       />
     );
@@ -1269,7 +1388,7 @@ export default function GatewayPage() {
       {
         id: 'vpn_type',
         header: t('GatewayPage.vpnColumns.type'),
-        cell: (row: ImportedVPNTunnelResponse) => <Badge variant="outline" className="uppercase text-xs">{row.vpn_type}</Badge>,
+        cell: (row: ImportedVPNTunnelResponse) => <Badge variant="outline" className="text-xs">{vpnTypeLabel(row.vpn_type)}</Badge>,
       },
       {
         id: 'status',
@@ -1277,8 +1396,8 @@ export default function GatewayPage() {
         cell: (row: ImportedVPNTunnelResponse) => {
           const up = row.status === 'up' || row.status === 'connected';
           return (
-            <Badge variant="outline" className={cn('capitalize', up ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500')}>
-              {row.status}
+            <Badge variant="outline" className={cn(up ? 'bg-success/10 text-success' : 'bg-destructive/10 text-destructive')}>
+              {up ? t('GatewayPage.common.up') : t('GatewayPage.common.down')}
             </Badge>
           );
         },
@@ -1286,7 +1405,7 @@ export default function GatewayPage() {
       {
         id: 'last_synced_at',
         header: t('GatewayPage.vpnColumns.synced'),
-        cell: (row: ImportedVPNTunnelResponse) => <span className="text-xs text-muted-foreground">{timeAgo(t, row.last_synced_at)}</span>,
+        cell: (row: ImportedVPNTunnelResponse) => <span className="text-xs text-muted-foreground">{relativeTimeOrNever(row.last_synced_at)}</span>,
       },
     ],
     [t],
@@ -1295,9 +1414,12 @@ export default function GatewayPage() {
   function renderVPN() {
     return (
       <DataTable
+        itemName={t('GatewayPage.itemNames.vpnTunnels')}
         columns={vpnColumns}
         data={vpnTunnels}
         isLoading={vpnLoading}
+        error={vpnLoadError}
+        onRetry={() => void refetchVpn()}
 
       />
     );
@@ -1316,7 +1438,7 @@ export default function GatewayPage() {
           <div>
             <p className="font-mono text-sm">{row.name}</p>
             {row.description && (
-              <p className="text-xs text-muted-foreground truncate max-w-[160px]">{row.description}</p>
+              <p title={row.description} className="text-xs text-muted-foreground truncate max-w-[160px]">{row.description}</p>
             )}
           </div>
         ),
@@ -1344,9 +1466,9 @@ export default function GatewayPage() {
         header: t('GatewayPage.ifaceColumns.status'),
         cell: (row: ImportedInterfaceResponse) =>
           row.is_up ? (
-            <Badge variant="outline" className="bg-green-500/10 text-green-500">{t('GatewayPage.common.up')}</Badge>
+            <Badge variant="outline" className="bg-success/10 text-success">{t('GatewayPage.common.up')}</Badge>
           ) : (
-            <Badge variant="outline" className="bg-red-500/10 text-red-500">{t('GatewayPage.common.down')}</Badge>
+            <Badge variant="outline" className="bg-destructive/10 text-destructive">{t('GatewayPage.common.down')}</Badge>
           ),
       },
       {
@@ -1361,9 +1483,12 @@ export default function GatewayPage() {
   function renderInterfaces() {
     return (
       <DataTable
+        itemName={t('GatewayPage.itemNames.interfaces')}
         columns={ifaceColumns}
         data={interfaces}
         isLoading={ifacesLoading}
+        error={ifacesLoadError}
+        onRetry={() => void refetchIfaces()}
 
       />
     );
@@ -1401,7 +1526,7 @@ export default function GatewayPage() {
         header: t('GatewayPage.dhcpColumns.status'),
         cell: (row: ImportedDHCPLeaseResponse) =>
           row.status ? (
-            <Badge variant="outline" className="capitalize text-xs">{row.status}</Badge>
+            <Badge variant="outline" className="text-xs">{enumLabel(t, 'leaseStatus', row.status)}</Badge>
           ) : (
             <span className="text-muted-foreground">-</span>
           ),
@@ -1413,9 +1538,12 @@ export default function GatewayPage() {
   function renderDHCP() {
     return (
       <DataTable
+        itemName={t('GatewayPage.itemNames.dhcpLeases')}
         columns={dhcpColumns}
         data={dhcpLeases}
         isLoading={dhcpLoading}
+        error={dhcpLoadError}
+        onRetry={() => void refetchDhcp()}
 
       />
     );
@@ -1448,7 +1576,7 @@ export default function GatewayPage() {
     }
 
     const score = alignment?.score ?? 0;
-    const scoreColor = score >= 90 ? 'text-green-500' : score >= 60 ? 'text-yellow-500' : 'text-red-500';
+    const scoreColor = score >= 90 ? 'text-success' : score >= 60 ? 'text-warning' : 'text-destructive';
 
     return (
       <div className="space-y-6">
@@ -1484,7 +1612,7 @@ export default function GatewayPage() {
           <Card>
             <CardContent noOffset className="p-4 text-center">
               <p className="text-sm text-muted-foreground">{t('GatewayPage.reconciliation.alignmentScore')}</p>
-              <p className={`text-3xl font-bold ${scoreColor}`}>{score}%</p>
+              <p className={`text-3xl font-bold ${scoreColor}`}>{formatPercent(score)}</p>
             </CardContent>
           </Card>
           <Card>
@@ -1496,19 +1624,19 @@ export default function GatewayPage() {
           <Card>
             <CardContent noOffset className="p-4 text-center">
               <p className="text-sm text-muted-foreground">{t('GatewayPage.reconciliation.aligned')}</p>
-              <p className="text-2xl font-semibold text-green-500">{alignment?.aligned ?? 0}</p>
+              <p className="text-2xl font-semibold text-success">{alignment?.aligned ?? 0}</p>
             </CardContent>
           </Card>
           <Card>
             <CardContent noOffset className="p-4 text-center">
               <p className="text-sm text-muted-foreground">{t('GatewayPage.reconciliation.missing')}</p>
-              <p className="text-2xl font-semibold text-red-500">{alignment?.missing ?? 0}</p>
+              <p className="text-2xl font-semibold text-destructive">{alignment?.missing ?? 0}</p>
             </CardContent>
           </Card>
           <Card>
             <CardContent noOffset className="p-4 text-center">
               <p className="text-sm text-muted-foreground">{t('GatewayPage.reconciliation.extra')}</p>
-              <p className="text-2xl font-semibold text-yellow-500">{alignment?.extra ?? 0}</p>
+              <p className="text-2xl font-semibold text-warning">{alignment?.extra ?? 0}</p>
             </CardContent>
           </Card>
         </div>
@@ -1532,20 +1660,20 @@ export default function GatewayPage() {
                     <tr key={idx} className="border-b last:border-0 hover:bg-muted/30">
                       <td className="p-3 font-mono">{item.vlan_id}</td>
                       <td className="p-3">{item.vlan_name}</td>
-                      <td className="p-3 font-mono text-xs">{item.device_id?.slice(0, 8)}...</td>
+                      <td className="p-3 font-mono text-xs" title={item.device_id}>{item.device_id?.slice(0, 8)}…</td>
                       <td className="p-3">
                         <span className={`text-xs px-2 py-0.5 rounded-full ${
                           item.device_role === 'brain'
-                            ? 'bg-purple-500/10 text-purple-500'
-                            : 'bg-blue-500/10 text-blue-500'
+                            ? 'bg-purple-500/10 text-purple-700 dark:text-purple-400'
+                            : 'bg-info/10 text-info'
                         }`}>
                           {item.device_role}
                         </span>
                       </td>
                       <td className="p-3">
-                        {item.status === 'aligned' && <CheckCircle className="h-4 w-4 text-green-500 inline" />}
-                        {item.status === 'missing' && <XCircle className="h-4 w-4 text-red-500 inline" />}
-                        {item.status === 'extra' && <AlertTriangle className="h-4 w-4 text-yellow-500 inline" />}
+                        {item.status === 'aligned' && <CheckCircle className="h-4 w-4 text-success inline" />}
+                        {item.status === 'missing' && <XCircle className="h-4 w-4 text-destructive inline" />}
+                        {item.status === 'extra' && <AlertTriangle className="h-4 w-4 text-warning inline" />}
                         <span className="ml-1.5">{item.status}</span>
                       </td>
                     </tr>
@@ -1700,12 +1828,12 @@ const createVlanSchema = z.object({
   site_id: z.string().min(1, 'Site is required'),
   vlan_id: z.coerce.number().int().min(1, 'VLAN ID must be 1-4094').max(4094, 'VLAN ID must be 1-4094'),
   name: z.string().trim().min(1, 'Name is required'),
-  subnet: z.string().trim().min(1, 'Subnet is required'),
-  gateway_ip: z.string().trim().min(1, 'Gateway IP is required'),
+  subnet: z.string().trim().min(1, 'Subnet is required').refine(addressOk, 'Not a valid IP address or network.'),
+  gateway_ip: z.string().trim().min(1, 'Gateway IP is required').refine(addressOk, 'Not a valid IP address or network.'),
   purpose: z.string(),
   dhcp_enabled: z.boolean(),
-  dhcp_range_start: z.string(),
-  dhcp_range_end: z.string(),
+  dhcp_range_start: z.string().refine(addressOk, 'Not a valid IP address or network.'),
+  dhcp_range_end: z.string().refine(addressOk, 'Not a valid IP address or network.'),
   distribute: z.boolean(),
 });
 type CreateVlanFormValues = z.infer<typeof createVlanSchema>;
@@ -1723,6 +1851,8 @@ function CreateVlanDialog({
   sites: Site[];
 }) {
   const { t } = useTranslation('gateway');
+  // Start on the site picked in the header (All Sites leaves it to the user).
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   return (
     <FormDialog<CreateVlanFormValues>
       open={open}
@@ -1731,7 +1861,7 @@ function CreateVlanDialog({
       description={t('GatewayPage.createVlanDialog.description')}
       schema={createVlanSchema}
       defaultValues={{
-        site_id: '',
+        site_id: selectedSiteId ?? '',
         vlan_id: 0,
         name: '',
         subnet: '',
@@ -1843,8 +1973,8 @@ function CreateVlanDialog({
                         <SelectTrigger><SelectValue /></SelectTrigger>
                       </FormControl>
                       <SelectContent>
-                        {['general', 'management', 'iot', 'guest', 'voip', 'security'].map((p) => (
-                          <SelectItem key={p} value={p} className="capitalize">{p}</SelectItem>
+                        {VLAN_PURPOSES.map((p) => (
+                          <SelectItem key={p} value={p}>{enumLabel(t, 'purpose', p)}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -1857,12 +1987,10 @@ function CreateVlanDialog({
                 render={({ field }) => (
                   <FormItem className="flex items-end space-x-2 pb-1 space-y-0">
                     <FormControl>
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         id="dhcp_enabled"
                         checked={field.value}
-                        onChange={(e) => field.onChange(e.target.checked)}
-                        className="h-4 w-4 rounded border-input"
+                        onCheckedChange={(v) => field.onChange(v === true)}
                       />
                     </FormControl>
                     <Label htmlFor="dhcp_enabled">{t('GatewayPage.createVlanDialog.enableDhcp')}</Label>
@@ -2019,8 +2147,8 @@ function CreateTemplateDialog({
                       <SelectTrigger><SelectValue /></SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {['general', 'management', 'iot', 'guest', 'voip', 'security'].map((p) => (
-                        <SelectItem key={p} value={p} className="capitalize">{p}</SelectItem>
+                      {VLAN_PURPOSES.map((p) => (
+                        <SelectItem key={p} value={p}>{enumLabel(t, 'purpose', p)}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -2033,12 +2161,10 @@ function CreateTemplateDialog({
               render={({ field }) => (
                 <FormItem className="flex items-end space-x-2 pb-1 space-y-0">
                   <FormControl>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       id="tmpl_dhcp"
                       checked={field.value}
-                      onChange={(e) => field.onChange(e.target.checked)}
-                      className="h-4 w-4 rounded border-input"
+                      onCheckedChange={(v) => field.onChange(v === true)}
                     />
                   </FormControl>
                   <Label htmlFor="tmpl_dhcp">{t('GatewayPage.createTemplateDialog.enableDhcp')}</Label>

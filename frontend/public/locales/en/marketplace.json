@@ -5,13 +5,13 @@
       "subtitle": "Discover and install community plugins to extend FreeSDN"
     },
     "actions": {
-      "syncRegistry": "Sync Registry"
+      "syncRegistry": "Sync registry"
     },
     "filters": {
-      "searchPlaceholder": "Search plugins..."
+      "searchPlaceholder": "Search plugins…"
     },
     "categories": {
-      "all": "All Categories",
+      "all": "All categories",
       "monitoring": "Monitoring",
       "security": "Security",
       "automation": "Automation",
@@ -23,10 +23,10 @@
       "utility": "Utility"
     },
     "sort": {
-      "downloads": "Most Downloaded",
-      "rating": "Highest Rated",
+      "downloads": "Most downloaded",
+      "rating": "Highest rated",
       "newest": "Newest",
-      "name": "Name A-Z"
+      "name": "Name a-z"
     },
     "errors": {
       "loadFailed": "Failed to load marketplace plugins",
@@ -64,12 +64,13 @@
     }
   },
   "PluginDetailPage": {
-    "loading": "Loading plugin...",
+    "loading": "Loading plugin…",
     "notFound": "Plugin not found",
-    "backToMarketplace": "Back to Marketplace",
+    "backToMarketplace": "Back to marketplace",
     "verified": "Verified",
     "by": "by",
     "ratingSummary": "{{rating}} ({{count}} reviews)",
+    "ratingSummary_one": "{{rating}} ({{count}} review)",
     "installedWithVersion": "Installed ({{version}})",
     "install": "Install",
     "installDialog": {
@@ -83,16 +84,18 @@
     "installFailed": "Installation failed",
     "screenshots": "Screenshots",
     "screenshotAlt": "Screenshot {{index}}",
-    "versionHistory": "Version History",
+    "versionHistory": "Version history",
     "noChangelog": "No changelog available",
     "reviews": "Reviews",
-    "writeReview": "Write a Review",
-    "reviewPlaceholder": "Share your experience with this plugin...",
-    "submitReview": "Submit Review",
+    "writeReview": "Write a review",
+    "reviewPlaceholder": "Share your experience with this plugin…",
+    "submitReview": "Submit review",
     "submitReviewFailed": "Failed to submit review",
     "restartRequired": {
       "title": "Installed. Restart the API to finish.",
       "body": "This version changed its HTTP endpoints. Everything else is already on the new version, but those endpoints keep serving the previous one until the API restarts."
-    }
+    },
+    "reviewTitle": "Review title",
+    "reviewBody": "Review text"
   }
 }

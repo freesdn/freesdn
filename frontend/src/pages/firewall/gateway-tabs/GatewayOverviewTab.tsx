@@ -8,6 +8,7 @@
  * presentation · receives live read state and retry callbacks via props.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { hostPort } from '@/lib/hostUrl';
 import { useTranslation } from 'react-i18next';
 import { Activity, Clock, Cpu, Globe, HardDrive, Lock, Settings } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -16,6 +17,12 @@ import { StatsGrid, type StatItem } from '@/components/ui/stats-grid';
 import type { GatewayConnection } from '@/lib/api';
 import { GatewayLiveReadNotice } from './GatewayLiveReadNotice';
 import { isDeviceBusyReason } from '@/lib/api/liveRead';
+import { formatDateTime } from '@/lib/formatLocale';
+import { statusText } from '@/lib/statusText';
+import { formatUnit } from '@/lib/duration';
+import { formatDecimal, formatPercent } from '@/lib/number';
+import { ObjectView } from '@/components/object-view/ObjectView';
+import { liveStatusRest, liveSystemRows } from './liveSystem';
 
 export interface GatewayOverviewTabProps {
   gw: GatewayConnection;
@@ -48,6 +55,8 @@ export function GatewayOverviewTab({
 }: GatewayOverviewTabProps) {
   const { t } = useTranslation('firewall');
   const unknown = t('GatewayOverviewTab.common.unknown');
+  const systemRows = liveSystemRows(liveStatus?.system, t('GatewayOverviewTab.common.yes'), t('GatewayOverviewTab.common.no'));
+  const liveRest = liveStatus && typeof liveStatus === 'object' ? liveStatusRest(liveStatus, systemRows.length > 0) : {};
   const availability = [firmware.update_available, firmware.needs_update, firmware.upgrade_available];
   const update = availability.some(value => value === true) ? true : availability.some(value => value === false) ? false : null;
   const firmwareRows = firmwareLoading || firmwareError ? [] : [
@@ -59,7 +68,7 @@ export function GatewayOverviewTab({
     const known = ['online', 'offline', 'none', 'pending', 'loss', 'delay'];
     return t(`GatewayOverviewTab.wanHealth.states.${known.includes(status) ? status : 'unknown'}`);
   };
-  const sample = (value: unknown, unit: string) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? `${value.toFixed(1)}${unit}` : unknown;
+  const sample = (value: unknown, unit: string) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? `${formatDecimal(value, 1)}${unit}` : unknown;
 
 
   // Build the device summary stat items dynamically · only include cards
@@ -69,7 +78,7 @@ export function GatewayOverviewTab({
   if (cpu != null) {
     summaryStats.push({
       title: t('GatewayOverviewTab.stats.cpuUsage'),
-      value: `${cpu}%`,
+      value: `${formatPercent(cpu)}`,
       icon: Cpu,
       variant: cpu > 80 ? 'destructive' : 'primary',
     });
@@ -78,7 +87,7 @@ export function GatewayOverviewTab({
   if (mem != null) {
     summaryStats.push({
       title: t('GatewayOverviewTab.stats.memory'),
-      value: `${mem}%`,
+      value: `${formatPercent(mem)}`,
       icon: Activity,
       variant: mem > 85 ? 'destructive' : 'primary',
     });
@@ -87,7 +96,7 @@ export function GatewayOverviewTab({
   if (disk != null) {
     summaryStats.push({
       title: t('GatewayOverviewTab.stats.disk'),
-      value: `${disk}%`,
+      value: `${formatPercent(disk)}`,
       icon: HardDrive,
       variant: disk > 90 ? 'destructive' : 'primary',
     });
@@ -162,14 +171,14 @@ export function GatewayOverviewTab({
               {[
                 [t('GatewayOverviewTab.gatewayInfo.name'), gw.name],
                 [t('GatewayOverviewTab.gatewayInfo.vendor'), vendorLabel],
-                [t('GatewayOverviewTab.gatewayInfo.host'), `${gw.host}:${gw.port}`],
+                [t('GatewayOverviewTab.gatewayInfo.host'), hostPort(gw.host, gw.port)],
                 [t('GatewayOverviewTab.gatewayInfo.sslVerify'), gw.verify_ssl ? t('GatewayOverviewTab.common.yes') : t('GatewayOverviewTab.common.no')],
                 [t('GatewayOverviewTab.gatewayInfo.hostname'), gw.detected_hostname || '-'],
-                [t('GatewayOverviewTab.gatewayInfo.version'), firmwareLoading || firmwareError ? unknown : firmware.current_version || firmware.product_version || firmware.version || unknown],
+                [t('GatewayOverviewTab.gatewayInfo.version'), firmwareLoading ? '-' : firmwareError ? unknown : firmware.current_version || firmware.product_version || firmware.version || unknown],
                 [t('GatewayOverviewTab.gatewayInfo.model'), gw.detected_model || '-'],
                 [t('GatewayOverviewTab.gatewayInfo.credentials'), gw.has_credentials ? t('GatewayOverviewTab.gatewayInfo.configured') : t('GatewayOverviewTab.gatewayInfo.missing')],
-                [t('GatewayOverviewTab.gatewayInfo.created'), new Date(gw.created_at).toLocaleString()],
-                [t('GatewayOverviewTab.gatewayInfo.updated'), new Date(gw.updated_at).toLocaleString()],
+                [t('GatewayOverviewTab.gatewayInfo.created'), formatDateTime(new Date(gw.created_at))],
+                [t('GatewayOverviewTab.gatewayInfo.updated'), formatDateTime(new Date(gw.updated_at))],
               ].map(([label, val]) => (
                 <div key={label} className="flex justify-between">
                   <dt className="text-muted-foreground">{label}</dt>
@@ -185,19 +194,19 @@ export function GatewayOverviewTab({
           <CardHeader className="pb-4">
             <CardTitle>{t('GatewayOverviewTab.firmware.title')}</CardTitle>
           </CardHeader>
-          {(firmwareLoading || firmwareError) && <GatewayLiveReadNotice loading={firmwareLoading} busy={firmwareBusy} onRetry={onRetryFirmware} />}
+          {(firmwareLoading || firmwareError) && <GatewayLiveReadNotice loading={firmwareLoading} busy={firmwareBusy} read="firmware" onRetry={onRetryFirmware} />}
           <CardContent>
             <dl className="space-y-3 text-sm">
               {[
                 ...firmwareRows,
                 [t('GatewayOverviewTab.firmware.autoSync'), gw.sync_enabled ? t('GatewayOverviewTab.common.enabled') : t('GatewayOverviewTab.common.disabled')],
-                [t('GatewayOverviewTab.firmware.interval'), `${gw.sync_interval_seconds}s`],
-                [t('GatewayOverviewTab.firmware.syncStatus'), gw.sync_status],
-                [t('GatewayOverviewTab.firmware.lastSync'), gw.last_sync_at ? new Date(gw.last_sync_at).toLocaleString() : t('GatewayOverviewTab.firmware.never')],
+                [t('GatewayOverviewTab.firmware.interval'), formatUnit(gw.sync_interval_seconds, 'second')],
+                [t('GatewayOverviewTab.firmware.syncStatus'), statusText(t, gw.sync_status)],
+                [t('GatewayOverviewTab.firmware.lastSync'), gw.last_sync_at ? formatDateTime(new Date(gw.last_sync_at)) : t('GatewayOverviewTab.firmware.never')],
                 // A sync skipped because the gateway was busy ("Device busy: ...")
                 // is not an error: label it as a skip.
                 [isDeviceBusyReason(gw.last_sync_error) ? t('GatewayOverviewTab.firmware.lastSkipped') : t('GatewayOverviewTab.firmware.lastError'), gw.last_sync_error || '-'],
-                [t('GatewayOverviewTab.firmware.lastSeen'), gw.last_seen_at ? new Date(gw.last_seen_at).toLocaleString() : '-'],
+                [t('GatewayOverviewTab.firmware.lastSeen'), gw.last_seen_at ? formatDateTime(new Date(gw.last_seen_at)) : '-'],
               ].map(([label, val]) => (
                 <div key={label} className="flex justify-between">
                   <dt className="text-muted-foreground">{label}</dt>
@@ -205,16 +214,6 @@ export function GatewayOverviewTab({
                 </div>
               ))}
             </dl>
-            {gw.capabilities && gw.capabilities.length > 0 && (
-              <div className="mt-4 pt-4 border-t">
-                <p className="text-sm text-muted-foreground mb-2">{t('GatewayOverviewTab.firmware.capabilities')}</p>
-                <div className="flex flex-wrap gap-1">
-                  {gw.capabilities.map((cap) => (
-                    <Badge key={cap} variant="secondary" className="text-xs">{cap}</Badge>
-                  ))}
-                </div>
-              </div>
-            )}
           </CardContent>
         </Card>
       </div>
@@ -225,7 +224,7 @@ export function GatewayOverviewTab({
           <CardHeader className="pb-4">
             <CardTitle>{t('GatewayOverviewTab.wanHealth.title')}</CardTitle>
           </CardHeader>
-          {healthLoading || healthError ? <GatewayLiveReadNotice loading={healthLoading} busy={healthBusy} onRetry={onRetryHealth} /> : <CardContent>
+          {healthLoading || healthError ? <GatewayLiveReadNotice loading={healthLoading} busy={healthBusy} read="health" onRetry={onRetryHealth} /> : <CardContent>
             {gwHealth.length === 0 && <p className="text-sm text-muted-foreground">{t('GatewayOverviewTab.wanHealth.empty')}</p>}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {gwHealth.map((g: any, i: number) => {
@@ -261,10 +260,23 @@ export function GatewayOverviewTab({
             <CardTitle>{t('GatewayOverviewTab.liveStatus.title')}</CardTitle>
             <CardDescription>{t('GatewayOverviewTab.liveStatus.description')}</CardDescription>
           </CardHeader>
-          <CardContent>
-            <pre className="text-xs bg-muted p-4 rounded-lg overflow-auto max-h-[300px]">
-              {JSON.stringify(liveStatus, null, 2)}
-            </pre>
+          <CardContent className="space-y-4">
+            {systemRows.length > 0 && (
+              <dl className="grid grid-cols-1 gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
+                {systemRows.map((row) => (
+                  <div key={row.key} className="flex justify-between gap-4">
+                    <dt className="text-muted-foreground">{t(`GatewayOverviewTab.liveStatus.system.${row.key}`)}</dt>
+                    <dd className="min-w-0 truncate text-right font-medium" title={row.value}>{row.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {Object.keys(liveRest).length > 0 && <ObjectView value={liveRest} />}
+            {/* The parts shown elsewhere (interfaces, gateways) stay one click away with the rest of the reply. */}
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground">{t('GatewayOverviewTab.liveStatus.fullReply')}</summary>
+              <div className="mt-2"><ObjectView value={liveStatus} /></div>
+            </details>
           </CardContent>
         </Card>
       )}

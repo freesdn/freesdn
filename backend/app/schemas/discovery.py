@@ -317,6 +317,7 @@ class DriverMatchSchema(BaseSchema):
     vendor: str
     confidence: float = 0.0
     adapter_type: str | None = None
+    match_reasons: list[str] = Field(default_factory=list)
 
 
 class DiscoveredHostSchema(BaseSchema):
@@ -431,6 +432,10 @@ class DriverSchema(BaseSchema):
     capabilities: list[str] = Field(default_factory=list)
     version: str | None = None
     description: str | None = None
+    # The project's live-validation record (app/adapters/maturity.py) for the
+    # driver's adapter: reads and writes are graded separately.
+    read_maturity: str | None = None
+    write_maturity: str | None = None
 
 
 class DriverDetailsSchema(DriverSchema):

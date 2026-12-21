@@ -66,6 +66,7 @@ def _record(*, author, rule_id, org, actions=None):
         last_triggered=None,
         trigger_count=7,
         created_by=author,
+        updated_by=None,
     )
 
 

@@ -16,7 +16,8 @@
 
 import { useState, useCallback, useMemo, useEffect, useRef, memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { statusText, humanizeValue } from '@/lib/statusText';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ReactFlow,
@@ -54,7 +55,7 @@ import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchBar } from '@/components/ui/search-bar';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
@@ -69,14 +70,17 @@ import {
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useUIStore } from '@/stores';
 import { cn } from '@/lib/utils';
 import {
   Activity, HardDrive, Wifi, Router, Globe, Shield, Camera, Video,
   DoorOpen, Radio, Phone, Cpu, Zap, Server,
-  Network, Layers, Save, Search, Download, Maximize2, Minimize2,
+  Network, Layers, Save, Download, Maximize2, Minimize2,
   Power, ExternalLink, RefreshCw, ChevronRight,
 } from 'lucide-react';
+import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
+import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
+import { formatPercent } from '@/lib/number';
+import { localDate } from '@/lib/localInput';
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -99,25 +103,26 @@ const DEVICE_TYPE_META: Record<string, { icon: typeof Server; labelKey: string; 
   intercom:       { icon: Radio,      labelKey: 'intercom',       color: 'text-orange-500' },
   voip_phone:     { icon: Phone,      labelKey: 'voip_phone',     color: 'text-green-500' },
   pbx:            { icon: Phone,      labelKey: 'pbx',            color: 'text-emerald-500' },
-  server:         { icon: Cpu,        labelKey: 'server',         color: 'text-slate-500' },
+  server:         { icon: Cpu,        labelKey: 'server',         color: 'text-muted-foreground' },
   iot:            { icon: Zap,        labelKey: 'iot',            color: 'text-yellow-500' },
   sensor:         { icon: Activity,   labelKey: 'sensor',         color: 'text-lime-500' },
   ap:             { icon: Wifi,       labelKey: 'access_point',   color: 'text-indigo-500' },
-  other:          { icon: Server,     labelKey: 'other',          color: 'text-slate-400' },
+  other:          { icon: Server,     labelKey: 'other',          color: 'text-muted-foreground' },
 };
 
+// Theme tokens, so nodes, links, minimap and legend follow light and dark mode.
 const STATUS_COLORS: Record<string, string> = {
-  online: '#22c55e',
-  offline: '#ef4444',
-  degraded: '#eab308',
-  unknown: '#94a3b8',
+  online: 'hsl(var(--success))',
+  offline: 'hsl(var(--destructive))',
+  degraded: 'hsl(var(--degraded))',
+  unknown: 'hsl(var(--muted-foreground))',
 };
 
 const STATUS_BG: Record<string, string> = {
-  online: 'bg-emerald-500',
-  offline: 'bg-red-500',
-  degraded: 'bg-amber-500',
-  unknown: 'bg-slate-400',
+  online: 'bg-success',
+  offline: 'bg-destructive',
+  degraded: 'bg-warning',
+  unknown: 'bg-muted-foreground',
 };
 
 const LAYER_Y: Record<string, number> = {
@@ -176,9 +181,9 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
 
   const healthColor =
     data.health_score == null ? '' :
-    data.health_score >= 80 ? 'text-emerald-500 bg-emerald-500/10' :
-    data.health_score >= 50 ? 'text-amber-500 bg-amber-500/10' :
-    'text-red-500 bg-red-500/10';
+    data.health_score >= 80 ? 'text-success bg-success/10' :
+    data.health_score >= 50 ? 'text-warning bg-warning/10' :
+    'text-destructive bg-destructive/10';
 
   const portCount = data.metadata?.port_count as number | undefined;
   const clientCount = data.metadata?.client_count as number | undefined;
@@ -209,11 +214,11 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
                 <Icon className={cn('h-4.5 w-4.5', meta.color)} />
               </div>
               <div className="min-w-0 pr-4">
-                <p className="text-[12px] font-semibold leading-tight truncate max-w-[110px]">
+                <p title={data.label} className="text-[12px] font-semibold leading-tight truncate max-w-[110px]">
                   {data.label}
                 </p>
                 {data.ip_address && (
-                  <p className="text-[10px] text-muted-foreground font-mono leading-tight truncate">
+                  <p title={data.ip_address} className="text-[10px] text-muted-foreground font-mono leading-tight truncate">
                     {data.ip_address}
                   </p>
                 )}
@@ -225,7 +230,7 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
               <div className="flex items-center justify-between mt-1 gap-2">
                 {data.showHealth && data.health_score != null ? (
                   <span className={cn('text-[9px] font-bold px-1.5 py-0.5 rounded-full', healthColor)}>
-                    {Math.round(data.health_score)}%
+                    {formatPercent(data.health_score, 0)}
                   </span>
                 ) : <span />}
                 <div className="flex items-center gap-1.5">
@@ -256,7 +261,7 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
             {data.model && <p className="text-xs">{data.model}</p>}
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full" style={{ backgroundColor: statusColor }} />
-              <span className="text-xs capitalize">{data.status}</span>
+              <span className="text-xs">{statusText(t, data.status)}</span>
             </div>
             {data.health_score != null && (
               <p className="text-xs">{t('TopologyPage.node.health', { value: Math.round(data.health_score) })}</p>
@@ -282,7 +287,7 @@ function TopologyLinkEdge({
   });
 
   const status = data?.status || 'unknown';
-  const color = status === 'up' ? '#22c55e' : status === 'down' ? '#ef4444' : '#94a3b8';
+  const color = status === 'up' ? STATUS_COLORS.online : status === 'down' ? STATUS_COLORS.offline : STATUS_COLORS.unknown;
   const speedStr = data?.speed || '';
   const speedNum = parseInt(speedStr, 10) || 0;
   const strokeWidth = speedNum >= 10000 ? 3 : speedNum >= 1000 ? 2 : 1.5;
@@ -362,6 +367,13 @@ const DEVICE_PRIORITY: Record<string, number> = {
   camera: 6, access_control: 6, intercom: 6, voip_phone: 6,
   iot: 7, sensor: 7, other: 8,
 };
+
+/** A device matches the toolbar search on its name, address, type, status, MAC or model (`q` is lowercased). */
+function nodeMatchesSearch(n: APITopologyNode, q: string): boolean {
+  return [n.label, n.ip_address, n.device_type, n.status, n.mac_address, n.model].some((v) =>
+    v?.toLowerCase().includes(q),
+  );
+}
 
 function computeAutoPositions(
   apiNodes: APITopologyNode[],
@@ -537,6 +549,7 @@ function TopologyCanvas({
   colorMode: 'dark' | 'light';
 }) {
   const { t } = useTranslation('enterprise');
+  const flowAriaLabels = useFlowAriaLabels();
   const reactFlow = useReactFlow();
   const [nodes, setNodes, onNodesChange] = useNodesState<DeviceFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<TopologyFlowEdge>([]);
@@ -566,9 +579,7 @@ function TopologyCanvas({
           ? { x: n.x, y: n.y }
           : autoPos[n.id] || { x: 0, y: 0 };
 
-      const dimmed = search.length > 0 && ![
-        n.label, n.ip_address, n.device_type, n.status, n.mac_address, n.model,
-      ].some((v) => v?.toLowerCase().includes(search));
+      const dimmed = search.length > 0 && !nodeMatchesSearch(n, search);
 
       return {
         id: n.id,
@@ -663,8 +674,9 @@ function TopologyCanvas({
 
   return (
     <ReactFlow
+      ariaLabelConfig={flowAriaLabels}
       nodes={nodes}
-      edges={edges}
+      edges={labelFlowEdges(edges, nodes)}
       onNodesChange={onNodesChange as OnNodesChange<DeviceFlowNode>}
       onEdgesChange={onEdgesChange as OnEdgesChange<TopologyFlowEdge>}
       nodeTypes={nodeTypes}
@@ -716,13 +728,13 @@ function TopologyCanvas({
           ))}
           <Separator orientation="vertical" className="h-4" />
           <span className="flex items-center gap-1.5 text-muted-foreground">
-            <span className="w-4 h-[3px] rounded bg-emerald-500" /> 10G+
+            <span className="w-4 h-[3px] rounded bg-muted-foreground" /> 10G+
           </span>
           <span className="flex items-center gap-1.5 text-muted-foreground">
-            <span className="w-4 h-[2px] rounded bg-emerald-500" /> 1G
+            <span className="w-4 h-[2px] rounded bg-muted-foreground" /> 1G
           </span>
           <span className="flex items-center gap-1.5 text-muted-foreground">
-            <span className="w-4 h-[1.5px] rounded bg-emerald-500" /> {t('TopologyPage.legend.otherSpeed')}
+            <span className="w-4 h-[1.5px] rounded bg-muted-foreground" /> {t('TopologyPage.legend.otherSpeed')}
           </span>
         </div>
       </Panel>
@@ -745,7 +757,6 @@ export function DeviceDetailPanel({
   onSelectNode: (id: string) => void;
 }) {
   const { t } = useTranslation('enterprise');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const confirm = useConfirm();
   const meta = DEVICE_TYPE_META[node.device_type] || DEVICE_TYPE_META.other;
@@ -789,7 +800,7 @@ export function DeviceDetailPanel({
             <Icon className={cn('h-6 w-6', meta.color)} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="font-semibold text-lg truncate">{node.label}</p>
+            <p title={node.label} className="font-semibold text-lg truncate">{node.label}</p>
             <div className="flex items-center gap-2">
               <span className="text-sm text-muted-foreground">{t(`TopologyPage.deviceTypes.${meta.labelKey}`)}</span>
               <Badge
@@ -798,7 +809,7 @@ export function DeviceDetailPanel({
                 style={{ borderColor: statusColor + '40', color: statusColor }}
               >
                 <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: statusColor }} />
-                {node.status}
+                {statusText(t, node.status)}
               </Badge>
             </div>
           </div>
@@ -829,7 +840,7 @@ export function DeviceDetailPanel({
           {node.layer && (
             <div>
               <p className="text-[11px] text-muted-foreground">{t('TopologyPage.detail.networkLayer')}</p>
-              <p className="capitalize">{node.layer}</p>
+              <p>{humanizeValue(String(node.layer))}</p>
             </div>
           )}
           {node.site_name && (
@@ -846,12 +857,12 @@ export function DeviceDetailPanel({
                   <div
                     className={cn(
                       'h-full rounded-full transition-all',
-                      node.health_score >= 80 ? 'bg-emerald-500' : node.health_score >= 50 ? 'bg-amber-500' : 'bg-red-500',
+                      node.health_score >= 80 ? 'bg-success' : node.health_score >= 50 ? 'bg-warning' : 'bg-destructive',
                     )}
                     style={{ width: `${Math.min(node.health_score, 100)}%` }}
                   />
                 </div>
-                <span className="font-mono text-xs">{Math.round(node.health_score)}%</span>
+                <span className="font-mono text-xs">{formatPercent(node.health_score, 0)}</span>
               </div>
             </div>
           )}
@@ -884,7 +895,7 @@ export function DeviceDetailPanel({
                         />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-xs font-medium truncate">{peerNode?.label || peerId.slice(0, 8)}</p>
+                        <p title={peerNode?.label || peerId.slice(0, 8)} className="text-xs font-medium truncate">{peerNode?.label || peerId.slice(0, 8)}</p>
                         {(localPort || remotePort) && (
                           <p className="text-[10px] text-muted-foreground font-mono">
                             {localPort || '?'} → {remotePort || '?'}
@@ -907,10 +918,10 @@ export function DeviceDetailPanel({
         <div className="space-y-2">
           <p className="text-sm font-medium">{t('TopologyPage.detail.quickActions')}</p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => navigate(`/devices/${node.id}`)}>
+            <Button asChild size="sm"><Link to={`/devices/${node.id}`}>
               <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
               {t('TopologyPage.actions.viewDevice')}
-            </Button>
+            </Link></Button>
             <Button
               size="sm"
               variant="outline"
@@ -954,19 +965,7 @@ export default function TopologyPage() {
   // the hardcoded ``zoom: 1, center: 0,0`` that the previous version sent.
   const viewportRef = useRef<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 1 });
 
-  // Resolve dark/light for React Flow colorMode
-  const { theme } = useUIStore();
-  const [systemPrefersDark, setSystemPrefersDark] = useState(
-    () => window.matchMedia('(prefers-color-scheme: dark)').matches,
-  );
-  useEffect(() => {
-    const mql = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
-    mql.addEventListener('change', handler);
-    return () => mql.removeEventListener('change', handler);
-  }, []);
-  const resolvedColorMode: 'dark' | 'light' =
-    theme === 'system' ? (systemPrefersDark ? 'dark' : 'light') : theme;
+  const resolvedColorMode = useResolvedColorMode();
 
   // Site context · synced with global site selector
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -1009,7 +1008,7 @@ export default function TopologyPage() {
     onError: (err) => toast({
       variant: 'destructive',
       title: t('TopologyPage.toast.saveLayoutFailed.title'),
-      description: err instanceof Error ? err.message : t('TopologyPage.toast.unknownError'),
+      description: getApiErrorMessage(err, t('TopologyPage.toast.unknownError')),
     }),
   });
 
@@ -1031,11 +1030,17 @@ export default function TopologyPage() {
     onError: (err) => toast({
       variant: 'destructive',
       title: t('TopologyPage.toast.autoLayoutFailed.title'),
-      description: err instanceof Error ? err.message : t('TopologyPage.toast.unknownError'),
+      description: getApiErrorMessage(err, t('TopologyPage.toast.unknownError')),
     }),
   });
 
   const graph: TopologyGraph | null = graphQuery.data?.data || null;
+  // How many devices the search highlights (the rest are dimmed), for the screen-reader count.
+  const searchMatchCount = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    const nodes = graph?.nodes ?? [];
+    return q ? nodes.filter((n) => nodeMatchesSearch(n, q)).length : nodes.length;
+  }, [graph, searchQuery]);
   const savedLayout = layoutQuery.data?.data;
 
   const savedPositions = useMemo(() => savedLayout?.positions || null, [savedLayout]);
@@ -1101,13 +1106,13 @@ export default function TopologyPage() {
     if (!el) return;
     // Read actual background from CSS variables so export respects light/dark theme
     const rawBg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
-    const bgColor = rawBg ? `hsl(${rawBg})` : '#ffffff';
+    const bgColor = rawBg ? `hsl(${rawBg})` : getComputedStyle(document.body).backgroundColor;
     toPng(el, {
       backgroundColor: bgColor,
       quality: 1,
     }).then((dataUrl) => {
       const a = document.createElement('a');
-      a.download = `topology-${new Date().toISOString().slice(0, 10)}.png`;
+      a.download = `topology-${localDate()}.png`;
       a.href = dataUrl;
       a.click();
     }).catch(() => {});
@@ -1164,19 +1169,18 @@ export default function TopologyPage() {
         <CardContent noOffset className="py-3">
           <div className="flex items-center gap-3 flex-wrap">
             {/* Search */}
-            <div className="relative flex-1 max-w-[220px]">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                className="pl-8 h-8 text-xs"
-                placeholder={t('TopologyPage.toolbar.searchPlaceholder')}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
+            <SearchBar
+              size="sm"
+              className="flex-[1_1_10rem] max-w-[220px]"
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder={t('TopologyPage.toolbar.searchPlaceholder')}
+              resultCount={searchMatchCount}
+            />
 
             {/* Layout algorithm */}
             <Select value={layoutAlgorithm} onValueChange={handleLayoutChange}>
-              <SelectTrigger className="w-[140px] h-8 text-xs">
+              <SelectTrigger aria-label={t('common:filterLabels.layout')} className="w-[140px] h-8 text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1188,7 +1192,7 @@ export default function TopologyPage() {
 
             {/* Health overlay */}
             <div className="flex items-center gap-2">
-              <Switch checked={showHealth} onCheckedChange={setShowHealth} className="scale-90" />
+              <Switch aria-label={t('TopologyPage.toolbar.health')} checked={showHealth} onCheckedChange={setShowHealth} className="scale-90" />
               <Label className="text-xs text-muted-foreground">{t('TopologyPage.toolbar.health')}</Label>
             </div>
 
@@ -1197,7 +1201,7 @@ export default function TopologyPage() {
               <TooltipProvider delayDuration={200}>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button variant="outline" size="icon" className="h-8 w-8" onClick={handleExportPng}>
+                    <Button aria-label={t('common:exportPng')} variant="outline" size="icon" className="h-8 w-8" onClick={handleExportPng}>
                       <Download className="h-3.5 w-3.5" />
                     </Button>
                   </TooltipTrigger>
@@ -1209,7 +1213,7 @@ export default function TopologyPage() {
               <TooltipProvider delayDuration={200}>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button variant="outline" size="icon" className="h-8 w-8" onClick={toggleFullscreen}>
+                    <Button aria-label={isFullscreen ? t('common:exitFullscreen') : t('common:enterFullscreen')} aria-pressed={isFullscreen} variant="outline" size="icon" className="h-8 w-8" onClick={toggleFullscreen}>
                       {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
                     </Button>
                   </TooltipTrigger>

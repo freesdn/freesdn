@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_min_role
+from app.core.url_secrets import reply_text
 from app.db import get_session
 
 logger = logging.getLogger(__name__)
@@ -215,7 +216,7 @@ async def apply_template(
     if not template:
         raise HTTPException(status_code=404, detail=f"Template '{template_id}' not found")
 
-    from app.services.webhooks import PersistentWebhookService
+    from app.services.webhooks import PersistentWebhookService, shown_url
 
     # NOTE: create_webhook's _CREATE_FIELDS allowlist expects "event_types" and
     # "enabled" — the old "events"/"is_active" keys were silently dropped, so the
@@ -237,13 +238,13 @@ async def apply_template(
         )
     except ValueError as exc:  # e.g. SSRF-rejected URL — match direct-create 422
         logger.info("Webhook template apply rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
     await session.commit()
 
     return {
         "webhook_id": str(webhook.id),
         "name": webhook.name,
-        "url": webhook.url,
+        "url": shown_url(webhook.url),
         "events": webhook.event_types,
         "template_id": template_id,
         "message": f"Webhook created from template '{template['name']}'",

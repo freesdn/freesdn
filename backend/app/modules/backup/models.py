@@ -246,6 +246,62 @@ class BackupSchedule(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
         return f"<BackupSchedule {self.name}>"
 
 
+class OccurrenceState(StrEnum):
+    """Where one due time of a schedule stands."""
+
+    RUNNING = "running"  # an attempt is under way, or its worker stopped mid-way
+    RETRY = "retry"  # the last attempt failed; the next one waits until next_attempt_at
+    COMPLETED = "completed"  # its archive is stored
+    NEEDS_INSPECTION = "needs_inspection"  # a remote upload may exist: never sent again
+    FAILED = "failed"  # attempts ran out; the schedule moved on
+
+
+class BackupScheduleOccurrence(Base, UUIDMixin, TimestampMixin):
+    """One due time of a backup schedule, carried across retries and worker restarts.
+
+    The scheduler locks the schedule row, then finds this row by (schedule, due time).
+    A retry, or a worker that resumes after another stopped, continues the same
+    occurrence: it records the archive id of each attempt before it starts, so an archive
+    already stored is finished instead of made again, and an upload whose outcome is
+    unknown is never sent a second time.
+    """
+
+    __tablename__ = "backup_schedule_occurrences"
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "scheduled_for"),
+        {"schema": "backup"},
+    )
+
+    schedule_id: Mapped[UUID] = mapped_column(
+        ForeignKey("backup.backup_schedules.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    organization_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("core.organizations.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(24), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # The archive id of the latest attempt, recorded before it starts. No foreign key:
+    # an attempt whose worker stopped leaves no catalogue row, only this id (and, for a
+    # remote upload, the write journal's entry for it).
+    attempt_backup_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    # Set, under this row's lock, just before the attempt sends anything to a remote
+    # destination, and only while the attempt is still this occurrence's running one. A
+    # worker that resumes the occurrence takes the same lock: it sees the mark and holds
+    # the occurrence for inspection, or the stale worker sees the change and sends nothing.
+    transfer_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A fixed reason, never an exception's text.
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    def __repr__(self) -> str:
+        return f"<BackupScheduleOccurrence {self.schedule_id} {self.scheduled_for} {self.state}>"
+
+
 # =============================================================================
 # Backup
 # =============================================================================
@@ -320,6 +376,13 @@ class Backup(Base, UUIDMixin, AuditMixin):
 
     # Error tracking
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The contributors whose data the archive lacks (also in its manifest): [] for a
+    # complete archive, NULL for one recorded before 27.01 (completeness unknown).
+    # Retention keeps a schedule's newest complete archive whatever the newer partial
+    # ones, and its older archives until it has one (services/backup_retention.py).
+    omitted_contributors: Mapped[list[str] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     # Retention
     retention_days: Mapped[int] = mapped_column(Integer, default=30)

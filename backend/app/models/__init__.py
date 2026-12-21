@@ -50,6 +50,7 @@ from app.models.api_keys import APIKey
 from app.models.automation import (
     AutomationExecutionRecord,
     AutomationRuleRecord,
+    AutomationRunRecord,
 )
 from app.models.core import (
     Controller,
@@ -183,7 +184,7 @@ from app.models.sso import (
     SSOProviderStatus,
     SSOSession,
 )
-from app.models.staging import AdapterPendingChange, OmadaPendingChange
+from app.models.staging import AdapterChangeGroup, AdapterPendingChange, OmadaPendingChange
 from app.models.sync_lock import DeviceSyncLock
 from app.models.topology import (
     TopologyLayout,
@@ -443,6 +444,7 @@ __all__ = [
     # Automation
     "AutomationRuleRecord",
     "AutomationExecutionRecord",
+    "AutomationRunRecord",
     # Event Correlation
     "CorrelationRule",
     "CorrelationRuleStatus",
@@ -481,6 +483,7 @@ __all__ = [
     "AlertRuleAlertStatus",
     "Alert",
     # Adapter staging (read-only / preview pattern)
+    "AdapterChangeGroup",
     "AdapterPendingChange",
     "OmadaPendingChange",  # deprecated alias, kept for backward compat
 ]

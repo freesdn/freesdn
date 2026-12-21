@@ -79,6 +79,13 @@ async def _check_site_access(
         if grants and site.id not in set(grants):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Access denied")
 
+    if require_admin:
+        # A site's own settings and its removal need an admin grant there: a read or a
+        # write grant changed them (S3).
+        from app.core.site_access import assert_can_access_site
+
+        assert_can_access_site(current_user, site.id, need="admin")
+
     if require_admin and (
         getattr(current_user, "is_scoped", False)
         or current_user.role

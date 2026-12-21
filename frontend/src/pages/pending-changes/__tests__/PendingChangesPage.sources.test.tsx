@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { onlineManager } from '@tanstack/react-query';
+
+import PendingChangesPage from '../PendingChangesPage';
+import { gatewayVpnApi } from '@/lib/api/gatewayVpn';
+import { gatewayFirmwareApi } from '@/lib/api/gatewayFirmware';
+import { gatewayProfilesApi } from '@/lib/api/gatewayProfiles';
+import { gatewayFirewallApi } from '@/lib/api/gatewayFirewall';
+import { gatewayWifiApi } from '@/lib/api/gatewayWifi';
+import { renderWithProviders } from '@/test-utils';
+
+// Release gate 16: the page merged the sources that answered and dropped the rest
+// silently, so with every source failing it showed "Inbox zero".
+
+vi.mock('@/lib/api/controllers', () => ({
+  controllersApi: { getAll: vi.fn().mockResolvedValue({ data: { items: [] } }) },
+}));
+vi.mock('@/lib/api/gatewayVpn', () => ({
+  gatewayVpnApi: { listPendingChanges: vi.fn(), discardChange: vi.fn(), applyChange: vi.fn() },
+}));
+vi.mock('@/lib/api/gatewayFirmware', () => ({
+  gatewayFirmwareApi: { listPendingChanges: vi.fn() },
+}));
+vi.mock('@/lib/api/gatewayProfiles', () => ({ gatewayProfilesApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewayFirewall', () => ({ gatewayFirewallApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewayWifi', () => ({ gatewayWifiApi: { listPending: vi.fn() } }));
+
+const sources = [
+  vi.mocked(gatewayVpnApi.listPendingChanges),
+  vi.mocked(gatewayFirmwareApi.listPendingChanges),
+  vi.mocked(gatewayProfilesApi.listPending),
+  vi.mocked(gatewayFirewallApi.listPending),
+  vi.mocked(gatewayWifiApi.listPending),
+];
+const serverError = () => Object.assign(new Error('boom'), { response: { status: 502 } });
+const forbidden = () => Object.assign(new Error('no'), { response: { status: 403 } });
+const change = (id: string) =>
+  ({
+    data: [
+      {
+        id,
+        status: 'pending',
+        feature: 'vpn.site_to_site',
+        operation: 'create',
+        created_at: '2026-12-15T08:00:00Z',
+        payload: {},
+      },
+    ],
+  }) as never;
+
+function open() {
+  return renderWithProviders(<PendingChangesPage />, {
+    initialPath: '/gateway/pending?controller=c1&site=s1',
+  });
+}
+
+describe('PendingChangesPage when its sources fail', () => {
+  beforeEach(() => {
+    for (const source of sources) source.mockReset();
+  });
+
+  it('shows the error state, not an empty inbox, when every source fails', async () => {
+    for (const source of sources) source.mockRejectedValue(serverError());
+    open();
+
+    expect(await screen.findByText('Failed to load pending changes')).toBeInTheDocument();
+    expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
+  });
+
+  it('says the list may be incomplete when some sources fail', async () => {
+    sources[0].mockRejectedValue(serverError());
+    sources[1].mockRejectedValue(serverError());
+    for (const source of sources.slice(2)) source.mockResolvedValue({ data: [] } as never);
+    open();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '2 of 5 change sources could not be read',
+    );
+    expect(screen.getByText('No changes in the sources that could be read')).toBeInTheDocument();
+    expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
+  });
+
+  it('claims an empty inbox only when every source answered', async () => {
+    for (const source of sources) source.mockResolvedValue({ data: [] } as never);
+    open();
+
+    expect(await screen.findByText('Inbox zero')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not warn about a source the caller may not read, nor claim an empty inbox', async () => {
+    sources[3].mockRejectedValue(forbidden());
+    for (const source of [...sources.slice(0, 3), sources[4]]) {
+      source.mockResolvedValue({ data: [] } as never);
+    }
+    open();
+
+    expect(
+      await screen.findByText('No changes in the sources that could be read'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('counts a failure but not a 403 when both happen', async () => {
+    sources[1].mockRejectedValue(forbidden());
+    sources[2].mockRejectedValue(serverError());
+    for (const source of [sources[0], sources[3], sources[4]]) {
+      source.mockResolvedValue({ data: [] } as never);
+    }
+    open();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '1 of 5 change sources could not be read',
+    );
+    expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
+  });
+
+  it('keeps the rows that loaded, then fails whole, then recovers', async () => {
+    const user = userEvent.setup();
+    sources[0].mockResolvedValue(change('c-1'));
+    sources[1].mockRejectedValue(serverError());
+    for (const source of sources.slice(2)) source.mockResolvedValue({ data: [] } as never);
+    open();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('1 of 5');
+    expect(screen.getByText('1 change')).toBeInTheDocument();
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+
+    for (const source of sources) source.mockRejectedValue(serverError());
+    await user.click(screen.getByRole('button', { name: /refresh/i }));
+    expect(await screen.findByText('Failed to load pending changes')).toBeInTheDocument();
+    expect(screen.queryByText(/change sources could not be read/)).not.toBeInTheDocument();
+    expect(screen.queryByText('1 change')).not.toBeInTheDocument();
+
+    for (const source of sources) source.mockResolvedValue({ data: [] } as never);
+    await user.click(screen.getByRole('button', { name: /refresh/i }));
+    expect(await screen.findByText('Inbox zero')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('0 changes')).toBeInTheDocument();
+  });
+
+  describe('offline before the first answer', () => {
+    afterEach(() => {
+      act(() => onlineManager.setOnline(true));
+    });
+
+    it('claims nothing while the query waits for the network', async () => {
+      for (const source of sources) source.mockResolvedValue({ data: [] } as never);
+      onlineManager.setOnline(false);
+      open();
+
+      expect(
+        await screen.findByText('Offline: pending changes load once the connection is back'),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
+      expect(screen.queryByText('0 changes')).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe('PendingChangesPage with a source the caller may not read', () => {
+  beforeEach(() => {
+    for (const source of sources) source.mockReset();
+  });
+
+  // The listed changes used to read as the whole queue while a 403 source was dropped without a word.
+  it('says a source is not shown next to the changes that are', async () => {
+    sources[0].mockResolvedValue(change('c-1'));
+    sources[3].mockRejectedValue(forbidden());
+    for (const source of [sources[1], sources[2], sources[4]]) source.mockResolvedValue({ data: [] } as never);
+    open();
+
+    expect(await screen.findByText('1 change')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 5 change sources is not shown: your role may not read it.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says nothing about it when every source answered', async () => {
+    sources[0].mockResolvedValue(change('c-1'));
+    for (const source of sources.slice(1)) source.mockResolvedValue({ data: [] } as never);
+    open();
+
+    expect(await screen.findByText('1 change')).toBeInTheDocument();
+    expect(screen.queryByText(/is not shown|are not shown/)).toBeNull();
+  });
+});

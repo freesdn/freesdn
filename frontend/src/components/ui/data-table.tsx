@@ -16,6 +16,8 @@
 
 import React, { useState, useMemo, ReactNode, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { textMatches } from '@/lib/search';
+import { compareCells } from '@/lib/compareCells';
 import {
   useTable,
   tableFeatures,
@@ -35,6 +37,7 @@ import {
   SortingState,
   ColumnFiltersState,
   RowSelectionState,
+  type PaginationState,
   Column,
   Row,
   type RowData,
@@ -67,6 +70,9 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { Skeleton } from './skeleton';
 import { SearchBar } from './search-bar';
 import { cn } from '../../lib/utils';
+import { TableScroller } from './table';
+import { readTableMemory, tableMemoryKey, writeTableMemory } from '@/lib/tableMemory';
+import { isNewTabClick } from '@/lib/pressable';
 
 // TanStack v9 registers features explicitly. Keep the feature graph stable so
 // sorting, filtering, selection, and pagination share one reactive table store.
@@ -84,6 +90,16 @@ const dataTableFeatures = tableFeatures({
   sortFns,
 });
 type DataTableFeatures = typeof dataTableFeatures;
+
+/**
+ * The table search: TanStack's case-blind "includes", plus a MAC typed with other separators than the stored ones
+ * (or none) still finds its row (`lib/search.ts`).
+ */
+const tableSearch = Object.assign(
+  (row: Row<DataTableFeatures, Record<string, unknown>>, columnId: string, filterValue: unknown) =>
+    textMatches(row.getValue(columnId), String(filterValue ?? '')),
+  { autoRemove: (value: unknown) => !value },
+);
 
 // ============================================================================
 // Types
@@ -149,6 +165,12 @@ export interface DataTableProps<T> {
   searchable?: boolean;
   /** Custom empty state component */
   emptyState?: ReactNode;
+  /**
+   * The text of a search the page applied itself before passing `data` (its own SearchBar). When it is set and
+   * nothing is left, the table says "No X match ..." instead of the first-use empty state, which reads as if
+   * there were no data at all.
+   */
+  searchQuery?: string;
   /** Custom loading skeleton rows count */
   skeletonRows?: number;
   /** Row key accessor */
@@ -160,6 +182,12 @@ export interface DataTableProps<T> {
   getRowLabel?: (row: T) => string;
   /** Row click handler */
   onRowClick?: (row: T) => void;
+  /**
+   * The address a row opens, when it opens a page. A row is not a link, so Ctrl/Cmd-click, Shift-click and a
+   * middle click used to open the page in place (or do nothing); with this they open it in a new tab, as a link
+   * would. A plain click still runs `onRowClick`.
+   */
+  rowHref?: (row: T) => string;
   /** Custom class for the table container */
   className?: string;
   /** Enable pagination */
@@ -211,6 +239,17 @@ export interface DataTableProps<T> {
 // Styled Checkbox Component (slick dark style, easier to see when checked)
 // ============================================================================
 
+/** The key a column's renderers live under: its id, else its accessorKey, else its position. */
+function rendererKey(col: { id?: string; accessorKey?: unknown }, index: number): string {
+  return col.id ?? (col.accessorKey != null ? `key:${String(col.accessorKey)}` : `at:${index}`);
+}
+
+/** A column's header and cell renderers, kept for the life of the table (see `renderersFor`). */
+interface StableRenderers<T extends RowData> {
+  header: (ctx: { column: Column<DataTableFeatures, T, unknown> }) => ReactNode;
+  cell: (ctx: { row: Row<DataTableFeatures, T> }) => ReactNode;
+}
+
 interface TableCheckboxProps {
   checked: boolean | 'indeterminate';
   onChange: (checked: boolean) => void;
@@ -219,7 +258,10 @@ interface TableCheckboxProps {
 }
 
 function TableCheckbox({ checked, onChange, disabled, 'aria-label': ariaLabel }: TableCheckboxProps) {
+  // The 16px box sits in a 24px label (negative margin keeps the layout): WCAG 2.2 target size on phones,
+  // where the box was crowded against the row's first link. Clicking the padding toggles the box.
   return (
+    <label className="-m-1 inline-flex cursor-pointer p-1" onClick={(e) => e.stopPropagation()}>
     <input
       type="checkbox"
       checked={checked === true}
@@ -241,6 +283,7 @@ function TableCheckbox({ checked, onChange, disabled, 'aria-label': ariaLabel }:
         disabled && 'opacity-50 cursor-not-allowed'
       )}
     />
+    </label>
   );
 }
 
@@ -333,7 +376,7 @@ function TableSkeleton({
 // Default Empty State Component
 // ============================================================================
 
-function DefaultEmptyState({ searchQuery, itemName = 'items' }: { searchQuery?: string; itemName?: string }) {
+function DefaultEmptyState({ searchQuery, itemName }: { searchQuery?: string; itemName: string }) {
   const { t } = useTranslation('common');
   return (
     <EmptyState
@@ -371,7 +414,7 @@ function Pagination<T extends RowData>({ table, pageSizeOptions, itemName, total
     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 sm:px-4 py-3 border-t border-border/50">
       {/* Left side - showing count */}
       <p className="text-xs sm:text-sm text-muted-foreground">
-        {t('DataTable.pagination.showing', { startItem, endItem, totalItems, itemName })}
+        {t('DataTable.pagination.showing', { startItem, endItem, count: totalItems, itemName })}
       </p>
 
       {/* Right side - page navigation */}
@@ -473,6 +516,13 @@ function writeStoredVisibility(key: string | undefined, value: Record<string, bo
 
 const ALIGN_CLASS = { left: 'text-left', center: 'text-center', right: 'text-right' } as const;
 
+/**
+ * A table wider than its scroller left each row's actions at the far right, off screen. The `actions` column carries
+ * this marker; while the scroller overflows (TableScroller sets data-x-overflow) it stays pinned to the right edge
+ * (index.css). A table that fits is unchanged.
+ */
+const STICKY_ACTIONS = 'ui-actions-col';
+
 // Controls inside a clickable row act on their own: a click on one must not
 // also open the row.
 const ROW_CONTROL = 'button, a[href], input, select, textarea, label, [role="menuitem"], [role="menu"], [role="checkbox"], [role="switch"], [data-row-click-ignore]';
@@ -509,15 +559,17 @@ export function DataTable<T extends Record<string, any>>({
   searchPlaceholder,
   searchable = true,
   emptyState,
+  searchQuery: outerSearch,
   skeletonRows = 10,
   getRowId = (row) => row.id,
   getRowLabel,
   onRowClick,
+  rowHref,
   className,
   paginated = true,
   pageSizeOptions = [10, 25, 50, 100],
   defaultPageSize = 25,
-  itemName: itemNameProp = 'items',
+  itemName: itemNameProp,
   totalCount,
   embedded = false,
   selectedRows,
@@ -529,7 +581,18 @@ export function DataTable<T extends Record<string, any>>({
 }: DataTableProps<T>) {
   const { t } = useTranslation('common');
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('DataTable.searchPlaceholder');
-  const [sorting, setSorting] = useState<SortingState>([]);
+  // The noun in "No items found" and "Showing 1 to 10 of 31 items": an English default read
+  // "No se encontraron items" in Spanish.
+  const resolvedItemName = itemNameProp ?? t('DataTable.items');
+  // Sort and page are remembered for this place in the browser history, like the search text: Back from a row or a
+  // reload returns to the same page of the same order (see lib/tableMemory).
+  const [memoryKey] = useState(() => tableMemoryKey(columnDefs.map((c, i) => rendererKey(c, i))));
+  const [remembered] = useState(() => readTableMemory(memoryKey));
+  const [sorting, setSorting] = useState<SortingState>(remembered?.sorting ?? []);
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: remembered?.pageIndex ?? 0,
+    pageSize: remembered?.pageSize ?? defaultPageSize,
+  });
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const [globalFilter, setGlobalFilter] = useState('');
@@ -545,6 +608,57 @@ export function DataTable<T extends Record<string, any>>({
   );
   const columnMeta = useMemo(() => new Map(columnDefs.map((c) => [c.id, c])), [columnDefs]);
 
+  // Cell and header renderers keep one identity for the life of the table and read the latest column definitions
+  // through `live`. flexRender renders a renderer function as a component, and pages pass a new `columns` array (and
+  // often a new `getRowLabel`) on every render: each periodic refetch handed React new component types, so it
+  // rebuilt every cell. An open row menu closed under the pointer, keyboard focus in a row fell to the page, and
+  // every row's menu button came back as a new element.
+  // Renderers are keyed by the column's id, else its accessorKey, else its position: many columns have no id.
+  const columnsByKey = useMemo(() => new Map(columnDefs.map((c, i) => [rendererKey(c, i), c])), [columnDefs]);
+  const live = React.useRef({ columnsByKey, getRowLabel, t });
+  live.current = { columnsByKey, getRowLabel, t };
+  const renderers = React.useRef(new Map<string, StableRenderers<T>>());
+  const renderersFor = React.useCallback((id: string): StableRenderers<T> => {
+    let found = renderers.current.get(id);
+    if (!found) {
+      found = {
+        header: ({ column }) => {
+          const col = live.current.columnsByKey.get(id);
+          return column.getCanSort()
+            ? <SortButton column={column} align={col?.align}>{col?.header}</SortButton>
+            : <span className="font-medium text-muted-foreground text-xs">{col?.header}</span>;
+        },
+        cell: ({ row }) => live.current.columnsByKey.get(id)?.cell?.(row.original) ?? null,
+      };
+      renderers.current.set(id, found);
+    }
+    return found;
+  }, []);
+  const [selectionRenderers] = useState<Pick<ColumnDef<DataTableFeatures, T>, 'header' | 'cell'>>(() => ({
+    header: ({ table }) => {
+      const isAllPageSelected = table.getIsAllPageRowsSelected();
+      const isSomeSelected = table.getIsSomePageRowsSelected();
+      return (
+        <TableCheckbox
+          checked={isAllPageSelected ? true : isSomeSelected ? 'indeterminate' : false}
+          onChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+          aria-label={live.current.t('DataTable.selectAllRows')}
+        />
+      );
+    },
+    cell: ({ row }) => {
+      const { getRowLabel: label, t: tr } = live.current;
+      const name = label?.(row.original);
+      return (
+        <TableCheckbox
+          checked={row.getIsSelected()}
+          onChange={(checked) => row.toggleSelected(checked)}
+          aria-label={name ? tr('DataTable.selectRowNamed', { name }) : tr('DataTable.selectRow')}
+        />
+      );
+    },
+  }));
+
   // Convert our column definitions to TanStack Table format
   const columns = useMemo<ColumnDef<DataTableFeatures, T>[]>(() => {
     const cols: ColumnDef<DataTableFeatures, T>[] = [];
@@ -553,28 +667,7 @@ export function DataTable<T extends Record<string, any>>({
     if (selectable) {
       cols.push({
         id: 'select',
-        header: ({ table }) => {
-          const isAllPageSelected = table.getIsAllPageRowsSelected();
-          const isSomeSelected = table.getIsSomePageRowsSelected();
-
-          return (
-            <TableCheckbox
-              checked={isAllPageSelected ? true : isSomeSelected ? 'indeterminate' : false}
-              onChange={(checked) => table.toggleAllPageRowsSelected(checked)}
-              aria-label={t('DataTable.selectAllRows')}
-            />
-          );
-        },
-        cell: ({ row }) => {
-          const name = getRowLabel?.(row.original);
-          return (
-            <TableCheckbox
-              checked={row.getIsSelected()}
-              onChange={(checked) => row.toggleSelected(checked)}
-              aria-label={name ? t('DataTable.selectRowNamed', { name }) : t('DataTable.selectRow')}
-            />
-          );
-        },
+        ...selectionRenderers,
         enableSorting: false,
         enableHiding: false,
       });
@@ -582,7 +675,8 @@ export function DataTable<T extends Record<string, any>>({
 
     // Add data columns · only include accessorKey/accessorFn/cell when defined
     // to avoid overriding TanStack Table defaults with undefined
-    columnDefs.forEach((col) => {
+    columnDefs.forEach((col, index) => {
+      const key = rendererKey(col, index);
       // A column sorts only when it has a value to sort by. One with just a
       // `cell` renderer (actions, badges built from several fields) used to
       // get a sort button that did nothing when clicked; TanStack itself
@@ -590,20 +684,34 @@ export function DataTable<T extends Record<string, any>>({
       const canSort = col.sortable !== false && (col.accessorKey != null || col.accessorFn != null);
       const colDef: ColumnDef<DataTableFeatures, T> = {
         id: col.id,
-        header: ({ column }: { column: Column<DataTableFeatures, T, unknown> }) =>
-          column.getCanSort()
-            ? <SortButton column={column} align={col.align}>{col.header}</SortButton>
-            : <span className="font-medium text-muted-foreground text-xs">{col.header}</span>,
+        header: renderersFor(key).header,
         enableSorting: canSort,
+        // Empty values last in both directions, the rest compared naturally (lib/compareCells.ts).
+        sortFn: (rowA, rowB, columnId) =>
+          compareCells(
+            rowA.getValue(columnId),
+            rowB.getValue(columnId),
+            rowA.table.getColumn(columnId)?.getIsSorted() === 'desc',
+          ),
       };
       if (col.accessorKey != null) (colDef as ColumnDef<DataTableFeatures, T> & { accessorKey: string }).accessorKey = col.accessorKey as string;
       if (col.accessorFn) (colDef as ColumnDef<DataTableFeatures, T> & { accessorFn: (row: T) => unknown }).accessorFn = col.accessorFn;
-      if (col.cell) colDef.cell = ({ row }: { row: Row<DataTableFeatures, T> }) => col.cell!(row.original);
+      // A column with only a `cell` renderer gave the search box nothing to match, so on tables built from such
+      // columns the search filtered nothing. When the column id names a field of the row, search that field (a
+      // string or number; the column still does not sort, and its cell still renders).
+      else if (col.accessorKey == null && col.id) {
+        const key = col.id;
+        (colDef as ColumnDef<DataTableFeatures, T> & { accessorFn: (row: T) => unknown }).accessorFn = (row: T) => {
+          const v = (row as Record<string, unknown>)[key];
+          return typeof v === 'string' || typeof v === 'number' ? v : undefined;
+        };
+      }
+      if (col.cell) colDef.cell = renderersFor(key).cell;
       cols.push(colDef);
     });
 
     return cols;
-  }, [columnDefs, selectable, t, getRowLabel]);
+  }, [columnDefs, selectable, renderersFor, selectionRenderers]);
 
   const table = useTable({
     features: dataTableFeatures,
@@ -613,9 +721,17 @@ export function DataTable<T extends Record<string, any>>({
       sorting,
       columnFilters,
       rowSelection,
-      globalFilter,
+      // A pasted value often carries a space at either end; it would match nothing.
+      globalFilter: globalFilter.trim(),
       columnVisibility,
+      pagination,
     },
+    onPaginationChange: setPagination,
+    // TanStack moved back to page 1 whenever the rows changed, which includes every periodic refetch: a user on
+    // page 2 of the clients list was thrown to page 1 every few seconds. The page now moves only when what is
+    // listed changes (search, filters, sort, row count; see below).
+    autoResetPageIndex: false,
+    globalFilterFn: tableSearch as never,
     enableRowSelection: selectable,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
@@ -624,20 +740,52 @@ export function DataTable<T extends Record<string, any>>({
     onColumnVisibilityChange: setColumnVisibility,
     manualPagination: !paginated,
     getRowId: (row) => getRowId(row),
-    initialState: {
-      pagination: {
-        pageIndex: 0,
-        pageSize: defaultPageSize,
-      },
-    },
   });
+
+  // Back to page 1 when the list itself changes: a new search, filter or sort, or a different number of rows (a
+  // page filter applied outside the table). Loading is not a change: rows that arrive from nothing, or in steps
+  // while the page settles (some pages merge several queries), leave a remembered page where it is.
+  const listShape = JSON.stringify([globalFilter.trim(), outerSearch?.trim() ?? '', columnFilters, sorting]);
+  const lastShape = React.useRef(listShape);
+  const lastCount = React.useRef(data.length);
+  const settling = React.useRef(true);
+  useEffect(() => {
+    const id = window.setTimeout(() => (settling.current = false), 3000);
+    return () => window.clearTimeout(id);
+  }, []);
+  useEffect(() => {
+    const countChanged = !settling.current && lastCount.current !== 0 && lastCount.current !== data.length;
+    if (listShape !== lastShape.current || countChanged) {
+      setPagination((p) => (p.pageIndex === 0 ? p : { ...p, pageIndex: 0 }));
+    }
+    lastShape.current = listShape;
+    lastCount.current = data.length;
+  }, [listShape, data.length]);
+
+  // Never past the last page (rows removed while on it).
+  const pageCount = paginated ? table.getPageCount() : 1;
+  useEffect(() => {
+    if (pageCount > 0 && pagination.pageIndex >= pageCount) {
+      setPagination((p) => ({ ...p, pageIndex: pageCount - 1 }));
+    }
+  }, [pageCount, pagination.pageIndex]);
+
+  useEffect(() => {
+    writeTableMemory(memoryKey, { sorting, pageIndex: pagination.pageIndex, pageSize: pagination.pageSize }, defaultPageSize);
+  }, [memoryKey, sorting, pagination.pageIndex, pagination.pageSize, defaultPageSize]);
 
   // Notify parent of selection changes - use useRef to avoid infinite loop
   const prevSelectionRef = React.useRef<string>('');
-  
+  // What the parent acts on is the selected rows the search and filters leave showing. Until 2026-12-08 this was
+  // reported only when the selection itself changed: select two rows, search so one is left, and a bulk action still
+  // took both, the hidden one included. The key now follows the shown selection and the shown row count.
+  const shownSelectionKey = onSelectionChange
+    ? `${table.getFilteredSelectedRowModel().rows.map((row) => row.id).join(',')}|${table.getFilteredRowModel().rows.length}`
+    : '';
+
   useEffect(() => {
     if (onSelectionChange) {
-      const selectionKey = Object.keys(rowSelection).filter(k => rowSelection[k]).sort().join(',');
+      const selectionKey = shownSelectionKey;
       if (selectionKey !== prevSelectionRef.current) {
         prevSelectionRef.current = selectionKey;
         const selectedRows = table.getFilteredSelectedRowModel().rows.map(row => row.original);
@@ -659,7 +807,7 @@ export function DataTable<T extends Record<string, any>>({
         onSelectionChange(selectedRows, selectionInfo);
       }
     }
-  }, [rowSelection, onSelectionChange, table]);
+  }, [shownSelectionKey, onSelectionChange, table]);
 
   // Follow the parent's selection when it is passed in (see `selectedRows`).
   const selectedRowKey = selectedRows?.map((row) => getRowId(row)).sort().join(',');
@@ -743,7 +891,7 @@ export function DataTable<T extends Record<string, any>>({
         rows={skeletonRows}
         columns={columns.length}
         embedded={embedded}
-        label={t('DataTable.loading', { itemName: itemNameProp })}
+        label={t('DataTable.loading', { itemName: resolvedItemName })}
       />
     );
   }
@@ -764,19 +912,19 @@ export function DataTable<T extends Record<string, any>>({
       )}
       {errorMessage && data.length === 0 ? (
         <ErrorState message={errorMessage} onRetry={onRetry} />
-      ) : data.length === 0 && !globalFilter ? (
-        emptyState || <DefaultEmptyState searchQuery={globalFilter} itemName={itemNameProp} />
+      ) : data.length === 0 && !globalFilter.trim() && !outerSearch?.trim() ? (
+        emptyState || <DefaultEmptyState itemName={resolvedItemName} />
       ) : table.getRowModel().rows.length === 0 ? (
-        <DefaultEmptyState searchQuery={globalFilter} itemName={itemNameProp} />
+        <DefaultEmptyState searchQuery={globalFilter.trim() || outerSearch?.trim()} itemName={resolvedItemName} />
       ) : (
         <>
           {/* relative: an absolutely positioned child (a screen-reader-only
               header label) is placed inside the scroller instead of at the
               far right of the page, where it widened the whole document. */}
-          <div className="relative overflow-x-auto" data-testid="data-table-scroller">
+          <TableScroller className="overflow-x-auto" data-testid="data-table-scroller">
             {/* tabular-nums: digits take equal width, so counts, IPs, MACs and
                 rates line up down a column instead of jittering. */}
-            <table className="w-full tabular-nums" aria-label={t('DataTable.tableAriaLabel', { itemName: itemNameProp })}>
+            <table className="w-full tabular-nums" aria-label={t('DataTable.tableAriaLabel', { itemName: resolvedItemName })}>
               <thead>
                 <tr className="border-b border-border/50">
                   {table.getHeaderGroups().map((headerGroup) =>
@@ -792,7 +940,7 @@ export function DataTable<T extends Record<string, any>>({
                           density === 'compact' ? 'px-3' : 'px-4',
                           density === 'compact' ? 'h-10' : 'h-12',
                           header.id === 'select' && 'w-12',
-                          header.id === 'actions' && 'text-right',
+                          header.id === 'actions' && cn('text-right', STICKY_ACTIONS),
                           alignClass(header.id),
                           columnMeta.get(header.id)?.headerClassName
                         )}
@@ -818,8 +966,23 @@ export function DataTable<T extends Record<string, any>>({
                   <tr
                     key={row.id}
                     onClick={(e) => {
-                      if (onRowClick && isRowOpeningClick(e)) onRowClick(row.original);
+                      if (!onRowClick || !isRowOpeningClick(e)) return;
+                      if (rowHref && isNewTabClick(e)) {
+                        window.open(rowHref(row.original), '_blank', 'noopener');
+                        return;
+                      }
+                      onRowClick(row.original);
                     }}
+                    onAuxClick={
+                      rowHref
+                        ? (e) => {
+                            if (e.button === 1 && isRowOpeningClick(e)) {
+                              e.preventDefault();
+                              window.open(rowHref(row.original), '_blank', 'noopener');
+                            }
+                          }
+                        : undefined
+                    }
                     // Clickable rows open from the keyboard too, not only
                     // with a mouse.
                     tabIndex={onRowClick ? 0 : undefined}
@@ -851,7 +1014,7 @@ export function DataTable<T extends Record<string, any>>({
                           // Compact rows also use the small text size, so a
                           // long inventory fits more columns before it scrolls.
                           density === 'compact' ? 'py-2 text-sm' : 'py-3',
-                          cell.column.id === 'actions' && 'text-right',
+                          cell.column.id === 'actions' && cn('text-right', STICKY_ACTIONS),
                           alignClass(cell.column.id),
                           columnMeta.get(cell.column.id)?.className
                         )}
@@ -867,14 +1030,14 @@ export function DataTable<T extends Record<string, any>>({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroller>
 
           {/* Pagination */}
           {paginated && (
             <Pagination 
               table={table} 
               pageSizeOptions={pageSizeOptions} 
-              itemName={itemNameProp}
+              itemName={resolvedItemName}
               totalCount={totalCount}
             />
           )}
@@ -892,6 +1055,7 @@ export function DataTable<T extends Record<string, any>>({
             <SearchBar
               value={globalFilter}
               onChange={setGlobalFilter}
+              resultCount={table.getFilteredRowModel().rows.length}
               placeholder={resolvedSearchPlaceholder}
             />
           </div>
@@ -909,6 +1073,7 @@ export function DataTable<T extends Record<string, any>>({
         <SearchBar
           value={globalFilter}
           onChange={setGlobalFilter}
+          resultCount={table.getFilteredRowModel().rows.length}
           placeholder={resolvedSearchPlaceholder}
         />
       )}

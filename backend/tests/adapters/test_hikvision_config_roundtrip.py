@@ -8,6 +8,7 @@ and PUTs it back to the correct channel URL. Motion detection is the representat
 case — every smart-config write (line/field/privacy/schedule) shares this shape.
 No live device is contacted.
 """
+
 from __future__ import annotations
 
 from unittest.mock import patch
@@ -98,10 +99,11 @@ async def test_set_only_patches_given_fields_preserving_others() -> None:
 async def test_set_motion_detection_rejects_non_hex_grid_map() -> None:
     client = _MockClient()
     a = _adapter_with(client)
-    # A non-hex grid_map must NOT be written (injection-safety); old value stays.
-    await a.set_motion_detection({"grid_map": "../../etc"}, channel=1, force=True)
-    assert "<gridMap>00ff</gridMap>" in client.put_body
-    assert "../../etc" not in (client.put_body or "")
+    # A non-hex grid_map must NOT be written (injection-safety): the write is refused
+    # whole, before any PUT (it used to send the rest and report success).
+    result = await a.set_motion_detection({"grid_map": "../../etc"}, channel=1, force=True)
+    assert result["success"] is False and result["unsupported"] == "grid_map"
+    assert client.put_body is None
 
 
 @pytest.mark.asyncio

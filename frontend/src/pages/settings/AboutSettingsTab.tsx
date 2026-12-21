@@ -6,6 +6,7 @@ import { ExternalLink } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { api } from '@/lib/api';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 interface PlatformInfo {
   platform?: { app_version?: string };
@@ -81,6 +82,7 @@ export function AboutSettingsTab() {
             >
               docs.freesdn.org
               <ExternalLink className="h-3 w-3" />
+              <NewTabHint />
             </a>
           </div>
           <div className="flex items-center justify-between gap-4">
@@ -95,6 +97,7 @@ export function AboutSettingsTab() {
             >
               github.com/freesdn/freesdn
               <ExternalLink className="h-3 w-3" />
+              <NewTabHint />
             </a>
           </div>
         </CardContent>
@@ -113,9 +116,9 @@ export function AboutSettingsTab() {
           </p>
 
           <div>
-            <h4 className="mb-2 text-sm font-semibold text-foreground">
+            <h3 className="mb-2 text-sm font-semibold text-foreground">
               {t('AboutPage.trademarks.attributionTitle')}
-            </h4>
+            </h3>
             <dl className="divide-y rounded-lg border">
               {TRADEMARK_ATTRIBUTIONS.map((row) => (
                 <div

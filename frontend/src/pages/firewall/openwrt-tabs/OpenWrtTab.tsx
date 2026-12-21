@@ -15,35 +15,54 @@
  * registration in the apply pipeline (same pattern as MikroTik /
  * OPNsense / pfSense).
  */
-import { useState } from 'react';
+import { isOpenWrtAuthError } from './openWrtAuthError';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Cpu, Network, ShieldCheck, ArrowLeftRight, Wifi, MemoryStick,
   RefreshCw, Server, AlertTriangle, CheckCircle2, XCircle,
-  Plus, Trash2, BookmarkPlus,
+  Plus, Trash2, BookmarkPlus, ListChecks, Route, Shuffle,
+  Loader2,
 } from 'lucide-react';
 import { openwrtApi } from '@/lib/api/openwrt';
+import { gatewayApi } from '@/lib/api/gateway';
+import { GatewayAliasesTab } from '../gateway-tabs/GatewayAliasesTab';
+import { AliasFormDialog, DeleteResourceDialog, SourceNATFormDialog, StaticRouteFormDialog } from '../GatewayResourceDialogs';
+import { OpenWrtSourceNat, OpenWrtStaticRoutes } from './OpenWrtNatRoutes';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
-import {
-  Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { cn } from '@/lib/utils';
+import { cn, isBlank, trimFormText } from '@/lib/utils';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { ErrorState } from '@/components/ui/empty-state';
+import { formatDateTime } from '@/lib/formatLocale';
+import { leaseEndsAt, leaseRowExpiry } from './leaseExpiry';
+import { FORWARD_PROTOCOLS, RULE_PROTOCOLS, RULE_TARGETS, knownZones, protocolTakesPort, withoutEmpty } from './ruleOptions';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { formatSpan } from '@/lib/duration';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { formatDecimal, formatPercent } from '@/lib/number';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 type SubTab =
   | 'overview'
   | 'interfaces'
   | 'firewall'
   | 'port-forwards'
+  | 'source-nat'
+  | 'routes'
   | 'dhcp'
   | 'dhcp-static'
+  | 'aliases'
   | 'arp';
 
 const SUB_TABS: { key: SubTab; labelKey: string; icon: typeof Cpu }[] = [
@@ -51,40 +70,46 @@ const SUB_TABS: { key: SubTab; labelKey: string; icon: typeof Cpu }[] = [
   { key: 'interfaces', labelKey: 'tabs.interfaces', icon: Network },
   { key: 'firewall', labelKey: 'tabs.firewall', icon: ShieldCheck },
   { key: 'port-forwards', labelKey: 'tabs.portForwards', icon: ArrowLeftRight },
+  { key: 'source-nat', labelKey: 'tabs.sourceNat', icon: Shuffle },
+  { key: 'routes', labelKey: 'tabs.routes', icon: Route },
   { key: 'dhcp', labelKey: 'tabs.dhcpLeases', icon: Wifi },
   { key: 'dhcp-static', labelKey: 'tabs.dhcpStatic', icon: BookmarkPlus },
+  { key: 'aliases', labelKey: 'tabs.aliases', icon: ListChecks },
   { key: 'arp', labelKey: 'tabs.arp', icon: MemoryStick },
 ];
 
 function formatUptime(seconds?: number): string {
   if (!seconds) return '-';
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return formatSpan(seconds, { parts: 3 });
 }
 
 function formatBytes(b?: number): string {
   if (!b) return '-';
-  if (b >= 1e9) return `${(b / 1e9).toFixed(2)} GB`;
-  if (b >= 1e6) return `${(b / 1e6).toFixed(1)} MB`;
-  if (b >= 1e3) return `${(b / 1e3).toFixed(0)} KB`;
-  return `${b} B`;
+  return formatByteSize(b, { base: 1000, fixed: true });
 }
 
-type RuleDraft = { name: string; src: string; target: string; proto: string; dest_port: string };
+type RuleDraft = { name: string; src: string; dest: string; target: string; proto: string; dest_port: string };
 type PfDraft = { name: string; src: string; proto: string; src_dport: string; dest_ip: string; dest_port: string };
 type HostDraft = { hostname: string; mac_address: string; ip_address: string };
 
-const EMPTY_RULE: RuleDraft = { name: '', src: 'wan', target: 'ACCEPT', proto: 'tcp', dest_port: '' };
+const EMPTY_RULE: RuleDraft = { name: '', src: 'wan', dest: '', target: 'ACCEPT', proto: 'tcp', dest_port: '' };
 const EMPTY_PF: PfDraft = { name: '', src: 'wan', proto: 'tcp', src_dport: '', dest_ip: '', dest_port: '' };
 const EMPTY_HOST: HostDraft = { hostname: '', mac_address: '', ip_address: '' };
 
 export function OpenWrtTab({ controllerId }: { controllerId: string }) {
   const { t } = useTranslation('firewall');
-  const [sub, setSub] = useState<SubTab>('overview');
+  // The sub-tab lives in the address (?sub=), like the MikroTik and pfSense tabs: a reload, Back or a shared link
+  // keeps the list being read. Until 2026-12-08 it was component state and every reload returned to Overview.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const subParam = searchParams.get('sub');
+  const sub: SubTab = SUB_TABS.some((s) => s.key === subParam) ? (subParam as SubTab) : 'overview';
+  const setSub = (next: SubTab) =>
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      if (next === 'overview') params.delete('sub');
+      else params.set('sub', next);
+      return params;
+    }, { replace: true });
   const { toast } = useToast();
   const confirm = useConfirm();
   const qc = useQueryClient();
@@ -94,6 +119,14 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
   const [ruleDialog, setRuleDialog] = useState<RuleDraft | null>(null);
   const [pfDialog, setPfDialog] = useState<PfDraft | null>(null);
   const [hostDialog, setHostDialog] = useState<HostDraft | null>(null);
+  // Aliases (fw4 address sets) go through the shared gateway alias endpoints and dialogs.
+  const [aliasDialog, setAliasDialog] = useState<{ open: boolean; item: Record<string, unknown> | null }>({ open: false, item: null });
+  const [aliasDelete, setAliasDelete] = useState<{ name: string; vid: string } | null>(null);
+  // Source NAT and static routes, also through the shared gateway endpoints and dialogs.
+  const [snatDialog, setSnatDialog] = useState<{ open: boolean; item: Record<string, unknown> | null }>({ open: false, item: null });
+  const [snatDelete, setSnatDelete] = useState<{ name: string; vid: string } | null>(null);
+  const [routeDialog, setRouteDialog] = useState<{ open: boolean; item: Record<string, unknown> | null }>({ open: false, item: null });
+  const [routeDelete, setRouteDelete] = useState<{ name: string; vid: string } | null>(null);
 
   // A delete here is only staged: nothing reaches the router until it is
   // applied from Pending Changes. The dialog says so, so a staged delete is
@@ -183,15 +216,23 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
   const deviceInfoQ = useQuery({
     queryKey: ['openwrt-device-info', controllerId],
     queryFn: () => openwrtApi.getDeviceInfo(controllerId),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
   const interfacesQ = useQuery({
     queryKey: ['openwrt-interfaces', controllerId],
     queryFn: () => openwrtApi.listInterfaces(controllerId),
-    refetchInterval: 30_000,
-    enabled: sub === 'overview' || sub === 'interfaces',
+    refetchInterval: pollUntilFinal(30_000),
+    // The routes sub-tab offers the logical interfaces in its route dialog.
+    enabled: sub === 'overview' || sub === 'interfaces' || sub === 'routes',
   });
+  // Logical network names (lan, wan), not devices (br-lan, eth1): a netifd route names its network.
+  const routeInterfaces = useMemo(
+    () => ((interfacesQ.data?.data?.items ?? []) as Array<{ name?: unknown }>)
+      .map((i) => (typeof i.name === 'string' ? i.name : ''))
+      .filter(Boolean),
+    [interfacesQ.data],
+  );
   const firewallQ = useQuery({
     queryKey: ['openwrt-firewall', controllerId],
     queryFn: () => openwrtApi.listFirewallRules(controllerId),
@@ -205,13 +246,13 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
   const dhcpQ = useQuery({
     queryKey: ['openwrt-dhcp', controllerId],
     queryFn: () => openwrtApi.listDhcpLeases(controllerId),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     enabled: sub === 'dhcp',
   });
   const arpQ = useQuery({
     queryKey: ['openwrt-arp', controllerId],
     queryFn: () => openwrtApi.listArpTable(controllerId),
-    refetchInterval: 30_000,
+    refetchInterval: pollUntilFinal(30_000),
     enabled: sub === 'arp',
   });
   const dhcpStaticQ = useQuery({
@@ -219,6 +260,27 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
     queryFn: () => openwrtApi.listDhcpStaticMappings(controllerId),
     enabled: sub === 'dhcp-static',
   });
+  const aliasesQ = useQuery({
+    queryKey: ['gateways', controllerId, 'aliases'],
+    queryFn: () => gatewayApi.getAliases(controllerId),
+    enabled: sub === 'aliases',
+  });
+  const natQ = useQuery({
+    queryKey: ['gateways', controllerId, 'nat-rules'],
+    queryFn: () => gatewayApi.getNATRules(controllerId),
+    enabled: sub === 'source-nat',
+  });
+  const routesQ = useQuery({
+    queryKey: ['gateways', controllerId, 'static-routes'],
+    queryFn: () => gatewayApi.getStaticRoutes(controllerId),
+    enabled: sub === 'routes',
+  });
+
+  // A read that failed says so, with "Try again", instead of an empty list and a count of 0 (until 2026-12-08 a
+  // refused or unreachable router read as "no rules", "no leases").
+  const readFailed = (q: { error: unknown; refetch: () => unknown }) => (
+    <ErrorState variant="compact" error={q.error} onRetry={() => void q.refetch()} className="p-4" />
+  );
 
   const info = deviceInfoQ.data?.data?.info;
   const memTotal = info?.memory?.total;
@@ -228,6 +290,15 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
     : null;
 
   // ── Sub-tab content renderers ────────────────────────────────────
+
+  const expiryText = (lease: Record<string, unknown>): string => {
+    const e = leaseRowExpiry(lease);
+    if (e.kind === 'unlimited') return t('OpenWrtTab.dhcp.expiry.unlimited');
+    if (e.kind === 'expired') return t('OpenWrtTab.dhcp.expiry.expired');
+    if (e.kind === 'in') return t('OpenWrtTab.dhcp.expiry.in', { span: formatSpan(e.seconds) });
+    if (e.kind === 'at') return formatDateTime(e.date);
+    return '-';
+  };
 
   const overview = (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -243,7 +314,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
           <Row label={t('OpenWrtTab.overview.openwrtVersion')} value={info?.version} mono />
           <Row label={t('OpenWrtTab.overview.kernel')} value={info?.kernel} mono />
           <Row label={t('OpenWrtTab.overview.uptime')} value={formatUptime(info?.uptime)} />
-          <Row label={t('OpenWrtTab.overview.load')} value={info?.load?.map(l => l.toFixed(2)).join(' / ')} mono />
+          <Row label={t('OpenWrtTab.overview.load')} value={info?.load?.map(l => formatDecimal(l, 2)).join(' / ')} mono />
         </CardContent>
       </Card>
       <Card>
@@ -261,13 +332,13 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             <div className="pt-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">{t('OpenWrtTab.overview.used')}</span>
-                <span className="font-mono">{memUsedPct}%</span>
+                <span className="font-mono">{formatPercent(memUsedPct)}</span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-muted mt-1 overflow-hidden">
                 <div className={cn(
                   'h-full rounded-full transition-all',
                   memUsedPct > 90 ? 'bg-destructive'
-                    : memUsedPct > 70 ? 'bg-amber-500'
+                    : memUsedPct > 70 ? 'bg-warning'
                     : 'bg-primary',
                 )}
                 style={{ width: `${memUsedPct}%` }} />
@@ -281,12 +352,12 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
           <CardTitle className="text-sm flex items-center gap-2">
             <Network className="h-4 w-4 text-primary" /> {t('OpenWrtTab.interfaces.title')}
             <span className="text-xs text-muted-foreground ml-1">
-              {t('OpenWrtTab.interfaces.count', { n: interfacesQ.data?.data?.items?.length ?? 0 })}
+              {interfacesQ.data && t('OpenWrtTab.interfaces.count', { count: interfacesQ.data?.data?.items?.length ?? 0, n: interfacesQ.data?.data?.items?.length ?? 0 })}
             </span>
           </CardTitle>
         </CardHeader>
         <CardContent noOffset className="px-4 pb-3">
-          <InterfaceTable items={interfacesQ.data?.data?.items} isLoading={interfacesQ.isLoading} />
+          {interfacesQ.isError ? readFailed(interfacesQ) : <InterfaceTable items={interfacesQ.data?.data?.items} isLoading={interfacesQ.isLoading} />}
         </CardContent>
       </Card>
     </div>
@@ -298,7 +369,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <CardTitle className="text-sm flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-primary" /> {t('OpenWrtTab.firewall.title')}
           <span className="text-xs text-muted-foreground ml-1">
-            {t('OpenWrtTab.firewall.count', { n: firewallQ.data?.data?.items?.length ?? 0 })}
+            {firewallQ.data && t('OpenWrtTab.firewall.count', { count: firewallQ.data?.data?.items?.length ?? 0, n: firewallQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
         <Button size="sm" variant="outline" onClick={() => setRuleDialog({ ...EMPTY_RULE })}>
@@ -306,7 +377,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         </Button>
       </CardHeader>
       <CardContent noOffset className="px-0 pb-0">
-        {firewallQ.isLoading ? (
+        {firewallQ.isError ? readFailed(firewallQ) : firewallQ.isLoading ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.common.loading')}</div>
         ) : (firewallQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.firewall.empty')}</div>
@@ -326,7 +397,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   <Td><span className="text-xs font-mono">{String(r.proto || 'any')}</span></Td>
                   <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>
                   <Td>
-                    <Button
+                    <Button aria-label={t('common:delete')} title={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       className="h-7 w-7 p-0 text-destructive hover:text-destructive"
@@ -356,7 +427,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <CardTitle className="text-sm flex items-center gap-2">
           <ArrowLeftRight className="h-4 w-4 text-primary" /> {t('OpenWrtTab.portForwards.title')}
           <span className="text-xs text-muted-foreground ml-1">
-            {t('OpenWrtTab.portForwards.count', { n: pfQ.data?.data?.items?.length ?? 0 })}
+            {pfQ.data && t('OpenWrtTab.portForwards.count', { count: pfQ.data?.data?.items?.length ?? 0, n: pfQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
         <Button size="sm" variant="outline" onClick={() => setPfDialog({ ...EMPTY_PF })}>
@@ -364,7 +435,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         </Button>
       </CardHeader>
       <CardContent noOffset className="px-0 pb-0">
-        {pfQ.isLoading ? (
+        {pfQ.isError ? readFailed(pfQ) : pfQ.isLoading ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.common.loading')}</div>
         ) : (pfQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.portForwards.empty')}</div>
@@ -384,7 +455,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   <Td><span className="text-xs font-mono">{String(r.protocol || r.proto || 'any')}</span></Td>
                   <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>
                   <Td>
-                    <Button
+                    <Button aria-label={t('common:delete')} title={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       className="h-7 w-7 p-0 text-destructive hover:text-destructive"
@@ -414,12 +485,12 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <CardTitle className="text-sm flex items-center gap-2">
           <Wifi className="h-4 w-4 text-primary" /> {t('OpenWrtTab.dhcp.title')}
           <span className="text-xs text-muted-foreground ml-1">
-            {t('OpenWrtTab.dhcp.count', { n: dhcpQ.data?.data?.items?.length ?? 0 })}
+            {dhcpQ.data && t('OpenWrtTab.dhcp.count', { count: dhcpQ.data?.data?.items?.length ?? 0, n: dhcpQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
       </CardHeader>
       <CardContent noOffset className="px-0 pb-0">
-        {dhcpQ.isLoading ? (
+        {dhcpQ.isError ? readFailed(dhcpQ) : dhcpQ.isLoading ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.common.loading')}</div>
         ) : (dhcpQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.dhcp.empty')}</div>
@@ -434,7 +505,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   <Td><span className="font-mono text-xs">{l.hostname || '-'}</span></Td>
                   <Td><span className="text-xs font-mono">{l.ip_address || '-'}</span></Td>
                   <Td><span className="text-xs font-mono">{l.mac_address || '-'}</span></Td>
-                  <Td><span className="text-xs text-muted-foreground">{l.expires ? new Date(l.expires * 1000).toLocaleString() : '-'}</span></Td>
+                  <Td><span className="text-xs text-muted-foreground" title={(() => { const at = leaseEndsAt(l); return at ? formatDateTime(at) : undefined; })()}>{expiryText(l)}</span></Td>
                 </tr>
               ))}
             </tbody>
@@ -450,12 +521,12 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <CardTitle className="text-sm flex items-center gap-2">
           <MemoryStick className="h-4 w-4 text-primary" /> {t('OpenWrtTab.arp.title')}
           <span className="text-xs text-muted-foreground ml-1">
-            {t('OpenWrtTab.arp.count', { n: arpQ.data?.data?.items?.length ?? 0 })}
+            {arpQ.data && t('OpenWrtTab.arp.count', { count: arpQ.data?.data?.items?.length ?? 0, n: arpQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
       </CardHeader>
       <CardContent noOffset className="px-0 pb-0">
-        {arpQ.isLoading ? (
+        {arpQ.isError ? readFailed(arpQ) : arpQ.isLoading ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.common.loading')}</div>
         ) : (arpQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.arp.empty')}</div>
@@ -485,7 +556,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <CardTitle className="text-sm flex items-center gap-2">
           <BookmarkPlus className="h-4 w-4 text-primary" /> {t('OpenWrtTab.dhcpStatic.title')}
           <span className="text-xs text-muted-foreground ml-1">
-            {t('OpenWrtTab.dhcpStatic.count', { n: dhcpStaticQ.data?.data?.items?.length ?? 0 })}
+            {dhcpStaticQ.data && t('OpenWrtTab.dhcpStatic.count', { count: dhcpStaticQ.data?.data?.items?.length ?? 0, n: dhcpStaticQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
         <Button size="sm" variant="outline" onClick={() => setHostDialog({ ...EMPTY_HOST })}>
@@ -493,7 +564,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         </Button>
       </CardHeader>
       <CardContent noOffset className="px-0 pb-0">
-        {dhcpStaticQ.isLoading ? (
+        {dhcpStaticQ.isError ? readFailed(dhcpStaticQ) : dhcpStaticQ.isLoading ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.common.loading')}</div>
         ) : (dhcpStaticQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">
@@ -513,7 +584,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   <Td><span className="text-xs font-mono">{h.mac_address || '-'}</span></Td>
                   <Td><span className="text-xs font-mono">{h.ip_address || '-'}</span></Td>
                   <Td>
-                    <Button
+                    <Button aria-label={t('common:delete')} title={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       className="h-7 w-7 p-0 text-destructive hover:text-destructive"
@@ -547,7 +618,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent noOffset className="px-4 pb-3">
-          <InterfaceTable items={interfacesQ.data?.data?.items} isLoading={interfacesQ.isLoading} />
+          {interfacesQ.isError ? readFailed(interfacesQ) : <InterfaceTable items={interfacesQ.data?.data?.items} isLoading={interfacesQ.isLoading} />}
         </CardContent>
       </Card>
     ),
@@ -555,19 +626,44 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
     'port-forwards': portForwards,
     'dhcp': dhcp,
     'dhcp-static': dhcpStatic,
+    'aliases': aliasesQ.isError ? readFailed(aliasesQ) : (
+      <GatewayAliasesTab
+        vendor="openwrt"
+        aliases={aliasesQ.data?.data?.aliases ?? []}
+        aliasesLoading={aliasesQ.isLoading}
+        onAddAlias={() => setAliasDialog({ open: true, item: null })}
+        onEditAlias={(r) => setAliasDialog({ open: true, item: r })}
+        onDeleteAlias={(r, vid) => setAliasDelete({ name: String(r.name || vid), vid })}
+      />
+    ),
+    'source-nat': natQ.isError ? readFailed(natQ) : (
+      <OpenWrtSourceNat
+        rules={natQ.data?.data?.rules ?? []}
+        loading={natQ.isLoading}
+        onAdd={() => setSnatDialog({ open: true, item: null })}
+        onEdit={(r) => setSnatDialog({ open: true, item: r })}
+        onDelete={(r, vid) => setSnatDelete({ name: String(r.name || vid), vid })}
+      />
+    ),
+    'routes': routesQ.isError ? readFailed(routesQ) : (
+      <OpenWrtStaticRoutes
+        routes={routesQ.data?.data?.routes ?? []}
+        loading={routesQ.isLoading}
+        onAdd={() => setRouteDialog({ open: true, item: null })}
+        onEdit={(r) => setRouteDialog({ open: true, item: r })}
+        onDelete={(r, vid) => setRouteDelete({ name: String(r.description || r.target || vid), vid })}
+      />
+    ),
     'arp': arp,
   }[sub];
 
   // Show "no creds saved" hint if the first read 502s with auth-related error
-  const isAuthError = deviceInfoQ.isError && (
-    String(deviceInfoQ.error || '').toLowerCase().includes('auth')
-    || getApiErrorMessage(deviceInfoQ.error).toLowerCase().includes('login')
-  );
+  const isAuthError = deviceInfoQ.isError && isOpenWrtAuthError(deviceInfoQ.error);
 
   return (
     <div className="space-y-4">
       {/* Sub-tab navigation */}
-      <div className="flex items-center gap-1 border-b">
+      <div role="tablist" className="flex flex-wrap items-center gap-1 border-b">
         {SUB_TABS.map((tab) => {
           const Icon = tab.icon;
           const active = sub === tab.key;
@@ -575,9 +671,11 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             <button
               key={tab.key}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setSub(tab.key)}
               className={cn(
-                'px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors flex items-center gap-1.5',
+                'px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors flex shrink-0 items-center gap-1.5 whitespace-nowrap',
                 active
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -587,11 +685,11 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             </button>
           );
         })}
-        <div className="ml-auto pb-1">
+        <div className="ml-auto shrink-0 pb-1">
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => { deviceInfoQ.refetch(); interfacesQ.refetch(); firewallQ.refetch(); pfQ.refetch(); dhcpQ.refetch(); dhcpStaticQ.refetch(); arpQ.refetch(); }}
+            onClick={() => { deviceInfoQ.refetch(); interfacesQ.refetch(); firewallQ.refetch(); pfQ.refetch(); dhcpQ.refetch(); dhcpStaticQ.refetch(); arpQ.refetch(); if (sub === 'aliases') aliasesQ.refetch(); if (sub === 'source-nat') natQ.refetch(); if (sub === 'routes') routesQ.refetch(); }}
           >
             <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('OpenWrtTab.actions.refresh')}
           </Button>
@@ -609,52 +707,118 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
 
       {content}
 
+      <AliasFormDialog
+        open={aliasDialog.open}
+        onOpenChange={(o) => setAliasDialog((p) => ({ ...p, open: o }))}
+        gatewayId={controllerId}
+        vendor="openwrt"
+        item={aliasDialog.item}
+      />
+      <DeleteResourceDialog
+        open={aliasDelete !== null}
+        onOpenChange={(o) => { if (!o) setAliasDelete(null); }}
+        gatewayId={controllerId}
+        resourceLabel={t('GatewayDetailPage.resources.alias')}
+        resourceName={aliasDelete?.name ?? ''}
+        deleteFn={() => (aliasDelete ? gatewayApi.deleteAlias(controllerId, aliasDelete.vid) : Promise.resolve())}
+        queryKeys={['aliases']}
+      />
+      <SourceNATFormDialog
+        open={snatDialog.open}
+        onOpenChange={(o) => setSnatDialog((p) => ({ ...p, open: o }))}
+        gatewayId={controllerId}
+        item={snatDialog.item}
+      />
+      <DeleteResourceDialog
+        open={snatDelete !== null}
+        onOpenChange={(o) => { if (!o) setSnatDelete(null); }}
+        gatewayId={controllerId}
+        resourceLabel={t('GatewayDetailPage.resources.natRule')}
+        resourceName={snatDelete?.name ?? ''}
+        deleteFn={() => (snatDelete ? gatewayApi.deleteSourceNATRule(controllerId, snatDelete.vid) : Promise.resolve())}
+        queryKeys={['nat-rules']}
+      />
+      <StaticRouteFormDialog
+        open={routeDialog.open}
+        onOpenChange={(o) => setRouteDialog((p) => ({ ...p, open: o }))}
+        gatewayId={controllerId}
+        item={routeDialog.item}
+        interfaces={routeInterfaces}
+      />
+      <DeleteResourceDialog
+        open={routeDelete !== null}
+        onOpenChange={(o) => { if (!o) setRouteDelete(null); }}
+        gatewayId={controllerId}
+        resourceLabel={t('GatewayDetailPage.resources.staticRoute')}
+        resourceName={routeDelete?.name ?? ''}
+        deleteFn={() => (routeDelete ? gatewayApi.deleteStaticRoute(controllerId, routeDelete.vid) : Promise.resolve())}
+        queryKeys={['static-routes', 'routing-table']}
+      />
+
       {/* ── Firewall rule create dialog ─────────────────────────────── */}
       <Dialog open={ruleDialog !== null} onOpenChange={(o) => !o && setRuleDialog(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('OpenWrtTab.ruleDialog.title')}</DialogTitle>
+            <DialogDescription>{t('OpenWrtTab.stagedHint')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!ruleDialog) return;
+                // Close only once it is staged: a failed stage keeps the form as typed.
+                stageRule.mutate(
+                  { op: 'create', payload: { ...withoutEmpty(trimFormText({ ...ruleDialog, dest_port: protocolTakesPort(ruleDialog.proto) ? ruleDialog.dest_port : '' })), enabled: true } },
+                  { onSuccess: () => setRuleDialog(null) },
+                ); }}>
           {ruleDialog && (
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <Label>{t('OpenWrtTab.ruleDialog.name')}</Label>
-                <Input value={ruleDialog.name} onChange={(e) => setRuleDialog({ ...ruleDialog, name: e.target.value })} placeholder="Allow-SSH" />
+                <Input verbatim aria-label={t('OpenWrtTab.ruleDialog.name')} value={ruleDialog.name} onChange={(e) => setRuleDialog({ ...ruleDialog, name: e.target.value })} placeholder="Allow-SSH" />
               </div>
               <div>
                 <Label>{t('OpenWrtTab.ruleDialog.zoneSrc')}</Label>
-                <Input value={ruleDialog.src} onChange={(e) => setRuleDialog({ ...ruleDialog, src: e.target.value })} placeholder="wan" />
+                <Input verbatim list="openwrt-zones" aria-label={t('OpenWrtTab.ruleDialog.zoneSrc')} value={ruleDialog.src} onChange={(e) => setRuleDialog({ ...ruleDialog, src: e.target.value })} placeholder="wan" />
+              </div>
+              <div>
+                <Label>{t('OpenWrtTab.ruleDialog.zoneDest')}</Label>
+                <Input verbatim list="openwrt-zones" aria-label={t('OpenWrtTab.ruleDialog.zoneDest')} value={ruleDialog.dest} onChange={(e) => setRuleDialog({ ...ruleDialog, dest: e.target.value })} placeholder={t('OpenWrtTab.ruleDialog.zoneDestEmpty')} />
               </div>
               <div>
                 <Label>{t('OpenWrtTab.ruleDialog.target')}</Label>
-                <Input value={ruleDialog.target} onChange={(e) => setRuleDialog({ ...ruleDialog, target: e.target.value })} placeholder="ACCEPT | DROP | REJECT" />
+                <Select value={ruleDialog.target} onValueChange={(v) => setRuleDialog({ ...ruleDialog, target: v })}>
+                  <SelectTrigger aria-label={t('OpenWrtTab.ruleDialog.target')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {RULE_TARGETS.map((v) => <SelectItem key={v} value={v}>{t(`OpenWrtTab.ruleDialog.targets.${v.toLowerCase()}`)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
               <div>
                 <Label>{t('OpenWrtTab.ruleDialog.protocol')}</Label>
-                <Input value={ruleDialog.proto} onChange={(e) => setRuleDialog({ ...ruleDialog, proto: e.target.value })} placeholder="tcp | udp | icmp" />
+                <Select value={ruleDialog.proto} onValueChange={(v) => setRuleDialog({ ...ruleDialog, proto: v })}>
+                  <SelectTrigger aria-label={t('OpenWrtTab.ruleDialog.protocol')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {RULE_PROTOCOLS.map((p) => <SelectItem key={p.value} value={p.value}>{t(`OpenWrtTab.protocols.${p.labelKey}`)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
-              <div>
+              <div className="col-span-2">
                 <Label>{t('OpenWrtTab.ruleDialog.destPort')}</Label>
-                <Input value={ruleDialog.dest_port} onChange={(e) => setRuleDialog({ ...ruleDialog, dest_port: e.target.value })} placeholder="22" />
+                <Input verbatim aria-label={t('OpenWrtTab.ruleDialog.destPort')} disabled={!protocolTakesPort(ruleDialog.proto)} value={protocolTakesPort(ruleDialog.proto) ? ruleDialog.dest_port : ''} onChange={(e) => setRuleDialog({ ...ruleDialog, dest_port: e.target.value })} placeholder="22" />
               </div>
+              <datalist id="openwrt-zones">
+                {knownZones(firewallQ.data?.data?.items, pfQ.data?.data?.items).map((z) => <option key={z} value={z} />)}
+              </datalist>
             </div>
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setRuleDialog(null)}>{t('OpenWrtTab.common.cancel')}</Button>
+            <Button type="button" variant="ghost" onClick={() => setRuleDialog(null)}>{t('OpenWrtTab.common.cancel')}</Button>
             <Button
-              disabled={!ruleDialog || !ruleDialog.name || stageRule.isPending}
-              onClick={() => {
-                if (!ruleDialog) return;
-                stageRule.mutate({
-                  op: 'create',
-                  payload: { ...ruleDialog, enabled: true },
-                });
-                setRuleDialog(null);
-              }}
+              disabled={!ruleDialog || isBlank(ruleDialog.name) || stageRule.isPending}
+              type="submit"
             >
-              {t('OpenWrtTab.ruleDialog.submit')}
+              {stageRule.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('OpenWrtTab.ruleDialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -663,51 +827,60 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('OpenWrtTab.pfDialog.title')}</DialogTitle>
+            <DialogDescription>{t('OpenWrtTab.stagedHint')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!pfDialog) return;
+                // Close only once it is staged: a failed stage keeps the form as typed.
+                stagePf.mutate(
+                  { op: 'create', payload: { ...withoutEmpty(trimFormText(pfDialog)), enabled: true } },
+                  { onSuccess: () => setPfDialog(null) },
+                ); }}>
           {pfDialog && (
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <Label>{t('OpenWrtTab.pfDialog.name')}</Label>
-                <Input value={pfDialog.name} onChange={(e) => setPfDialog({ ...pfDialog, name: e.target.value })} placeholder="Forward-SSH" />
+                <Input verbatim aria-label={t('OpenWrtTab.pfDialog.name')} value={pfDialog.name} onChange={(e) => setPfDialog({ ...pfDialog, name: e.target.value })} placeholder="Forward-SSH" />
               </div>
               <div>
                 <Label>{t('OpenWrtTab.pfDialog.sourceZone')}</Label>
-                <Input value={pfDialog.src} onChange={(e) => setPfDialog({ ...pfDialog, src: e.target.value })} placeholder="wan" />
+                <Input verbatim list="openwrt-pf-zones" aria-label={t('OpenWrtTab.pfDialog.sourceZone')} value={pfDialog.src} onChange={(e) => setPfDialog({ ...pfDialog, src: e.target.value })} placeholder="wan" />
+                <datalist id="openwrt-pf-zones">
+                  {knownZones(firewallQ.data?.data?.items, pfQ.data?.data?.items).map((z) => <option key={z} value={z} />)}
+                </datalist>
               </div>
               <div>
                 <Label>{t('OpenWrtTab.pfDialog.protocol')}</Label>
-                <Input value={pfDialog.proto} onChange={(e) => setPfDialog({ ...pfDialog, proto: e.target.value })} placeholder="tcp" />
+                <Select value={pfDialog.proto} onValueChange={(v) => setPfDialog({ ...pfDialog, proto: v })}>
+                  <SelectTrigger aria-label={t('OpenWrtTab.pfDialog.protocol')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {FORWARD_PROTOCOLS.map((p) => <SelectItem key={p.value} value={p.value}>{t(`OpenWrtTab.protocols.${p.labelKey}`)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
               <div>
                 <Label>{t('OpenWrtTab.pfDialog.externalPort')}</Label>
-                <Input value={pfDialog.src_dport} onChange={(e) => setPfDialog({ ...pfDialog, src_dport: e.target.value })} placeholder="2222" />
+                <Input verbatim aria-label={t('OpenWrtTab.pfDialog.externalPort')} value={pfDialog.src_dport} onChange={(e) => setPfDialog({ ...pfDialog, src_dport: e.target.value })} placeholder="2222" />
               </div>
               <div>
                 <Label>{t('OpenWrtTab.pfDialog.internalIp')}</Label>
-                <Input value={pfDialog.dest_ip} onChange={(e) => setPfDialog({ ...pfDialog, dest_ip: e.target.value })} placeholder="192.168.1.150" />
+                <CheckedInput check="address" aria-label={t('OpenWrtTab.pfDialog.internalIp')} value={pfDialog.dest_ip} onChange={(e) => setPfDialog({ ...pfDialog, dest_ip: e.target.value })} placeholder="192.168.1.150" />
               </div>
               <div className="col-span-2">
                 <Label>{t('OpenWrtTab.pfDialog.internalPort')}</Label>
-                <Input value={pfDialog.dest_port} onChange={(e) => setPfDialog({ ...pfDialog, dest_port: e.target.value })} placeholder="22" />
+                <Input verbatim aria-label={t('OpenWrtTab.pfDialog.internalPort')} value={pfDialog.dest_port} onChange={(e) => setPfDialog({ ...pfDialog, dest_port: e.target.value })} placeholder="22" />
               </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setPfDialog(null)}>{t('OpenWrtTab.common.cancel')}</Button>
+            <Button type="button" variant="ghost" onClick={() => setPfDialog(null)}>{t('OpenWrtTab.common.cancel')}</Button>
             <Button
-              disabled={!pfDialog || !pfDialog.name || stagePf.isPending}
-              onClick={() => {
-                if (!pfDialog) return;
-                stagePf.mutate({
-                  op: 'create',
-                  payload: { ...pfDialog, enabled: true },
-                });
-                setPfDialog(null);
-              }}
+              disabled={!pfDialog || isBlank(pfDialog.name) || netProblem('address', pfDialog.dest_ip) || stagePf.isPending}
+              type="submit"
             >
-              {t('OpenWrtTab.pfDialog.submit')}
+              {stagePf.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('OpenWrtTab.pfDialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -716,39 +889,40 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('OpenWrtTab.hostDialog.title')}</DialogTitle>
+            <DialogDescription>{t('OpenWrtTab.stagedHint')}</DialogDescription>
           </DialogHeader>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!hostDialog) return;
+                // Close only once it is staged: a failed stage keeps the form as typed.
+                stageHost.mutate(
+                  { op: 'create', payload: trimFormText(hostDialog) },
+                  { onSuccess: () => setHostDialog(null) },
+                ); }}>
           {hostDialog && (
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <Label>{t('OpenWrtTab.hostDialog.hostname')}</Label>
-                <Input value={hostDialog.hostname} onChange={(e) => setHostDialog({ ...hostDialog, hostname: e.target.value })} placeholder="my-server" />
+                <Input verbatim aria-label={t('OpenWrtTab.hostDialog.hostname')} value={hostDialog.hostname} onChange={(e) => setHostDialog({ ...hostDialog, hostname: e.target.value })} placeholder="my-server" />
               </div>
               <div>
                 <Label>{t('OpenWrtTab.hostDialog.macAddress')}</Label>
-                <Input value={hostDialog.mac_address} onChange={(e) => setHostDialog({ ...hostDialog, mac_address: e.target.value })} placeholder="aa:bb:cc:dd:ee:ff" />
+                <CheckedInput check="mac" aria-label={t('OpenWrtTab.hostDialog.macAddress')} value={hostDialog.mac_address} onChange={(e) => setHostDialog({ ...hostDialog, mac_address: e.target.value })} placeholder="aa:bb:cc:dd:ee:ff" />
               </div>
               <div>
                 <Label>{t('OpenWrtTab.hostDialog.ipAddress')}</Label>
-                <Input value={hostDialog.ip_address} onChange={(e) => setHostDialog({ ...hostDialog, ip_address: e.target.value })} placeholder="192.168.1.150" />
+                <CheckedInput check="address" aria-label={t('OpenWrtTab.hostDialog.ipAddress')} value={hostDialog.ip_address} onChange={(e) => setHostDialog({ ...hostDialog, ip_address: e.target.value })} placeholder="192.168.1.150" />
               </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setHostDialog(null)}>{t('OpenWrtTab.common.cancel')}</Button>
+            <Button type="button" variant="ghost" onClick={() => setHostDialog(null)}>{t('OpenWrtTab.common.cancel')}</Button>
             <Button
-              disabled={!hostDialog || !hostDialog.mac_address || !hostDialog.ip_address || stageHost.isPending}
-              onClick={() => {
-                if (!hostDialog) return;
-                stageHost.mutate({
-                  op: 'create',
-                  payload: { ...hostDialog },
-                });
-                setHostDialog(null);
-              }}
+              disabled={!hostDialog || isBlank(hostDialog.mac_address) || isBlank(hostDialog.ip_address) || netProblem('mac', hostDialog.mac_address) || netProblem('address', hostDialog.ip_address) || stageHost.isPending}
+              type="submit"
             >
-              {t('OpenWrtTab.hostDialog.submit')}
+              {stageHost.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('OpenWrtTab.hostDialog.submit')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

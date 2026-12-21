@@ -53,7 +53,7 @@ describe('AccessPointsPage list', () => {
     expect(cell.className).toMatch(/py-2/);
     expect(within(table).getByText('Offline')).toBeInTheDocument();
     // Status reads as a status: green when online, translated otherwise.
-    expect(within(table).getByText('Online').className).toMatch(/green/);
+    expect(within(table).getByText('Online').className).toMatch(/text-success/);
     expect(within(table).getByRole('button', { name: 'Actions for Warehouse' })).toBeInTheDocument();
     expect(within(table).getByText('Degraded')).toBeInTheDocument();
   });

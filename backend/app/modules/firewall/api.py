@@ -11,18 +11,17 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
+from app.core.site_access import reachable_site_ids
 from app.db import get_session
 from app.modules.firewall.schemas import (
     FirewallLogListResponse,
     FirewallLogResponse,
-    FirewallRuleCreate,
     FirewallRuleListResponse,
     FirewallRuleResponse,
-    FirewallRuleUpdate,
     IDSAlertListResponse,
     IDSAlertResponse,
     IDSAlertStatsResponse,
@@ -59,9 +58,7 @@ def _get_service(session: AsyncSession, user: CurrentUser) -> FirewallService:
     return FirewallService(
         db=session,
         organization_id=_org_id(user),
-        accessible_site_ids=(
-            user.accessible_site_ids if getattr(user, "is_site_limited", False) else None
-        ),
+        accessible_site_ids=reachable_site_ids(user),
     )
 
 
@@ -113,66 +110,64 @@ async def get_rule(
         )
 
 
-@router.post("/rules", response_model=FirewallRuleResponse, status_code=status.HTTP_201_CREATED)
+# The rule book is read-only since 27.01 (owner decision, 2026-12-08). Its rules are
+# FreeSDN's own records: nothing ever sent them to a gateway, and a rule book that takes
+# edits reads like live rules. The list and one rule stay readable, and backup and
+# restore keep carrying them (``backup.py``); a later release removes the rule book with
+# an upgrade path. Gateway rules are edited on the gateway's own page, staged.
+RULE_BOOK_READ_ONLY = (
+    "The Firewall page's rule book is read-only: its rules are FreeSDN's own records "
+    "and were never sent to any gateway, so they can no longer be created, changed, "
+    "reordered or deleted. Edit a gateway's rules on that gateway's page, where they "
+    "are staged and applied."
+)
+_RETIRED: dict[int | str, dict[str, Any]] = {
+    status.HTTP_410_GONE: {"description": "The rule book is read-only"}
+}
+
+
+def _rule_book_read_only() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_410_GONE, detail=RULE_BOOK_READ_ONLY)
+
+
+@router.post("/rules", deprecated=True, status_code=status.HTTP_410_GONE, responses=_RETIRED)
 async def create_rule(
-    body: FirewallRuleCreate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> Any:
-    """Create a new firewall rule."""
-    service = _get_service(session, current_user)
-    rule = await service.create_rule(body.model_dump())
-    return FirewallRuleResponse.model_validate(rule)
+) -> None:
+    """Retired: the rule book takes no new rules (410)."""
+    raise _rule_book_read_only()
 
 
-@router.patch("/rules/{rule_id}", response_model=FirewallRuleResponse)
+@router.patch(
+    "/rules/{rule_id}", deprecated=True, status_code=status.HTTP_410_GONE, responses=_RETIRED
+)
 async def update_rule(
     rule_id: UUID,
-    body: FirewallRuleUpdate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> Any:
-    """Update a firewall rule."""
-    try:
-        service = _get_service(session, current_user)
-        rule = await service.update_rule(rule_id, body.model_dump(exclude_unset=True))
-        return FirewallRuleResponse.model_validate(rule)
-    except RuleNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Firewall rule not found",
-        )
+) -> None:
+    """Retired: a rule book rule is not changed any more (410)."""
+    raise _rule_book_read_only()
 
 
-@router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/rules/{rule_id}", deprecated=True, status_code=status.HTTP_410_GONE, responses=_RETIRED
+)
 async def delete_rule(
     rule_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
-    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
-    """Delete a firewall rule."""
-    try:
-        service = _get_service(session, current_user)
-        await service.delete_rule(rule_id)
-    except RuleNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Firewall rule not found",
-        )
+    """Retired: a rule book rule is not deleted through the API any more (410)."""
+    raise _rule_book_read_only()
 
 
-@router.post("/rules/reorder")
+@router.post(
+    "/rules/reorder", deprecated=True, status_code=status.HTTP_410_GONE, responses=_RETIRED
+)
 async def reorder_rules(
-    rule_ids: Annotated[list[UUID], Body()],
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    device_id: UUID = Query(...),
-) -> Any:
-    """Reorder firewall rules."""
-    service = _get_service(session, current_user)
-    rules = await service.reorder_rules(device_id, rule_ids)
-    items = [FirewallRuleResponse.model_validate(r) for r in rules]
-    return {"items": items}
+) -> None:
+    """Retired: the rule book's order is not changed any more (410)."""
+    raise _rule_book_read_only()
 
 
 # =============================================================================

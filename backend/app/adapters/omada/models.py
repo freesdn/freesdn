@@ -1283,7 +1283,14 @@ class NormalizedPoESchedule(BaseModel):
     days: list[str] = Field(default_factory=list)  # ["mon", "tue", ...]
     start_time: str | None = None  # "08:00"
     end_time: str | None = None  # "18:00"
-    action: str = "disable"  # "enable" | "disable"
+    action: str = "disable"  # "enable" | "disable"; 6.3: "supply" | "reboot" | "unknown"
+    #: 6.3 (SORT row 62): the ports by switch MAC. ``ports`` holds them when the
+    #: schedule names one switch, and stays empty when it names more.
+    ports_by_switch: dict[str, list[int]] = Field(default_factory=dict)
+    #: 6.3: the time-range profile a "supply" schedule powers PoE in.
+    time_range_id: str | None = None
+    #: 6.3: when a "reboot" schedule restarts PoE, in the controller's own keys.
+    occurrence: dict[str, Any] | None = None
 
 
 class NormalizedHotspotConfig(BaseModel):

@@ -97,6 +97,72 @@ async def test_create_extension_uses_variables_not_interpolation():
     assert "Front Desk" not in rec.last_query
 
 
+@pytest.mark.parametrize("key", ["extPassword", "extpassword"])
+@pytest.mark.asyncio
+async def test_a_sip_secret_is_refused_before_anything_is_sent(key):
+    """FreePBX 17's addExtensionInput has no extPassword (GraphQL refused the whole
+    create), and updateExtension answers success but keeps FreePBX's own secret
+    (lab PBX, 2026-12-08): neither may report a secret as set."""
+    client, rec = _oauth_client()
+    for call in (
+        client.create_extension("7921", {"name": "Lobby", key: "sip-s3cret"}),
+        client.update_extension("7921", {key: "sip-s3cret"}),
+    ):
+        with pytest.raises(FreePBXApiError) as caught:
+            await call
+        assert "does not set an extension's SIP secret" in str(caught.value)
+        assert "sip-s3cret" not in str(caught.value)
+    assert rec.calls == []
+
+
+@pytest.mark.asyncio
+async def test_create_extension_without_a_secret_is_one_add():
+    client, rec = _oauth_client()
+    await client.create_extension("7921", {"name": "Lobby", "extpassword": ""})
+    assert len(rec.calls) == 1
+    assert "addExtension(input:$input)" in rec.last_query
+
+
+@pytest.mark.asyncio
+async def test_the_extension_secret_is_read_with_variables():
+    seen: list[tuple[str, dict | None, bool]] = []
+
+    async def _fake_graphql(query, variables=None, *, operation_name=None, idempotent=False):
+        seen.append((query, variables, idempotent))
+        return {"fetchExtension": {"status": True, "user": {"extPassword": "a" * 32}}}
+
+    client, _ = _oauth_client()
+    client._graphql = _fake_graphql  # type: ignore[assignment]
+    assert await client.get_extension_secret("7921") == "a" * 32
+    query, variables, idempotent = seen[0]
+    assert "fetchExtension(extensionId: $id)" in query and "extPassword" in query
+    assert variables == {"id": "7921"} and idempotent is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{}, {"fetchExtension": None}, {"fetchExtension": {"status": False, "user": None}},
+     {"fetchExtension": {"status": True, "user": {"extPassword": ""}}}],
+)
+@pytest.mark.asyncio
+async def test_no_extension_secret_reads_as_none(answer):
+    async def _fake_graphql(query, variables=None, *, operation_name=None, idempotent=False):
+        return answer
+
+    client, _ = _oauth_client()
+    client._graphql = _fake_graphql  # type: ignore[assignment]
+    assert await client.get_extension_secret("7921") is None
+
+
+@pytest.mark.asyncio
+async def test_reading_the_extension_secret_needs_the_admin_api():
+    client, rec = _oauth_client()
+    client._auth_mode = "session"
+    with pytest.raises(FreePBXApiError):
+        await client.get_extension_secret("7921")
+    assert rec.calls == []
+
+
 @pytest.mark.asyncio
 async def test_update_extension_mutation_and_input():
     client, rec = _oauth_client()
@@ -167,10 +233,21 @@ async def test_update_ring_group_sets_group_number():
 
 @pytest.mark.asyncio
 async def test_delete_ring_group_mutation():
+    # FreePBX 17 types DeleteRingGroupInput.groupNumber as Int! and refuses "600"
+    # (lab FreePBX 17.0.33, 2026-12-07).
     client, rec = _oauth_client()
     await client.delete_ring_group("600")
     assert "deleteRingGroup(input:$input)" in rec.last_query
-    assert rec.last_vars["input"] == {"groupNumber": "600"}
+    assert rec.last_vars["input"] == {"groupNumber": 600}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grpnum", ["", "6a0", "-600", "6 00", "\u0666\u0660\u0660"])
+async def test_delete_ring_group_refuses_a_number_that_is_not_digits(grpnum):
+    client, rec = _oauth_client()
+    with pytest.raises(FreePBXApiError):
+        await client.delete_ring_group(grpnum)
+    assert rec.calls == []
 
 
 # ── Write-result unwrapping ─────────────────────────────────────────────
@@ -247,9 +324,13 @@ async def test_unsupported_writes_raise(method, args):
     """Trunks, queues, and IVRs have no GraphQL/REST write path on FreePBX —
     the adapter must raise (so the staged apply surfaces a clear error)
     rather than silently succeed. Locks the documented limitation."""
-    client, _ = _oauth_client()
-    with pytest.raises(FreePBXApiError):
+    client, rec = _oauth_client()
+    with pytest.raises(FreePBXApiError) as err:
         await getattr(client, method)(*args)
+    # It says why, even with the API application set up (it used to ask for it).
+    assert "FreePBX's API has no way to change" in str(err.value)
+    assert "OAuth2" not in str(err.value)
+    assert rec.calls == []
 
 
 # ── Response PARSING (FreeSDN correctly reads a real FreePBX response) ────
@@ -397,3 +478,40 @@ async def test_graphql_write_does_not_retry(monkeypatch):
     with pytest.raises(FreePBXConnectionError):
         await client._graphql("mutation { x }")  # idempotent defaults False
     assert session.calls == 1  # writes are NOT auto-retried (no double-write)
+
+
+@pytest.mark.asyncio
+async def test_get_ring_group_finds_the_graphql_group_number():
+    # The API application's list carries groupNumber (an Int), not grpnum.
+    client, rec = _oauth_client()
+
+    async def graphql(query, variables=None, **_):
+        rec.calls.append((query, variables))
+        return {"fetchAllRingGroups": {"ringgroups": [
+            {"id": "1", "groupNumber": 7961, "description": "Sales"},
+        ]}}
+
+    client._graphql = graphql
+    assert (await client.get_ring_group("7961"))["description"] == "Sales"
+    assert await client.get_ring_group("7962") is None
+
+
+@pytest.mark.asyncio
+async def test_no_ring_groups_is_an_empty_list_not_the_web_login():
+    # FreePBX 17.0.33 answers an empty ring-group list with HTTP 400 and a comma in
+    # its wording; the client fell back to the web pages and asked for the web login.
+    client, rec = _oauth_client()
+
+    async def graphql(query, variables=None, **_):
+        rec.calls.append((query, variables))
+        raise FreePBXApiError(
+            "FreePBX GraphQL error: Sorry, unable to find any ringgroup", status_code=400
+        )
+
+    async def no_web_pages(*_a, **_k):
+        raise AssertionError("an empty list must not fall back to the web pages")
+
+    client._graphql = graphql
+    client._ajax_get = no_web_pages
+    assert await client.list_ring_groups() == []
+    assert await client.get_ring_group("7961") is None

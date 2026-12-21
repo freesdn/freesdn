@@ -3,6 +3,7 @@
 """Cluster safety through real PostgreSQL claims and provider HTTP contracts."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 from uuid import uuid4
@@ -12,14 +13,17 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 
+from app.adapters.proxmox.adapter import HA_GROUPS_REPLACED, HA_RULES_ABSENT
 from app.core.dependencies import CurrentUser, get_current_active_user
 from app.core.site_access import current_user_var
 from app.models.core import User
+from app.models.staging import AdapterPendingChange
 from app.modules.hypervisor import api
 from app.modules.hypervisor.schemas import (
     ClusterOperationRequest,
     HAGroupCreateRequest,
     HAResourceCreateRequest,
+    HARuleRequest,
 )
 from app.services import hypervisor_cluster_operations as cluster
 from app.services import proxmox_task_tracking as tracking
@@ -46,6 +50,8 @@ async def system(power, monkeypatch):
         ],
         resources=[],
         groups=[],
+        rules=[],
+        answers={},
         permissions={"/vms": {"VM.Audit": 1}},
         mode="accepted",
         writes=[],
@@ -53,6 +59,8 @@ async def system(power, monkeypatch):
         entered=asyncio.Event(),
         release=asyncio.Event(),
         ack=None,
+        # /nodes/pve1/status: up for a day, so a reboot has not happened yet.
+        node_status={"uptime": 86400},
     )
 
     async def dispatch(request):
@@ -67,15 +75,34 @@ async def system(power, monkeypatch):
                 raise httpx.ReadTimeout("private upstream diagnostic", request=request)
             if state.mode == "reject":
                 return httpx.Response(400, json={"errors": {"purge": "unsupported parameter"}})
+            if state.mode == "denied":
+                # What the lab's Proxmox VE 9.3.1 answered a token without Sys.Console.
+                return httpx.Response(
+                    403,
+                    json={"data": None},
+                    extensions={"reason_phrase": b"Permission check failed (/, Sys.Console)"},
+                )
             values = {
                 k: v[0]
                 for k, v in parse_qs(request.content.decode(), keep_blank_values=True).items()
             }
-            kind = "resources" if "/resources" in request.url.path else "groups"
+            kind = (
+                "resources"
+                if "/resources" in request.url.path
+                else "rules"
+                if "/rules" in request.url.path
+                else "groups"
+            )
             if "/ha/" in request.url.path and state.mode != "unchanged":
-                key = "sid" if kind == "resources" else "group"
+                key = {"resources": "sid", "groups": "group", "rules": "rule"}[kind]
                 if request.method == "POST":
                     getattr(state, kind).append(values)
+                elif request.method == "PUT":
+                    for row in getattr(state, kind):
+                        if row[key] == request.url.path.rsplit("/", 1)[1]:
+                            for field in values.pop("delete", "").split(","):
+                                row.pop(field, None)
+                            row.update(values)
                 else:
                     setattr(
                         state,
@@ -93,7 +120,11 @@ async def system(power, monkeypatch):
             "/cluster/resources": state.guests,
             "/cluster/ha/resources": state.resources,
             "/cluster/ha/groups": state.groups,
+            "/cluster/ha/rules": state.rules,
+            "/nodes/pve1/status": state.node_status,
         }
+        if request.url.path in state.answers:
+            return state.answers[request.url.path]
         if request.url.path == state.unavailable:
             return httpx.Response(403, json={"errors": {"scope": "private diagnostic"}})
         assert request.url.path in values, request.url.path
@@ -123,6 +154,10 @@ async def reviewed(c, action="node.reboot", **options):
         c.state.resources = [{"sid": target, "state": "started"}]
     elif action == "ha.group.delete":
         c.state.groups = [{"group": target, "nodes": "pve1,pve2"}]
+    if action.startswith("ha.rule."):
+        c.state.resources = [{"sid": "vm:101", "state": "started"}, {"sid": "ct:102"}]
+        if not action.endswith("create") and not c.state.rules:
+            c.state.rules = [rule_row(target)]
     async with c.sessions() as db:
         review = await cluster.HypervisorClusterOperationService(db, c.user).review(
             c.controller,
@@ -141,9 +176,35 @@ async def reviewed(c, action="node.reboot", **options):
         if action == "ha.resource.create"
         else HAGroupCreateRequest(**controls, group=target, **{"nodes": "pve1:2,pve2:1", **options})
         if action == "ha.group.create"
+        else HARuleRequest(**controls, rule=target, **{**RULE, **options})
+        if action in ("ha.rule.create", "ha.rule.update")
         else ClusterOperationRequest(**controls)
     )
     return body
+
+
+# A node-affinity rule as FreeSDN would send it, and one as the lab's Proxmox VE 9.3.1
+# lists it (2026-12-08): affinity and strict listed even at their defaults, plus a
+# digest and an order that are not part of the rule.
+RULE = {
+    "type": "node-affinity",
+    "resources": ["vm:101", "ct:102"],
+    "nodes": [{"node": "pve1", "priority": 2}, {"node": "pve2", "priority": 1}],
+}
+
+
+def rule_row(rule, **fields):
+    return {
+        "rule": rule,
+        "type": "node-affinity",
+        "resources": "vm:101",
+        "nodes": "pve1:1",
+        "affinity": "positive",
+        "strict": 0,
+        "digest": "d" * 40,
+        "order": 1,
+        **fields,
+    }
 
 
 async def submit(c, body, action="node.reboot", *, target=None):
@@ -169,15 +230,134 @@ async def test_claim_receipt_replay_and_honest_completion(system, action):
         assert parse_qs(write.content.decode()) == {"command": [action.split(".")[1]]}
     await tracking.poll_due_tasks()
     saved = (await rows(c))[0]
-    assert saved.provider_task["status"] == (
-        "unknown" if action.startswith("node.") else "succeeded"
-    )
-    assert saved.provider_task["detail"] == (
-        "node_power_requires_manual_verification"
-        if action.startswith("node.")
-        else "ha_configuration_verified"
-    )
+    # The node is still up on the boot it had; the node power tests below follow it.
+    assert _shown(saved) == {
+        "node.reboot": ("running", "node_reboot_not_observed_yet"),
+        "node.shutdown": ("running", "node_shutdown_awaiting_report"),
+    }.get(action, ("succeeded", "ha_configuration_verified"))
     assert len(c.state.writes) == 1
+
+
+def _shown(saved):
+    return saved.provider_task["status"], saved.provider_task["detail"]
+
+
+async def _observe(c, *, applied_ago=None):
+    """One more observation round, with the apply moved back by ``applied_ago``."""
+    async with c.sessions() as db:
+        change = await db.get(AdapterPendingChange, (await rows(c))[0].id)
+        if applied_ago is not None:
+            change.applied_at = datetime.now(UTC) - applied_ago
+        change.provider_task_next_poll_at = datetime.now(UTC) - timedelta(seconds=1)
+        await db.commit()
+    await tracking.poll_due_tasks()
+    return (await rows(c))[0]
+
+
+async def test_node_reboot_is_done_when_the_node_is_back_with_a_new_boot_time(system):
+    # Owner decision 2026-12-08: a reboot counts as done when the node is back with a
+    # new boot time, i.e. its uptime is shorter than the time since the apply.
+    c = system
+    receipt = await submit(c, await reviewed(c), "node.reboot")
+    assert receipt.provider_task.status == "pending"
+    await tracking.poll_due_tasks()
+    saved = (await rows(c))[0]
+    assert _shown(saved) == ("running", "node_reboot_not_observed_yet")
+    assert saved.provider_task_next_poll_at <= datetime.now(UTC) + timedelta(seconds=30)
+    # Down: only the node itself answers /nodes/{node}/status (Proxmox says 595).
+    c.state.answers["/nodes/pve1/status"] = httpx.Response(595, json={"data": None})
+    saved = await _observe(c, applied_ago=timedelta(minutes=1))
+    assert _shown(saved) == ("running", "node_reboot_awaiting_return")
+    # Up again on a boot from before the apply (90 s > 60 s): not this reboot.
+    del c.state.answers["/nodes/pve1/status"]
+    c.state.node_status = {"uptime": 90}
+    saved = await _observe(c, applied_ago=timedelta(minutes=1))
+    assert _shown(saved) == ("running", "node_reboot_not_observed_yet")
+    # Booted 20 s ago, after the apply a minute ago.
+    c.state.node_status = {"uptime": 20}
+    saved = await _observe(c, applied_ago=timedelta(minutes=1))
+    assert _shown(saved) == ("succeeded", "node_back_with_new_boot_time")
+    assert saved.provider_task_next_poll_at is None
+    assert len(c.state.writes) == 1
+
+
+async def test_node_shutdown_is_done_when_the_cluster_reports_it_offline(system):
+    # Owner decision 2026-12-08: a shutdown is done when the other cluster nodes report
+    # it offline; here pve2, the node FreeSDN talks to, reports pve1.
+    c = system
+    c.state.status[2]["local"] = 1
+    receipt = await submit(c, await reviewed(c, "node.shutdown"), "node.shutdown")
+    assert receipt.provider_task.status == "pending"
+    await tracking.poll_due_tasks()
+    assert _shown((await rows(c))[0]) == ("running", "node_shutdown_awaiting_report")
+    c.state.status[1]["online"] = 0
+    saved = await _observe(c)
+    assert _shown(saved) == ("succeeded", "node_reported_offline_by_cluster")
+    assert saved.provider_task_next_poll_at is None
+    assert len(c.state.writes) == 1
+
+
+@pytest.mark.parametrize("layout", ["single_node", "connected_node"])
+async def test_a_shutdown_no_other_node_can_report_stays_manual(system, layout):
+    # A single node, or the node FreeSDN talks to, cannot report its own shutdown: the
+    # row says so at once and nothing is asked afterwards.
+    c = system
+    if layout == "single_node":
+        c.state.status = [
+            {"id": "node/pve1", "type": "node", "name": "pve1", "online": 1, "local": 1}
+        ]
+        c.state.guests = [g for g in c.state.guests if g["node"] == "pve1"]
+    else:
+        c.state.status[1]["local"] = 1
+    receipt = await submit(c, await reviewed(c, "node.shutdown"), "node.shutdown")
+    detail = f"{layout}_shutdown_requires_manual_verification"
+    assert (receipt.provider_task.status, receipt.provider_task.detail) == ("unknown", detail)
+    c.calls.clear()
+    await tracking.poll_due_tasks()
+    saved = (await rows(c))[0]
+    assert _shown(saved) == ("unknown", detail)
+    assert saved.provider_task_next_poll_at is None and not c.calls
+
+
+async def test_a_single_node_reboot_is_still_observed(system):
+    # Only a shutdown needs another node; a lone node answers again after a reboot.
+    c = system
+    c.state.status = [{"id": "node/pve1", "type": "node", "name": "pve1", "online": 1}]
+    c.state.guests = [g for g in c.state.guests if g["node"] == "pve1"]
+    await submit(c, await reviewed(c), "node.reboot")
+    c.state.node_status = {"uptime": 20}
+    saved = await _observe(c, applied_ago=timedelta(minutes=2))
+    assert _shown(saved) == ("succeeded", "node_back_with_new_boot_time")
+
+
+@pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
+async def test_node_power_without_an_answer_is_left_unknown_after_the_window(system, action):
+    # Owner decision 2026-12-08: after about 10-15 minutes without an answer the row
+    # stays unknown, as before node power was observed, and polling stops.
+    c = system
+    await submit(c, await reviewed(c, action), action)
+    c.state.answers["/nodes/pve1/status"] = httpx.Response(595, json={"data": None})
+    saved = await _observe(c, applied_ago=cluster.NODE_POWER_WINDOW - timedelta(minutes=1))
+    assert saved.provider_task["status"] == "running"
+    saved = await _observe(c, applied_ago=cluster.NODE_POWER_WINDOW + timedelta(minutes=1))
+    assert _shown(saved) == ("unknown", "node_power_requires_manual_verification")
+    assert saved.provider_task_next_poll_at is None
+
+
+@pytest.mark.parametrize(
+    "ack",
+    [
+        {"cluster_operation": "node.reboot", "node_power_observation": "single_node"},
+        {"cluster_operation": "node.shutdown", "node_power_observation": "someone_else"},
+        {"cluster_operation": "node.shutdown", "node_power_observation": ["single_node"]},
+    ],
+)
+def test_a_node_power_acknowledgement_names_only_known_manual_cases(ack):
+    feature = cluster.ACTIONS[ack["cluster_operation"]][0]
+    assert tracking.accepted_task(feature, {"data": ack}) == {
+        "status": "unknown",
+        "detail": "invalid_cluster_acknowledgement",
+    }
 
 
 @pytest.mark.parametrize("action", cluster.ACTIONS)
@@ -211,6 +391,7 @@ async def test_fresh_review_change_refuses_dispatch(system, mutation):
         c.state.permissions = {}
     receipt = await submit(c, body)
     assert receipt.status == "failed" and not c.state.writes
+    assert receipt.failure_reason  # why, on the receipt itself
 
 
 @pytest.mark.parametrize(
@@ -267,7 +448,10 @@ async def test_observation_unavailable_does_not_claim_shutdown(system):
     c.state.unavailable = "/cluster/status"
     await tracking.poll_due_tasks()
     saved = (await rows(c))[0]
-    assert saved.provider_task["status"] == "unknown"
+    assert _shown(saved) == ("running", "node_shutdown_awaiting_report")
+    # No answer for the whole window: unknown, and the operator can resolve it.
+    saved = await _observe(c, applied_ago=cluster.NODE_POWER_WINDOW + timedelta(minutes=1))
+    assert _shown(saved) == ("unknown", "node_power_requires_manual_verification")
     async with c.sessions() as db:
         await AdapterStagingService(db).discard(
             saved.id, organization_id=c.org, actor_id=c.user.id, force=True
@@ -433,10 +617,10 @@ async def test_http_contract_and_authorization(system, guard):
         url = f"/hypervisor/controllers/{c.controller}/nodes/pve1/reboot"
         response = await client.post(url, json=body.model_dump(mode="json"))
         if guard == "accepted":
-            assert (
-                response.status_code == 202
-                and response.json()["provider_task"]["status"] == "unknown"
-            )
+            # Watched for a new boot time since the owner's decision of 2026-12-08.
+            assert response.status_code == 202
+            assert response.json()["provider_task"]["detail"] == "node_power_awaiting_readback"
+            assert response.json()["provider_task"]["status"] == "pending"
             assert (await client.post(url, params={"confirmed": True})).status_code == 422
         else:
             assert response.status_code in {403, 404} and not c.calls
@@ -523,11 +707,13 @@ async def test_http_routes_dispatch_only_reviewed_contracts(system, action):
     app.dependency_overrides[get_current_active_user] = auth
     app.dependency_overrides[api.get_db] = session
     target = target_for(action)
+    kind = {"node": "", "resource": "resources", "group": "groups", "rule": "rules"}[
+        action.split(".")[1] if action.startswith("ha.") else "node"
+    ]
     suffix = (
         f"nodes/{target}/{action.split('.')[1]}"
         if action.startswith("node.")
-        else f"ha/{'resources' if action.startswith('ha.resource.') else 'groups'}"
-        + (f"/{target}" if action.endswith("delete") else "")
+        else f"ha/{kind}" + ("" if action.endswith("create") else f"/{target}")
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -539,7 +725,11 @@ async def test_http_routes_dispatch_only_reviewed_contracts(system, action):
         assert (
             review.status_code == 200 and review.json()["expected_digest"] == body.expected_digest
         )
-        method = "DELETE" if action.endswith("delete") else "POST"
+        method = (
+            "DELETE"
+            if action.endswith("delete")
+            else ("PUT" if action.endswith("update") else "POST")
+        )
         response = await client.request(
             method, base + "/" + suffix, json=body.model_dump(mode="json")
         )
@@ -562,3 +752,221 @@ async def test_guest_visibility_stops_propagating_after_review_blocks_cluster_wr
     c.state.permissions["/vms"]["VM.Audit"] = 0
     assert (await submit(c, body)).status == "failed"
     assert not c.state.writes
+
+
+# Proxmox VE 9 HA rules (lab PVE 9.3.1, 2026-12-08: VE 9 replaced HA groups with rules).
+
+
+def sent(c):
+    return {k: v[0] for k, v in parse_qs(c.state.writes[0].content.decode()).items()}
+
+
+@pytest.mark.parametrize(
+    "action,options,expected",
+    [
+        (
+            "ha.rule.create",
+            {},
+            {
+                "rule": "primary",
+                "type": "node-affinity",
+                "resources": "vm:101,ct:102",
+                "nodes": "pve1:2,pve2:1",
+            },
+        ),
+        (
+            "ha.rule.create",
+            {"affinity": "negative", "strict": True, "disabled": True, "comment": "lab"},
+            {
+                "rule": "primary",
+                "type": "node-affinity",
+                "resources": "vm:101,ct:102",
+                "nodes": "pve1:2,pve2:1",
+                "affinity": "negative",
+                "strict": "1",
+                "disable": "1",
+                "comment": "lab",
+            },
+        ),
+        (
+            "ha.rule.create",
+            {"type": "resource-affinity", "nodes": [], "affinity": "negative"},
+            {
+                "rule": "primary",
+                "type": "resource-affinity",
+                "resources": "vm:101,ct:102",
+                "affinity": "negative",
+            },
+        ),
+        (
+            "ha.rule.update",
+            {"nodes": [{"node": "pve2"}]},
+            {
+                "type": "node-affinity",
+                "resources": "vm:101,ct:102",
+                "nodes": "pve2",
+                "strict": "0",
+                "disable": "0",
+                "delete": "comment",
+            },
+        ),
+    ],
+)
+async def test_rule_writes_send_what_proxmox_documents(system, action, options, expected):
+    """POST and PUT /cluster/ha/rules as the VE 9.3.1 API schema has them: a node-affinity
+    rule's affinity only when negative (VE 9.3 is the first documented with it); an edit
+    sends every setting, an empty comment as a deletion."""
+    c = system
+    body = await reviewed(c, action, **options)
+    assert (await submit(c, body, action)).status == "applied"
+    assert sent(c) == expected
+    assert c.state.writes[0].method == ("POST" if action.endswith("create") else "PUT")
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["detail"] == "ha_configuration_verified"
+
+
+async def test_an_edit_away_from_negative_sends_positive(system):
+    c = system
+    c.state.rules = [rule_row("primary", affinity="negative")]
+    body = await reviewed(c, "ha.rule.update")
+    assert (await submit(c, body, "ha.rule.update")).status == "applied"
+    assert sent(c)["affinity"] == "positive"
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+async def test_rule_delete_sends_nothing_but_the_name(system):
+    c = system
+    body = await reviewed(c, "ha.rule.delete")
+    assert (await submit(c, body, "ha.rule.delete")).status == "applied"
+    write = c.state.writes[0]
+    assert write.method == "DELETE" and write.url.path.endswith("/cluster/ha/rules/primary")
+    assert not write.content
+
+
+async def test_rule_digest_ignores_listing_order_digest_and_order(system):
+    """Proxmox lists a storage's content types in a different order on each read (lab,
+    2026-12-08); a rule's resources and nodes are lists too, so the review must not
+    trust their order, nor the file digest and order Proxmox adds to each row."""
+    c = system
+    c.state.rules = [rule_row("primary", resources="vm:101,ct:102", nodes="pve1:1,pve2")]
+    first = (await reviewed(c, "ha.rule.delete")).expected_digest
+    c.state.rules = [
+        rule_row(
+            "primary", resources="ct:102,vm:101", nodes="pve2,pve1:1", digest="e" * 40, order=7
+        )
+    ]
+    assert (await reviewed(c, "ha.rule.delete")).expected_digest == first
+    c.state.rules = [rule_row("primary", resources="vm:101,ct:102", nodes="pve1:1,pve2", strict=1)]
+    assert (await reviewed(c, "ha.rule.delete")).expected_digest != first
+
+
+@pytest.mark.parametrize(
+    "action,options,rules",
+    [
+        ("ha.rule.create", {"resources": ["vm:101", "ct:999"]}, []),
+        ("ha.rule.create", {"nodes": [{"node": "pve9"}]}, []),
+        ("ha.rule.create", {}, [rule_row("primary")]),
+        ("ha.rule.update", {}, [rule_row("unrelated")]),
+        ("ha.rule.update", {"type": "resource-affinity", "nodes": []}, []),
+        ("ha.rule.delete", {}, [rule_row("unrelated")]),
+    ],
+)
+async def test_rule_writes_refused_before_any_call(system, action, options, rules):
+    """An unmanaged resource (Proxmox refuses those too), a node outside the cluster, a
+    rule that already exists or is not there, a type change: refused, nothing sent."""
+    c = system
+    c.state.rules = rules
+    body = await reviewed(c, action, **options)
+    assert (await submit(c, body, action)).status == "failed"
+    assert not c.state.writes
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"nodes": []},
+        {"type": "resource-affinity", "nodes": [], "resources": ["vm:101"]},
+        {"type": "resource-affinity", "strict": True, "nodes": []},
+        {"type": "resource-affinity"},
+        {"resources": ["vm:101", "vm:101"]},
+        {"resources": ["qemu:101"]},
+        {"nodes": [{"node": "pve1"}, {"node": "pve1", "priority": 1}]},
+        {"strict": "true"},
+        {"rule": "9lives"},
+        {"rule": "x"},
+    ],
+)
+def test_rule_request_shape(fields):
+    with pytest.raises(ValidationError):
+        HARuleRequest(
+            request_id=uuid4(), expected_digest="a" * 64, **{"rule": "primary", **RULE, **fields}
+        )
+
+
+async def test_rules_on_an_older_proxmox_and_groups_on_ve9_say_which_it_has(system):
+    c = system
+    c.state.answers["/cluster/ha/rules"] = httpx.Response(
+        501, json={"data": None, "message": "Method 'GET /cluster/ha/rules' not implemented"}
+    )
+    with pytest.raises(HTTPException) as exc:
+        await reviewed(c, "ha.rule.create")
+    assert exc.value.status_code == 409 and exc.value.detail == HA_RULES_ABSENT
+    c.state.answers["/cluster/ha/groups"] = httpx.Response(
+        500,
+        json={
+            "data": None,
+            "message": "cannot index groups: ha groups have been migrated to rules\n",
+        },
+    )
+    with pytest.raises(HTTPException) as exc:
+        await reviewed(c, "ha.group.create")
+    assert exc.value.status_code == 409 and exc.value.detail == HA_GROUPS_REPLACED
+    assert not c.state.writes and not await rows(c)
+
+
+@pytest.mark.parametrize("row", [{"strict": "yes"}, {"nodes": "pve1:high"}, {"rule": "-x"}])
+async def test_malformed_rule_listing_fails_closed(system, row):
+    c = system
+    c.state.rules = [{**rule_row("other"), **row}]
+    with pytest.raises(HTTPException) as exc:
+        await reviewed(c, "ha.rule.create")
+    assert exc.value.status_code == 502 and not c.state.writes
+
+
+async def test_rule_edit_path_must_name_the_body_rule(system):
+    c = system
+    body = await reviewed(c, "ha.rule.update")
+
+    async def auth():
+        return c.user
+
+    async def session():
+        async with c.sessions() as db:
+            yield db
+
+    app = FastAPI()
+    app.include_router(api.router, prefix="/hypervisor")
+    app.dependency_overrides[get_current_active_user] = auth
+    app.dependency_overrides[api.get_db] = session
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.put(
+            f"/hypervisor/controllers/{c.controller}/ha/rules/other",
+            json=body.model_dump(mode="json"),
+        )
+    assert response.status_code == 400 and not c.state.writes and not await rows(c)
+
+
+@pytest.mark.parametrize("action", [a for a in cluster.ACTIONS if a.startswith("ha.")])
+async def test_a_missing_privilege_is_named(system, action):
+    """Proxmox checks Sys.Console at / for every HA change; the lab token without it got
+    "403 Permission check failed (/, Sys.Console)" (VE 9.3.1, 2026-12-08). The receipt
+    names the privilege instead of "Provider rejected cluster operation"."""
+    c = system
+    body = await reviewed(c, action)
+    c.state.mode = "denied"
+    assert (await submit(c, body, action)).status == "failed"
+    reason = (await rows(c))[0].failure_reason
+    assert "Sys.Console on /" in reason and len(c.state.writes) == 1

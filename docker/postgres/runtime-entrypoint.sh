@@ -17,6 +17,29 @@
 # comment on the adoption branch below for what is actually relied on.
 set -euo pipefail
 
+# The last max_connections set in a configuration file ($1), as PostgreSQL reads it:
+# names are case-insensitive, "=" is optional, a value may be quoted and a comment may
+# follow. An include inside the file is not followed. Prints nothing when none is set.
+# The value is printed in decimal as PostgreSQL reads it: a leading zero is octal there
+# ('0600' is 384), and one with an 8 or 9 after the zero it cannot read prints nothing.
+conf_limit() {
+    local line value=""
+    [[ -r "$1" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line%%#*}
+        line=${line,,}
+        if [[ "$line" =~ ^[[:space:]]*max_connections[[:space:]]*=?[[:space:]]*\'?([0-9]+)\'?[[:space:]]*$ ]]; then
+            value=${BASH_REMATCH[1]}
+        fi
+    done < "$1"
+    if [[ "$value" =~ ^0[0-7]+$ ]]; then
+        value=$((8#$value))
+    elif [[ "$value" =~ ^0[0-9]+$ ]]; then
+        value=""
+    fi
+    printf '%s' "$value"
+}
+
 if [[ "${1:-}" == -* ]]; then set -- postgres "$@"; fi
 if [[ "${1:-}" == postgres ]]; then
     # Match upstream's informational commands; these never start a database.
@@ -93,6 +116,53 @@ if [[ "${1:-}" == postgres ]]; then
             echo >&2 'FreeSDN: no marker means it predates the marker, so it is a Debian/glibc cluster.'
             echo >&2 "FreeSDN: recording runtime marker ${expected}. No data is read, rewritten or converted."
             printf '%s\n' "$expected" > "$marker"
+        fi
+    fi
+
+    # Compose passes the connection limit the stack's pools need
+    # ("-c max_connections=N", POSTGRES_MAX_CONNECTIONS). It is a floor: a cluster
+    # whose own configuration allows more (custom.conf, ALTER SYSTEM) keeps its
+    # limit, so an upgrade never lowers one an operator raised. The HA standby
+    # starts through here too, with the same files (a hot standby refuses fewer
+    # connections than its primary).
+    if [[ -s "$PGDATA/PG_VERSION" ]]; then
+        as_owner=()
+        if [[ "$(id -u)" == 0 ]]; then as_owner=(gosu postgres); fi
+        args=()
+        for arg in "$@"; do
+            if [[ "$arg" =~ ^max_connections=([0-9]+)$ ]]; then
+                floor=${BASH_REMATCH[1]}
+                configured=$("${as_owner[@]}" postgres -C max_connections -D "$PGDATA" 2>/dev/null || true)
+                if [[ "$configured" =~ ^[0-9]+$ ]] && (( 10#$configured > 10#$floor )); then
+                    echo >&2 "FreeSDN: the cluster allows ${configured} connections, more than ${floor}: keeping its limit."
+                    arg="max_connections=${configured}"
+                elif [[ ! "$configured" =~ ^[0-9]+$ ]]; then
+                    # Said, not silent (gate 03 round 16): a limit an operator raised
+                    # is not kept on this start.
+                    echo >&2 "FreeSDN: could not read the cluster's own connection limit; starting with ${floor}. A higher limit set in custom.conf or by ALTER SYSTEM is not kept on this start."
+                fi
+            fi
+            args+=("$arg")
+        done
+        set -- "${args[@]}"
+    else
+        # A new cluster has no configuration to ask yet, and the floor on the command
+        # line beats a larger limit custom.conf sets: its first start, the only one
+        # before the cluster's own files include custom.conf, took the floor.
+        wanted=$(conf_limit /etc/postgresql/conf.d/custom.conf)
+        if [[ -n "$wanted" ]]; then
+            args=()
+            for arg in "$@"; do
+                if [[ "$arg" =~ ^max_connections=([0-9]+)$ ]]; then
+                    floor=${BASH_REMATCH[1]}
+                    if (( 10#$wanted > 10#$floor )); then
+                        echo >&2 "FreeSDN: custom.conf allows ${wanted} connections, more than ${floor}: the new cluster starts with its limit."
+                        arg="max_connections=${wanted}"
+                    fi
+                fi
+                args+=("$arg")
+            done
+            set -- "${args[@]}"
         fi
     fi
 fi

@@ -15,6 +15,10 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useGatewayReadNotice, useGatewayTableEmpty } from './useGatewayNotSupported';
+import { flagOn } from '@/lib/vendorFlag';
+import { keyLabel } from '@/lib/statusText';
+import { DESCRIPTION_COLUMN } from './gatewayColumns';
 
 export interface GatewayDnsTabProps {
   unboundStatusData: any;
@@ -48,24 +52,26 @@ export function GatewayDnsTab({
   onDeleteDomain,
 }: GatewayDnsTabProps) {
   const { t } = useTranslation('firewall');
+  const readNotice = useGatewayReadNotice();
+  const tableEmpty = useGatewayTableEmpty();
 
   const dnsOverrideColumns: DataTableColumn<any>[] = [
     { id: 'host', header: t('GatewayDnsTab.overrideColumns.host'), accessorFn: (r: any) => r.hostname || r.host || '-', sortable: true },
     { id: 'domain', header: t('GatewayDnsTab.overrideColumns.domain'), accessorFn: (r: any) => r.domain || '-' },
     { id: 'type', header: t('GatewayDnsTab.overrideColumns.type'), accessorFn: (r: any) => r.record_type || 'A' },
     { id: 'ip', header: t('GatewayDnsTab.overrideColumns.serverIp'), accessorFn: (r: any) => r.server || r.ip || '-' },
-    { id: 'fqdn', header: t('GatewayDnsTab.overrideColumns.fqdn'), accessorFn: (r: any) => r.fqdn || `${r.hostname || ''}${r.domain ? '.' + r.domain : ''}` || '-' },
-    { id: 'description', header: t('GatewayDnsTab.overrideColumns.description'), accessorFn: (r: any) => r.description || '-' },
+    { id: 'fqdn', header: t('GatewayDnsTab.overrideColumns.fqdn'), accessorFn: (r: any) => r.fqdn || [r.hostname || r.host, r.domain].filter(Boolean).join('.') || '-' },
+    { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayDnsTab.overrideColumns.description'), accessorFn: (r: any) => r.description || '-' },
     { id: 'enabled', header: t('GatewayDnsTab.overrideColumns.enabled'), cell: (r: any) => {
-      const enabled = r.enabled === true || r.enabled === 'True' || r.enabled === '1';
-      return enabled ? <CheckCircle className="h-4 w-4 text-green-600" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      const enabled = flagOn(r.enabled);
+      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={() => onEditOverride(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button variant="ghost" size="sm" onClick={() => onDeleteOverride(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditOverride(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteOverride(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -75,13 +81,13 @@ export function GatewayDnsTab({
     { id: 'domain', header: t('GatewayDnsTab.domainColumns.domain'), accessorFn: (r: any) => r.domain || '-', sortable: true },
     { id: 'server', header: t('GatewayDnsTab.domainColumns.server'), accessorFn: (r: any) => r.server || r.ip || '-' },
     { id: 'port', header: t('GatewayDnsTab.domainColumns.port'), accessorFn: (r: any) => r.port || '53' },
-    { id: 'description', header: t('GatewayDnsTab.domainColumns.description'), accessorFn: (r: any) => r.description || '-' },
+    { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayDnsTab.domainColumns.description'), accessorFn: (r: any) => r.description || '-' },
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={() => onEditDomain(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button variant="ghost" size="sm" onClick={() => onDeleteDomain(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditDomain(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteDomain(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -102,13 +108,13 @@ export function GatewayDnsTab({
                 .filter(([, val]) => val !== null && typeof val !== 'object')
                 .map(([key, val]) => (
                 <div key={key}>
-                  <dt className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</dt>
+                  <dt className="text-muted-foreground">{keyLabel(key)}</dt>
                   <dd className="font-medium">{typeof val === 'boolean' ? (val ? t('GatewayDnsTab.common.yes') : t('GatewayDnsTab.common.no')) : String(val ?? '-')}</dd>
                 </div>
               ))}
             </dl>
           ) : (
-            <p className="text-sm text-muted-foreground text-center py-4">{t('GatewayDnsTab.resolverStatus.unavailable')}</p>
+            readNotice('unbound-status') ?? <p className="text-sm text-muted-foreground text-center py-4">{t('GatewayDnsTab.resolverStatus.unavailable')}</p>
           )}
         </CardContent>
       </Card>
@@ -125,7 +131,7 @@ export function GatewayDnsTab({
             </Button>
           </div>
         </CardHeader>
-        <DataTable data={dnsOverrides} columns={dnsOverrideColumns} isLoading={dnsOvLoading} searchable searchPlaceholder={t('GatewayDnsTab.hostOverrides.searchPlaceholder')} embedded />
+        <DataTable data={dnsOverrides} emptyState={tableEmpty('dns-overrides')} columns={dnsOverrideColumns} isLoading={dnsOvLoading} searchable searchPlaceholder={t('GatewayDnsTab.hostOverrides.searchPlaceholder')} embedded />
       </Card>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
@@ -139,7 +145,7 @@ export function GatewayDnsTab({
             </Button>
           </div>
         </CardHeader>
-        <DataTable data={dnsDomainOverrides} columns={dnsDomainColumns} isLoading={dnsDomLoading} searchable embedded />
+        <DataTable data={dnsDomainOverrides} emptyState={tableEmpty('dns-domain-overrides')} columns={dnsDomainColumns} isLoading={dnsDomLoading} searchable embedded />
       </Card>
 
       {/* Dynamic DNS Accounts */}
@@ -175,14 +181,14 @@ export function GatewayDnsTab({
                           <td className="px-3 py-2">{a.username || '-'}</td>
                           <td className="px-3 py-2">{a.interface || '-'}</td>
                           <td className="px-3 py-2 font-mono text-xs">{a.current_ip || '-'}</td>
-                          <td className="px-3 py-2"><Badge variant={a.enabled ? 'default' : 'secondary'}>{a.enabled ? t('GatewayDnsTab.dynamicDns.enabled') : t('GatewayDnsTab.dynamicDns.disabled')}</Badge></td>
+                          <td className="px-3 py-2"><Badge variant={flagOn(a.enabled) ? 'default' : 'secondary'}>{flagOn(a.enabled) ? t('GatewayDnsTab.dynamicDns.enabled') : t('GatewayDnsTab.dynamicDns.disabled')}</Badge></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground text-center py-4">{t('GatewayDnsTab.dynamicDns.empty')}</p>
+                readNotice('dyndns') ?? <p className="text-sm text-muted-foreground text-center py-4">{t('GatewayDnsTab.dynamicDns.empty')}</p>
               )}
             </CardContent>
           );

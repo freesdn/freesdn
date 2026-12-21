@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { APP_VERSION } from '@/lib/build-info';
 import { demoCameraId, demoIds, demoUser } from './identity';
+import { OPENWRT_DEMO_GATEWAY_ID, openwrtDemoAliases } from './openwrtFixtures';
 export { demoIds, demoUser } from './identity';
 export { getDemoCameraSnapshotPath } from './cameraSnapshots';
 
@@ -13,8 +14,59 @@ export { getDemoCameraSnapshotPath } from './cameraSnapshots';
 // APP_VERSION comes from package.json, which the release bumps.
 export const DEMO_PLATFORM_VERSION = APP_VERSION;
 
-const now = new Date('2026-06-07T14:30:00Z');
+// The fixtures below were written against AUTHORED_NOW. The demo runs on the real clock:
+// `iso()` counts back from now, and `at()` / `atText()` / `epoch()` move an authored instant
+// by whole days, so a nightly job authored at 02:11 still reads 02:11 and nothing authored in
+// the past lands in the future. (A frozen `now` made every controller look months stale.)
+const AUTHORED_NOW = Date.parse('2026-06-07T14:30:00Z');
+const now = new Date();
+const DAY_MS = 86_400_000;
+const SHIFT_MS = Math.floor((now.getTime() - AUTHORED_NOW) / DAY_MS) * DAY_MS;
+const at = (authored: string) => new Date(Date.parse(authored) + SHIFT_MS).toISOString();
+// pfSense writes certificate dates as "YYYY-MM-DD HH:MM:SS" (UTC), not ISO.
+const pfTime = (authored: string) => at(authored).slice(0, 19).replace('T', ' ');
+const epoch = (seconds: number) => seconds + SHIFT_MS / 1000;
+/** Shift dates, date-times and epoch seconds embedded in text (names, log lines, paths). */
+const atText = (text: string) =>
+  text
+    .replace(/(\d{4})\/(\d{2})\/([a-z-]+)(\d{4}-\d{2}-\d{2})/g, (_m, _y, _mo, name: string, d: string) => {
+      const shifted = at(`${d}T12:00:00Z`).slice(0, 10);
+      return `${shifted.slice(0, 4)}/${shifted.slice(5, 7)}/${name}${shifted}`;
+    })
+    .replace(/(\d{4}-\d{2}-\d{2})([T ]\d{2}:\d{2}:\d{2})?(Z)?/g, (_m, d: string, t?: string, z?: string) => {
+      const shifted = at(`${d}T${t ? t.slice(1) : '12:00:00'}Z`);
+      return t ? `${shifted.slice(0, 10)}${t[0]}${shifted.slice(11, 19)}${z ?? ''}` : shifted.slice(0, 10);
+    })
+    // vzdump archive names: 2026_06_01-03_38_12
+    .replace(/(\d{4})_(\d{2})_(\d{2})-(\d{2})_(\d{2})_(\d{2})/g, (_m, y, mo, d, h, mi, se) => {
+      const t = at(`${y}-${mo}-${d}T${h}:${mi}:${se}Z`);
+      return `${t.slice(0, 10).replace(/-/g, '_')}-${t.slice(11, 19).replace(/:/g, '_')}`;
+    })
+    .replace(/\b17[89]\d{7}\b/g, (n) => String(epoch(Number(n))));
 const iso = (minutesAgo = 0) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+// A RouterOS 7.25 log time ("2026-12-07 00:08:40"), the demo's local time.
+const ros = (minutesAgo = 0) => {
+  const d = new Date(now.getTime() - minutesAgo * 60_000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+};
+// An OPNsense log time: the box's local time with its offset, no fraction ("2026-12-06T16:20:40-08:00").
+const opnTime = (minutesAgo = 0) => {
+  const d = new Date(now.getTime() - minutesAgo * 60_000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const zone = `${off < 0 ? '-' : '+'}${two(Math.floor(Math.abs(off) / 60))}:${two(Math.abs(off) % 60)}`;
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}${zone}`;
+};
+// A lease end as the OPNsense adapter writes it: UTC, whole seconds, "+00:00" (datetime.isoformat).
+const leaseEnd = (minutesAgo = 0) => new Date(Math.floor((now.getTime() - minutesAgo * 60_000) / 1000) * 1000).toISOString().replace('.000Z', '+00:00');
+// A BSD syslog stamp ("Dec  6 15:02:11"), as pfSense's log lines carry, the demo's local time.
+const bsd = (minutesAgo = 0) => {
+  const d = new Date(now.getTime() - minutesAgo * 60_000);
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${mon} ${String(d.getDate()).padStart(2, ' ')} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+};
 
 export const organizations = [{
   id: demoIds.org,
@@ -80,24 +132,28 @@ export const sites = [
   },
 ];
 
+// What controller_sync stores in config.runtime_status from Omada's sysinfo and status calls. Only the Omada row
+// carries it: the Controllers list reads its Version column from here, and other vendors leave it unset in the demo.
+export const demoOmadaRuntime = { cpu_util: 42, mem_util: 58, disk_util: 65, uptime: 18_800_000, version: '5.15.20.16', model: 'OC300', device_count: 28, site_count: 1, client_count: 128 };
+
 // Shaped like the API's ControllerResponse (status enum, port, sync fields):
 // rows written as 'online' with no port rendered as "Neutral", "host:" and
 // "0% connected" on the Controllers pages of the public demo.
 export const controllers = [
-  { id: demoIds.omada, name: 'Omada OC300 - HQ', controller_type: 'omada', vendor: 'omada', host: 'omada-hq.demo.local', port: 8043, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 28, last_sync_at: iso(4), created_at: iso(9000), updated_at: iso(4) },
-  { id: demoIds.opnsense, name: 'OPNsense HA Pair', controller_type: 'opnsense', vendor: 'opnsense', host: 'fw-hq.demo.local', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 2, last_sync_at: iso(6), created_at: iso(8500), updated_at: iso(6) },
-  { id: demoIds.proxmox, name: 'PVE Cluster A', controller_type: 'proxmox', vendor: 'proxmox', host: 'pve-a.demo.local', port: 8006, status: 'connected', site_id: demoIds.dc, site_name: 'Datacenter', device_count: 9, last_sync_at: iso(3), created_at: iso(8200), updated_at: iso(3) },
-  { id: demoIds.hikvision, name: 'Hikvision NVR HQ', controller_type: 'hikvision', vendor: 'hikvision', host: 'nvr-hq.demo.local', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 8, last_sync_at: iso(7), created_at: iso(7500), updated_at: iso(7) },
-  { id: demoIds.freepbx, name: 'FreePBX Voice', controller_type: 'freepbx', vendor: 'freepbx', host: 'pbx.demo.local', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 22, last_sync_at: iso(5), created_at: iso(7000), updated_at: iso(5) },
-  { id: demoIds.truenas, name: 'TrueNAS Backup Pool', controller_type: 'truenas', vendor: 'truenas', host: 'truenas.demo.local', port: 443, status: 'connected', site_id: demoIds.dc, site_name: 'Datacenter', device_count: 1, last_sync_at: iso(10), created_at: iso(6800), updated_at: iso(10) },
-  { id: demoIds.unifi, name: 'UniFi Branch', controller_type: 'unifi', vendor: 'unifi', host: 'unifi-branch.demo.local', port: 443, status: 'connected', site_id: demoIds.branch, site_name: 'Branch Office', device_count: 12, last_sync_at: iso(9), created_at: iso(6500), updated_at: iso(9) },
+  { id: demoIds.omada, name: 'Omada OC300 - HQ', controller_type: 'omada', vendor: 'omada', host: 'omada-hq.example.test', port: 8043, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 28, last_sync_at: iso(4), created_at: iso(9000), updated_at: iso(4) },
+  { id: demoIds.opnsense, name: 'OPNsense HA Pair', controller_type: 'opnsense', vendor: 'opnsense', host: 'fw-hq.example.test', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 2, last_sync_at: iso(6), created_at: iso(8500), updated_at: iso(6) },
+  { id: demoIds.proxmox, name: 'PVE Cluster A', controller_type: 'proxmox', vendor: 'proxmox', host: 'pve-a.example.test', port: 8006, status: 'connected', site_id: demoIds.dc, site_name: 'Datacenter', device_count: 9, last_sync_at: iso(3), created_at: iso(8200), updated_at: iso(3) },
+  { id: demoIds.hikvision, name: 'Hikvision NVR HQ', controller_type: 'hikvision', vendor: 'hikvision', host: 'nvr-hq.example.test', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 8, last_sync_at: iso(7), created_at: iso(7500), updated_at: iso(7) },
+  { id: demoIds.freepbx, name: 'FreePBX Voice', controller_type: 'freepbx', vendor: 'freepbx', host: 'pbx.example.test', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 22, last_sync_at: iso(5), created_at: iso(7000), updated_at: iso(5) },
+  { id: demoIds.truenas, name: 'TrueNAS Backup Pool', controller_type: 'truenas', vendor: 'truenas', host: 'truenas.example.test', port: 443, status: 'connected', site_id: demoIds.dc, site_name: 'Datacenter', device_count: 1, last_sync_at: iso(10), created_at: iso(6800), updated_at: iso(10) },
+  { id: demoIds.unifi, name: 'UniFi Branch', controller_type: 'unifi', vendor: 'unifi', host: 'unifi-branch.example.test', port: 443, status: 'connected', site_id: demoIds.branch, site_name: 'Branch Office', device_count: 12, last_sync_at: iso(9), created_at: iso(6500), updated_at: iso(9) },
 ].map((c) => ({
   description: null,
   use_ssl: true,
   verify_ssl: true,
   is_active: true,
   connection_mode: 'local',
-  config: {},
+  config: c.id === demoIds.omada ? { runtime_status: demoOmadaRuntime } : {},
   site_mappings: {},
   last_error: null,
   sync_enabled: true,
@@ -116,15 +172,15 @@ export const cameras = [
 
 
 export const modules = [
-  ['network', 'Network Management', 'Network'],
-  ['cameras', 'Video Surveillance', 'Cameras'],
-  ['voip', 'VoIP & Telephony', 'VoIP'],
+  ['network', 'Network management', 'Network'],
+  ['cameras', 'Video surveillance', 'Cameras'],
+  ['voip', 'VoIP and telephony', 'VoIP'],
   ['firewall', 'Firewall', 'Firewall'],
-  ['access_control', 'Access Control', 'Access'],
-  ['backup', 'Backup & Restore', 'Backup'],
-  ['ai', 'AI Assistant', 'AI'],
+  ['access_control', 'Access control', 'Access'],
+  ['backup', 'Configuration backup', 'Backup'],
+  ['ai', 'AI assistant', 'AI'],
   ['collector', 'Observability', 'Observability'],
-  ['hypervisor', 'Compute / Hypervisor', 'Hypervisor'],
+  ['hypervisor', 'Hypervisor', 'Hypervisor'],
   ['storage', 'Storage', 'Storage'],
 ].map(([id, name, category], index) => ({
   id,
@@ -220,7 +276,7 @@ export const networkDevices = [
 
   // ── HQ Campus · the two non-network endpoints already in the fixture (2) ──
   { id: 'cam-front-door', n: 'Front Door Camera', t: 'camera', v: 'hikvision', m: 'DS-2CD2387G2', sn: 'DEMO2387G20114', fw: '5.7.13', ip: '10.10.40.21', mac: '02:00:00:00:40:21', st: 'online', site: demoIds.hq, ctl: demoIds.hikvision, loc: 'Main entrance', fl: '1', rm: 'LOB-100', vl: 40, up: 4_210_000, cpu: 17, mem: 38, fan: 'n/a', tp: 1, pu: 1, px: 0, pp: 0, sp: 0, pb: 0, pw: 0, cc: 0, upd: false, seen: 2 },
-  { id: 'dev-phone-101', n: 'Reception Phone 101', t: 'phone', v: 'grandstream', m: 'GXP2170', sn: 'DEMOGXP2170101', fw: '1.0.11.88', ip: '10.10.30.101', mac: '02:00:00:00:30:65', st: 'online', site: demoIds.hq, ctl: demoIds.freepbx, loc: 'Reception', fl: '1', rm: 'LOB-100', vl: 30, up: 1_840_000, cpu: 8, mem: 31, fan: 'n/a', tp: 2, pu: 1, px: 0, pp: 0, sp: 0, pb: 0, pw: 0, cc: 0, upd: false, seen: 3 },
+  { id: 'dev-phone-101', n: 'Reception Phone 101', t: 'voip_phone', v: 'grandstream', m: 'GXP2170', sn: 'DEMOGXP2170101', fw: '1.0.11.88', ip: '10.10.30.101', mac: '02:00:00:00:30:65', st: 'online', site: demoIds.hq, ctl: demoIds.freepbx, loc: 'Reception', fl: '1', rm: 'LOB-100', vl: 30, up: 1_840_000, cpu: 8, mem: 31, fan: 'n/a', tp: 2, pu: 1, px: 0, pp: 0, sp: 0, pb: 0, pw: 0, cc: 0, upd: false, seen: 3 },
 
   // ── Branch Office · WAN edge and gateways (3) ────────────────────────────
   { id: 'dev-unifi-gw-branch', n: 'BR-GW-01', t: 'gateway', v: 'unifi', m: 'UDM-SE', sn: 'DEMO7C2E0A31', fw: '4.0.21', ip: '10.30.0.1', mac: '02:00:00:33:00:01', st: 'online', site: demoIds.branch, ctl: demoIds.unifi, loc: 'Comms room', fl: '1', rm: 'CR-01', vl: 99, up: 7_412_000, cpu: 24, mem: 56, fan: 'ok', tp: 11, pu: 6, px: 0, pp: 2, sp: 2, pb: 30, pw: 0, cc: 0, upd: false, seen: 2 },
@@ -312,6 +368,10 @@ export const networkDevices = [
       : /Core|Agg/.test(d.n) ? 'distribution' : 'access',
   is_active: true,
   is_managed: true,
+  // As the sample data seeds them: managed (offline when down) since onboarding, no lifecycle error.
+  lifecycle_state: d.st === 'offline' ? 'offline' : 'managed',
+  lifecycle_changed_at: d.st === 'offline' ? iso(d.seen) : iso(60 * 24 * 17),
+  lifecycle_error: null,
   notes: null,
   discovery_method: d.ctl ? 'controller' : 'agent',
   seen_minutes: d.seen,
@@ -644,10 +704,12 @@ export const topologyLinks = [
 // same box appears both in the controller picker on /gateway/pending and
 // as a gateway at /firewall/gateways/:id, exactly as it does in a real
 // install where the polymorphic resolver accepts either id shape.
-const firewallDemoIds = {
+export const firewallDemoIds = {
   gwOpnsense: demoIds.opnsense,
   gwPfsense: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
   gwMikrotik: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  // The HQ annex OpenWrt router; the gateway config backups in opsFixtures.ts name it by this id.
+  gwOpenwrt: OPENWRT_DEMO_GATEWAY_ID,
 };
 
 // ``created_by`` is a user id (AuditMixin), not a display name -- the UI
@@ -717,7 +779,7 @@ export const pendingChanges = [
       option_data: {
         routers: '10.10.60.1',
         domain_name_servers: '10.10.0.1',
-        domain_name: 'iot.demo.local',
+        domain_name: 'iot.example.test',
       },
       valid_lifetime: 7200,
       description: 'IoT HQ',
@@ -889,7 +951,7 @@ export const pendingChanges = [
       vlan: 90,
       ip_subnet: '10.30.90.1/24',
       clients_attached: 0,
-      last_client_seen: '2026-05-19T18:44:00Z',
+      last_client_seen: at('2026-05-19T18:44:00Z'),
     },
     status: 'pending',
     applied_at: null,
@@ -1024,7 +1086,7 @@ export const pendingChanges = [
       model: 'EAP670',
       current_version: '1.0.13',
       target_version: '1.0.15',
-      apply_window: '2026-06-08T07:00:00Z',
+      apply_window: at('2026-06-08T07:00:00Z'),
       reboot_required: true,
     },
     status: 'pending',
@@ -1082,7 +1144,7 @@ export const pendingChanges = [
       target_version: '2.8.0-RELEASE',
       reboot_required: true,
       config_backup_taken: true,
-      maintenance_window: '2026-06-08T06:00:00Z',
+      maintenance_window: at('2026-06-08T06:00:00Z'),
       estimated_downtime_minutes: 12,
     },
     status: 'pending',
@@ -1240,7 +1302,7 @@ export const pendingChanges = [
       ssid: 'Acme-Corp',
       vlan_id: 70,
       key_count: 25,
-      expires_at: '2026-09-01T00:00:00Z',
+      expires_at: at('2026-09-01T00:00:00Z'),
       passphrases: '***',
     },
     status: 'failed',
@@ -1369,23 +1431,8 @@ export const firewallGateways = [
     is_online: true,
     last_seen_at: iso(2),
     detected_version: '24.7.8_1',
-    detected_hostname: 'hq-fw-01.demo.local',
+    detected_hostname: 'hq-fw-01.example.test',
     detected_model: 'Deciso DEC850',
-    capabilities: [
-      'firewall.rules',
-      'firewall.aliases',
-      'nat.port_forward',
-      'nat.source',
-      'dhcp.kea',
-      'dns.unbound',
-      'vpn.wireguard',
-      'vpn.ipsec',
-      'vpn.openvpn',
-      'ids.suricata',
-      'shaper',
-      'routing.static',
-      'ha.carp',
-    ],
     settings: { api_flavour: 'core', apply_mode: 'staged', carp_role: 'master' },
     created_at: iso(60 * 24 * 20),
     updated_at: iso(6),
@@ -1410,20 +1457,8 @@ export const firewallGateways = [
     is_online: true,
     last_seen_at: iso(3),
     detected_version: '2.7.2-RELEASE',
-    detected_hostname: 'branch-fw-01.demo.local',
+    detected_hostname: 'branch-fw-01.example.test',
     detected_model: 'Netgate 4100',
-    capabilities: [
-      'firewall.rules',
-      'firewall.aliases',
-      'nat.port_forward',
-      'nat.outbound',
-      'dhcp.server',
-      'dns.resolver',
-      'vpn.ipsec',
-      'vpn.openvpn',
-      'ids.suricata',
-      'routing.static',
-    ],
     settings: { api_flavour: 'rest-v2', apply_mode: 'staged' },
     created_at: iso(60 * 24 * 16),
     updated_at: iso(11),
@@ -1451,33 +1486,47 @@ export const firewallGateways = [
     detected_version: 'RouterOS 7.16.2',
     detected_hostname: 'dc-edge-ccr',
     detected_model: 'CCR2004-1G-12S+2XS',
-    capabilities: [
-      'firewall.filter',
-      'firewall.nat',
-      'ip.address',
-      'ip.pool',
-      'dhcp.server',
-      'dns.static',
-      'queues.simple',
-      'routing.static',
-      'routing.bgp',
-      'vpn.l2tp',
-    ],
     settings: { api_flavour: 'rest', apply_mode: 'staged' },
     created_at: iso(60 * 24 * 13),
     updated_at: iso(27),
   },
+  {
+    id: firewallDemoIds.gwOpenwrt,
+    org_id: demoIds.org,
+    site_id: demoIds.hq,
+    device_id: 'dev-gw-hq-annex',
+    name: 'HQ Annex (OpenWrt)',
+    description: 'Annex building router: guest and signage networks',
+    vendor: 'openwrt',
+    host: '10.10.0.6',
+    port: 443,
+    verify_ssl: true,
+    has_credentials: true,
+    sync_enabled: true,
+    sync_interval_seconds: 300,
+    sync_status: 'success',
+    last_sync_at: iso(4),
+    last_sync_error: null,
+    is_online: true,
+    last_seen_at: iso(1),
+    detected_version: '24.10.0',
+    detected_hostname: 'hq-annex-gw',
+    detected_model: 'GL.iNet GL-MT6000',
+    settings: { apply_mode: 'staged' },
+    created_at: iso(60 * 24 * 9),
+    updated_at: iso(4),
+  },
 ];
 
 export const firewallGatewaySummary = {
-  total_gateways: 3,
-  online: 3,
+  total_gateways: 4,
+  online: 4,
   offline: 0,
-  sync_success: 2,
+  sync_success: 3,
   sync_failed: 1,
   sync_idle: 0,
   sync_never: 0,
-  by_vendor: { opnsense: 1, pfsense: 1, mikrotik: 1 },
+  by_vendor: { opnsense: 1, pfsense: 1, mikrotik: 1, openwrt: 1 },
 };
 
 /**
@@ -1489,22 +1538,287 @@ export const firewallGatewaySummary = {
  */
 export const gatewayLiveData: Record<string, Record<string, unknown>> = {
   [firewallDemoIds.gwOpnsense]: {
+    // Plugin and VPN aggregates (each answered inside the gateway envelope, like the backend).
+    vpn: {
+      tunnels: {
+        wireguard: {
+          status: { general: { enabled: '1' } },
+          peers: [
+            { uuid: 'opn-wg-peer-0001', name: 'branch-02', enabled: '1', tunneladdress: '10.250.0.2/32', serveraddress: '198.51.100.20', serverport: '51820', keepalive: '25', pubkey: '[redacted]' },
+            { uuid: 'opn-wg-peer-0002', name: 'admin-laptop', enabled: '1', tunneladdress: '10.250.0.10/32', serveraddress: '', serverport: '', keepalive: '', pubkey: '[redacted]' },
+          ],
+          servers: [
+            { uuid: 'opn-wg-srv-0001', name: 'wg-hq', enabled: '1', port: '51820', tunneladdress: '10.250.0.1/24', peers: 'opn-wg-peer-0001,opn-wg-peer-0002', privkey: '[redacted]' },
+          ],
+        },
+        openvpn: {
+          providers: [],
+          instances: [
+            { uuid: 'opn-ovpn-0001', description: 'Remote access', role: 'server', dev_type: 'tun', proto: 'udp', port: '1194', server: '10.251.0.0/24', enabled: '1' },
+          ],
+        },
+        ipsec: [
+          { name: 'con-dc1', local: '203.0.113.10', remote: '198.51.100.40', state: 'ESTABLISHED', 'local-ts': ['10.10.0.0/16'], 'remote-ts': ['10.40.0.0/16'] },
+        ],
+      },
+    },
+    tailscale: {
+      tailscale: {
+        running: true,
+        settings: {
+          enabled: true, accept_dns: false, advertise_exit_node: false, accept_subnet_routes: true,
+          enable_ssh: false, disable_snat: false, listen_port: '41641', login_timeout: '30', use_exit_node: [],
+        },
+        // `tailscale status --json` as the backend passes it on (app/adapters/mesh_status.py tailnet_status).
+        tailnet: {
+          backend_state: 'Running',
+          self: { hostname: 'hq-fw-01', dns_name: 'hq-fw-01.tailnet.example.test', tailscale_ips: ['100.101.12.10', 'fd7a:115c:a1e0::a'], os: 'freebsd', online: true, exit_node: false, direct: false, relay: '' },
+          magic_dns_suffix: 'tailnet.example.test',
+          peers: [
+            { hostname: 'dc-fw-01', dns_name: 'dc-fw-01.tailnet.example.test', tailscale_ips: ['100.101.12.12'], os: 'freebsd', online: true, exit_node: false, direct: true, relay: 'fra' },
+            { hostname: 'pve-node-01', dns_name: 'pve-node-01.tailnet.example.test', tailscale_ips: ['100.101.12.20'], os: 'linux', online: true, exit_node: false, direct: false, relay: 'fra' },
+            { hostname: 'admin-laptop', dns_name: 'admin-laptop.tailnet.example.test', tailscale_ips: ['100.101.12.31'], os: 'macOS', online: false, exit_node: false, direct: false, relay: '' },
+          ],
+          peer_count: 3,
+          online_peers: 2,
+        },
+      },
+    },
+    // os-netbird (app/adapters/opnsense/plugin_reads.py netbird + mesh_status.py netbird_mesh).
+    netbird: {
+      netbird: {
+        running: true,
+        settings: {
+          enabled: true, wireguard_port: '51821', access_lan: true, accept_client_routes: false, accept_server_routes: true,
+          ssh_enabled: false, dns_enabled: true, block_inbound: false, quantum_resistance: false,
+        },
+        mesh: {
+          connected: true, management_connected: true, signal_connected: true,
+          management_url: 'https://netbird.example.test:443', self_ip: '100.92.10.1', fqdn: 'hq-fw-01.netbird.example.test',
+          daemon_version: '0.82.0',
+          peers: [
+            { hostname: 'branch-02.netbird.example.test', ip: '100.92.10.2', status: 'connected', direct: true, routes: ['10.20.0.0/16'] },
+            { hostname: 'noc-laptop.netbird.example.test', ip: '100.92.10.7', status: 'idle', direct: false, routes: [] },
+          ],
+          peer_count: 2,
+          connected_peers: 1,
+        },
+      },
+    },
+    crowdsec: {
+      crowdsec: {
+        running: true,
+        alerts: [
+          { id: '4127', scope: 'Ip', value: '192.0.2.77', scenario: 'crowdsecurity/ssh-bf', created_at: at('2026-06-07T03:12:44Z') },
+          { id: '4126', scope: 'Ip', value: '198.51.100.233', scenario: 'crowdsecurity/http-probing', created_at: at('2026-06-07T01:48:09Z') },
+        ],
+        decisions: [
+          { id: '9311', scope: 'Ip', value: '192.0.2.77', type: 'ban', origin: 'crowdsec', duration: '3h41m' },
+        ],
+        alert_count: 2, decision_count: 1, alert_total: 2, decision_total: 1, alert_truncated: false, decision_truncated: false,
+      },
+    },
+    haproxy: {
+      haproxy: {
+        servers: [
+          { uuid: 'opn-hap-srv-0001', name: 'web-01', address: '10.10.20.11', port: '443', mode: 'active', ssl: true, ssl_verify: true, weight: '10', check_interval: '2000', description: 'Intranet node 1' },
+          { uuid: 'opn-hap-srv-0002', name: 'web-02', address: '10.10.20.12', port: '443', mode: 'active', ssl: true, ssl_verify: true, weight: '10', check_interval: '2000', description: 'Intranet node 2' },
+        ],
+        backends: [
+          { uuid: 'opn-hap-be-0001', name: 'intranet_pool', enabled: true, mode: 'http', algorithm: 'roundrobin', linked_servers: 'web-01,web-02', health_check_enabled: true, description: 'Intranet' },
+        ],
+        frontends: [
+          { uuid: 'opn-hap-fe-0001', name: 'intranet_https', enabled: true, bind: '10.10.0.1:443', mode: 'http', default_backend: 'intranet_pool', ssl_enabled: true, description: 'intranet.example.test' },
+        ],
+        acls: [],
+        actions: [],
+        server_count: 2, backend_count: 1, frontend_count: 1,
+      },
+    },
+    proxy: {
+      proxy: {
+        enabled: true, running: true, port: '3128', ssl_inspection: false, transparent_mode: true,
+        cache_enabled: true, logging: true, access_log_enabled: true, store_log_enabled: false,
+      },
+    },
+    monit: {
+      monit: {
+        running: true,
+        services: [
+          { uuid: 'opn-monit-svc-0001', name: '$HOST', type: 'system', address: '', description: 'System resources', enabled: true },
+          { uuid: 'opn-monit-svc-0002', name: 'RootFs', type: 'filesystem', address: '', description: 'Root filesystem', enabled: true },
+          { uuid: 'opn-monit-svc-0003', name: 'dc1-tunnel', type: 'host', address: '10.40.0.1', description: 'Data centre over IPsec', enabled: true },
+        ],
+        tests: [
+          { uuid: 'opn-monit-test-0001', name: 'MemoryUsage', condition: 'memory usage is greater than 75%', action: 'alert' },
+          { uuid: 'opn-monit-test-0002', name: 'SpaceUsage', condition: 'space usage is greater than 75%', action: 'alert' },
+        ],
+        alerts: [
+          { uuid: 'opn-monit-alert-0001', recipient: 'noc@example.com', events: 'checksum,connection,timeout', description: 'NOC mailbox', enabled: true },
+        ],
+        service_count: 3, test_count: 2, alert_count: 1,
+      },
+    },
+    telegraf: {
+      telegraf: {
+        enabled: true, running: true, output_influxdb: true, output_influxdb_v1: false, output_influxdb_v2: true,
+        output_graphite: false, output_prometheus: false, influx_url: '', influx_database: '',
+        influx_v2_url: 'https://metrics.example.test:8086',
+      },
+    },
+    certificates: {
+      trust: {
+        certificates: [
+          // OPNsense get_certificates / get_certificate_authorities rows (adapter keys): a certificate names its CA by
+          // caref; key_type / key_size and in_use are OPNsense's own fields.
+          { uuid: 'opn-cert-0001', refid: '64f0a1b2c3d41', descr: 'hq-fw-01.example.test', type: 'server', caref: '64f0a1b2c3d40', dn_commonname: 'hq-fw-01.example.test', key_type: 'RSA', key_size: 2048, in_use: '1', valid_from: '', valid_to: '' },
+          { uuid: 'opn-cert-0002', refid: '64f0a1b2c3d42', descr: 'vpn.example.test', type: 'server', caref: '64f0a1b2c3d40', dn_commonname: 'vpn.example.test', key_type: 'RSA', key_size: 4096, in_use: '1', valid_from: '', valid_to: '' },
+          { uuid: 'opn-cert-0003', refid: '64f0a1b2c3d43', descr: 'intranet.example.test (retired)', type: 'server', caref: '64f0a1b2c3d40', dn_commonname: 'intranet.example.test', key_type: 'ECDSA', key_size: 256, in_use: '0', valid_from: '', valid_to: '' },
+        ],
+        certificate_authorities: [
+          { uuid: 'opn-ca-0001', refid: '64f0a1b2c3d40', descr: 'Demo Internal CA', dn_commonname: 'Demo Internal CA', key_type: 'RSA', key_size: 4096, in_use: '1', valid_from: '', valid_to: '' },
+        ],
+        crls: [],
+        cert_count: 3, ca_count: 1, crl_count: 0,
+      },
+    },
+    acme: {
+      acme: {
+        settings: { enabled: true, auto_renewal: true },
+        certificates: [
+          { uuid: 'opn-acme-cert-0001', name: 'intranet.example.test', description: 'Intranet', alt_names: '', account: 'le-prod', enabled: true, last_update: String(Math.floor(Date.parse(at('2026-05-21T02:10:00Z')) / 1000)) },
+        ],
+        accounts: [
+          { uuid: 'opn-acme-acct-0001', name: 'le-prod', description: "Let's Encrypt", email: 'noc@example.com', ca: 'letsencrypt', enabled: true },
+        ],
+        validations: [
+          { uuid: 'opn-acme-val-0001', name: 'dns-01 (RFC 2136)', description: 'Internal DNS' },
+        ],
+        actions: [],
+        cert_count: 1, account_count: 1,
+      },
+    },
+    // The OPNsense adapter's normalized shapes (6f15e07c, 067302e9, a2efe612): primitives only, never the password.
+    'ha-status': {
+      ha_settings: {
+        disable_preempt: false, disconnect_dialup: false, pfsync_enabled: true, pfsync_interface: 'opt3',
+        pfsync_peer: '10.10.255.2', pfsync_version: '1400', pfsync_defer: false, sync_config_to_ip: '10.10.255.2',
+        remote_user: 'root', verify_peer: true, sync_items: 'aliases,dhcpd,nat,rules,schedules,staticroutes,users,virtualip',
+      },
+    },
+    'monitoring/temperature': {
+      temperature: {
+        current: 52, unit: 'C',
+        sensors: [
+          { device: 'dev.cpu.0.temperature', temperature: 52 },
+          { device: 'dev.cpu.1.temperature', temperature: 50 },
+          { device: 'hw.acpi.thermal.tz0.temperature', temperature: 27.9 },
+        ],
+      },
+    },
+    'monitoring/disk-usage': {
+      disk_usage: {
+        used_percent: 14, total: '101G', used: '14G', available: '87G',
+        devices: [
+          { device: 'zroot/ROOT/default', mountpoint: '/', type: 'zfs', size: '101G', used: '14G', available: '87G', used_percent: 14 },
+          { device: 'zroot/var/log', mountpoint: '/var/log', type: 'zfs', size: '88G', used: '1.2G', available: '87G', used_percent: 1 },
+        ],
+      },
+    },
+    'diagnostics/pf-info': { pf_info: { states: 2184, limit: 1626000, searches: 9812004411, inserts: 41022019, removals: 41019835 } },
+    // OPNsense 26.x query_states rows (419459b89): 3 of the box's states, with NAT and the matching rule.
+    'diagnostics/connections': {
+      connections: [
+        { protocol: 'tcp', source: '10.10.20.41:50412', destination: '198.51.100.40:443', nat: '203.0.113.10:50412', state: 'ESTABLISHED:ESTABLISHED', direction: 'out', interface: 'wan', rule: 'Default allow LAN to any', bytes: 1_204_331, packets: 1440, age: '00:21:07', expires_in: '23:59:57' },
+        { protocol: 'udp', source: '10.10.20.12:53022', destination: '192.0.2.53:53', nat: '203.0.113.10:53022', state: 'MULTIPLE:SINGLE', direction: 'out', interface: 'wan', rule: 'Default allow LAN to any', bytes: 288, packets: 2, age: '00:00:03', expires_in: '00:00:57' },
+        { protocol: 'tcp', source: '198.51.100.77:61001', destination: '10.10.0.1:443', nat: '', state: 'ESTABLISHED:ESTABLISHED', direction: 'in', interface: 'lan', rule: 'Allow admin HTTPS', bytes: 30_118, packets: 77, age: '00:04:12', expires_in: '23:59:59' },
+      ],
+      count: 2184,
+      truncated: true,
+    },
+    'wireguard/handshakes': {
+      handshakes: [
+        { peer: 'branch-02', public_key: 'demo-branch-02-public-key=', interface: 'wg0', endpoint: '198.51.100.20:51820', latest_handshake: Math.floor(Date.now() / 1000) - 84, transfer_rx: 48211004, transfer_tx: 129440871, status: 'online' },
+        { peer: 'admin-laptop', public_key: 'demo-admin-laptop-public-key=', interface: 'wg0', endpoint: null, latest_handshake: null, transfer_rx: 0, transfer_tx: 0, status: 'offline' },
+      ],
+      count: 2,
+    },
+    // health_check_live: the adapter's deep check; healthy is its success, a boolean on every answer.
+    'health-check': {
+      // 378a2dd30: host name from system_information, uptime from system_time, gateways as /api/routes/gateway/status answers.
+      health: {
+        reachable: true,
+        hostname: 'hq-fw-01.example.test',
+        uptime: '41 days, 03:12:09',
+        gateways: {
+          status: 'ok',
+          items: [
+            { name: 'WAN_DHCP', address: '203.0.113.1', status: 'online', status_translated: 'Online', loss: '0.0 %', delay: '9.4 ms' },
+            { name: 'WAN2_LTE', address: '198.51.100.1', status: 'online', status_translated: 'Online', loss: '0.4 %', delay: '41.8 ms' },
+          ],
+        },
+      },
+      healthy: true,
+    },
+    'certificates/expiry': {
+      days_threshold: 30,
+      total_certificates: 3,
+      valid_count: 2,
+      expired: [],
+      expiring_soon: [
+        { name: 'OpenVPN server', common_name: 'vpn.example.test', status: 'expiring_soon', expires: at('2026-07-01T00:00:00Z'), days_remaining: 24 },
+      ],
+      unknown: [],
+      unknown_count: 0,
+      needs_attention: true,
+    },
+    netflow: {
+      netflow: {
+        enabled: true, running: true, interfaces: 'lan, opt1', egress_interfaces: 'wan', egress_only: false,
+        version: '9', collect_enabled: true,
+      },
+    },
+    // get_live_status: the adapter's {system, interfaces, gateways} plus the service's is_online, in the shapes the lab
+    // OPNsense 26.7 answers (main agent, 2026-12-06): /api/core/system/status is {metadata: {system, translations,
+    // subsystems}} (subsystems [] with nothing pending; a pending entry's shape is unrecorded, so none here);
+    // getInterfaceStatistics keys each entry "[DESCR] (ifname) / address", one per address: a link row ("<Link#n>")
+    // has 13 fields, an address row 8 (no mtu, error, drop or collision counters);
+    // /api/routes/gateway/status as recorded. The page shows it as is.
     status: {
-      hostname: 'hq-fw-01.demo.local',
-      version: '24.7.8_1',
-      uptime: '18 days 04:12:38',
-      carp_status: 'MASTER',
-      carp_peer_status: 'BACKUP',
-      wan_ip: '203.0.113.10',
-      gateway_group: 'WAN_FAILOVER',
-      states: { current: 18442, limit: 396000 },
-      mbuf: { current: 26112, max: 1000000 },
-      last_config_change: '2026-06-06T09:14:02Z',
-      pending_changes: 4,
+      is_online: true,
+      system: {
+        metadata: {
+          system: { status: 2, message: 'No pending messages', title: 'System' },
+          translations: { dialogTitle: 'System Status', dialogCloseButton: 'Close' },
+          subsystems: [],
+        },
+      },
+      interfaces: {
+        statistics: {
+          '[WAN] (igc0) / 02:00:00:00:00:10': { name: 'igc0', flags: '0x8843', mtu: 1500, network: '<Link#1>', address: '02:00:00:00:00:10', 'received-packets': 912_440_118, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 1_118_204_331_902, 'sent-packets': 604_118_902, 'send-errors': 0, 'sent-bytes': 214_559_018_447, collisions: 0 },
+          '[WAN] (igc0) / 203.0.113.10': { name: 'igc0', flags: '0x8843', network: '203.0.113.8/29', address: '203.0.113.10', 'received-packets': 18_204, 'received-bytes': 1_902_331, 'sent-packets': 17_990, 'sent-bytes': 1_440_118 },
+          '[WAN2_LTE] (igc1) / 02:00:00:00:00:11': { name: 'igc1', flags: '0x8843', mtu: 1500, network: '<Link#2>', address: '02:00:00:00:00:11', 'received-packets': 2_118_440, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 1_904_221_118, 'sent-packets': 1_904_221, 'send-errors': 0, 'sent-bytes': 402_118_440, collisions: 0 },
+          '[WAN2_LTE] (igc1) / 198.51.100.2': { name: 'igc1', flags: '0x8843', network: '198.51.100.0/30', address: '198.51.100.2', 'received-packets': 4_118, 'received-bytes': 390_442, 'sent-packets': 4_002, 'sent-bytes': 361_904 },
+          '[LAN] (igc2) / 02:00:00:00:00:12': { name: 'igc2', flags: '0x8943', mtu: 1500, network: '<Link#3>', address: '02:00:00:00:00:12', 'received-packets': 1_204_338_771, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 402_118_940_331, 'sent-packets': 1_511_092_004, 'send-errors': 0, 'sent-bytes': 1_204_440_118_902, collisions: 0 },
+          '[LAN] (igc2) / 10.10.0.1': { name: 'igc2', flags: '0x8943', network: '10.10.0.0/24', address: '10.10.0.1', 'received-packets': 88_412, 'received-bytes': 9_118_044, 'sent-packets': 90_118, 'sent-bytes': 12_440_331 },
+          '[Loopback] (lo0) / lo0': { name: 'lo0', flags: '0x8049', mtu: 16384, network: '<Link#4>', address: 'lo0', 'received-packets': 1_204_118, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 118_204_331, 'sent-packets': 1_204_118, 'send-errors': 0, 'sent-bytes': 118_204_331, collisions: 0 },
+          '[Loopback] (lo0) / 127.0.0.1': { name: 'lo0', flags: '0x8049', network: '127.0.0.0/8', address: '127.0.0.1', 'received-packets': 1_204_118, 'received-bytes': 118_204_331, 'sent-packets': 1_204_118, 'sent-bytes': 118_204_331 },
+          '[enc0] / enc0': { name: 'enc0', flags: '0x41', mtu: 1536, network: '<Link#5>', address: 'enc0', 'received-packets': 0, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 0, 'sent-packets': 0, 'send-errors': 0, 'sent-bytes': 0, collisions: 0 },
+          '[pflog0] / pflog0': { name: 'pflog0', flags: '0x141', mtu: 33160, network: '<Link#6>', address: 'pflog0', 'received-packets': 0, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 0, 'sent-packets': 4_118_902, 'send-errors': 0, 'sent-bytes': 612_440_118, collisions: 0 },
+          '[pfsync0] / pfsync0': { name: 'pfsync0', flags: '0x41', mtu: 1500, network: '<Link#7>', address: 'pfsync0', 'received-packets': 0, 'received-errors': 0, 'dropped-packets': 0, 'received-bytes': 0, 'sent-packets': 0, 'send-errors': 0, 'sent-bytes': 0, collisions: 0 },
+        },
+      },
+      gateways: {
+        status: 'ok',
+        items: [
+          { name: 'WAN_DHCP', address: '203.0.113.1', status: 'online', status_translated: 'Online', loss: '0.0 %', delay: '9.4 ms' },
+          { name: 'WAN2_LTE', address: '198.51.100.1', status: 'online', status_translated: 'Online', loss: '0.4 %', delay: '41.8 ms' },
+        ],
+      },
     },
     'device-summary': {
       summary: {
-        hostname: 'hq-fw-01.demo.local',
+        hostname: 'hq-fw-01.example.test',
         interface_count: 6,
         interfaces_up: 5,
         interfaces_down: 1,
@@ -1675,6 +1989,31 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
           enabled: '1',
           log: true,
         },
+        // Kept by OPNsense's old rules page: listed, not editable through the API (19c76e563).
+        {
+          uuid: '5d0c3a1e8f2b4c6d9e7a1b3c5d7e9f02',
+          action: 'pass',
+          direction: 'in',
+          interface_name: 'lan',
+          protocol: 'any',
+          source_net: 'lan',
+          destination_net: 'any',
+          description: 'Default allow LAN to any rule',
+          enabled: '1',
+          log: false,
+          automatic: false,
+          editable: false,
+        },
+        // Rules OPNsense 26.x makes itself and adds to every rule list.
+        ...([
+          ['4f1a2b3c4d5e6f708192a3b4c5d6e7f1', 'block', 'in', 'any', 'Default deny / state violation rule', true],
+          ['4f1a2b3c4d5e6f708192a3b4c5d6e7f2', 'pass', 'in', 'ipv6-icmp', 'IPv6 RFC4890 requirements (ICMP)', false],
+          ['4f1a2b3c4d5e6f708192a3b4c5d6e7f3', 'block', 'in', 'tcp/udp', 'block all targeting port 0', true],
+          ['4f1a2b3c4d5e6f708192a3b4c5d6e7f4', 'pass', 'out', 'any', 'let out anything from firewall host itself', false],
+        ] as const).map(([uuid, action, direction, protocol, description, log]) => ({
+          uuid, action, direction, interface_name: 'any', protocol, source_net: 'any', destination_net: 'any',
+          description, enabled: '1', log, automatic: true, editable: false,
+        })),
       ],
     },
     'nat-rules': {
@@ -1757,6 +2096,19 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
           description: 'WireGuard listener',
           enabled: true,
         },
+        {
+          uuid: 'lockout_0',
+          interface: 'lan',
+          protocol: 'tcp',
+          source: 'any',
+          dst_port: '443',
+          target_ip: '10.10.0.1',
+          target_port: '443',
+          description: 'Anti-Lockout Rule',
+          enabled: true,
+          automatic: true,
+          editable: false,
+        },
       ],
     },
     aliases: {
@@ -1809,6 +2161,12 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
           description: 'Support vendor tunnel, review quarterly',
           enabled: '0',
         },
+        // A network group of the aliases above (read as "host" before 3862fbd6d), and OPNsense's built-in aliases:
+        // their id is their name, and its API cannot change them.
+        { uuid: '9a2f4b18-3c7d-4e51-8b06-c1d9f4a27e3f', name: 'HQ_AND_BRANCH', alias_type: 'networkgroup', content: ['RFC1918_ALL_SITES', 'MGMT_JUMP_HOSTS'], description: 'Both sites, for the VPN rules', enabled: '1', automatic: false, editable: true },
+        { uuid: 'bogons', name: 'bogons', alias_type: 'external', content: [], description: 'bogon networks (internal)', enabled: '1', automatic: true, editable: false },
+        { uuid: 'sshlockout', name: 'sshlockout', alias_type: 'external', content: [], description: 'abuse lockout table (internal)', enabled: '1', automatic: true, editable: false },
+        { uuid: '__lan_network', name: '__lan_network', alias_type: 'internal', content: ['10.10.0.0/16'], description: 'LAN net', enabled: '1', automatic: true, editable: false },
       ],
     },
     interfaces: {
@@ -1892,15 +2250,101 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
         },
       ],
     },
-    'ids/status': {
+    // OPNsense IPsec status: installed SAs (sad) and policies (spd), the HQ to Branch tunnel in both directions.
+    'ipsec/status': {
       status: {
-        running: true,
-        ips_mode: true,
-        engine: 'Suricata 7.0.6',
-        rules_loaded: 41208,
-        rules_updated: '2026-06-07T03:12:00Z',
-        drops_24h: 214,
+        sad: [
+          { src: '203.0.113.10', dst: '198.51.100.20', proto: 'esp', spi: 'c1a2b3d4', reqid: 1 },
+          { src: '198.51.100.20', dst: '203.0.113.10', proto: 'esp', spi: 'c5e6f708', reqid: 1 },
+        ],
+        spd: [
+          { src: '10.10.0.0/16', dst: '10.30.0.0/16', dir: 'out', reqid: 1 },
+          { src: '10.30.0.0/16', dst: '10.10.0.0/16', dir: 'in', reqid: 1 },
+        ],
       },
+    },
+    // OPNsense WireGuard (get_wireguard: search_server and search_client rows), the same server and peers as the
+    // handshakes and the VPN aggregate above. Keys are redacted, as the service returns them.
+    // OPNsense WireGuard as the adapter normalizes it (NormalizedWireGuardServer / NormalizedWireGuardPeer); keys are
+    // left empty, the demo carries none.
+    wireguard: {
+      servers: [
+        { uuid: 'opn-wg-srv-0001', name: 'wg-hq', enabled: true, public_key: 'demo-opn-wg-hq-public-key=', listen_port: 51820, tunnel_address: '10.250.0.1/24', dns_servers: '', peers: ['opn-wg-peer-0001', 'opn-wg-peer-0002'], raw: {} },
+      ],
+      peers: [
+        { uuid: 'opn-wg-peer-0001', name: 'branch-02', enabled: true, public_key: 'demo-opn-branch-02-public-key=', server_address: '198.51.100.20', server_port: 51820, tunnel_address: '10.250.0.2/32', endpoint_address: '', keepalive: 25, raw: {} },
+        { uuid: 'opn-wg-peer-0002', name: 'admin-laptop', enabled: true, public_key: 'demo-opn-admin-laptop-public-key=', server_address: '', server_port: 0, tunnel_address: '10.250.0.10/32', endpoint_address: '', keepalive: 0, raw: {} },
+      ],
+    },
+    // OPNsense OpenVPN (get_openvpn_status: search_instances and search_sessions rows), the "Remote access (OpenVPN)"
+    // server of the HQ VPN list: 9 of 40 seats connected. Each instance and session carries its OPNsense uuid / id.
+    openvpn: {
+      instances: [
+        { uuid: '6f1c2a90-3b4d-4e5f-8a6b-7c8d9e0f1a21', vpnid: '1', role: 'server', description: 'Remote access (OpenVPN)', enabled: '1', dev_type: 'tun', proto: 'udp', port: '1194', local: '203.0.113.10', tunnel_network: '10.10.200.0/24', topology: 'subnet', verify_client_cert: 'require' },
+        { uuid: '6f1c2a90-3b4d-4e5f-8a6b-7c8d9e0f1a22', vpnid: '2', role: 'server', description: 'Contractor access (off)', enabled: '0', dev_type: 'tun', proto: 'tcp', port: '1195', local: '203.0.113.10', tunnel_network: '10.10.201.0/24', topology: 'subnet', verify_client_cert: 'require' },
+      ],
+      sessions: Array.from({ length: 9 }, (_, i) => ({
+        id: `1_${i + 1}`, type: 'server', description: 'Remote access (OpenVPN)', status: 'connected',
+        common_name: `staff-${String(i + 3).padStart(2, '0')}.example.test`, username: `staff-${String(i + 3).padStart(2, '0')}`,
+        real_address: `198.51.100.${40 + i * 7}:${50100 + i * 311}`, virtual_address: `10.10.200.${10 + i}`,
+        connected_since: pfTime(`2026-06-07T${String(6 + i).padStart(2, '0')}:${String((i * 13) % 60).padStart(2, '0')}:00Z`),
+        bytes_received: 18_000_000 * (i + 1), bytes_sent: 92_000_000 * (i + 1), data_channel_cipher: 'AES-256-GCM',
+      })),
+    },
+    // OPNsense IPsec phase 1 and phase 2 (search_phase1 / search_phase2 rows): the HQ to Branch tunnel of the VPN list,
+    // IKEv2 / AES-256 / SHA-256. No pre-shared key in the demo (the service redacts it anyway).
+    ipsec: {
+      phase1: [
+        { id: '1', ikeid: '1', description: 'HQ to Branch', iketype: 'ikev2', protocol: 'inet', interface: 'wan', remote_gateway: '198.51.100.20', authentication_method: 'pre_shared_key', proposal: 'aes256-sha256-modp2048', disabled: '0', status: 'established' },
+      ],
+      phase2: [
+        { id: '1', ikeid: '1', uniqid: '5f3a1c2b7d9e1', reqid: '1', mode: 'tunnel', local_subnet: '10.10.0.0/16', remote_subnet: '10.30.0.0/16', proposal: 'aes256gcm16-modp2048', description: 'HQ LAN to Branch LAN', disabled: '0' },
+      ],
+    },
+    // OPNsense /api/ids/service/status: the service state only.
+    'ids/status': { status: { status: 'running' } },
+    // Kea DHCPv4 in the OPNsense adapter's shapes (get_kea_dhcpv4_subnets / _leases / _reservations).
+    'kea/dhcpv4/subnets': {
+      kea_dhcpv4_subnets: [
+        { uuid: 'd1a0c0de-0000-4000-8000-000000000010', subnet: '10.10.10.0/24', description: 'Corporate', next_server: '', option_data_autocollect: '1', pools: '10.10.10.50-10.10.10.250' },
+        { uuid: 'd1a0c0de-0000-4000-8000-000000000030', subnet: '10.10.30.0/24', description: 'Voice', next_server: '', option_data_autocollect: '1', pools: '10.10.30.100-10.10.30.240' },
+      ],
+      count: 2,
+    },
+    'kea/dhcpv6/subnets': {
+      kea_dhcpv6_subnets: [
+        { uuid: 'd1a0c0de-0000-4000-8000-000000000610', subnet: '2001:db8:10:10::/64', description: 'Corporate', interface: 'lan', pools: '2001:db8:10:10::1000-2001:db8:10:10::1fff', pd_pools: '' },
+      ],
+      count: 1,
+    },
+    'kea/dhcpv4/leases': {
+      kea_leases: [
+        { address: '10.10.10.61', hwaddr: '02:00:00:10:0a:3d', hostname: 'lt-finance-04', state: 0, subnet_id: 1, valid_lifetime: 4000, expire: Math.floor(Date.now() / 1000) + 3120, cltt: Math.floor(Date.now() / 1000) - 880 },
+        { address: '10.10.30.112', hwaddr: '02:00:00:10:1e:70', hostname: 'sip-desk-112', state: 0, subnet_id: 2, valid_lifetime: 4000, expire: Math.floor(Date.now() / 1000) + 1840, cltt: Math.floor(Date.now() / 1000) - 2160 },
+        { address: '10.10.10.88', hwaddr: '02:00:00:10:0a:58', hostname: '', state: 2, subnet_id: 1, valid_lifetime: 4000, expire: Math.floor(Date.now() / 1000) - 600, cltt: Math.floor(Date.now() / 1000) - 4600 },
+      ],
+      count: 3,
+    },
+    'kea/dhcpv4/reservations': {
+      kea_reservations: [
+        { uuid: 'd1a0c0de-0000-4000-8000-000000000101', subnet: 'd1a0c0de-0000-4000-8000-000000000010', ip_address: '10.10.10.20', hw_address: '02:00:00:10:0a:14', hostname: 'printer-hq-2f', description: 'Second floor printer' },
+        { uuid: 'd1a0c0de-0000-4000-8000-000000000102', subnet: 'd1a0c0de-0000-4000-8000-000000000030', ip_address: '10.10.30.10', hw_address: '02:00:00:10:1e:0a', hostname: 'pbx-hq', description: '' },
+      ],
+      count: 2,
+    },
+    // Captive portal (OPNsense): one guest zone and who is signed in to it.
+    'captive-portal': {
+      captive_portal_zones: [
+        { uuid: 'c1a0b2c3-0000-4000-8000-00000000c001', enabled: true, zoneid: '0', interfaces: 'opt2', auth_servers: 'Local Database', idle_timeout: '30', hard_timeout: '480', concurrent_logins: false, certificate: '', template: '', description: 'Guest WiFi' },
+      ],
+      count: 1,
+    },
+    'captive-portal/sessions': {
+      captive_portal_sessions: [
+        { session_id: 'k3J9xq2Lw8', username: 'visitor-0412', ip_address: '10.20.30.41', mac_address: '02:00:00:3c:00:41', zone: '0', start_time: 1796616600, bytes_in: 48_211_004, bytes_out: 6_104_220, packets_in: '', packets_out: '' },
+        { session_id: 'p7Vt1nM4Ra', username: '', ip_address: '10.20.30.57', mac_address: '02:00:00:3c:00:57', zone: '0', start_time: 1796620980.4, bytes_in: '', bytes_out: '', packets_in: '', packets_out: '' },
+      ],
+      count: 2,
     },
     'ids/settings': {
       enabled: true,
@@ -1912,158 +2356,50 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
       update_cron: '0 3 * * *',
       home_net: ['10.10.0.0/16'],
     },
-    'ids/rulesets': [
-      {
-        name: 'emerging-threats/emerging-exploit.rules',
-        description: 'Emerging Threats, exploit attempts',
-        enabled: true,
-      },
-      {
-        name: 'emerging-threats/emerging-scan.rules',
-        description: 'Emerging Threats, reconnaissance and scanning',
-        enabled: true,
-      },
-      {
-        name: 'emerging-threats/emerging-policy.rules',
-        description: 'Emerging Threats, policy violations',
-        enabled: true,
-      },
-      {
-        name: 'abuse.ch/sslblacklist.rules',
-        description: 'abuse.ch SSL blacklist',
-        enabled: false,
-      },
-    ],
+    // OPNsense 26.x shape (abf3165b0): the rulesets the firewall offers, `downloaded` empty until fetched.
+    'ids/rulesets': {
+      rulesets: [
+        {
+          name: 'emerging-threats/emerging-exploit.rules',
+          description: 'Emerging Threats, exploit attempts',
+          enabled: true,
+          downloaded: '2026/12/07 03:00',
+          documentation_url: 'https://docs.example.com/ids/emerging-exploit',
+        },
+        {
+          name: 'emerging-threats/emerging-scan.rules',
+          description: 'Emerging Threats, reconnaissance and scanning',
+          enabled: true,
+          downloaded: '2026/12/07 03:00',
+          documentation_url: 'https://docs.example.com/ids/emerging-scan',
+        },
+        {
+          name: 'emerging-threats/emerging-policy.rules',
+          description: 'Emerging Threats, policy violations',
+          enabled: false,
+          downloaded: '2026/12/01 03:00',
+          documentation_url: '',
+        },
+        {
+          name: 'abuse.ch/sslblacklist.rules',
+          description: 'abuse.ch SSL blacklist',
+          enabled: false,
+          downloaded: '',
+          documentation_url: '',
+        },
+      ],
+    },
+    // The OPNsense adapter's NormalizedIDSAlert rows (Suricata's own names stay inside `raw` on a real box).
     'ids/alerts': {
       alerts: [
-        {
-          timestamp: iso(7),
-          severity: 'high',
-          src_ip: '198.51.100.77',
-          src_port: 51344,
-          dst_ip: '203.0.113.10',
-          dst_port: 443,
-          proto: 'TCP',
-          interface: 'igc0',
-          alert: {
-            signature: 'ET WEB_SERVER Possible SQL Injection Attempt in URI',
-            signature_id: 2006446,
-            category: 'web-application-attack',
-            action: 'blocked',
-          },
-        },
-        {
-          timestamp: iso(23),
-          severity: 'medium',
-          src_ip: '198.51.100.41',
-          src_port: 40122,
-          dst_ip: '203.0.113.10',
-          dst_port: 22,
-          proto: 'TCP',
-          interface: 'igc0',
-          alert: {
-            signature: 'ET SCAN Potential SSH Scan',
-            signature_id: 2001219,
-            category: 'attempted-recon',
-            action: 'allowed',
-          },
-        },
-        {
-          timestamp: iso(38),
-          severity: 'high',
-          src_ip: '198.51.100.203',
-          src_port: 33110,
-          dst_ip: '10.10.20.15',
-          dst_port: 8080,
-          proto: 'TCP',
-          interface: 'igc3',
-          alert: {
-            signature: 'ET EXPLOIT Apache log4j RCE Attempt (JNDI LDAP)',
-            signature_id: 2034647,
-            category: 'attempted-admin',
-            action: 'blocked',
-          },
-        },
-        {
-          timestamp: iso(64),
-          severity: 'low',
-          src_ip: '10.10.40.21',
-          src_port: 49220,
-          dst_ip: '198.51.100.9',
-          dst_port: 80,
-          proto: 'TCP',
-          interface: 'igc2_vlan40',
-          alert: {
-            signature: 'ET POLICY IoT Device Firmware Check-in over cleartext HTTP',
-            signature_id: 2027863,
-            category: 'policy-violation',
-            action: 'blocked',
-          },
-        },
-        {
-          timestamp: iso(96),
-          severity: 'medium',
-          src_ip: '198.51.100.150',
-          src_port: 60011,
-          dst_ip: '203.0.113.10',
-          dst_port: 3389,
-          proto: 'TCP',
-          interface: 'igc0',
-          alert: {
-            signature: 'ET SCAN NMAP -sS window 1024',
-            signature_id: 2009582,
-            category: 'attempted-recon',
-            action: 'blocked',
-          },
-        },
-        {
-          timestamp: iso(142),
-          severity: 'low',
-          src_ip: '10.10.10.88',
-          src_port: 51120,
-          dst_ip: '198.51.100.60',
-          dst_port: 6881,
-          proto: 'UDP',
-          interface: 'igc2_vlan10',
-          alert: {
-            signature: 'ET P2P BitTorrent DHT ping request',
-            signature_id: 2008581,
-            category: 'policy-violation',
-            action: 'allowed',
-          },
-        },
-        {
-          timestamp: iso(201),
-          severity: 'high',
-          src_ip: '198.51.100.14',
-          src_port: 44300,
-          dst_ip: '203.0.113.10',
-          dst_port: 443,
-          proto: 'TCP',
-          interface: 'igc0',
-          alert: {
-            signature: 'ET MALWARE Suspicious User-Agent (empty)',
-            signature_id: 2013028,
-            category: 'trojan-activity',
-            action: 'blocked',
-          },
-        },
-        {
-          timestamp: iso(268),
-          severity: 'medium',
-          src_ip: '198.51.100.98',
-          src_port: 12400,
-          dst_ip: '203.0.113.10',
-          dst_port: 53,
-          proto: 'UDP',
-          interface: 'igc0',
-          alert: {
-            signature: 'ET DNS Query for a Suspicious Dynamic DNS Domain',
-            signature_id: 2012811,
-            category: 'bad-unknown',
-            action: 'allowed',
-          },
-        },
+        { uuid: 'ids-alert-1', timestamp: iso(7), severity: 'high', alert_sid: '2006446', alert_msg: 'ET WEB_SERVER Possible SQL Injection Attempt in URI', alert_category: 'web-application-attack', source_ip: '198.51.100.77', source_port: 51344, destination_ip: '203.0.113.10', destination_port: 443, protocol: 'TCP', interface: 'igc0', action: 'blocked' },
+        { uuid: 'ids-alert-2', timestamp: iso(23), severity: 'medium', alert_sid: '2001219', alert_msg: 'ET SCAN Potential SSH Scan', alert_category: 'attempted-recon', source_ip: '198.51.100.41', source_port: 40122, destination_ip: '203.0.113.10', destination_port: 22, protocol: 'TCP', interface: 'igc0', action: 'allowed' },
+        { uuid: 'ids-alert-3', timestamp: iso(38), severity: 'high', alert_sid: '2034647', alert_msg: 'ET EXPLOIT Apache log4j RCE Attempt (JNDI LDAP)', alert_category: 'attempted-admin', source_ip: '198.51.100.203', source_port: 33110, destination_ip: '10.10.20.15', destination_port: 8080, protocol: 'TCP', interface: 'igc3', action: 'blocked' },
+        { uuid: 'ids-alert-4', timestamp: iso(64), severity: 'low', alert_sid: '2027863', alert_msg: 'ET POLICY IoT Device Firmware Check-in over cleartext HTTP', alert_category: 'policy-violation', source_ip: '10.10.40.21', source_port: 49220, destination_ip: '198.51.100.9', destination_port: 80, protocol: 'TCP', interface: 'igc2_vlan40', action: 'blocked' },
+        { uuid: 'ids-alert-5', timestamp: iso(96), severity: 'medium', alert_sid: '2009582', alert_msg: 'ET SCAN NMAP -sS window 1024', alert_category: 'attempted-recon', source_ip: '198.51.100.150', source_port: 60011, destination_ip: '203.0.113.10', destination_port: 3389, protocol: 'TCP', interface: 'igc0', action: 'blocked' },
+        { uuid: 'ids-alert-6', timestamp: iso(142), severity: 'low', alert_sid: '2008581', alert_msg: 'ET P2P BitTorrent DHT ping request', alert_category: 'policy-violation', source_ip: '10.10.10.88', source_port: 51120, destination_ip: '198.51.100.60', destination_port: 6881, protocol: 'UDP', interface: 'igc2_vlan10', action: 'allowed' },
+        { uuid: 'ids-alert-7', timestamp: iso(201), severity: 'high', alert_sid: '2013028', alert_msg: 'ET MALWARE Suspicious User-Agent (empty)', alert_category: 'trojan-activity', source_ip: '198.51.100.14', source_port: 44300, destination_ip: '203.0.113.10', destination_port: 443, protocol: 'TCP', interface: 'igc0', action: 'blocked' },
+        { uuid: 'ids-alert-8', timestamp: iso(268), severity: 'medium', alert_sid: '2012811', alert_msg: 'ET DNS Query for a Suspicious Dynamic DNS Domain', alert_category: 'bad-unknown', source_ip: '198.51.100.98', source_port: 12400, destination_ip: '203.0.113.10', destination_port: 53, protocol: 'UDP', interface: 'igc0', action: 'allowed' },
       ],
     },
     services: {
@@ -2079,49 +2415,38 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
         { name: 'squid', description: 'Web proxy', status: 'stopped' },
       ],
     },
+    // OPNsense leases as the adapter normalizes them (NormalizedDHCPLease): ip_address / mac_address, status, and a
+    // lease end as a UTC ISO time with +00:00 (_lease_end), none for a static map.
     dhcp: {
       leases: [
-        {
-          address: '10.10.10.44',
-          mac: '02:00:00:10:20:01',
-          hostname: 'finance-laptop',
-          state: 'active',
-          expires: iso(-210),
-          interface: 'corporate',
-        },
-        {
-          address: '10.10.10.61',
-          mac: '02:00:00:10:20:02',
-          hostname: 'design-imac',
-          state: 'active',
-          expires: iso(-96),
-          interface: 'corporate',
-        },
-        {
-          address: '10.10.30.101',
-          mac: '02:00:00:00:30:65',
-          hostname: 'gxp-101',
-          state: 'static',
-          expires: null,
-          interface: 'voice',
-        },
-        {
-          address: '10.10.40.21',
-          mac: '02:00:00:00:40:21',
-          hostname: 'cam-front-door',
-          state: 'static',
-          expires: null,
-          interface: 'cameras',
-        },
-        {
-          address: '10.10.20.15',
-          mac: '02:00:00:00:20:15',
-          hostname: 'dmz-web-01',
-          state: 'static',
-          expires: null,
-          interface: 'dmz',
-        },
+        { ip_address: '10.10.10.44', mac_address: '02:00:00:10:20:01', hostname: 'finance-laptop', interface: 'corporate', interface_name: 'corporate', status: 'active', starts: null, ends: leaseEnd(-210), binding_state: 'active', manufacturer: null },
+        { ip_address: '10.10.10.61', mac_address: '02:00:00:10:20:02', hostname: 'design-imac', interface: 'corporate', interface_name: 'corporate', status: 'active', starts: null, ends: leaseEnd(-96), binding_state: 'active', manufacturer: null },
+        { ip_address: '10.10.30.101', mac_address: '02:00:00:00:30:65', hostname: 'gxp-101', interface: 'voice', interface_name: 'voice', status: 'static', starts: null, ends: null, binding_state: 'static', manufacturer: null },
+        { ip_address: '10.10.40.21', mac_address: '02:00:00:00:40:21', hostname: 'cam-front-door', interface: 'cameras', interface_name: 'cameras', status: 'static', starts: null, ends: null, binding_state: 'static', manufacturer: null },
+        { ip_address: '10.10.20.15', mac_address: '02:00:00:00:20:15', hostname: 'dmz-web-01', interface: 'dmz', interface_name: 'dmz', status: 'static', starts: null, ends: null, binding_state: 'static', manufacturer: null },
       ],
+    },
+    // OPNsense traffic shaper as the adapter normalises it (NormalizedTrafficPipe / Queue / Rule): the guest
+    // network limited to 50 Mbit/s and shared fairly between its clients.
+    'shaper/pipes': {
+      pipes: [
+        { uuid: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b301', description: 'Guest downlink', enabled: true, bandwidth: 50, bandwidth_metric: 'Mbit', queue_size: null, mask: 'destination', delay_ms: null },
+        { uuid: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b302', description: 'Guest uplink', enabled: true, bandwidth: 10, bandwidth_metric: 'Mbit', queue_size: null, mask: 'source', delay_ms: null },
+      ],
+      count: 2,
+    },
+    'shaper/queues': {
+      queues: [
+        { uuid: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b311', description: 'Guest fair share', enabled: true, pipe: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b301', weight: 100, mask: 'destination' },
+      ],
+      count: 1,
+    },
+    'shaper/rules': {
+      rules: [
+        { uuid: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b321', description: 'Guest downloads', enabled: true, direction: 'download', interface: 'guest', protocol: 'ip', source: 'any', source_port: '', destination: '10.10.50.0/24', destination_port: '', target_pipe: '', target_queue: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b311', sequence: 1 },
+        { uuid: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b322', description: 'Guest uploads', enabled: true, direction: 'upload', interface: 'guest', protocol: 'ip', source: '10.10.50.0/24', source_port: '', destination: 'any', destination_port: '', target_pipe: '0b7d6c1e-2f3a-4b5c-8d6e-7f8091a2b302', target_queue: '', sequence: 2 },
+      ],
+      count: 2,
     },
     'routes/static': {
       routes: [
@@ -2148,90 +2473,305 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
         },
       ],
     },
+    // get_firmware_changelog: the `changelog` rows of /api/core/firmware/info (419459b89), fetched from the mirror.
+    'firmware/changelog': {
+      changelog: {
+        changelog: [
+          { version: '24.7.8', date: '2024-11-06' },
+          { version: '24.7.7', date: '2024-10-23' },
+          { version: '24.7.6', date: '2024-10-02' },
+        ],
+      },
+    },
+    // get_installed_packages: /api/core/firmware/info `package` rows with installed "1", as the adapter keeps them.
+    packages: {
+      packages: [
+        { name: 'opnsense', version: '24.7.8_1', comment: 'OPNsense firewall and routing platform', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'os-crowdsec', version: '1.0.8', comment: 'CrowdSec security engine', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'os-tailscale', version: '1.0', comment: 'VPN mesh network', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'os-netbird', version: '1.2', comment: 'NetBird mesh VPN', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'suricata', version: '7.0.7', comment: 'High performance network IDS, IPS and security monitoring engine', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'strongswan', version: '5.9.14_1', comment: 'IKEv1/IKEv2 IPsec-based VPN solution', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'openvpn', version: '2.6.12', comment: 'Secure IP/Ethernet tunnel daemon', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'unbound', version: '1.22.0', comment: 'Validating, recursive, and caching DNS resolver', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+        { name: 'wireguard-tools', version: '1.0.20210914_3', comment: 'Fast, modern and secure VPN tunnel tools', flatsize: '', repository: 'OPNsense', installed: true, automatic: false, license: 'BSD2CLAUSE' },
+      ],
+      count: 9,
+    },
+    // get_installed_plugins: the firmware info's `plugin` rows with installed "1" (the same three os- packages).
+    plugins: {
+      plugins: [
+        { name: 'os-crowdsec', version: '1.0.8', comment: 'CrowdSec security engine', flatsize: '', repository: 'OPNsense', license: 'BSD2CLAUSE' },
+        { name: 'os-tailscale', version: '1.0', comment: 'VPN mesh network', flatsize: '', repository: 'OPNsense', license: 'BSD2CLAUSE' },
+        { name: 'os-netbird', version: '1.2', comment: 'NetBird mesh VPN', flatsize: '', repository: 'OPNsense', license: 'BSD2CLAUSE' },
+      ],
+      count: 2,
+    },
+    // get_arp_table as the OPNsense adapter normalizes it (NormalizedARPEntry: intf -> interface, intf_description ->
+    // interface_name) and the service's arp_rows passes it on. The 02: MACs are locally administered, so OPNsense
+    // names no manufacturer.
     arp: {
       arp_entries: [
-        { ip: '10.10.0.2', mac: '02:00:00:00:10:01', intf: 'igc2', hostname: 'hq-core-sw-01', type: 'ethernet' },
-        { ip: '10.10.12.11', mac: '02:00:00:00:10:02', intf: 'igc2', hostname: 'hq-lobby-ap-01', type: 'ethernet' },
-        { ip: '10.10.20.15', mac: '02:00:00:00:20:15', intf: 'igc3', hostname: 'dmz-web-01', type: 'ethernet' },
-        { ip: '10.10.40.21', mac: '02:00:00:00:40:21', intf: 'igc2_vlan40', hostname: 'cam-front-door', type: 'ethernet' },
-        { ip: '203.0.113.1', mac: '02:00:00:00:99:01', intf: 'igc0', hostname: null, type: 'ethernet' },
+        { ip_address: '10.10.0.2', mac_address: '02:00:00:00:10:01', hostname: 'hq-core-sw-01', interface: 'igc2', interface_name: 'LAN', manufacturer: null, expires: 1187, permanent: false },
+        { ip_address: '10.10.12.11', mac_address: '02:00:00:00:10:02', hostname: 'hq-lobby-ap-01', interface: 'igc2', interface_name: 'LAN', manufacturer: null, expires: 904, permanent: false },
+        { ip_address: '10.10.20.15', mac_address: '02:00:00:00:20:15', hostname: 'dmz-web-01', interface: 'igc3', interface_name: 'DMZ', manufacturer: null, expires: null, permanent: true },
+        { ip_address: '10.10.40.21', mac_address: '02:00:00:00:40:21', hostname: 'cam-front-door', interface: 'igc2_vlan40', interface_name: 'CAMERAS', manufacturer: null, expires: 611, permanent: false },
+        { ip_address: '203.0.113.1', mac_address: '02:00:00:00:99:01', hostname: '', interface: 'igc0', interface_name: 'WAN', manufacturer: null, expires: 1199, permanent: false },
+      ],
+      count: 5,
+    },
+    // OPNsense /api/diagnostics/log/core/system rows (bootgrid; the service lists `rows` as `logs`), newest first;
+    // times are the box's local time with its offset, as OPNsense gives them.
+    'logs/system': {
+      logs: [
+        { timestamp: opnTime(1), severity: 'notice', process_name: 'audit', pid: '', facility: 'daemon', line: 'user root logged in successfully from 10.10.99.5 via the API' },
+        { timestamp: opnTime(3), severity: 'notice', process_name: 'configd.py', pid: '', facility: 'daemon', line: '[2f4a] Inline action: system.event.config_changed' },
+        { timestamp: opnTime(8), severity: 'info', process_name: 'dhcpd', pid: '6630', facility: 'daemon', line: 'DHCPACK on 10.10.10.44 to 02:00:00:00:10:44 via igc2_vlan10' },
+        { timestamp: opnTime(15), severity: 'notice', process_name: 'kernel', pid: '', facility: 'daemon', line: 'wg1: peer 2 handshake complete' },
+        { timestamp: opnTime(37), severity: 'warning', process_name: 'unbound', pid: '74412', facility: 'daemon', line: '[74412:0] warning: subnetcache: prefetch of example.com failed, upstream 203.0.113.53 timed out' },
+        { timestamp: opnTime(64), severity: 'notice', process_name: 'sshd', pid: '91822', facility: 'daemon', line: 'Accepted publickey for admin from 10.10.99.5 port 51244 ssh2' },
+        { timestamp: opnTime(140), severity: 'notice', process_name: 'pkg-static', pid: '', facility: 'daemon', line: 'os-crowdsec upgraded: 1.0.11 -> 1.0.12' },
       ],
     },
     'logs/firewall': {
       logs: [
-        { timestamp: iso(1), process_name: 'filterlog', line: 'block in on igc0: 198.51.100.77.51344 > 203.0.113.10.443: tcp flags [S] (rule 99, default deny)' },
-        { timestamp: iso(2), process_name: 'filterlog', line: 'pass in on igc2_vlan10: 10.10.10.44.53122 > 203.0.113.53.443: tcp flags [S] (rule 10)' },
-        { timestamp: iso(4), process_name: 'filterlog', line: 'block in on igc2_vlan40: 10.10.40.21.49220 > 198.51.100.9.80: tcp flags [S] (rule 13, cameras offline)' },
-        { timestamp: iso(6), process_name: 'filterlog', line: 'reject in on igc2_vlan10: 10.10.10.61.51999 > 10.10.20.40.445: tcp flags [S] (rule 20, no cross-VLAN SMB)' },
-        { timestamp: iso(9), process_name: 'filterlog', line: 'pass in on igc2_vlan30: 10.10.30.101.5060 > 10.10.0.20.5060: udp (rule 11)' },
-        { timestamp: iso(13), process_name: 'filterlog', line: 'block in on igc0: 198.51.100.150.60011 > 203.0.113.10.3389: tcp flags [S] (rule 99, default deny)' },
-        { timestamp: iso(18), process_name: 'filterlog', line: 'pass in on igc0: 198.51.100.201.44121 > 203.0.113.10.51820: udp (rule 2, wireguard)' },
-        { timestamp: iso(24), process_name: 'filterlog', line: 'block in on igc0: 169.254.14.9.1024 > 203.0.113.10.80: tcp flags [S] (rule 1, bogon source)' },
+        { timestamp: opnTime(1), process_name: 'filterlog', line: 'block in on igc0: 198.51.100.77.51344 > 203.0.113.10.443: tcp flags [S] (rule 99, default deny)' },
+        { timestamp: opnTime(2), process_name: 'filterlog', line: 'pass in on igc2_vlan10: 10.10.10.44.53122 > 203.0.113.53.443: tcp flags [S] (rule 10)' },
+        { timestamp: opnTime(4), process_name: 'filterlog', line: 'block in on igc2_vlan40: 10.10.40.21.49220 > 198.51.100.9.80: tcp flags [S] (rule 13, cameras offline)' },
+        { timestamp: opnTime(6), process_name: 'filterlog', line: 'reject in on igc2_vlan10: 10.10.10.61.51999 > 10.10.20.40.445: tcp flags [S] (rule 20, no cross-VLAN SMB)' },
+        { timestamp: opnTime(9), process_name: 'filterlog', line: 'pass in on igc2_vlan30: 10.10.30.101.5060 > 10.10.0.20.5060: udp (rule 11)' },
+        { timestamp: opnTime(13), process_name: 'filterlog', line: 'block in on igc0: 198.51.100.150.60011 > 203.0.113.10.3389: tcp flags [S] (rule 99, default deny)' },
+        { timestamp: opnTime(18), process_name: 'filterlog', line: 'pass in on igc0: 198.51.100.201.44121 > 203.0.113.10.51820: udp (rule 2, wireguard)' },
+        { timestamp: opnTime(24), process_name: 'filterlog', line: 'block in on igc0: 169.254.14.9.1024 > 203.0.113.10.80: tcp flags [S] (rule 1, bogon source)' },
       ],
     },
+    // Two writers (modules/gateway/services/sync_service.py and firewall gateway_service.sync_gateway): the periodic
+    // sync stores each section and counts it (success; partial when the device stopped answering part-way, with the
+    // error; a section it could not store named in details.errors), a manual sync reads the box's identity
+    // (items_synced 1). Neither writes items_failed.
     'sync-logs': [
       {
-        id: 'sync-opn-1',
-        gateway_id: firewallDemoIds.gwOpnsense,
-        started_at: iso(6),
-        finished_at: iso(6),
-        duration_ms: 2140,
-        status: 'success',
-        items_synced: 186,
-        items_failed: 0,
-        details: { rules: 8, aliases: 6, interfaces: 7, leases: 5, ids_alerts: 8 },
+        id: 'sync-opn-1', gateway_id: firewallDemoIds.gwOpnsense, started_at: iso(6), finished_at: iso(6), duration_ms: 2140,
+        status: 'success', items_synced: 26, items_failed: 0, error: null,
+        details: { firewall_rules: 8, nat_rules: 4, interfaces: 7, dhcp_leases: 5, vpn_tunnels: 2 },
       },
       {
-        id: 'sync-opn-2',
-        gateway_id: firewallDemoIds.gwOpnsense,
-        started_at: iso(306),
-        finished_at: iso(306),
-        duration_ms: 1980,
-        status: 'success',
-        items_synced: 184,
-        items_failed: 0,
-        details: { rules: 8, aliases: 6, interfaces: 7 },
+        id: 'sync-opn-2', gateway_id: firewallDemoIds.gwOpnsense, started_at: iso(52), finished_at: iso(52), duration_ms: 640,
+        status: 'success', items_synced: 1, items_failed: 0, error: null,
+        details: { hostname: 'hq-fw-01.example.test', version: '24.7.8_1', model: 'Deciso DEC850' },
       },
       {
-        id: 'sync-opn-3',
-        gateway_id: firewallDemoIds.gwOpnsense,
-        started_at: iso(606),
-        finished_at: iso(606),
-        duration_ms: 8402,
-        status: 'partial',
-        error: 'Suricata alert log read timed out after 8s, other collections synced',
-        items_synced: 178,
-        items_failed: 1,
-        details: { rules: 8, aliases: 6, ids_alerts: 0 },
+        id: 'sync-opn-3', gateway_id: firewallDemoIds.gwOpnsense, started_at: iso(306), finished_at: iso(306), duration_ms: 1980,
+        status: 'success', items_synced: 21, items_failed: 0, error: null,
+        details: { firewall_rules: 8, nat_rules: 4, interfaces: 7, vpn_tunnels: 2, errors: { dhcp_leases: 'DataError' } },
+      },
+      {
+        id: 'sync-opn-4', gateway_id: firewallDemoIds.gwOpnsense, started_at: iso(606), finished_at: iso(606), duration_ms: 8402,
+        status: 'partial', items_synced: 12, items_failed: 0, error: 'The gateway stopped answering part-way through the sync.',
+        details: { firewall_rules: 8, nat_rules: 4 },
       },
     ],
   },
 
   [firewallDemoIds.gwPfsense]: {
-    status: {
-      hostname: 'branch-fw-01.demo.local',
-      version: '2.7.2-RELEASE',
-      uptime: '46 days 11:02:07',
-      wan_ip: '198.51.100.20',
-      states: { current: 4127, limit: 198000 },
-      last_config_change: '2026-06-05T16:41:19Z',
-      pending_changes: 2,
+    // pfREST /status/logs/* rows: {id, text}, the whole BSD syslog line, newest first (the client reverses pfREST's
+    // oldest-first answer, 9efc99d2d). filterlog lines are pfSense's CSV.
+    'logs/system': {
+      logs: [
+        { id: 0, text: `${bsd(2)} br-fw-01 php-fpm[412]: /index.php: Successful login for user 'admin' from: 10.30.99.5 (Local Database)` },
+        { id: 1, text: `${bsd(9)} br-fw-01 check_reload_status[530]: Syncing firewall` },
+        { id: 2, text: `${bsd(9)} br-fw-01 php-fpm[413]: /rc.filter_configure_sync: Ignoring dhcpd on igc1 because of no address` },
+        { id: 3, text: `${bsd(31)} br-fw-01 dhcpd[6630]: DHCPACK on 10.30.0.42 to 02:00:00:00:30:42 via igc1` },
+        { id: 4, text: `${bsd(58)} br-fw-01 sshd[88211]: Accepted publickey for admin from 10.30.99.5 port 51244 ssh2` },
+        { id: 5, text: `${bsd(240)} br-fw-01 openvpn[2201]: user 'contractor-03' authenticated` },
+      ],
     },
-    'device-summary': {
-      summary: {
-        cpu_usage_pct: 7,
-        memory_usage_pct: 28,
-        disk_usage_pct: 19,
-        uptime_text: '46d 11h 2m',
-        version: '2.7.2-RELEASE',
-        wan_ip: '198.51.100.20',
-        wan_delay_ms: 16.2,
-        wan_loss_pct: 0,
-        services_running: 9,
-        services_stopped: 1,
-        vpn_tunnels_up: 1,
-        vpn_tunnels_total: 1,
+    'logs/firewall': {
+      logs: [
+        { id: 0, text: `${bsd(1)} br-fw-01 filterlog[71566]: 5,,,1000000103,igc0,match,block,in,4,0x0,,64,0,0,DF,6,tcp,60,198.51.100.77,198.51.100.20,51344,22,0,S,1102991,,64240,,mss;sackOK;TS;nop;wscale` },
+        { id: 1, text: `${bsd(3)} br-fw-01 filterlog[71566]: 61,,,1770009871,igc1,match,pass,in,4,0x0,,64,41210,0,DF,17,udp,76,10.30.0.42,10.30.0.1,46125,53,56` },
+        { id: 2, text: `${bsd(7)} br-fw-01 filterlog[71566]: 5,,,1000000103,igc0,match,block,in,4,0x0,,241,54321,0,none,6,tcp,40,198.51.100.150,198.51.100.20,60011,3389,0,S,90112,,1024,,` },
+        { id: 3, text: `${bsd(12)} br-fw-01 filterlog[71566]: 62,,,1770009872,igc1,match,block,in,4,0x0,,64,3321,0,DF,6,tcp,60,10.30.20.10,203.0.113.80,49220,80,0,S,22011,,64240,,mss` },
+        { id: 4, text: `${bsd(20)} br-fw-01 filterlog[71566]: 64,,,1770009874,igc0,match,pass,in,4,0x0,,52,0,0,DF,17,udp,148,203.0.113.10,198.51.100.20,51820,51820,128` },
+      ],
+    },
+    // pfSense certificate reads (96608d9a): the self-signed GUI default certificate a fresh install makes.
+    // valid_from / valid_to are pfSense's "YYYY-MM-DD HH:MM:SS"; days_remaining counts from the demo's now.
+    certificates: {
+      trust: {
+        certificate_authorities: [],
+        ca_count: 0,
+        certificates: [
+          {
+            uuid: 'pf-cert-6789abcdef012', refid: '6789abcdef012', descr: 'webConfigurator default (6789abcdef012)',
+            type: 'server', caref: '',
+            valid_from: pfTime('2026-01-15T10:22:04Z'), valid_to: pfTime('2027-02-17T10:22:04Z'), days_remaining: 255,
+          },
+        ],
+        cert_count: 1,
+        crls: [],
+        crl_count: 0,
       },
+    },
+    // health_check_live: the adapter's deep check; healthy is its success, a boolean on every answer.
+    'health-check': {
+      // The adapter's health_check: pfREST's uptime text, gateways from gateway_health (monitor joined with the config).
+      health: {
+        reachable: true,
+        hostname: 'branch-fw-01.example.test',
+        uptime: '46 Days 11 Hours 02 Minutes 07 Seconds',
+        gateways: [
+          { name: 'WAN_DHCP', interface: 'wan', address: '198.51.100.1', monitor_ip: '198.51.100.1', status: 'online', status_text: 'online', default_gateway: true, loss_pct: 0, delay_ms: 16.2, stddev_ms: 2.1 },
+        ],
+      },
+      healthy: true,
+    },
+    'certificates/expiry': {
+      days_threshold: 30,
+      total_certificates: 1,
+      valid_count: 1,
+      expired: [],
+      expiring_soon: [],
+      unknown: [],
+      unknown_count: 0,
+      needs_attention: false,
+    },
+    // The adapter's shapes (pfsense/gateway_reads.py): disk_usage, pf_info and connections; truncated is true only
+    // when the read stopped at its 1000-row limit, which a small branch box does not reach.
+    'monitoring/disk-usage': { disk_usage: { used_percent: 19 } },
+    // get_installed_packages (pfsense/gateway_reads.py packages): the REST API package FreeSDN needs, and the
+    // WireGuard and OpenVPN export packages behind the VPN tab.
+    packages: {
+      packages: [
+        { name: 'RESTAPI', package: 'pfSense-pkg-RESTAPI', version: '2.11.1', latest_version: '2.11.1', update_available: false, description: 'REST API for pfSense, used by FreeSDN' },
+        { name: 'WireGuard', package: 'pfSense-pkg-WireGuard', version: '0.2.9_1', latest_version: '0.2.9_1', update_available: false, description: 'WireGuard tunnels and peers' },
+        { name: 'openvpn-client-export', package: 'pfSense-pkg-openvpn-client-export', version: '1.9.5', latest_version: '1.9.5', update_available: false, description: 'OpenVPN client configuration export' },
+      ],
+      count: 3,
+    },
+    // pfREST /diagnostics/arp_table rows (ip_address, mac_address, interface: the lab cassette's keys) as the service's
+    // arp_rows passes them on; a branch switch (BR-Conf-SW-01), the NVR behind 1:1 NAT, and the WAN next hop.
+    arp: {
+      arp_entries: [
+        { ip_address: '10.30.0.10', mac_address: '02:00:00:31:00:06', hostname: 'BR-Conf-SW-01', interface: 'igc1', expires: 'Expires in 1102 seconds', type: 'ethernet', permanent: false },
+        { ip_address: '10.30.20.10', mac_address: '02:00:00:00:30:10', hostname: 'branch-nvr-01', interface: 'igc1', expires: 'Expires in 877 seconds', type: 'ethernet', permanent: false },
+        { ip_address: '198.51.100.1', mac_address: '02:00:00:00:98:01', hostname: '', interface: 'igc0', expires: 'Expires in 1188 seconds', type: 'ethernet', permanent: false },
+      ],
+      count: 3,
+    },
+    // c1847e055 / 315312543 shapes (pfsense/gateway_reads.py wireguard_*): the branch end of HQ's "branch-02" peer.
+    // A tunnel's id is its device name, a peer's a pfref; keys are left empty, the demo carries none.
+    wireguard: {
+      servers: [
+        { id: 'tun_wg0', name: 'To HQ', device: 'tun_wg0', description: 'To HQ', enabled: true, public_key: '', listen_port: 51820, tunnel_address: ['10.250.0.2/24'], mtu: 1420, peers: [], status: 'up', transfer_rx: 129440871, transfer_tx: 48211004 },
+      ],
+      peers: [
+        { id: 'pfref.eyJ0dW4iOiJ0dW5fd2cwIiwicHVibGlja2V5IjoiIn0', name: 'hq-edge', enabled: true, tunnel: 'tun_wg0', public_key: '', endpoint_address: '203.0.113.10', endpoint_port: 51820, tunnel_address: ['10.250.0.1/32', '10.10.0.0/16'], keepalive: 25, last_handshake: new Date(Date.now() - 91_000).toISOString(), transfer_rx: 129440871, transfer_tx: 48211004, connected: true },
+      ],
+      handshakes: {},
+      count: 3,
+    },
+    'wireguard/handshakes': {
+      handshakes: [
+        { peer: 'hq-edge', public_key: '', interface: 'tun_wg0', endpoint: '203.0.113.10:51820', latest_handshake: Math.floor(Date.now() / 1000) - 91, transfer_rx: 129440871, transfer_tx: 48211004, status: 'online' },
+      ],
+    },
+    // 541aefc5 shapes (pfsense/gateway_reads.py). No pfSense row carries an id: it has no delete, connect or kill
+    // for these, so the page shows no row actions. Its IPsec lists are empty, as in its VPN aggregate (the branch
+    // reaches HQ over WireGuard).
+    openvpn: {
+      instances: [
+        { id: 'ovpns1', vpnid: 1, role: 'server', description: 'Branch remote access', enabled: true, mode: 'server_tls_user', dev_type: 'tun', proto: 'UDP4', interface: 'wan', tunnel_network: '10.252.0.0/24', port: '1194' },
+      ],
+      sessions: [
+        {
+          server: 'Branch remote access', common_name: 'laptop-17.example.test', username: 'field-tech-1', real_address: '198.51.100.61:50744',
+          virtual_address: '10.252.0.6', virtual_address6: '', connected_since: pfTime('2026-06-07T08:02:11Z'),
+          bytes_received: 48_210_377, bytes_sent: 311_902_118, data_channel_cipher: 'AES-256-GCM',
+        },
+        {
+          server: 'Branch remote access', common_name: 'laptop-22.example.test', username: 'field-tech-2', real_address: '198.51.100.88:61022',
+          virtual_address: '10.252.0.10', virtual_address6: '', connected_since: pfTime('2026-06-07T13:41:57Z'),
+          bytes_received: 2_118_004, bytes_sent: 9_877_310, data_channel_cipher: 'AES-256-GCM',
+        },
+      ],
+    },
+    'openvpn/sessions': {
+      sessions: [
+        {
+          server: 'Branch remote access', common_name: 'laptop-17.example.test', username: 'field-tech-1', real_address: '198.51.100.61:50744',
+          virtual_address: '10.252.0.6', virtual_address6: '', connected_since: pfTime('2026-06-07T08:02:11Z'),
+          bytes_received: 48_210_377, bytes_sent: 311_902_118, data_channel_cipher: 'AES-256-GCM',
+        },
+        {
+          server: 'Branch remote access', common_name: 'laptop-22.example.test', username: 'field-tech-2', real_address: '198.51.100.88:61022',
+          virtual_address: '10.252.0.10', virtual_address6: '', connected_since: pfTime('2026-06-07T13:41:57Z'),
+          bytes_received: 2_118_004, bytes_sent: 9_877_310, data_channel_cipher: 'AES-256-GCM',
+        },
+      ],
+      count: 2,
+    },
+    // pfSense IPsec in the reader's tunnel rows (gateway_reads.ipsec_tunnels): the Branch end of the HQ OPNsense's
+    // "HQ to Branch" tunnel, with the phase 2 proposal pfSense hands strongSwan (b69cb32b8), the one HQ uses.
+    ipsec: {
+      phase1: [
+        { description: 'Branch to HQ', remote_gateway: '203.0.113.10', ike_version: 'ikev2', protocol: 'inet', interface: 'wan', mode: '', authentication_method: 'pre_shared_key', enabled: true, connected: true },
+      ],
+      phase2: [
+        { description: 'Branch LAN to HQ LAN', mode: 'tunnel', protocol: 'esp', proposal: 'aes256gcm16-modp2048', local: '10.30.0.0/16', remote: '10.10.0.0/16', enabled: true, connected: true },
+      ],
+    },
+    // pfSense reports SAs (con<ikeid>), not policies.
+    'ipsec/status': { status: { sad: [{ connection: 'con1', state: 'ESTABLISHED', remote_host: '203.0.113.10' }], spd: [] } },
+    'nat/onetoone': {
+      onetoone_nat_rules: [
+        { enabled: '1', interface: 'wan', type: 'binat', external: '198.51.100.21', internal: '10.30.20.10', destination: 'any', description: 'Branch NVR remote viewing', ip_protocol: 'inet', nat_reflection: '' },
+      ],
+      count: 1,
+    },
+    'diagnostics/pf-info': { pf_info: { states: 6, limit: 400000, default_limit: 400000 } },
+    'diagnostics/connections': {
+      connections: [
+        { protocol: 'tcp', source: '10.20.0.31:51544', destination: '198.51.100.40:443', state: 'ESTABLISHED:ESTABLISHED', direction: 'out', interface: 'wan', bytes: 482113, bytes_in: 451020, bytes_out: 31093, packets: 512, age: '00:14:02', expires_in: '23:59:58' },
+        { protocol: 'tcp', source: '10.20.0.44:60122', destination: '198.51.100.12:443', state: 'ESTABLISHED:ESTABLISHED', direction: 'out', interface: 'wan', bytes: 90211, bytes_in: 80540, bytes_out: 9671, packets: 141, age: '00:02:47', expires_in: '23:59:51' },
+        { protocol: 'udp', source: '10.20.0.1:41022', destination: '192.0.2.53:53', state: 'MULTIPLE:SINGLE', direction: 'out', interface: 'wan', bytes: 312, bytes_in: 196, bytes_out: 116, packets: 2, age: '00:00:04', expires_in: '00:00:56' },
+        { protocol: 'udp', source: '10.20.0.15:123', destination: '192.0.2.123:123', state: 'MULTIPLE:MULTIPLE', direction: 'out', interface: 'wan', bytes: 152, bytes_in: 76, bytes_out: 76, packets: 2, age: '00:00:31', expires_in: '00:00:29' },
+        { protocol: 'tcp', source: '10.20.0.31:52210', destination: '10.20.0.1:443', state: 'ESTABLISHED:ESTABLISHED', direction: 'in', interface: 'lan', bytes: 25601, bytes_in: 4120, bytes_out: 21481, packets: 64, age: '00:05:12', expires_in: '23:59:59' },
+        { protocol: 'udp', source: '198.51.100.77:51820', destination: '198.51.100.2:1194', state: 'MULTIPLE:MULTIPLE', direction: 'in', interface: 'wan', bytes: 70420, bytes_in: 40210, bytes_out: 30210, packets: 388, age: '01:20:44', expires_in: '00:00:58' },
+      ],
+      count: 6,
+      truncated: false,
+    },
+    // pfSense answers the VPN aggregate (its OpenVPN, WireGuard and IPsec sections), not the per-plugin reads.
+    vpn: {
+      tunnels: {
+        openvpn: {
+          servers: [{ vpnid: '1', description: 'Branch remote access', mode: 'server_tls_user', protocol: 'UDP4', local_port: '1194', tunnel_network: '10.252.0.0/24', disable: false, role: 'server' }],
+          clients: [],
+        },
+        wireguard: {
+          tunnels: [{ name: 'tun_wg0', description: 'To HQ', listenport: '51820', addresses: '10.250.0.2/24', enabled: true }],
+          peers: [{ tun: 'tun_wg0', descr: 'hq-fw-01', endpoint: '203.0.113.10', port: '51820', allowedips: '10.10.0.0/16', publickey: '[redacted]' }],
+        },
+        ipsec: [],
+      },
+    },
+    // get_live_status on pfSense: pfREST's /status/system, /status/interfaces and /status/gateways under the adapter's
+    // {system, interfaces, gateways}, plus the service's is_online.
+    status: {
+      is_online: true,
+      system: {
+        platform: 'pfSense', cpu_model: 'Intel(R) Celeron(R) N5105 @ 2.00GHz', cpu_count: 4, cpu_usage: 7,
+        cpu_load_avg: [0.21, 0.18, 0.16], mem_usage: 28, swap_usage: 0, disk_usage: 19, mbuf_usage: 2, temp_c: 46.0,
+        uptime: '46 Days 11 Hours 02 Minutes 07 Seconds', kernel_pti: false, mds_mitigation: 'inactive',
+      },
+      interfaces: [
+        { name: 'wan', descr: 'WAN', hwif: 'igc0', status: 'up', enable: true, ipaddr: '198.51.100.20', subnet: 30, gateway: '198.51.100.1', media: '1000baseT <full-duplex>', inerrs: 0, outerrs: 0, collisions: 0 },
+        { name: 'lan', descr: 'LAN', hwif: 'igc1', status: 'up', enable: true, ipaddr: '10.30.0.1', subnet: 16, gateway: '', media: '1000baseT <full-duplex>', inerrs: 0, outerrs: 0, collisions: 0 },
+      ],
+      gateways: [
+        { name: 'WAN_DHCP', srcip: '198.51.100.20', monitorip: '198.51.100.1', delay: 16.2, stddev: 2.1, loss: 0, status: 'online', substatus: 'none' },
+      ],
     },
     firmware: {
       firmware: {
@@ -2258,6 +2798,7 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
           default_gateway: true,
         },
       ],
+      count: 1,
     },
     'firewall-rules': {
       rules: [
@@ -2328,6 +2869,14 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
           description: 'Branch outbound NAT',
         },
       ],
+    },
+    // pfSense REST API v2 /routing/static_routes: ids number the rows from 0, `descr`, `disabled` a boolean.
+    'routes/static': {
+      routes: [
+        { id: 0, network: '10.10.0.0/16', gateway: 'IPSEC_HQ', descr: 'HQ campus over IPsec', disabled: false },
+        { id: 1, network: '10.99.0.0/24', gateway: 'WAN_DHCP', descr: 'Old lab range, kept off', disabled: true },
+      ],
+      count: 2,
     },
     'port-forwards': {
       port_forwards: [
@@ -2418,16 +2967,6 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
         },
       ],
     },
-    'ids/status': {
-      status: {
-        running: true,
-        ips_mode: false,
-        engine: 'Suricata 7.0.6',
-        rules_loaded: 28940,
-        rules_updated: '2026-06-07T03:20:00Z',
-        drops_24h: 0,
-      },
-    },
     'ids/settings': {
       enabled: true,
       ips_mode: false,
@@ -2440,54 +2979,9 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
     },
     'ids/alerts': {
       alerts: [
-        {
-          timestamp: iso(52),
-          severity: 'medium',
-          src_ip: '198.51.100.66',
-          src_port: 39221,
-          dst_ip: '198.51.100.20',
-          dst_port: 1194,
-          proto: 'UDP',
-          interface: 'igb0',
-          alert: {
-            signature: 'ET SCAN Potential OpenVPN Enumeration',
-            signature_id: 2027759,
-            category: 'attempted-recon',
-            action: 'allowed',
-          },
-        },
-        {
-          timestamp: iso(180),
-          severity: 'low',
-          src_ip: '10.30.50.31',
-          src_port: 55010,
-          dst_ip: '198.51.100.9',
-          dst_port: 123,
-          proto: 'UDP',
-          interface: 'igb1_vlan50',
-          alert: {
-            signature: 'ET POLICY External NTP Server Use',
-            signature_id: 2014169,
-            category: 'policy-violation',
-            action: 'allowed',
-          },
-        },
-        {
-          timestamp: iso(410),
-          severity: 'medium',
-          src_ip: '198.51.100.180',
-          src_port: 41002,
-          dst_ip: '198.51.100.20',
-          dst_port: 443,
-          proto: 'TCP',
-          interface: 'igb0',
-          alert: {
-            signature: 'ET WEB_SERVER Possible Path Traversal Attempt',
-            signature_id: 2016184,
-            category: 'web-application-attack',
-            action: 'allowed',
-          },
-        },
+        { uuid: 'ids-alert-b1', timestamp: iso(52), severity: 'medium', alert_sid: '2027759', alert_msg: 'ET SCAN Potential OpenVPN Enumeration', alert_category: 'attempted-recon', source_ip: '198.51.100.66', source_port: 39221, destination_ip: '198.51.100.20', destination_port: 1194, protocol: 'UDP', interface: 'igb0', action: 'allowed' },
+        { uuid: 'ids-alert-b2', timestamp: iso(180), severity: 'low', alert_sid: '2014169', alert_msg: 'ET POLICY External NTP Server Use', alert_category: 'policy-violation', source_ip: '10.30.50.31', source_port: 55010, destination_ip: '198.51.100.9', destination_port: 123, protocol: 'UDP', interface: 'igb1_vlan50', action: 'allowed' },
+        { uuid: 'ids-alert-b3', timestamp: iso(410), severity: 'medium', alert_sid: '2016184', alert_msg: 'ET WEB_SERVER Possible Path Traversal Attempt', alert_category: 'web-application-attack', source_ip: '198.51.100.180', source_port: 41002, destination_ip: '198.51.100.20', destination_port: 443, protocol: 'TCP', interface: 'igb0', action: 'allowed' },
       ],
     },
     services: {
@@ -2500,33 +2994,103 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
         { name: 'ntpd', description: 'NTP clock sync', status: 'stopped' },
       ],
     },
+    // Two writers (modules/gateway/services/sync_service.py and firewall gateway_service.sync_gateway): the periodic
+    // sync stores each section and counts it (success; partial when the device stopped answering part-way, with the
+    // error; a section it could not store named in details.errors), a manual sync reads the box's identity
+    // (items_synced 1). Neither writes items_failed.
     'sync-logs': [
       {
-        id: 'sync-pf-1',
-        gateway_id: firewallDemoIds.gwPfsense,
-        started_at: iso(11),
-        finished_at: iso(11),
-        duration_ms: 1620,
-        status: 'success',
-        items_synced: 74,
-        items_failed: 0,
-        details: { rules: 4, aliases: 3, interfaces: 4 },
+        id: 'sync-pf-1', gateway_id: firewallDemoIds.gwPfsense, started_at: iso(11), finished_at: iso(11), duration_ms: 1620,
+        status: 'success', items_synced: 9, items_failed: 0, error: null,
+        details: { firewall_rules: 4, nat_rules: 1, interfaces: 4 },
       },
       {
-        id: 'sync-pf-2',
-        gateway_id: firewallDemoIds.gwPfsense,
-        started_at: iso(611),
-        finished_at: iso(611),
-        duration_ms: 1704,
-        status: 'success',
-        items_synced: 74,
-        items_failed: 0,
-        details: { rules: 4, aliases: 3, interfaces: 4 },
+        id: 'sync-pf-2', gateway_id: firewallDemoIds.gwPfsense, started_at: iso(611), finished_at: iso(611), duration_ms: 1704,
+        status: 'success', items_synced: 9, items_failed: 0, error: null,
+        details: { firewall_rules: 4, nat_rules: 1, interfaces: 4 },
       },
     ],
   },
 
+  [firewallDemoIds.gwOpenwrt]: {
+    aliases: { aliases: openwrtDemoAliases, count: openwrtDemoAliases.length },
+    // fw4 redirects as get_nat_rules sends them (UCI names; `target` is the type). The Source NAT sub-tab shows the SNAT ones.
+    'nat-rules': {
+      rules: [
+        { id: 'cfg11d2e6', uci_name: 'cfg11d2e6', name: 'Signage HTTPS', enabled: true, target: 'DNAT', src: 'wan', dest: 'lan', src_ip: '', src_port: '', src_dip: '', src_dport: '8443', dest_ip: '10.10.0.41', dest_port: '443', proto: 'tcp', description: 'Signage HTTPS' },
+        { id: 'cfg12e3f7', uci_name: 'cfg12e3f7', name: 'Guest egress', enabled: true, target: 'SNAT', src: 'lan', dest: 'wan', src_ip: '10.10.50.0/24', src_port: '', src_dip: '198.51.100.35', src_dport: '', dest_ip: '', dest_port: '', proto: 'all', description: 'Guest egress' },
+        { id: 'cfg13f408', uci_name: 'cfg13f408', name: 'Camera uplink', enabled: false, target: 'SNAT', src: 'lan', dest: 'wan', src_ip: '10.10.60.20', src_port: '40000-40100', src_dip: '198.51.100.36', src_dport: '', dest_ip: '203.0.113.10', dest_port: '', proto: 'udp', description: 'Camera uplink' },
+      ],
+      count: 3,
+    },
+    // netifd routes as get_static_routes sends them: one CIDR target, one LuCI-style target + netmask, one switched off.
+    'routes/static': {
+      routes: [
+        { id: 'cfg14a519', uci_name: 'cfg14a519', interface: 'lan', target: '10.40.0.0/16', netmask: '', gateway: '10.10.0.254', metric: 0, description: 'Lab segment via core switch', enabled: true },
+        { id: 'cfg15b62a', uci_name: 'cfg15b62a', interface: 'wan', target: '198.51.100.128', netmask: '255.255.255.192', gateway: '198.51.100.33', metric: 10, description: 'Partner range', enabled: true },
+        { id: 'cfg16c73b', uci_name: 'cfg16c73b', interface: 'lan', target: '10.41.0.0/24', netmask: '', gateway: '10.10.0.253', metric: 0, description: 'Old printer VLAN', enabled: false },
+      ],
+      count: 3,
+    },
+  },
   [firewallDemoIds.gwMikrotik]: {
+    // RouterOS /log as the client reads it since dfcf30fae: newest first, {.id, time, topics, message}, time as 7.25
+    // gives it; the firewall log is the router log's `firewall` topic (rules with logging on).
+    'logs/system': {
+      logs: [
+        { '.id': '*1A6', time: ros(1), topics: 'system,info,account', message: 'user freesdn logged in from 10.20.99.5 via rest' },
+        { '.id': '*1A5', time: ros(4), topics: 'firewall,info', message: 'input: in:sfp-sfpplus1 out:(unknown 0), connection-state:new src-mac 02:00:00:00:70:01, proto TCP (SYN), 198.51.100.77:51344->203.0.113.66:8291, len 60' },
+        { '.id': '*1A4', time: ros(17), topics: 'interface,info', message: 'sfp-sfpplus2 link up (speed 10G, full duplex)' },
+        { '.id': '*1A3', time: ros(18), topics: 'interface,info', message: 'sfp-sfpplus2 link down' },
+        { '.id': '*1A2', time: ros(42), topics: 'wireguard,info', message: 'wg-hq: [hq-edge] 203.0.113.10:51821: Handshake for peer did not complete after 5 seconds, retrying' },
+        { '.id': '*1A1', time: ros(95), topics: 'system,info', message: 'router rebooted' },
+      ],
+    },
+    'logs/firewall': {
+      logs: [
+        { '.id': '*1A3', time: ros(4), topics: 'firewall,info', message: 'input: in:sfp-sfpplus1 out:(unknown 0), connection-state:new src-mac 02:00:00:00:70:01, proto TCP (SYN), 198.51.100.77:51344->203.0.113.66:8291, len 60' },
+        { '.id': '*1A2', time: ros(11), topics: 'firewall,info', message: 'input: in:sfp-sfpplus2 out:(unknown 0), connection-state:new src-mac 02:00:00:00:70:02, proto UDP, 198.51.100.150:60011->198.51.100.66:161, len 78' },
+        { '.id': '*1A1', time: ros(26), topics: 'firewall,info', message: 'forward: in:vlan10-servers out:sfp-sfpplus1, connection-state:new src-mac 02:00:00:00:70:21, proto TCP (SYN), 10.20.10.21:49220->203.0.113.80:25, NAT (10.20.10.21:49220->203.0.113.66:49220)->203.0.113.80:25, len 60' },
+      ],
+    },
+    // RouterOS /ip/arp as get_live_arp_table answers it (gateway_tables.arp_rows): the router's own fields plus the
+    // normalized ip_address / mac_address / permanent; RouterOS keeps no hostname. The OOB console server is static.
+    arp: {
+      arp_entries: [
+      { '.id': '*A1', address: '203.0.113.65', 'mac-address': '02:00:00:00:70:01', interface: 'sfp-sfpplus1', dynamic: 'true', complete: 'true', disabled: 'false', invalid: 'false', DHCP: 'false', published: 'false', status: 'reachable', ip_address: '203.0.113.65', mac_address: '02:00:00:00:70:01', hostname: null, permanent: false },
+      { '.id': '*A2', address: '198.51.100.65', 'mac-address': '02:00:00:00:70:02', interface: 'sfp-sfpplus2', dynamic: 'true', complete: 'true', disabled: 'false', invalid: 'false', DHCP: 'false', published: 'false', status: 'stale', ip_address: '198.51.100.65', mac_address: '02:00:00:00:70:02', hostname: null, permanent: false },
+      { '.id': '*A3', address: '10.20.0.10', 'mac-address': '02:00:00:00:70:10', interface: 'ether1', dynamic: 'false', complete: 'true', disabled: 'false', invalid: 'false', DHCP: 'false', published: 'false', status: 'permanent', ip_address: '10.20.0.10', mac_address: '02:00:00:00:70:10', hostname: null, permanent: true },
+      { '.id': '*A4', address: '10.20.10.21', 'mac-address': '02:00:00:00:70:21', interface: 'vlan10-servers', dynamic: 'true', complete: 'true', disabled: 'false', invalid: 'false', DHCP: 'false', published: 'false', status: 'reachable', ip_address: '10.20.10.21', mac_address: '02:00:00:00:70:21', hostname: null, permanent: false },
+      { '.id': '*A5', address: '10.20.10.22', 'mac-address': '02:00:00:00:70:22', interface: 'vlan10-servers', dynamic: 'true', complete: 'true', disabled: 'false', invalid: 'false', DHCP: 'false', published: 'false', status: 'reachable', ip_address: '10.20.10.22', mac_address: '02:00:00:00:70:22', hostname: null, permanent: false },
+      { '.id': '*A6', address: '10.20.99.5', 'mac-address': '02:00:00:00:70:99', interface: 'vlan99-mgmt', dynamic: 'true', complete: 'true', disabled: 'false', invalid: 'false', DHCP: 'false', published: 'false', status: 'delay', ip_address: '10.20.99.5', mac_address: '02:00:00:00:70:99', hostname: null, permanent: false },
+      ],
+      count: 6,
+    },
+    // RouterOS WireGuard and OpenVPN as the MikroTik adapter builds them (mikrotik/wireguard.py, openvpn.py): rows from
+    // named fields only, no keys or passwords; a session carries its /ppp/active id, the only write this page offers.
+    wireguard: {
+      servers: [
+        { name: 'wg-hq', device: 'wg-hq', description: 'To HQ', enabled: true, public_key: '', listen_port: 13231, tunnel_address: '10.250.1.2/30', mtu: 1420, peers: [], status: 'up' },
+      ],
+      peers: [
+        { name: 'hq-edge', enabled: true, tunnel: 'wg-hq', public_key: '', endpoint_address: '203.0.113.10', endpoint_port: 51821, tunnel_address: '10.250.1.1/32, 10.10.0.0/16', keepalive: 25, last_handshake: new Date(Date.now() - 47_000).toISOString(), transfer_rx: 812_440_112, transfer_tx: 233_019_877, connected: true },
+      ],
+      handshakes: {},
+      count: 2,
+    },
+    'wireguard/handshakes': {
+      handshakes: [
+        { peer: 'hq-edge', public_key: '', interface: 'wg-hq', endpoint: '203.0.113.10:51821', latest_handshake: Math.floor(Date.now() / 1000) - 47, transfer_rx: 812_440_112, transfer_tx: 233_019_877, status: 'online' },
+      ],
+    },
+    openvpn: {
+      instances: [
+        { role: 'server', name: 'ovpn-server', description: 'NOC remote access', enabled: true, mode: 'ip', dev_type: 'tun', proto: 'TCP', port: '1194', cipher: 'aes256-gcm', auth: 'sha256', require_client_certificate: true },
+      ],
+      sessions: [
+        { id: '*8A', username: 'noc-oncall', real_address: '198.51.100.140', virtual_address: '10.252.8.10', connected_since: new Date(Date.now() - 5_400_000).toISOString().slice(0, 19) + 'Z', uptime: '1h30m', data_channel_cipher: 'aes256-gcm' },
+      ],
+    },
     status: {
       identity: 'dc-edge-ccr',
       version: '7.16.2',
@@ -2536,22 +3100,6 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
       free_memory: 3_120_000_000,
       total_memory: 4_294_967_296,
       bgp_sessions_established: 2,
-    },
-    'device-summary': {
-      summary: {
-        cpu_usage_pct: 6,
-        memory_usage_pct: 27,
-        disk_usage_pct: 12,
-        uptime_text: '65d 5h 14m',
-        version: '7.16.2',
-        wan_ip: '203.0.113.66',
-        wan_delay_ms: 1.8,
-        wan_loss_pct: 0,
-        services_running: 6,
-        services_stopped: 3,
-        vpn_tunnels_up: 1,
-        vpn_tunnels_total: 2,
-      },
     },
     firmware: {
       firmware: {
@@ -2650,47 +3198,45 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
           mtu: 1500,
         },
         {
-          name: 'ether2',
+          name: 'sfp-sfpplus3',
           status: 'down',
-          link_type: '1G-baseT',
-          mac_address: '02:00:00:00:20:05',
+          link_type: '10G-SR',
+          mac_address: '02:00:00:00:20:07',
           mtu: 1500,
         },
       ],
     },
+    // RouterOS /ip/service rows as get_services passes them on (no description or running state: a service is
+    // enabled or disabled). The hardened DC router: REST over TLS, Winbox and SSH from the jump network only, the rest
+    // off.
     services: {
       services: [
-        { name: 'api-ssl', description: 'REST/API over TLS', status: 'running' },
-        { name: 'winbox', description: 'Winbox management', status: 'running' },
-        { name: 'ssh', description: 'SSH', status: 'running' },
-        { name: 'bgp', description: 'BGP routing', status: 'running' },
-        { name: 'telnet', description: 'Telnet', status: 'stopped' },
-        { name: 'ftp', description: 'FTP', status: 'stopped' },
+        { '.id': '*0', name: 'telnet', port: '23', address: '', disabled: 'true', invalid: 'false', vrf: 'main' },
+        { '.id': '*1', name: 'ftp', port: '21', address: '', disabled: 'true', invalid: 'false', vrf: 'main' },
+        { '.id': '*2', name: 'www', port: '80', address: '', disabled: 'true', invalid: 'false', vrf: 'main' },
+        { '.id': '*3', name: 'ssh', port: '22', address: '10.20.99.0/24', disabled: 'false', invalid: 'false', vrf: 'main' },
+        { '.id': '*4', name: 'www-ssl', port: '443', address: '10.20.99.0/24,10.10.0.0/16', certificate: 'dc-edge-https', 'tls-version': 'only-1.2', disabled: 'false', invalid: 'false', vrf: 'main' },
+        { '.id': '*5', name: 'api', port: '8728', address: '', disabled: 'true', invalid: 'false', vrf: 'main' },
+        { '.id': '*6', name: 'winbox', port: '8291', address: '10.20.99.0/24', disabled: 'false', invalid: 'false', vrf: 'main' },
+        { '.id': '*7', name: 'api-ssl', port: '8729', address: '', certificate: 'none', disabled: 'true', invalid: 'false', vrf: 'main' },
       ],
+      total: 8,
     },
+    // Two writers (modules/gateway/services/sync_service.py and firewall gateway_service.sync_gateway): the periodic
+    // sync stores each section and counts it (success; partial when the device stopped answering part-way, with the
+    // error; a section it could not store named in details.errors), a manual sync reads the box's identity
+    // (items_synced 1). Neither writes items_failed.
     'sync-logs': [
       {
-        id: 'sync-mt-1',
-        gateway_id: firewallDemoIds.gwMikrotik,
-        started_at: iso(27),
-        finished_at: iso(27),
-        duration_ms: 640,
-        status: 'failed',
-        error: 'REST login rejected (401): the stored API user is disabled on the router',
-        items_synced: 0,
-        items_failed: 1,
+        id: 'sync-mt-1', gateway_id: firewallDemoIds.gwMikrotik, started_at: iso(27), finished_at: iso(27), duration_ms: 640,
+        status: 'failed', items_synced: 0, items_failed: 0, error:
+          'REST login rejected (401): the stored API user is disabled on the router. Re-enable it or rotate the credential, then sync again.',
         details: {},
       },
       {
-        id: 'sync-mt-2',
-        gateway_id: firewallDemoIds.gwMikrotik,
-        started_at: iso(327),
-        finished_at: iso(327),
-        duration_ms: 1180,
-        status: 'success',
-        items_synced: 41,
-        items_failed: 0,
-        details: { rules: 3, nat: 1, interfaces: 4 },
+        id: 'sync-mt-2', gateway_id: firewallDemoIds.gwMikrotik, started_at: iso(327), finished_at: iso(327), duration_ms: 1180,
+        status: 'success', items_synced: 8, items_failed: 0, error: null,
+        details: { firewall_rules: 3, nat_rules: 1, interfaces: 4 },
       },
     ],
   },
@@ -2811,7 +3357,7 @@ export const demoNvrs = [
     device_type: 'hikvision',
     channel_count: 16,
     storage_total_gb: 32000,
-    storage_used_gb: 24580,
+    storage_used_gb: 32000,
     status: 'online',
     last_seen: iso(1),
     last_synced_at: iso(7),
@@ -2876,6 +3422,10 @@ export const demoNvrs = [
 // ids, enriched, plus eighteen more. Field names follow CameraResponse in
 // backend/app/modules/cameras/schemas.py (device_type is the ADAPTER id,
 // camera_type is the CameraType enum).
+/** Cameras whose NVR recording track is enabled (GET /cameras/nvrs/{id}/recording-status). Not is_recording:
+ *  no sync sets that on a real instance, so the demo cameras report false. */
+export const demoRecordingTrackOn = new Set<string>();
+
 export const demoCameras = [
   { id: 'cam-front-door', name: 'Front Door Camera', desc: 'Main visitor entrance, faces the plaza', st: 'online', rec: true, ip: '10.10.40.21', mac: '02:00:00:00:40:21', vendor: 'hikvision', model: 'DS-2CD2387G2-LU', fw: 'V5.7.13 build 230427', sn: 'DEMO-CAM-HQ-0021', ptz: false, audio: true, two: false, ir: true, w: 3840, h: 2160, loc: 'HQ entrance', floor: 'Ground', ch: 1, nvr: 'hq', seen: 1, snap: 'front-door', note: null },
   { id: 'cam-hq-lobby-ptz', name: 'HQ Lobby PTZ', desc: 'Pan/tilt over the reception floor', st: 'online', rec: true, ip: '10.10.40.22', mac: '02:00:00:00:40:22', vendor: 'hikvision', model: 'DS-2DE4A425IW-DE', fw: 'V5.7.13 build 230427', sn: 'DEMO-CAM-HQ-0022', ptz: true, audio: true, two: true, ir: true, w: 2560, h: 1440, loc: 'HQ lobby', floor: 'Ground', ch: 2, nvr: 'hq', seen: 1, snap: 'front-door', note: null },
@@ -2906,6 +3456,7 @@ export const demoCameras = [
   const siteName = c.nvr === 'hq' ? 'HQ Campus' : c.nvr === 'br' ? 'Branch Office' : 'Datacenter';
   const protect = c.vendor === 'unifi_protect';
   const slug = c.id.replace(/^cam-(branch-|dc-|hq-)?/, '');
+  if (c.rec) demoRecordingTrackOn.add(c.id);
   return {
     id: demoCameraId(c.id),
     name: c.name,
@@ -2927,9 +3478,11 @@ export const demoCameras = [
     has_ir: c.ir,
     status: c.st,
     last_seen: iso(c.seen),
-    is_recording: c.rec,
+    is_recording: false,
     motion_detection_enabled: true,
     nvr_id: nvrId,
+    // Reached through its NVR, so no web port of its own.
+    web_port: null,
     nvr: { id: nvrId, name: nvrName },
     site_id: siteId,
     site_name: siteName,
@@ -2964,35 +3517,35 @@ export const demoCameraEvents = [
   { id: 'cev-0001', camera_id: demoCameraId('cam-front-door'), event_type: 'motion', timestamp: iso(3), description: 'Person entering the main doors', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: false, metadata_json: { target_type: 'human', confidence: 0.94, region: 'Doorway' } },
   { id: 'cev-0002', camera_id: demoCameraId('cam-branch-lot'), event_type: 'linedetection', timestamp: iso(6), description: 'Vehicle crossed the gate line inbound', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: false, metadata_json: { target_type: 'vehicle', confidence: 0.91, region: 'Gate line' } },
   { id: 'cev-0003', camera_id: demoCameraId('cam-hq-parking-north'), event_type: 'motion', timestamp: iso(9), description: 'Vehicle parked in visitor bay 4', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: false, metadata_json: { target_type: 'vehicle', confidence: 0.88, region: 'Visitor bays' } },
-  { id: 'cev-0004', camera_id: demoCameraId('cam-dc-mantrap'), event_type: 'motion', timestamp: iso(12), description: 'Badge-in at the suite mantrap', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.96, region: 'Mantrap' } },
+  { id: 'cev-0004', camera_id: demoCameraId('cam-dc-mantrap'), event_type: 'motion', timestamp: iso(12), description: 'Badge-in at the suite mantrap', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.96, region: 'Mantrap' } },
   { id: 'cev-0005', camera_id: demoCameraId('cam-hq-loading-dock'), event_type: 'linedetection', timestamp: iso(17), description: 'Delivery van crossed the dock apron line', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'vehicle', confidence: 0.86, region: 'Apron line' } },
   { id: 'cev-0006', camera_id: demoCameraId('cam-branch-entry'), event_type: 'motion', timestamp: iso(21), description: 'Two people entered the branch', snapshot_url: '/demo/camera-branch-lobby.jpg', is_acknowledged: false, metadata_json: { target_type: 'human', confidence: 0.93, region: 'Entry mat' } },
-  { id: 'cev-0007', camera_id: demoCameraId('cam-hq-rear-exit'), event_type: 'fielddetection', timestamp: iso(26), description: 'Loitering in the rear stairwell zone', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: false, metadata_json: { target_type: 'human', confidence: 0.79, region: 'Stairwell' } },
+  { id: 'cev-0007', camera_id: demoCameraId('cam-hq-rear-exit'), event_type: 'fielddetection', timestamp: iso(26), description: 'Loitering in the rear stairwell zone', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: false, metadata_json: { target_type: 'human', confidence: 0.79, region: 'Stairwell' } },
   { id: 'cev-0008', camera_id: demoCameraId('cam-dc-generator-yard'), event_type: 'fielddetection', timestamp: iso(33), description: 'Intrusion zone breached near the fuel bund', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.82, region: 'Fuel bund' } },
-  { id: 'cev-0009', camera_id: demoCameraId('cam-hq-lobby-ptz'), event_type: 'facedetection', timestamp: iso(38), description: 'Face captured at the reception counter', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.9, region: 'Counter' } },
+  { id: 'cev-0009', camera_id: demoCameraId('cam-hq-lobby-ptz'), event_type: 'facedetection', timestamp: iso(38), description: 'Face captured at the reception counter', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.9, region: 'Counter' } },
   { id: 'cev-0010', camera_id: demoCameraId('cam-branch-stockroom'), event_type: 'motion', timestamp: iso(44), description: 'Stock cage door opened', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.87, region: 'Cage door' } },
   { id: 'cev-0011', camera_id: demoCameraId('cam-hq-roof-ptz'), event_type: 'motion', timestamp: iso(51), description: 'Movement on the west roof walkway', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 0.64, region: 'Walkway' } },
   { id: 'cev-0012', camera_id: demoCameraId('cam-hq-parking-south'), event_type: 'videoloss', timestamp: iso(56), description: 'Video loss, camera powered down for maintenance', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 1, region: 'Channel 5' } },
   { id: 'cev-0013', camera_id: demoCameraId('cam-warehouse'), event_type: 'motion', timestamp: iso(62), description: 'Technician walking the cage aisle', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.85, region: 'Aisle' } },
   { id: 'cev-0014', camera_id: demoCameraId('cam-front-door'), event_type: 'motion', timestamp: iso(70), description: 'Courier drop at the main doors', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.92, region: 'Doorway' } },
-  { id: 'cev-0015', camera_id: demoCameraId('cam-hq-server-room'), event_type: 'shelteralarm', timestamp: iso(78), description: 'Camera housing tamper detected, cleared by facilities', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 0.71, region: 'Housing' } },
+  { id: 'cev-0015', camera_id: demoCameraId('cam-hq-server-room'), event_type: 'shelteralarm', timestamp: iso(78), description: 'Camera housing tamper detected, cleared by facilities', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 0.71, region: 'Housing' } },
   { id: 'cev-0016', camera_id: demoCameraId('cam-branch-lot'), event_type: 'motion', timestamp: iso(86), description: 'Vehicle left the staff lot', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'vehicle', confidence: 0.89, region: 'Exit lane' } },
   { id: 'cev-0017', camera_id: demoCameraId('cam-dc-cage-a'), event_type: 'motion', timestamp: iso(95), description: 'Rack door opened in row 3', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.83, region: 'Row 3' } },
-  { id: 'cev-0018', camera_id: demoCameraId('cam-hq-corridor-l2'), event_type: 'motion', timestamp: iso(104), description: 'Corridor traffic between wings', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.8, region: 'Corridor' } },
-  { id: 'cev-0019', camera_id: demoCameraId('cam-hq-cafeteria'), event_type: 'motion', timestamp: iso(118), description: 'Motion recording triggered in the cafeteria', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.77, region: 'Servery' } },
+  { id: 'cev-0018', camera_id: demoCameraId('cam-hq-corridor-l2'), event_type: 'motion', timestamp: iso(104), description: 'Corridor traffic between wings', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.8, region: 'Corridor' } },
+  { id: 'cev-0019', camera_id: demoCameraId('cam-hq-cafeteria'), event_type: 'motion', timestamp: iso(118), description: 'Motion recording triggered in the cafeteria', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.77, region: 'Servery' } },
   { id: 'cev-0020', camera_id: demoCameraId('cam-branch-entry'), event_type: 'linedetection', timestamp: iso(131), description: 'Person crossed the entry threshold line', snapshot_url: '/demo/camera-branch-lobby.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.9, region: 'Threshold' } },
-  { id: 'cev-0021', camera_id: demoCameraId('cam-dc-mantrap'), event_type: 'facedetection', timestamp: iso(146), description: 'Face captured at the inner mantrap door', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.95, region: 'Inner door' } },
+  { id: 'cev-0021', camera_id: demoCameraId('cam-dc-mantrap'), event_type: 'facedetection', timestamp: iso(146), description: 'Face captured at the inner mantrap door', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.95, region: 'Inner door' } },
   { id: 'cev-0022', camera_id: demoCameraId('cam-hq-parking-north'), event_type: 'linedetection', timestamp: iso(163), description: 'Vehicle crossed the barrier line outbound', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'vehicle', confidence: 0.87, region: 'Barrier' } },
   { id: 'cev-0023', camera_id: demoCameraId('cam-hq-loading-dock'), event_type: 'motion', timestamp: iso(181), description: 'Pallet jack movement on the dock', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 0.68, region: 'Dock apron' } },
   { id: 'cev-0024', camera_id: demoCameraId('cam-dc-cage-b'), event_type: 'motion', timestamp: iso(204), description: 'Aisle motion, scheduled hands-and-eyes visit', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.81, region: 'Row 9' } },
   { id: 'cev-0025', camera_id: demoCameraId('cam-branch-lobby'), event_type: 'motion', timestamp: iso(228), description: 'Customer waiting in the lobby', snapshot_url: '/demo/camera-branch-lobby.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.88, region: 'Seating' } },
-  { id: 'cev-0026', camera_id: demoCameraId('cam-hq-rear-exit'), event_type: 'motion', timestamp: iso(255), description: 'Fire exit opened from inside', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.9, region: 'Door' } },
+  { id: 'cev-0026', camera_id: demoCameraId('cam-hq-rear-exit'), event_type: 'motion', timestamp: iso(255), description: 'Fire exit opened from inside', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.9, region: 'Door' } },
   { id: 'cev-0027', camera_id: demoCameraId('cam-dc-generator-yard'), event_type: 'motion', timestamp: iso(288), description: 'Generator weekly test, engineer on site', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.84, region: 'Genset A' } },
   { id: 'cev-0028', camera_id: demoCameraId('cam-hq-roof-ptz'), event_type: 'fielddetection', timestamp: iso(322), description: 'Perimeter zone entered during the patrol tour', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 0.62, region: 'North edge' } },
   { id: 'cev-0029', camera_id: demoCameraId('cam-branch-stockroom'), event_type: 'motion', timestamp: iso(360), description: 'Stock count in progress', snapshot_url: '/demo/camera-warehouse.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.86, region: 'Aisle 2' } },
   { id: 'cev-0030', camera_id: demoCameraId('cam-front-door'), event_type: 'motion', timestamp: iso(402), description: 'Opening rounds, first badge of the day', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.93, region: 'Doorway' } },
   { id: 'cev-0031', camera_id: demoCameraId('cam-branch-back-door'), event_type: 'videoloss', timestamp: iso(1480), description: 'Video loss, camera isolated for the canopy rebuild', snapshot_url: '/demo/camera-branch-lobby.jpg', is_acknowledged: true, metadata_json: { target_type: null, confidence: 1, region: 'Channel 5' } },
-  { id: 'cev-0032', camera_id: demoCameraId('cam-hq-server-room'), event_type: 'motion', timestamp: iso(1650), description: 'After-hours access to rack row A', snapshot_url: '/demo/camera-front-door.jpg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.91, region: 'Row A' } },
+  { id: 'cev-0032', camera_id: demoCameraId('cam-hq-server-room'), event_type: 'motion', timestamp: iso(1650), description: 'After-hours access to rack row A', snapshot_url: '/demo/camera-generic.svg', is_acknowledged: true, metadata_json: { target_type: 'human', confidence: 0.91, region: 'Row A' } },
 ];
 
 // ── Camera groups and saved wall views ─────────────────────────────────────
@@ -3013,7 +3566,9 @@ export const demoCameraViews = [
 // The sha256 values are content digests of demo clips, not secrets.
 export const demoEvidenceArchives = [
   { id: 'evd-2026-0007', camera_id: demoCameraId('cam-hq-loading-dock'), camera_name: 'Loading Dock', start_time: iso(200), end_time: iso(185), watermarked: true, status: 'ready', file_size: 486_320_128, sha256: '9f2c1d4a7be0356148c9a0d2f7be34519a0c6d8e2b4713f5a6c8d90e1f2a3b4c', note: 'Damaged pallet claim, held for the carrier', error: null, created_at: iso(180), completed_at: iso(176) },
-  { id: 'evd-2026-0008', camera_id: demoCameraId('cam-dc-mantrap'), camera_name: 'Mantrap Entry', start_time: iso(160), end_time: iso(150), watermarked: true, status: 'ready', file_size: 312_115_200, sha256: '3a7f90bd25c1e846f0b2d3491a7c5e68d04b1f92c7a3e5061d8b4f2907ce31da', note: 'Access review, badge audit window', error: null, created_at: iso(148), completed_at: iso(145) },
+  { id: 'evd-2026-0008', camera_id: demoCameraId('cam-dc-mantrap'), camera_name: 'Mantrap Entry', start_time: iso(160), end_time: iso(150), watermarked: true, status: 'ready', file_size: 312_115_200, sha256: '3a7f90bd25c1e846f0b2d3491a7c5e68d04b1f92c7a3e5061d8b4f2907ce31da', note: 'Access review, badge audit window', error: null, created_at: iso(148), completed_at: iso(145),
+    // Held off the datacenter NVR, whose clock runs 13 min 30 s slow: the export read the recorder's earlier window.
+    recorder_clock: { requested_window: `${iso(160)}/${iso(150)}`, recorder_clock_window: `${iso(173.5)}/${iso(163.5)}`, recorder_clock_offset_s: -810, recorder_clock_shift_s: -810, recorder_clock_measured_at: iso(149), recorder_clock_note: '' } },
   { id: 'evd-2026-0009', camera_id: demoCameraId('cam-branch-lot'), camera_name: 'Branch Staff Lot', start_time: iso(95), end_time: iso(80), watermarked: true, status: 'ready', file_size: 704_643_072, sha256: 'c81b56ef3d90a24718f60b3c5d2e79a4106fb8de2c47903a51e6b8d0f9247c3b', note: 'Parking incident report 26-0141', error: null, created_at: iso(78), completed_at: iso(71) },
   { id: 'evd-2026-0010', camera_id: demoCameraId('cam-front-door'), camera_name: 'Front Door Camera', start_time: iso(40), end_time: iso(25), watermarked: true, status: 'archiving', file_size: null, sha256: null, note: 'Reception dispute, requested by facilities', error: null, created_at: iso(12), completed_at: null },
 ];
@@ -3042,12 +3597,12 @@ export const demoCameraReports = Array.from({ length: 14 }, (_, i) => {
 // ── NVR storage, system info and network (one row per NVR) ─────────────────
 export const demoNvrStorage = [
   {
-    nvr_id: demoMediaIds.nvrHq, total_gb: 32000, used_gb: 24580, free_gb: 7420, percent_used: 77, disk_count: 4, healthy_count: 4, unhealthy_count: 0,
+    nvr_id: demoMediaIds.nvrHq, total_gb: 32000, used_gb: 32000, free_gb: 0, percent_used: 100, disk_count: 4, healthy_count: 4, unhealthy_count: 0,
     disks: [
-      { id: 1, name: 'HDD1', capacity_mb: 8_000_000, free_mb: 1_855_000, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-1', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 38, power_on_hours: 14_820, smart_self_test_percent: 100 },
-      { id: 2, name: 'HDD2', capacity_mb: 8_000_000, free_mb: 1_855_000, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-2', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 39, power_on_hours: 14_820, smart_self_test_percent: 100 },
-      { id: 3, name: 'HDD3', capacity_mb: 8_000_000, free_mb: 1_855_000, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-3', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 40, power_on_hours: 9_140, smart_self_test_percent: 100 },
-      { id: 4, name: 'HDD4', capacity_mb: 8_000_000, free_mb: 1_855_000, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-4', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 37, power_on_hours: 9_140, smart_self_test_percent: 100 },
+      { id: 1, name: 'HDD1', capacity_mb: 8_000_000, free_mb: 0, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-1', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 38, power_on_hours: 14_820, smart_self_test_percent: 100 },
+      { id: 2, name: 'HDD2', capacity_mb: 8_000_000, free_mb: 0, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-2', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 39, power_on_hours: 14_820, smart_self_test_percent: 100 },
+      { id: 3, name: 'HDD3', capacity_mb: 8_000_000, free_mb: 0, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-3', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 40, power_on_hours: 9_140, smart_self_test_percent: 100 },
+      { id: 4, name: 'HDD4', capacity_mb: 8_000_000, free_mb: 0, status: 'OK', hdd_type: 'SATA', property: 'RW', model: 'WD Purple WD82PURZ', serial_number: 'DEMO-HDD-HQ-4', firmware: '80.00A80', capacity_bytes: 8_000_000_000_000, smart_status: 'OK', temperature_c: 37, power_on_hours: 9_140, smart_self_test_percent: 100 },
     ],
   },
   {
@@ -3067,15 +3622,15 @@ export const demoNvrStorage = [
 ];
 
 export const demoNvrSystemInfo = [
-  { nvr_id: demoMediaIds.nvrHq, device: { deviceName: 'HQ Hikvision NVR', deviceType: 'NVR', model: 'DS-7716NI-K4/16P', serialNumber: 'DEMO-NVR-HQ-7716-0001', macAddress: '02:00:00:00:40:10', firmwareVersion: 'V4.62.005', firmwareDate: 'build 230412', hardwareVersion: '0x1400', encoderVersion: 'V5.0 build 230208' }, system_status: { cpu_usage: 34, memory_usage: 52, device_up_time: 3_142_800, channel_count: 16 }, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'CST+6:00:00DST', ntp_server: '10.10.0.1', ntp_port: 123 } },
+  { nvr_id: demoMediaIds.nvrHq, device: { deviceName: 'HQ Hikvision NVR', deviceType: 'NVR', model: 'DS-7716NI-K4/16P', serialNumber: 'DEMO-NVR-HQ-7716-0001', macAddress: '02:00:00:00:40:10', firmwareVersion: 'V4.62.005', firmwareDate: 'build 230412', hardwareVersion: '0x1400', encoderVersion: 'V5.0 build 230208' }, system_status: { cpu_usage: 34, memory_usage: 52, device_up_time: 3_142_800, channel_count: 16 }, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'CST+6:00:00DST', ntp_server: '10.10.0.1', ntp_port: 123, clock_offset_s: 0 } },
   { nvr_id: demoMediaIds.nvrBranch, device: { deviceName: 'Branch UniFi Protect', deviceType: 'NVR', model: 'UNVR-Pro', serialNumber: 'DEMO-NVR-BR-UNVR-0002', macAddress: '02:00:00:00:41:04', firmwareVersion: '4.1.13', firmwareDate: 'build 260412', hardwareVersion: 'UNVRPRO-1', encoderVersion: 'protect 6.0.44' }, system_status: { cpu_usage: 21, memory_usage: 44, device_up_time: 1_986_400, channel_count: 8 }, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'MST+7:00:00DST', ntp_server: '10.30.0.1', ntp_port: 123 } },
-  { nvr_id: demoMediaIds.nvrDc, device: { deviceName: 'Datacenter Hikvision NVR', deviceType: 'NVR', model: 'DS-7608NI-K2/8P', serialNumber: 'DEMO-NVR-DC-7608-0003', macAddress: '02:00:00:00:42:10', firmwareVersion: 'V4.61.025', firmwareDate: 'build 220315', hardwareVersion: '0x1300', encoderVersion: 'V5.0 build 211220' }, system_status: { cpu_usage: 28, memory_usage: 47, device_up_time: 5_508_000, channel_count: 8 }, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'EST+5:00:00DST', ntp_server: '10.20.0.1', ntp_port: 123 } },
+  { nvr_id: demoMediaIds.nvrDc, device: { deviceName: 'Datacenter Hikvision NVR', deviceType: 'NVR', model: 'DS-7608NI-K2/8P', serialNumber: 'DEMO-NVR-DC-7608-0003', macAddress: '02:00:00:00:42:10', firmwareVersion: 'V4.61.025', firmwareDate: 'build 220315', hardwareVersion: '0x1300', encoderVersion: 'V5.0 build 211220' }, system_status: { cpu_usage: 28, memory_usage: 47, device_up_time: 5_508_000, channel_count: 8 }, time: { device_time: iso(13.5), time_mode: 'manual', time_zone: 'EST+5:00:00DST', clock_offset_s: -810 } },
 ];
 
 export const demoNvrNetwork = [
-  { nvr_id: demoMediaIds.nvrHq, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'CST+6:00:00DST', ntp_server: '10.10.0.1', ntp_port: 123 }, interfaces: [{ id: '1', ip_address: '10.10.40.10', subnet_mask: '255.255.255.0', gateway: '10.10.40.1', primary_dns: '10.10.0.1', secondary_dns: '10.10.0.2', mac_address: '02:00:00:00:40:10', mtu: 1500, speed: '1000M', duplex: 'full', addressing_type: 'static', auto_negotiate: true, ipv6_address: '' }] },
+  { nvr_id: demoMediaIds.nvrHq, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'CST+6:00:00DST', ntp_server: '10.10.0.1', ntp_port: 123, clock_offset_s: 0 }, interfaces: [{ id: '1', ip_address: '10.10.40.10', subnet_mask: '255.255.255.0', gateway: '10.10.40.1', primary_dns: '10.10.0.1', secondary_dns: '10.10.0.2', mac_address: '02:00:00:00:40:10', mtu: 1500, speed: '1000M', duplex: 'full', addressing_type: 'static', auto_negotiate: true, ipv6_address: '' }] },
   { nvr_id: demoMediaIds.nvrBranch, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'MST+7:00:00DST', ntp_server: '10.30.0.1', ntp_port: 123 }, interfaces: [{ id: '1', ip_address: '10.30.40.4', subnet_mask: '255.255.255.0', gateway: '10.30.40.1', primary_dns: '10.30.0.1', secondary_dns: '10.10.0.1', mac_address: '02:00:00:00:41:04', mtu: 1500, speed: '1000M', duplex: 'full', addressing_type: 'static', auto_negotiate: true, ipv6_address: '' }] },
-  { nvr_id: demoMediaIds.nvrDc, time: { device_time: iso(0), time_mode: 'NTP', time_zone: 'EST+5:00:00DST', ntp_server: '10.20.0.1', ntp_port: 123 }, interfaces: [{ id: '1', ip_address: '10.20.40.10', subnet_mask: '255.255.255.0', gateway: '10.20.40.1', primary_dns: '10.20.0.1', secondary_dns: '10.10.0.1', mac_address: '02:00:00:00:42:10', mtu: 1500, speed: '1000M', duplex: 'full', addressing_type: 'static', auto_negotiate: true, ipv6_address: '' }] },
+  { nvr_id: demoMediaIds.nvrDc, time: { device_time: iso(13.5), time_mode: 'manual', time_zone: 'EST+5:00:00DST', clock_offset_s: -810 }, interfaces: [{ id: '1', ip_address: '10.20.40.10', subnet_mask: '255.255.255.0', gateway: '10.20.40.1', primary_dns: '10.20.0.1', secondary_dns: '10.10.0.1', mac_address: '02:00:00:00:42:10', mtu: 1500, speed: '1000M', duplex: 'full', addressing_type: 'static', auto_negotiate: true, ipv6_address: '' }] },
 ];
 
 export const demoNvrHolidays = [
@@ -3094,9 +3649,9 @@ export const demoRecordingTemplates = [
 ];
 
 export const demoCameraAccessGrants = [
-  { id: 'cag-0001', user_id: '10000000-0000-4000-8000-000000000002', camera_id: null, group_id: 'cgrp-entrances', access_level: 'viewer', can_live: true, can_playback: true, can_ptz: false, can_export: false, can_configure: false, expires_at: null, created_at: iso(4320), user_email: 'front-desk@freesdn.local', user_name: 'Front Desk (shared)' },
-  { id: 'cag-0002', user_id: '10000000-0000-4000-8000-000000000003', camera_id: null, group_id: 'cgrp-perimeter', access_level: 'operator', can_live: true, can_playback: true, can_ptz: true, can_export: true, can_configure: false, expires_at: null, created_at: iso(8640), user_email: 'security@freesdn.local', user_name: 'Security Operations' },
-  { id: 'cag-0003', user_id: '10000000-0000-4000-8000-000000000004', camera_id: demoCameraId('cam-dc-mantrap'), group_id: null, access_level: 'viewer', can_live: true, can_playback: true, can_ptz: false, can_export: true, can_configure: false, expires_at: iso(-20160), created_at: iso(1440), user_email: 'auditor@freesdn.local', user_name: 'External Auditor (time limited)' },
+  { id: 'cag-0001', user_id: '10000000-0000-4000-8000-000000000002', camera_id: null, group_id: 'cgrp-entrances', access_level: 'viewer', can_live: true, can_playback: true, can_ptz: false, can_export: false, can_configure: false, expires_at: null, created_at: iso(4320), user_email: 'front-desk@example.com', user_name: 'Front Desk (shared)' },
+  { id: 'cag-0002', user_id: '10000000-0000-4000-8000-000000000003', camera_id: null, group_id: 'cgrp-perimeter', access_level: 'operator', can_live: true, can_playback: true, can_ptz: true, can_export: true, can_configure: false, expires_at: null, created_at: iso(8640), user_email: 'security@example.com', user_name: 'Security Operations' },
+  { id: 'cag-0003', user_id: '10000000-0000-4000-8000-000000000004', camera_id: demoCameraId('cam-dc-mantrap'), group_id: null, access_level: 'viewer', can_live: true, can_playback: true, can_ptz: false, can_export: true, can_configure: false, expires_at: iso(-20160), created_at: iso(1440), user_email: 'auditor@example.com', user_name: 'External Auditor (time limited)' },
 ];
 
 // ── Live camera health (CameraHealthResponse: bitrate/fps/codec live HERE,
@@ -3455,36 +4010,24 @@ export const demoCallStats = {
 };
 
 // ── Voicemail (voip.voicemail_messages columns) ────────────────────────────
-export const demoVoicemails = [
-  { n: 1, ext: '101', from: '+15550166', fname: '', dur: 44, mins: 70, read: false, urgent: false, txt: 'Calling about the delivery slot for Thursday, please call me back.' },
-  { n: 2, ext: '106', from: '+15550138', fname: '', dur: 51, mins: 199, read: false, urgent: true, txt: 'Our card reader is offline again, this is the second time this week.' },
-  { n: 3, ext: '110', from: '+15550190', fname: 'Northline Telecom', dur: 38, mins: 260, read: false, urgent: false, txt: 'Invoice query on the March statement, extension 4 when you call back.' },
-  { n: 4, ext: '201', from: '+15550118', fname: '', dur: 39, mins: 1712, read: false, urgent: false, txt: 'Checking whether the branch is open on the holiday Monday.' },
-  { n: 5, ext: '103', from: '+15550163', fname: 'Northline Supply', dur: 62, mins: 1880, read: false, urgent: false, txt: 'Quote accepted, send the order confirmation when you can.' },
-  { n: 6, ext: '113', from: '114', fname: 'Sasha Merrell', dur: 27, mins: 2100, read: false, urgent: false, txt: 'Firmware push for the level 2 handsets is queued for tonight.' },
-  { n: 7, ext: '101', from: '+15550129', fname: '', dur: 33, mins: 2960, read: true, urgent: false, txt: 'Wrong number, sorry.' },
-  { n: 8, ext: '107', from: '+15550143', fname: '', dur: 71, mins: 3180, read: true, urgent: false, txt: 'Follow up on ticket 4412, the replacement handset arrived.' },
-  { n: 9, ext: '104', from: '+15550117', fname: '', dur: 48, mins: 3600, read: true, urgent: false, txt: 'Please resend the pricing sheet, the attachment did not open.' },
-  { n: 10, ext: '202', from: '+15550174', fname: '', dur: 55, mins: 4320, read: true, urgent: false, txt: 'Confirming the service appointment for next Tuesday morning.' },
-  { n: 11, ext: '119', from: '+15550172', fname: 'Harborline Freight', dur: 29, mins: 4880, read: true, urgent: false, txt: 'Driver will be twenty minutes late to the dock.' },
-  { n: 12, ext: '112', from: '+15550126', fname: '', dur: 84, mins: 5760, read: true, urgent: false, txt: 'Returning your call about the onboarding paperwork.' },
-  { n: 13, ext: '205', from: '+15550148', fname: '', dur: 41, mins: 7200, read: true, urgent: true, txt: 'Vehicle is still under warranty, need a callback today please.' },
-  { n: 14, ext: '108', from: '+15550135', fname: '', dur: 36, mins: 8640, read: true, urgent: false, txt: 'All sorted now, no callback needed. Thanks for the help.' },
-].map((v) => ({
-  id: `vm-${String(v.n).padStart(4, '0')}`,
-  pbx_id: v.ext.startsWith('2') ? demoMediaIds.pbxBranch : demoMediaIds.pbxHq,
-  extension_id: `ext-${v.ext}`,
-  extension_number: v.ext,
-  caller_id: v.from,
-  caller_name: v.fname || null,
-  duration: v.dur,
-  message_date: iso(v.mins),
-  is_read: v.read,
-  is_urgent: v.urgent,
-  transcription: v.txt,
-  file_path: `/var/spool/asterisk/voicemail/default/${v.ext}/INBOX/msg${String(v.n).padStart(4, '0')}.wav`,
-  folder: v.read ? 'Old' : 'INBOX',
-}));
+// Nothing imports voicemail messages yet (the backend never writes a voicemail row, and the Voicemail page says
+// so), so the demo inbox is empty like a real one; showing messages would claim more than the product does.
+interface DemoVoicemail {
+  id: string;
+  pbx_id: string;
+  extension_id: string;
+  extension_number: string;
+  caller_id: string;
+  caller_name: string | null;
+  duration: number;
+  message_date: string;
+  is_read: boolean;
+  is_urgent: boolean;
+  transcription: string | null;
+  file_path: string;
+  folder: string;
+}
+export const demoVoicemails: DemoVoicemail[] = [];
 
 export const demoVoicemailStats = {
   total: demoVoicemails.length,
@@ -3499,7 +4042,7 @@ export const demoVoicemailBoxes = demoVoipExtensions
     mailbox: e.extension_number,
     context: 'default',
     name: e.display_name,
-    email: `${e.extension_number}@freesdn.local`,
+    email: `${e.extension_number}@example.com`,
     new_messages: demoVoicemails.filter((v) => v.extension_number === e.extension_number && !v.is_read).length,
     old_messages: demoVoicemails.filter((v) => v.extension_number === e.extension_number && v.is_read).length,
     settings: { attach: 'yes', delete: 'no', tz: 'central' },
@@ -3508,9 +4051,9 @@ export const demoVoicemailBoxes = demoVoipExtensions
 // ── Provisioning templates, discovery scans, firmware tracks ───────────────
 // ConfigTemplateResponse: `phone_count` (singular) and a LIST line_key_settings.
 export const demoVoipTemplates = [
-  { id: 'vtpl-hq-desk', site_id: demoIds.hq, name: 'HQ desk phone', description: 'Grandstream GRP/GXP desk phones on the HQ voice VLAN', vendor: 'grandstream', model_pattern: 'GRP26*|GXP*', is_default: true, sip_settings: { registrar: '10.10.30.10', transport: 'TLS', srtp: 'enabled', register_expiration: 3600 }, network_settings: { vlan_id: 30, lldp: true, dhcp: true, ntp: '10.10.0.1' }, provisioning_settings: { protocol: 'https', check_interval_minutes: 720, config_server: 'provision.demo.local' }, feature_settings: { call_waiting: true, dnd_key: true, voicemail_key: true }, line_key_settings: [{ key: 1, type: 'account', value: '' }, { key: 2, type: 'blf', value: '101' }, { key: 3, type: 'blf', value: '113' }], raw_overrides: { P271: '1' }, firmware_version: '1.0.11.88', phone_count: 24, phones_count: 24, created_at: iso(20160), updated_at: iso(2880) },
-  { id: 'vtpl-branch-desk', site_id: demoIds.branch, name: 'Branch desk phone', description: 'Branch office handsets registering to the branch PBX', vendor: 'grandstream', model_pattern: 'GRP26*|GXP*', is_default: false, sip_settings: { registrar: '10.30.30.10', transport: 'TLS', srtp: 'enabled', register_expiration: 3600 }, network_settings: { vlan_id: 30, lldp: true, dhcp: true, ntp: '10.30.0.1' }, provisioning_settings: { protocol: 'https', check_interval_minutes: 720, config_server: 'provision.demo.local' }, feature_settings: { call_waiting: true, dnd_key: true, voicemail_key: true }, line_key_settings: [{ key: 1, type: 'account', value: '' }, { key: 2, type: 'blf', value: '201' }], raw_overrides: {}, firmware_version: '1.0.11.88', phone_count: 12, phones_count: 12, created_at: iso(19000), updated_at: iso(4320) },
-  { id: 'vtpl-common-area', site_id: demoIds.hq, name: 'Common area and paging', description: 'Break rooms, paging speakers and ATAs, no voicemail key', vendor: 'grandstream', model_pattern: 'GSC*|HT8*|GXP16*', is_default: false, sip_settings: { registrar: '10.10.30.10', transport: 'TLS', srtp: 'enabled', register_expiration: 3600 }, network_settings: { vlan_id: 30, lldp: true, dhcp: true, ntp: '10.10.0.1' }, provisioning_settings: { protocol: 'https', check_interval_minutes: 1440, config_server: 'provision.demo.local' }, feature_settings: { call_waiting: false, dnd_key: false, voicemail_key: false, auto_answer: true }, line_key_settings: [{ key: 1, type: 'account', value: '' }], raw_overrides: {}, firmware_version: '1.0.7.10', phone_count: 4, phones_count: 4, created_at: iso(18000), updated_at: iso(5760) },
+  { id: 'vtpl-hq-desk', site_id: demoIds.hq, name: 'HQ desk phone', description: 'Grandstream GRP/GXP desk phones on the HQ voice VLAN', vendor: 'grandstream', model_pattern: 'GRP26*|GXP*', is_default: true, sip_settings: { registrar: '10.10.30.10', transport: 'TLS', srtp: 'enabled', register_expiration: 3600 }, network_settings: { vlan_id: 30, lldp: true, dhcp: true, ntp: '10.10.0.1' }, provisioning_settings: { protocol: 'https', check_interval_minutes: 720, config_server: 'provision.example.test' }, feature_settings: { call_waiting: true, dnd_key: true, voicemail_key: true }, line_key_settings: [{ key: 1, type: 'account', value: '' }, { key: 2, type: 'blf', value: '101' }, { key: 3, type: 'blf', value: '113' }], raw_overrides: { P271: '1' }, firmware_version: '1.0.11.88', phone_count: 24, phones_count: 24, created_at: iso(20160), updated_at: iso(2880) },
+  { id: 'vtpl-branch-desk', site_id: demoIds.branch, name: 'Branch desk phone', description: 'Branch office handsets registering to the branch PBX', vendor: 'grandstream', model_pattern: 'GRP26*|GXP*', is_default: false, sip_settings: { registrar: '10.30.30.10', transport: 'TLS', srtp: 'enabled', register_expiration: 3600 }, network_settings: { vlan_id: 30, lldp: true, dhcp: true, ntp: '10.30.0.1' }, provisioning_settings: { protocol: 'https', check_interval_minutes: 720, config_server: 'provision.example.test' }, feature_settings: { call_waiting: true, dnd_key: true, voicemail_key: true }, line_key_settings: [{ key: 1, type: 'account', value: '' }, { key: 2, type: 'blf', value: '201' }], raw_overrides: {}, firmware_version: '1.0.11.88', phone_count: 12, phones_count: 12, created_at: iso(19000), updated_at: iso(4320) },
+  { id: 'vtpl-common-area', site_id: demoIds.hq, name: 'Common area and paging', description: 'Break rooms, paging speakers and ATAs, no voicemail key', vendor: 'grandstream', model_pattern: 'GSC*|HT8*|GXP16*', is_default: false, sip_settings: { registrar: '10.10.30.10', transport: 'TLS', srtp: 'enabled', register_expiration: 3600 }, network_settings: { vlan_id: 30, lldp: true, dhcp: true, ntp: '10.10.0.1' }, provisioning_settings: { protocol: 'https', check_interval_minutes: 1440, config_server: 'provision.example.test' }, feature_settings: { call_waiting: false, dnd_key: false, voicemail_key: false, auto_answer: true }, line_key_settings: [{ key: 1, type: 'account', value: '' }], raw_overrides: {}, firmware_version: '1.0.7.10', phone_count: 4, phones_count: 4, created_at: iso(18000), updated_at: iso(5760) },
 ];
 
 export const demoVoipDiscoveryScans = [
@@ -3521,11 +4064,11 @@ export const demoVoipDiscoveryScans = [
 ];
 
 export const demoVoipFirmwareTracks = [
-  { id: 'vfw-grp2614', site_id: demoIds.hq, vendor: 'grandstream', model: 'GRP2614', version: '1.0.11.88', release_date: iso(10080), changelog: 'Security fixes plus BLF stability on TLS transports.', download_url: 'https://firmware.demo.local/grandstream/grp2614/1.0.11.88', file_checksum: null, file_size_bytes: 43_000_000, is_stable: true, is_recommended: true, created_at: iso(10080) },
-  { id: 'vfw-grp2613', site_id: demoIds.hq, vendor: 'grandstream', model: 'GRP2613', version: '1.0.11.88', release_date: iso(10080), changelog: 'Security fixes plus BLF stability on TLS transports.', download_url: 'https://firmware.demo.local/grandstream/grp2613/1.0.11.88', file_checksum: null, file_size_bytes: 42_500_000, is_stable: true, is_recommended: true, created_at: iso(10080) },
-  { id: 'vfw-gxp2170', site_id: demoIds.hq, vendor: 'grandstream', model: 'GXP2170', version: '1.0.11.88', release_date: iso(20160), changelog: 'Final maintenance release for the GXP21xx line.', download_url: 'https://firmware.demo.local/grandstream/gxp2170/1.0.11.88', file_checksum: null, file_size_bytes: 38_900_000, is_stable: true, is_recommended: true, created_at: iso(20160) },
-  { id: 'vfw-gac2570', site_id: demoIds.hq, vendor: 'grandstream', model: 'GAC2570', version: '1.0.3.9', release_date: iso(14400), changelog: 'Conference bridge echo cancellation improvements.', download_url: 'https://firmware.demo.local/grandstream/gac2570/1.0.3.9', file_checksum: null, file_size_bytes: 61_200_000, is_stable: true, is_recommended: true, created_at: iso(14400) },
-  { id: 'vfw-ht802', site_id: demoIds.hq, vendor: 'grandstream', model: 'HT802', version: '1.0.53.5', release_date: iso(21600), changelog: 'T.38 fax reliability fixes.', download_url: 'https://firmware.demo.local/grandstream/ht802/1.0.53.5', file_checksum: null, file_size_bytes: 9_800_000, is_stable: true, is_recommended: true, created_at: iso(21600) },
+  { id: 'vfw-grp2614', site_id: demoIds.hq, vendor: 'grandstream', model: 'GRP2614', version: '1.0.11.88', release_date: iso(10080), changelog: 'Security fixes plus BLF stability on TLS transports.', download_url: 'https://firmware.example.test/grandstream/grp2614/1.0.11.88', file_checksum: null, file_size_bytes: 43_000_000, is_stable: true, is_recommended: true, created_at: iso(10080) },
+  { id: 'vfw-grp2613', site_id: demoIds.hq, vendor: 'grandstream', model: 'GRP2613', version: '1.0.11.88', release_date: iso(10080), changelog: 'Security fixes plus BLF stability on TLS transports.', download_url: 'https://firmware.example.test/grandstream/grp2613/1.0.11.88', file_checksum: null, file_size_bytes: 42_500_000, is_stable: true, is_recommended: true, created_at: iso(10080) },
+  { id: 'vfw-gxp2170', site_id: demoIds.hq, vendor: 'grandstream', model: 'GXP2170', version: '1.0.11.88', release_date: iso(20160), changelog: 'Final maintenance release for the GXP21xx line.', download_url: 'https://firmware.example.test/grandstream/gxp2170/1.0.11.88', file_checksum: null, file_size_bytes: 38_900_000, is_stable: true, is_recommended: true, created_at: iso(20160) },
+  { id: 'vfw-gac2570', site_id: demoIds.hq, vendor: 'grandstream', model: 'GAC2570', version: '1.0.3.9', release_date: iso(14400), changelog: 'Conference bridge echo cancellation improvements.', download_url: 'https://firmware.example.test/grandstream/gac2570/1.0.3.9', file_checksum: null, file_size_bytes: 61_200_000, is_stable: true, is_recommended: true, created_at: iso(14400) },
+  { id: 'vfw-ht802', site_id: demoIds.hq, vendor: 'grandstream', model: 'HT802', version: '1.0.53.5', release_date: iso(21600), changelog: 'T.38 fax reliability fixes.', download_url: 'https://firmware.example.test/grandstream/ht802/1.0.53.5', file_checksum: null, file_size_bytes: 9_800_000, is_stable: true, is_recommended: true, created_at: iso(21600) },
 ];
 
 // ── Aggregates ─────────────────────────────────────────────────────────────
@@ -3589,7 +4132,7 @@ export const demoHypervisorNodes = [
     pve_version: '8.3.2',
     kernel_version: '6.8.12-8-pve',
     cpu_model: 'Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz',
-    subscription_level: 'community',
+    subscription_level: 'c',
   },
   {
     id: 'pve-node-02',
@@ -3609,7 +4152,7 @@ export const demoHypervisorNodes = [
     pve_version: '8.3.2',
     kernel_version: '6.8.12-8-pve',
     cpu_model: 'Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz',
-    subscription_level: 'community',
+    subscription_level: 'c',
   },
   {
     id: 'pve-node-03',
@@ -3629,7 +4172,7 @@ export const demoHypervisorNodes = [
     pve_version: '8.3.2',
     kernel_version: '6.8.12-8-pve',
     cpu_model: 'Intel(R) Xeon(R) Silver 4310 CPU @ 2.10GHz',
-    subscription_level: 'none',
+    subscription_level: '',
   },
 ];
 
@@ -3758,13 +4301,13 @@ export const demoHypervisorStorageContent = [
   { storage: 'ceph-vm', volid: 'ceph-vm:vm-110-disk-0', content: 'images', format: 'raw', size: 549_755_813_888, ctime: 1_759_276_800, vmid: 110, notes: null },
   { storage: 'ceph-vm', volid: 'ceph-vm:vm-130-disk-0', content: 'images', format: 'raw', size: 4_398_046_511_104, ctime: 1_756_684_800, vmid: 130, notes: null },
   { storage: 'ceph-vm', volid: 'ceph-vm:vm-120-disk-0', content: 'images', format: 'raw', size: 214_748_364_800, ctime: 1_762_128_000, vmid: 120, notes: null },
-  { storage: 'pbs-dc', volid: 'pbs-dc:backup/vm/110/2026-06-07T02:11:03Z', content: 'backup', format: 'pbs-vm', size: 214_748_364_800, ctime: 1_780_798_263, vmid: 110, notes: 'nightly-critical' },
-  { storage: 'pbs-dc', volid: 'pbs-dc:backup/vm/101/2026-06-07T02:04:18Z', content: 'backup', format: 'pbs-vm', size: 34_359_738_368, ctime: 1_780_797_858, vmid: 101, notes: 'nightly-critical' },
-  { storage: 'pbs-dc', volid: 'pbs-dc:backup/vm/111/2026-06-07T02:26:41Z', content: 'backup', format: 'pbs-vm', size: 209_715_200_000, ctime: 1_780_799_201, vmid: 111, notes: 'nightly-critical' },
-  { storage: 'pbs-dc', volid: 'pbs-dc:backup/ct/310/2026-06-07T02:31:05Z', content: 'backup', format: 'pbs-ct', size: 8_589_934_592, ctime: 1_780_799_465, vmid: 310, notes: 'nightly-critical' },
-  { storage: 'truenas-nfs', volid: 'truenas-nfs:backup/vzdump-qemu-130-2026_06_01-03_38_12.vma.zst', content: 'backup', format: 'vma.zst', size: 2_267_742_732_288, ctime: 1_780_281_492, vmid: 130, notes: 'weekly-all' },
-  { storage: 'truenas-nfs', volid: 'truenas-nfs:backup/vzdump-qemu-120-2026_06_01-04_51_09.vma.zst', content: 'backup', format: 'vma.zst', size: 78_390_722_560, ctime: 1_780_285_869, vmid: 120, notes: 'weekly-all' },
-  { storage: 'truenas-nfs', volid: 'truenas-nfs:backup/vzdump-lxc-311-2026_06_01-05_02_44.tar.zst', content: 'backup', format: 'tar.zst', size: 91_268_055_040, ctime: 1_780_286_564, vmid: 311, notes: 'weekly-all' },
+  { storage: 'pbs-dc', volid: atText('pbs-dc:backup/vm/110/2026-06-07T02:11:03Z'), content: 'backup', format: 'pbs-vm', size: 214_748_364_800, ctime: epoch(1_780_798_263), vmid: 110, notes: 'nightly-critical' },
+  { storage: 'pbs-dc', volid: atText('pbs-dc:backup/vm/101/2026-06-07T02:04:18Z'), content: 'backup', format: 'pbs-vm', size: 34_359_738_368, ctime: epoch(1_780_797_858), vmid: 101, notes: 'nightly-critical' },
+  { storage: 'pbs-dc', volid: atText('pbs-dc:backup/vm/111/2026-06-07T02:26:41Z'), content: 'backup', format: 'pbs-vm', size: 209_715_200_000, ctime: epoch(1_780_799_201), vmid: 111, notes: 'nightly-critical' },
+  { storage: 'pbs-dc', volid: atText('pbs-dc:backup/ct/310/2026-06-07T02:31:05Z'), content: 'backup', format: 'pbs-ct', size: 8_589_934_592, ctime: epoch(1_780_799_465), vmid: 310, notes: 'nightly-critical' },
+  { storage: 'truenas-nfs', volid: atText('truenas-nfs:backup/vzdump-qemu-130-2026_06_01-03_38_12.vma.zst'), content: 'backup', format: 'vma.zst', size: 2_267_742_732_288, ctime: epoch(1_780_281_492), vmid: 130, notes: 'weekly-all' },
+  { storage: 'truenas-nfs', volid: atText('truenas-nfs:backup/vzdump-qemu-120-2026_06_01-04_51_09.vma.zst'), content: 'backup', format: 'vma.zst', size: 78_390_722_560, ctime: epoch(1_780_285_869), vmid: 120, notes: 'weekly-all' },
+  { storage: 'truenas-nfs', volid: atText('truenas-nfs:backup/vzdump-lxc-311-2026_06_01-05_02_44.tar.zst'), content: 'backup', format: 'tar.zst', size: 91_268_055_040, ctime: epoch(1_780_286_564), vmid: 311, notes: 'weekly-all' },
   { storage: 'local-zfs', volid: 'local-zfs:vm-140-disk-0', content: 'images', format: 'raw', size: 85_899_345_920, ctime: 1_754_006_400, vmid: 140, notes: null },
   { storage: 'local-zfs', volid: 'local-zfs:vm-150-disk-0', content: 'images', format: 'raw', size: 268_435_456_000, ctime: 1_757_030_400, vmid: 150, notes: null },
 ];
@@ -3792,7 +4335,7 @@ export const demoHypervisorTasks = [
 export const demoHypervisorTaskLog = [
   { n: 1, t: 'INFO: starting new backup job: vzdump 110 --storage pbs-dc --mode snapshot --compress zstd' },
   { n: 2, t: 'INFO: Starting Backup of VM 110 (qemu)' },
-  { n: 3, t: 'INFO: Backup started at 2026-06-07 02:11:03' },
+  { n: 3, t: atText('INFO: Backup started at 2026-06-07 02:11:03') },
   { n: 4, t: 'INFO: status = running' },
   { n: 5, t: 'INFO: creating vzdump archive on pbs-dc' },
   { n: 6, t: 'INFO: issuing guest-agent "fs-freeze" command' },
@@ -3804,8 +4347,8 @@ export const demoHypervisorTaskLog = [
 ];
 
 export const demoHypervisorBackupJobs = [
-  { id: 'backup-nightly-critical', schedule: '02:00', storage: 'pbs-dc', vmid: '101,102,110,111,310,311', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@demo.local', node: null },
-  { id: 'backup-weekly-all', schedule: 'sun 03:30', storage: 'truenas-nfs', vmid: 'all', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@demo.local', node: null },
+  { id: 'backup-nightly-critical', schedule: '02:00', storage: 'pbs-dc', vmid: '101,102,110,111,310,311', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@example.test', node: null },
+  { id: 'backup-weekly-all', schedule: 'sun 03:30', storage: 'truenas-nfs', vmid: 'all', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@example.test', node: null },
   { id: 'backup-lab-monthly', schedule: 'sat 05:00', storage: 'local', vmid: '150', mode: 'stop', compress: 'lzo', enabled: false, mailto: '', node: 'pve-node-03' },
 ];
 
@@ -3840,18 +4383,18 @@ export const demoHypervisorBackupAgeReport = {
 
 /** PBS prune preview rows — `ctime` epoch SECONDS, `mark` keep|remove. */
 export const demoHypervisorPrunePreview = [
-  { vmid: 110, type: 'vm', ctime: 1_780_798_263, size: 214_748_364_800, mark: 'keep' },
-  { vmid: 110, type: 'vm', ctime: 1_780_711_863, size: 213_674_622_976, mark: 'keep' },
-  { vmid: 110, type: 'vm', ctime: 1_780_625_463, size: 212_600_881_152, mark: 'keep' },
-  { vmid: 110, type: 'vm', ctime: 1_780_539_063, size: 211_527_139_328, mark: 'keep' },
-  { vmid: 110, type: 'vm', ctime: 1_780_452_663, size: 210_453_397_504, mark: 'remove' },
-  { vmid: 110, type: 'vm', ctime: 1_780_366_263, size: 209_379_655_680, mark: 'remove' },
-  { vmid: 101, type: 'vm', ctime: 1_780_797_858, size: 34_359_738_368, mark: 'keep' },
-  { vmid: 101, type: 'vm', ctime: 1_780_711_458, size: 34_091_302_912, mark: 'keep' },
-  { vmid: 101, type: 'vm', ctime: 1_780_452_258, size: 33_554_432_000, mark: 'remove' },
-  { vmid: 310, type: 'ct', ctime: 1_780_799_465, size: 8_589_934_592, mark: 'keep' },
-  { vmid: 310, type: 'ct', ctime: 1_780_713_065, size: 8_522_825_728, mark: 'keep' },
-  { vmid: 310, type: 'ct', ctime: 1_780_453_865, size: 8_455_716_864, mark: 'remove' },
+  { vmid: 110, type: 'vm', ctime: epoch(1_780_798_263), size: 214_748_364_800, mark: 'keep' },
+  { vmid: 110, type: 'vm', ctime: epoch(1_780_711_863), size: 213_674_622_976, mark: 'keep' },
+  { vmid: 110, type: 'vm', ctime: epoch(1_780_625_463), size: 212_600_881_152, mark: 'keep' },
+  { vmid: 110, type: 'vm', ctime: epoch(1_780_539_063), size: 211_527_139_328, mark: 'keep' },
+  { vmid: 110, type: 'vm', ctime: epoch(1_780_452_663), size: 210_453_397_504, mark: 'remove' },
+  { vmid: 110, type: 'vm', ctime: epoch(1_780_366_263), size: 209_379_655_680, mark: 'remove' },
+  { vmid: 101, type: 'vm', ctime: epoch(1_780_797_858), size: 34_359_738_368, mark: 'keep' },
+  { vmid: 101, type: 'vm', ctime: epoch(1_780_711_458), size: 34_091_302_912, mark: 'keep' },
+  { vmid: 101, type: 'vm', ctime: epoch(1_780_452_258), size: 33_554_432_000, mark: 'remove' },
+  { vmid: 310, type: 'ct', ctime: epoch(1_780_799_465), size: 8_589_934_592, mark: 'keep' },
+  { vmid: 310, type: 'ct', ctime: epoch(1_780_713_065), size: 8_522_825_728, mark: 'keep' },
+  { vmid: 310, type: 'ct', ctime: epoch(1_780_453_865), size: 8_455_716_864, mark: 'remove' },
 ];
 
 /** Guest snapshots, keyed by `vmid` (extra key; HypervisorSnapshot ignores it). */
@@ -3879,8 +4422,8 @@ export const demoHypervisorHaResources = [
 ];
 
 export const demoHypervisorHaGroups = [
-  { group: 'dc-critical', nodes: 'pve-node-01:2,pve-node-02:1,pve-node-03:1', nofailback: false, restricted: false, comment: 'Identity and database tier — prefers node 01' },
-  { group: 'dc-edge', nodes: 'pve-node-02:1,pve-node-03:1', nofailback: true, restricted: true, comment: 'Edge tier — pinned to the two uplink-attached nodes' },
+  { group: 'dc-critical', nodes: 'pve-node-01:2,pve-node-02:1,pve-node-03:1', nofailback: false, restricted: false, comment: 'Identity and database tier, prefers node 01' },
+  { group: 'dc-edge', nodes: 'pve-node-02:1,pve-node-03:1', nofailback: true, restricted: true, comment: 'Edge tier, pinned to the two uplink-attached nodes' },
 ];
 
 export const demoHypervisorFirewallRules = [
@@ -3963,7 +4506,7 @@ export const demoHypervisorNodeSensors = demoHypervisorNodes.map((n) => ({
     { name: 'Package id 0', value: n.node === 'pve-node-02' ? 71 : 54, unit: '°C' },
     { name: 'Package id 1', value: n.node === 'pve-node-02' ? 68 : 51, unit: '°C' },
   ],
-  loadavg: n.node === 'pve-node-02' ? [11.42, 10.87, 9.94] : n.node === 'pve-node-01' ? [6.18, 5.72, 5.41] : [2.94, 3.11, 3.02],
+  loadavg: n.node === 'pve-node-02' ? ['11.42', '10.87', '9.94'] : n.node === 'pve-node-01' ? ['6.18', '5.72', '5.41'] : ['2.94', '3.11', '3.02'],
   cpuinfo: { cpus: n.cpu_count, sockets: 2, mhz: n.cpu_count === 32 ? '2400.000' : '2100.000', model: n.cpu_model },
   pveversion: `pve-manager/${n.pve_version}/demo`,
   kversion: `Linux ${n.kernel_version}`,
@@ -3988,26 +4531,26 @@ export const demoHypervisorCertificates = ['pve-node-01', 'pve-node-02', 'pve-no
   {
     node,
     filename: 'pve-ssl.pem',
-    subject: `/OU=PVE Cluster Node/O=Proxmox Virtual Environment/CN=${node}.demo.local`,
+    subject: `/OU=PVE Cluster Node/O=Proxmox Virtual Environment/CN=${node}.example.test`,
     issuer: '/CN=Proxmox Virtual Environment/OU=pve-dc-a/O=PVE Cluster Manager CA',
     fingerprint: '3F:A1:7C:22:9B:04:E8:5D:16:C3:70:AA:2E:91:48:B7:0D:6F:35:C9:82:14:7A:E0:5B:38:D1:64:9C:20:F5:AB',
     notbefore: 1_764_547_200,
     notafter: 1_827_705_600,
     'public-key-type': 'rsa',
     'public-key-bits': 2048,
-    san: [node, `${node}.demo.local`],
+    san: [node, `${node}.example.test`],
   },
   {
     node,
     filename: 'pveproxy-ssl.pem',
-    subject: `/CN=${node}.demo.local`,
+    subject: `/CN=${node}.example.test`,
     issuer: '/C=US/O=Demo Internal CA/CN=Demo Internal Issuing CA R2',
     fingerprint: 'C8:14:6E:B0:57:2D:39:F1:88:AE:41:05:73:9C:D2:6B:1F:40:88:E3:57:C2:9A:11:64:7D:0E:B3:52:88:A0:1C',
     notbefore: 1_772_150_400,
     notafter: 1_803_686_400,
     'public-key-type': 'ecdsa',
     'public-key-bits': 384,
-    san: [node, `${node}.demo.local`, '10.20.0.11'],
+    san: [node, `${node}.example.test`, '10.20.0.11'],
   },
 ]);
 
@@ -4042,17 +4585,17 @@ export const demoHypervisorReplicationJobs = [
   { id: '110-0', type: 'local', source: 'pve-node-01', target: 'pve-node-03', guest: 110, schedule: '*/15', rate: 120, disable: false, comment: 'Database replica seed', last_sync: Math.floor(Date.now() / 1000) - 720, last_try: Math.floor(Date.now() / 1000) - 720, next_sync: Math.floor(Date.now() / 1000) + 180, duration: 41.6, fail_count: 0, error: null },
   { id: '120-0', type: 'local', source: 'pve-node-02', target: 'pve-node-03', guest: 120, schedule: '*/30', rate: null, disable: false, comment: 'App tier warm standby', last_sync: Math.floor(Date.now() / 1000) - 1_380, last_try: Math.floor(Date.now() / 1000) - 1_380, next_sync: Math.floor(Date.now() / 1000) + 420, duration: 18.2, fail_count: 0, error: null },
   { id: '130-0', type: 'local', source: 'pve-node-02', target: 'pve-node-01', guest: 130, schedule: '00:30', rate: 80, disable: false, comment: 'Camera archive nightly', last_sync: Math.floor(Date.now() / 1000) - 46_800, last_try: Math.floor(Date.now() / 1000) - 3_600, next_sync: Math.floor(Date.now() / 1000) + 39_600, duration: 1_884.4, fail_count: 2, error: 'target node pve-node-01 has 820 GB free, snapshot needs 1.1 TB' },
-  { id: '150-0', type: 'local', source: 'pve-node-03', target: 'pve-node-02', guest: 150, schedule: 'sat 04:00', rate: null, disable: true, comment: 'Lab VM — paused while the lab is rebuilt', last_sync: Math.floor(Date.now() / 1000) - 1_209_600, last_try: Math.floor(Date.now() / 1000) - 1_209_600, next_sync: null, duration: 612.9, fail_count: 0, error: null },
+  { id: '150-0', type: 'local', source: 'pve-node-03', target: 'pve-node-02', guest: 150, schedule: 'sat 04:00', rate: null, disable: true, comment: 'Lab VM, paused while the lab is rebuilt', last_sync: Math.floor(Date.now() / 1000) - 1_209_600, last_try: Math.floor(Date.now() / 1000) - 1_209_600, next_sync: null, duration: 612.9, fail_count: 0, error: null },
 ];
 
 export const demoHypervisorReplicationLog = [
-  { n: 1, t: '2026-06-07 14:18:02 110-0: start replication job' },
-  { n: 2, t: '2026-06-07 14:18:02 110-0: guest => VM 110, running => 1' },
-  { n: 3, t: '2026-06-07 14:18:02 110-0: volumes => ceph-vm:vm-110-disk-0' },
-  { n: 4, t: '2026-06-07 14:18:04 110-0: create snapshot "__replicate_110-0_1780798684__"' },
-  { n: 5, t: '2026-06-07 14:18:05 110-0: using secure transmission, rate limit: 120 MByte/s' },
-  { n: 6, t: '2026-06-07 14:18:42 110-0: 4.18 GB sent in 37 seconds, 113 MB/s' },
-  { n: 7, t: '2026-06-07 14:18:44 110-0: end replication job' },
+  { n: 1, t: atText('2026-06-07 14:18:02 110-0: start replication job') },
+  { n: 2, t: atText('2026-06-07 14:18:02 110-0: guest => VM 110, running => 1') },
+  { n: 3, t: atText('2026-06-07 14:18:02 110-0: volumes => ceph-vm:vm-110-disk-0') },
+  { n: 4, t: atText('2026-06-07 14:18:04 110-0: create snapshot "__replicate_110-0_1780798684__"') },
+  { n: 5, t: atText('2026-06-07 14:18:05 110-0: using secure transmission, rate limit: 120 MByte/s') },
+  { n: 6, t: atText('2026-06-07 14:18:42 110-0: 4.18 GB sent in 37 seconds, 113 MB/s') },
+  { n: 7, t: atText('2026-06-07 14:18:44 110-0: end replication job') },
 ];
 
 export const demoHypervisorCephStatus = {
@@ -4199,6 +4742,8 @@ export const demoStorageDisks = [
     checksum_errors: i === 9 ? 2 : 0,
     temperature_c: 34 + (i % 5),
     transfermode: 'SATA/600',
+    unused: false,
+    exported_pool: null,
   })),
   // tank-backup — 2 RAIDZ3 vdevs of 8 x 10 TB
   ...Array.from({ length: 16 }, (_, i) => ({
@@ -4215,6 +4760,8 @@ export const demoStorageDisks = [
     checksum_errors: 0,
     temperature_c: i === 10 ? 58 : 36 + (i % 6),
     transfermode: 'SAS/12Gb',
+    unused: false,
+    exported_pool: null,
   })),
   // flash-vm — 4 mirrors of 2 x 3.2 TB NVMe
   ...Array.from({ length: 8 }, (_, i) => ({
@@ -4231,11 +4778,17 @@ export const demoStorageDisks = [
     checksum_errors: 0,
     temperature_c: 41 + (i % 4),
     transfermode: 'NVMe',
+    unused: false,
+    exported_pool: null,
   })),
   // hot spare + unassigned boot mirror
-  { name: 'sdac', type: 'HDD', model: 'WDC WUH721818ALE6L4', serial: 'DEMO-SPARE-01', size: 8_001_563_222_016, pool: 'tank', vdev_type: 'spare', zfs_status: 'AVAIL', read_errors: 0, write_errors: 0, checksum_errors: 0, temperature_c: 31, transfermode: 'SATA/600' },
-  { name: 'sdad', type: 'SSD', model: 'MTFDDAV240TDU', serial: 'DEMO-BOOT-01', size: 240_057_409_536, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 29, transfermode: 'SATA/600' },
-  { name: 'sdae', type: 'SSD', model: 'MTFDDAV240TDU', serial: 'DEMO-BOOT-02', size: 240_057_409_536, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 30, transfermode: 'SATA/600' },
+  { name: 'sdac', type: 'HDD', model: 'WDC WUH721818ALE6L4', serial: 'DEMO-SPARE-01', size: 8_001_563_222_016, pool: 'tank', vdev_type: 'spare', zfs_status: 'AVAIL', read_errors: 0, write_errors: 0, checksum_errors: 0, temperature_c: 31, transfermode: 'SATA/600', unused: false, exported_pool: null },
+  { name: 'sdad', type: 'SSD', model: 'MTFDDAV240TDU', serial: 'DEMO-BOOT-01', size: 240_057_409_536, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 29, transfermode: 'SATA/600', unused: false, exported_pool: null },
+  { name: 'sdae', type: 'SSD', model: 'MTFDDAV240TDU', serial: 'DEMO-BOOT-02', size: 240_057_409_536, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 30, transfermode: 'SATA/600', unused: false, exported_pool: null },
+  // Two blank disks TrueNAS reports unused (what New pool offers), and one still holding an exported pool (shown, not offered).
+  { name: 'sdaf', type: 'HDD', model: 'WDC WUH721818ALE6L4', serial: 'DEMO-NEW-01', size: 18_000_207_937_536, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 28, transfermode: 'SATA/600', unused: true, exported_pool: null },
+  { name: 'sdag', type: 'HDD', model: 'WDC WUH721818ALE6L4', serial: 'DEMO-NEW-02', size: 18_000_207_937_536, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 28, transfermode: 'SATA/600', unused: true, exported_pool: null },
+  { name: 'sdah', type: 'HDD', model: 'WDC WUH721818ALE6L4', serial: 'DEMO-OLD-01', size: 8_001_563_222_016, pool: null, vdev_type: null, zfs_status: null, read_errors: null, write_errors: null, checksum_errors: null, temperature_c: 30, transfermode: 'SATA/600', unused: true, exported_pool: 'archive-2024' },
 ];
 
 export const demoStorageDatasets = [
@@ -4264,7 +4817,7 @@ export const demoStorageSnapshots = [
 ].flatMap((dataset, d) =>
   Array.from({ length: 4 }, (_, i) => {
     const minutesAgo = 240 + i * 1440 + d * 17;
-    const stamp = new Date(new Date('2026-06-07T14:30:00Z').getTime() - minutesAgo * 60_000)
+    const stamp = new Date(now.getTime() - minutesAgo * 60_000)
       .toISOString()
       .slice(0, 16)
       .replace('T', '_')
@@ -4282,7 +4835,7 @@ export const demoStorageSnapshots = [
 export const demoStorageInventory = {
   controller_id: demoIds.truenas,
   name: 'TrueNAS Backup Pool',
-  host: 'truenas.demo.local',
+  host: 'truenas.example.test',
   transport: 'ws',
   system: {
     version: 'TrueNAS-SCALE-25.10.0',
@@ -4330,8 +4883,8 @@ export const demoBackupStorageTypes = {
   types: [
     { id: 'local', name: 'Local filesystem', description: 'A directory on the FreeSDN controller itself. Fastest, but shares the fate of the appliance.', icon: 'hard-drive', fields: [{ name: 'path', type: 'string', label: 'Directory path', required: false, default: '/var/lib/freesdn/backups', placeholder: '/var/lib/freesdn/backups' }] },
     { id: 's3', name: 'S3 compatible object storage', description: 'Any S3 API endpoint: AWS S3, MinIO, Ceph RGW, Backblaze B2.', icon: 'cloud', fields: [{ name: 'bucket', type: 'string', label: 'Bucket', required: true, placeholder: 'freesdn-backups' }, { name: 'region', type: 'string', label: 'Region', required: false, placeholder: 'us-east-1' }, { name: 'endpoint_url', type: 'string', label: 'Endpoint URL', required: false, placeholder: 'https://s3.example.internal' }, { name: 'access_key', type: 'string', label: 'Access key ID', required: true }, { name: 'secret_key', type: 'password', label: 'Secret access key', required: true }, { name: 'path_prefix', type: 'string', label: 'Path prefix', required: false, placeholder: 'controllers/hq' }] },
-    { id: 'sftp', name: 'SFTP', description: 'Upload over SSH to any reachable host. Password or private key.', icon: 'server', fields: [{ name: 'host', type: 'string', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false, default: 22 }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: false }, { name: 'private_key_path', type: 'string', label: 'Private key path', required: false }, { name: 'remote_path', type: 'string', label: 'Remote path', required: false, placeholder: '/srv/backups/freesdn' }] },
-    { id: 'ftp', name: 'FTP / FTPS', description: 'Legacy FTP target. Use FTPS unless the network is fully trusted.', icon: 'folder-sync', fields: [{ name: 'host', type: 'string', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false, default: 21 }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: true }, { name: 'use_tls', type: 'boolean', label: 'Require TLS (FTPS)', required: false, default: true }] },
+    { id: 'sftp', name: 'SFTP', description: 'Upload over SSH to any reachable host. Password or private key.', icon: 'server', fields: [{ name: 'host', type: 'string', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false, default: '22' }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: false }, { name: 'private_key_path', type: 'string', label: 'Private key path', required: false }, { name: 'remote_path', type: 'string', label: 'Remote path', required: false, placeholder: '/srv/backups/freesdn' }] },
+    { id: 'ftp', name: 'FTP / FTPS', description: 'Legacy FTP target. Use FTPS unless the network is fully trusted.', icon: 'folder-sync', fields: [{ name: 'host', type: 'string', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false, default: '21' }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: true }, { name: 'use_tls', type: 'boolean', label: 'Require TLS (FTPS)', required: false, default: 'true' }] },
     { id: 'nfs', name: 'NFS export', description: 'Mounted NFS export, typically from a TrueNAS or other NAS appliance.', icon: 'database', fields: [{ name: 'host', type: 'string', label: 'Server', required: true }, { name: 'remote_path', type: 'string', label: 'Export path', required: true, placeholder: '/mnt/tank-backup/freesdn-config' }] },
     { id: 'webdav', name: 'WebDAV', description: 'Nextcloud, ownCloud, or any WebDAV endpoint.', icon: 'cloud', fields: [{ name: 'url', type: 'string', label: 'WebDAV URL', required: true }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: true }, { name: 'path', type: 'string', label: 'Remote folder', required: false }] },
   ],
@@ -4341,27 +4894,27 @@ export const demoBackupSchedules = [
   { id: 'b5000000-0000-4000-8000-000000000001', name: 'Nightly config snapshot', description: 'Secret-free .fsdn snapshot of every site, kept for 30 days on the appliance volume.', cron_expression: '0 2 * * *', timezone: 'America/Chicago', backup_type: 'full', site_id: null, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', is_encrypted: true, retention_days: 30, max_backups: 30, is_enabled: true, last_run_at: iso(750), next_run_at: iso(-690), created_at: iso(60 * 24 * 26), device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true },
   { id: 'b5000000-0000-4000-8000-000000000002', name: 'Weekly offsite vault', description: 'Passphrase-sealed .fsdnvault including credentials, pushed to object storage.', cron_expression: '0 3 * * 0', timezone: 'America/Chicago', backup_type: 'full', site_id: null, storage_type: 's3', storage_location_id: 'c0000000-0000-4000-8000-000000000003', is_encrypted: true, retention_days: 180, max_backups: 26, is_enabled: true, last_run_at: iso(4290), next_run_at: iso(-5790), created_at: iso(60 * 24 * 24), device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true },
   { id: 'b5000000-0000-4000-8000-000000000003', name: 'HQ switch + AP configs', description: 'Device-config only, every six hours, for fast single-device rollback.', cron_expression: '0 */6 * * *', timezone: 'America/Chicago', backup_type: 'device_config', site_id: demoIds.hq, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', is_encrypted: false, retention_days: 14, max_backups: 56, is_enabled: true, last_run_at: iso(150), next_run_at: iso(-210), created_at: iso(60 * 24 * 20), device_ids: ['dev-sw-core', 'dev-ap-lobby'], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false },
-  { id: 'b5000000-0000-4000-8000-000000000004', name: 'Branch device configs', description: 'Paused while the branch is being re-cabled — resume after the cutover.', cron_expression: '0 4 * * *', timezone: 'America/Denver', backup_type: 'site_config', site_id: demoIds.branch, storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', is_encrypted: true, retention_days: 30, max_backups: 30, is_enabled: false, last_run_at: iso(2870), next_run_at: null, created_at: iso(60 * 24 * 18), device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false },
+  { id: 'b5000000-0000-4000-8000-000000000004', name: 'Branch device configs', description: 'Paused while the branch is being re-cabled; resume after the cutover.', cron_expression: '0 4 * * *', timezone: 'America/Denver', backup_type: 'site_config', site_id: demoIds.branch, storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', is_encrypted: true, retention_days: 30, max_backups: 30, is_enabled: false, last_run_at: iso(2870), next_run_at: null, created_at: iso(60 * 24 * 18), device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false },
 ];
 
 export const demoBackups = [
-  { id: 'b0000000-0000-4000-8000-000000000001', name: 'Nightly config snapshot 2026-06-07', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(750), completed_at: iso(748), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/nightly-2026-06-07.fsdn', file_size: 231_735_296, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-43_200), error_message: null, created_at: iso(750), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
-  { id: 'b0000000-0000-4000-8000-000000000002', name: 'Nightly config snapshot 2026-06-06', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(2190), completed_at: iso(2188), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/nightly-2026-06-06.fsdn', file_size: 229_638_144, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-41_760), error_message: null, created_at: iso(2190), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
-  { id: 'b0000000-0000-4000-8000-000000000003', name: 'Nightly config snapshot 2026-06-05', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(3630), completed_at: iso(3627), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/nightly-2026-06-05.fsdn', file_size: 227_540_992, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-40_320), error_message: null, created_at: iso(3630), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
-  { id: 'b0000000-0000-4000-8000-000000000004', name: 'Nightly config snapshot 2026-06-04', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(5070), completed_at: iso(5068), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/nightly-2026-06-04.fsdn', file_size: 224_395_264, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-38_880), error_message: null, created_at: iso(5070), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
-  { id: 'b0000000-0000-4000-8000-000000000005', name: 'Nightly config snapshot 2026-06-03', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(6510), completed_at: iso(6507), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/nightly-2026-06-03.fsdn', file_size: 222_298_112, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-37_440), error_message: null, created_at: iso(6510), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
-  { id: 'b0000000-0000-4000-8000-000000000006', name: 'Nightly config snapshot 2026-06-02', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(7950), completed_at: iso(7948), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/nightly-2026-06-02.fsdn', file_size: 219_152_384, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-36_000), error_message: null, created_at: iso(7950), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
-  { id: 'b0000000-0000-4000-8000-000000000007', name: 'Weekly offsite vault 2026-06-07', description: 'Passphrase-sealed .fsdnvault including credential material', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(4290), completed_at: iso(4272), storage_type: 's3', storage_location_id: 'c0000000-0000-4000-8000-000000000003', storage_path: 's3://freesdn-backups/controllers/hq/vault-2026-06-07.fsdnvault', file_size: 1_186_988_032, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 180, expires_at: iso(-255_000), error_message: null, created_at: iso(4290), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000002' },
-  { id: 'b0000000-0000-4000-8000-000000000008', name: 'Weekly offsite vault 2026-05-31', description: 'Passphrase-sealed .fsdnvault including credential material', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(14_370), completed_at: iso(14_351), storage_type: 's3', storage_location_id: 'c0000000-0000-4000-8000-000000000003', storage_path: 's3://freesdn-backups/controllers/hq/vault-2026-05-31.fsdnvault', file_size: 1_172_307_968, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 180, expires_at: iso(-244_920), error_message: null, created_at: iso(14_370), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000002' },
-  { id: 'b0000000-0000-4000-8000-000000000009', name: 'Weekly offsite vault 2026-05-24', description: 'Passphrase-sealed .fsdnvault including credential material', backup_type: 'full', status: 'failed', progress: 42, started_at: iso(24_450), completed_at: iso(24_446), storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', storage_path: null, file_size: null, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 180, expires_at: null, error_message: 'Upload aborted: the DR host presented a different SSH host key than the one recorded when the destination was enrolled. Re-verify the fingerprint in Storage Locations, then re-run this backup.', created_at: iso(24_450), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000002' },
+  { id: 'b0000000-0000-4000-8000-000000000001', name: atText('Nightly config snapshot 2026-06-07'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(750), completed_at: iso(748), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/nightly-2026-06-07.fsdn'), file_size: 231_735_296, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-43_200), error_message: null, created_at: iso(750), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000002', name: atText('Nightly config snapshot 2026-06-06'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(2190), completed_at: iso(2188), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/nightly-2026-06-06.fsdn'), file_size: 229_638_144, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-41_760), error_message: null, created_at: iso(2190), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000003', name: atText('Nightly config snapshot 2026-06-05'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(3630), completed_at: iso(3627), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/nightly-2026-06-05.fsdn'), file_size: 227_540_992, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-40_320), error_message: null, created_at: iso(3630), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000004', name: atText('Nightly config snapshot 2026-06-04'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(5070), completed_at: iso(5068), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/nightly-2026-06-04.fsdn'), file_size: 224_395_264, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-38_880), error_message: null, created_at: iso(5070), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000005', name: atText('Nightly config snapshot 2026-06-03'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(6510), completed_at: iso(6507), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/nightly-2026-06-03.fsdn'), file_size: 222_298_112, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-37_440), error_message: null, created_at: iso(6510), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000006', name: atText('Nightly config snapshot 2026-06-02'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(7950), completed_at: iso(7948), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/nightly-2026-06-02.fsdn'), file_size: 219_152_384, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-36_000), error_message: null, created_at: iso(7950), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000007', name: atText('Weekly offsite vault 2026-06-07'), description: 'Passphrase-sealed .fsdnvault including credential material', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(4290), completed_at: iso(4272), storage_type: 's3', storage_location_id: 'c0000000-0000-4000-8000-000000000003', storage_path: atText('s3://freesdn-backups/controllers/hq/vault-2026-06-07.fsdnvault'), file_size: 1_186_988_032, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 180, expires_at: iso(-255_000), error_message: null, created_at: iso(4290), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000002' },
+  { id: 'b0000000-0000-4000-8000-000000000008', name: atText('Weekly offsite vault 2026-05-31'), description: 'Passphrase-sealed .fsdnvault including credential material', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(14_370), completed_at: iso(14_351), storage_type: 's3', storage_location_id: 'c0000000-0000-4000-8000-000000000003', storage_path: atText('s3://freesdn-backups/controllers/hq/vault-2026-05-31.fsdnvault'), file_size: 1_172_307_968, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 180, expires_at: iso(-244_920), error_message: null, created_at: iso(14_370), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000002' },
+  { id: 'b0000000-0000-4000-8000-000000000009', name: atText('Weekly offsite vault 2026-05-24'), description: 'Passphrase-sealed .fsdnvault including credential material', backup_type: 'full', status: 'failed', progress: 42, started_at: iso(24_450), completed_at: iso(24_446), storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', storage_path: null, file_size: null, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 180, expires_at: null, error_message: 'Upload aborted: the DR host presented a different SSH host key than the one recorded when the destination was enrolled. Re-verify the fingerprint in Storage Locations, then re-run this backup.', created_at: iso(24_450), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000002' },
   { id: 'b0000000-0000-4000-8000-000000000010', name: 'HQ device configs 12:00', description: 'Six-hourly device-config capture for HQ Campus', backup_type: 'device_config', status: 'completed', progress: 100, started_at: iso(150), completed_at: iso(150), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/hq-devices-1200.fsdn', file_size: 3_842_048, site_id: demoIds.hq, device_ids: ['dev-sw-core', 'dev-ap-lobby', 'dev-fw-hq'], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: false, retention_days: 14, expires_at: iso(-20_010), error_message: null, created_at: iso(150), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000003' },
   { id: 'b0000000-0000-4000-8000-000000000011', name: 'HQ device configs 06:00', description: 'Six-hourly device-config capture for HQ Campus', backup_type: 'device_config', status: 'completed', progress: 100, started_at: iso(510), completed_at: iso(510), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/hq-devices-0600.fsdn', file_size: 3_838_976, site_id: demoIds.hq, device_ids: ['dev-sw-core', 'dev-ap-lobby', 'dev-fw-hq'], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: false, retention_days: 14, expires_at: iso(-19_650), error_message: null, created_at: iso(510), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000003' },
   { id: 'b0000000-0000-4000-8000-000000000012', name: 'Pre-VLAN-40-rollout snapshot', description: 'Manual safety copy taken before pushing the camera VLAN to the branch', backup_type: 'site_config', status: 'completed', progress: 100, started_at: iso(1_710), completed_at: iso(1_709), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/pre-vlan40.fsdn', file_size: 42_614_784, site_id: demoIds.branch, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: false, retention_days: 90, expires_at: iso(-127_890), error_message: null, created_at: iso(1_710), created_by_id: demoUser.id, schedule_id: null },
   { id: 'b0000000-0000-4000-8000-000000000013', name: 'Datacenter site config', description: 'Manual export before the Proxmox 8.3.5 maintenance window', backup_type: 'site_config', status: 'completed', progress: 100, started_at: iso(2_940), completed_at: iso(2_938), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/dc-site-config.fsdn', file_size: 61_857_792, site_id: demoIds.dc, device_ids: [], include_devices: true, include_vlans: true, include_ssids: false, include_users: false, include_automation: true, is_encrypted: false, retention_days: 90, expires_at: iso(-126_660), error_message: null, created_at: iso(2_940), created_by_id: demoUser.id, schedule_id: null },
-  { id: 'b0000000-0000-4000-8000-000000000014', name: 'Pre-restore rollback slot', description: 'Captured automatically before restoring "Pre-VLAN-40-rollout snapshot"', backup_type: 'rollback_slot', status: 'completed', progress: 100, started_at: iso(1_640), completed_at: iso(1_639), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/rollback-2026-06-06.fsdn', file_size: 44_040_192, site_id: demoIds.branch, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-41_560), error_message: null, created_at: iso(1_640), created_by_id: null, schedule_id: null, rollback_for_restore_job_id: 'd0000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000014', name: 'Pre-restore rollback slot', description: 'Captured automatically before restoring "Pre-VLAN-40-rollout snapshot"', backup_type: 'rollback_slot', status: 'completed', progress: 100, started_at: iso(1_640), completed_at: iso(1_639), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: atText('freesdn/2026/06/rollback-2026-06-06.fsdn'), file_size: 44_040_192, site_id: demoIds.branch, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-41_560), error_message: null, created_at: iso(1_640), created_by_id: null, schedule_id: null, rollback_for_restore_job_id: 'd0000000-0000-4000-8000-000000000001' },
   { id: 'b0000000-0000-4000-8000-000000000015', name: 'Ad-hoc export before adapter upgrade', description: 'Taken by the on-call engineer before bumping the Omada adapter', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(9_390), completed_at: iso(9_387), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: 'freesdn/2026/06/pre-adapter-upgrade.fsdn', file_size: 216_006_656, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: false, retention_days: 30, expires_at: iso(-33_810), error_message: null, created_at: iso(9_390), created_by_id: demoUser.id, schedule_id: null },
-  { id: 'b0000000-0000-4000-8000-000000000016', name: 'Branch site config 2026-05-30', description: 'Last successful run of the now-paused branch schedule', backup_type: 'site_config', status: 'completed', progress: 100, started_at: iso(2_870), completed_at: iso(2_868), storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', storage_path: '/srv/backups/freesdn/branch-2026-05-30.fsdn', file_size: 38_797_312, site_id: demoIds.branch, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: true, retention_days: 30, expires_at: iso(-40_330), error_message: null, created_at: iso(2_870), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000004' },
-  { id: 'b0000000-0000-4000-8000-000000000017', name: 'Nightly config snapshot 2026-06-08', description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'in_progress', progress: 62, started_at: iso(3), completed_at: null, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: null, file_size: null, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: null, error_message: null, created_at: iso(3), created_by_id: demoUser.id, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
+  { id: 'b0000000-0000-4000-8000-000000000016', name: atText('Branch site config 2026-05-30'), description: 'Last successful run of the now-paused branch schedule', backup_type: 'site_config', status: 'completed', progress: 100, started_at: iso(2_870), completed_at: iso(2_868), storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', storage_path: atText('/srv/backups/freesdn/branch-2026-05-30.fsdn'), file_size: 38_797_312, site_id: demoIds.branch, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: true, retention_days: 30, expires_at: iso(-40_330), error_message: null, created_at: iso(2_870), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000004' },
+  { id: 'b0000000-0000-4000-8000-000000000017', name: atText('Nightly config snapshot 2026-06-08'), description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'in_progress', progress: 62, started_at: iso(3), completed_at: null, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: null, file_size: null, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: null, error_message: null, created_at: iso(3), created_by_id: demoUser.id, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
   { id: 'b0000000-0000-4000-8000-000000000018', name: 'Queued: HQ device configs 18:00', description: 'Waiting on the running nightly job to release the export lock', backup_type: 'device_config', status: 'pending', progress: 0, started_at: null, completed_at: null, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: null, file_size: null, site_id: demoIds.hq, device_ids: ['dev-sw-core', 'dev-ap-lobby', 'dev-fw-hq'], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: false, retention_days: 14, expires_at: null, error_message: null, created_at: iso(1), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000003' },
 ];
 
@@ -4403,10 +4956,10 @@ export const demoRestoreJobs = [
 
 /** Staged device writes awaiting review in the Pending Changes drawer. */
 export const demoStagedChanges = [
-  { id: 'e0000000-0000-4000-8000-000000000001', organization_id: demoIds.org, site_id: demoIds.dc, controller_id: demoIds.truenas, omada_site_id: null, feature: 'storage.snapshot.create', operation: 'create', payload: { dataset: 'tank/projects', name: 'pre-migration-2026-06-07', recursive: true }, target_id: 'tank/projects', status: 'pending', created_at: iso(34), created_by: demoUser.email, applied_at: null, applied_response: null, failure_reason: null, notes: 'Requested before the projects share is re-tiered onto flash-vm.' },
+  { id: 'e0000000-0000-4000-8000-000000000001', organization_id: demoIds.org, site_id: demoIds.dc, controller_id: demoIds.truenas, omada_site_id: null, feature: 'storage.snapshot.create', operation: 'create', payload: { dataset: 'tank/projects', name: atText('pre-migration-2026-06-07'), recursive: true }, target_id: 'tank/projects', status: 'pending', created_at: iso(34), created_by: demoUser.email, applied_at: null, applied_response: null, failure_reason: null, notes: 'Requested before the projects share is re-tiered onto flash-vm.' },
   { id: 'e0000000-0000-4000-8000-000000000002', organization_id: demoIds.org, site_id: demoIds.dc, controller_id: demoIds.truenas, omada_site_id: null, feature: 'storage.pool.scrub', operation: 'create', payload: { pool: 'tank-backup' }, target_id: 'tank-backup', status: 'pending', created_at: iso(21), created_by: demoUser.email, applied_at: null, applied_response: null, failure_reason: null, notes: 'Manual scrub ahead of the quarterly integrity report.' },
   { id: 'e0000000-0000-4000-8000-000000000003', organization_id: demoIds.org, site_id: demoIds.dc, controller_id: demoIds.proxmox, omada_site_id: null, feature: 'proxmox.backup.prune', operation: 'create', payload: { node: 'pve-node-01', storage: 'pbs-dc', keep_last: 3, keep_daily: 7, keep_weekly: 4, keep_monthly: 3 }, target_id: 'pve-node-01:pbs-dc', status: 'pending', created_at: iso(47), created_by: demoUser.email, applied_at: null, applied_response: null, failure_reason: null, notes: 'Reclaims 3 of 12 archives on pbs-dc. Review the preview before applying.' },
-  { id: 'e0000000-0000-4000-8000-000000000004', organization_id: demoIds.org, site_id: demoIds.dc, controller_id: demoIds.proxmox, omada_site_id: null, feature: 'proxmox.backup.restore', operation: 'create', payload: { node: 'pve-node-03', vm_type: 'qemu', archive: 'pbs-dc:backup/vm/150/2026-05-31T05:02:11Z', vmid: 150, storage: 'local-zfs', start: false, unique: false }, target_id: '150', status: 'discarded', created_at: iso(1_465), created_by: demoUser.email, applied_at: null, applied_response: null, failure_reason: null, notes: 'Discarded — the lab VM was rebuilt from the template instead.' },
+  { id: 'e0000000-0000-4000-8000-000000000004', organization_id: demoIds.org, site_id: demoIds.dc, controller_id: demoIds.proxmox, omada_site_id: null, feature: 'proxmox.backup.restore', operation: 'create', payload: { node: 'pve-node-03', vm_type: 'qemu', archive: atText('pbs-dc:backup/vm/150/2026-05-31T05:02:11Z'), vmid: 150, storage: 'local-zfs', start: false, unique: false }, target_id: '150', status: 'discarded', created_at: iso(1_465), created_by: demoUser.email, applied_at: null, applied_response: null, failure_reason: null, notes: 'Discarded: the lab VM was rebuilt from the template instead.' },
 ];
 
 // ==== demo fleet: Dashboard, alerts, analytics, security audit, notifications (the first screens a visitor sees) ====
@@ -4419,15 +4972,10 @@ export const demoStagedChanges = [
 //  the old hand-copied counts did ("0/8 Online" with seven devices up).
 // ═══════════════════════════════════════════════════════════════════════════
 
-// The `iso()` helper at the top of this file is pinned to a HARD-CODED `now`
-// (`new Date('2026-06-07T14:30:00Z')`). Anything stamped with it renders as
-// "3 months ago" on a live demo -- a "firing" alert dated last quarter reads
-// as a dead product. These fixtures therefore carry their own clock, which
-// moves. If `now` above is ever changed to `new Date()`, `iso` and `demoIso`
-// become the same function and this pair can be deleted.
-export const demoNow = new Date();
-export const demoIso = (minutesAgo = 0) =>
-  new Date(demoNow.getTime() - minutesAgo * 60_000).toISOString();
+// One clock for the whole demo: `now` at the top of this file is the real
+// clock, so these are the same instant and helper (kept for their importers).
+export const demoNow = now;
+export const demoIso = iso;
 
 // `devices` is a heterogeneous array literal -- a switch carries `ports_up`,
 // an access point carries `connected_clients` -- so TypeScript infers its
@@ -4667,7 +5215,7 @@ export const alerts = [
     source: 'Branch Office WAN',
     metric_name: 'wan.latency.rtt_ms',
     metric_value: { value: 168, threshold: 60, unit: 'ms' },
-    details: { probe_target: 'site-probe.freesdn.local', samples: 60, jitter_ms: 22, packet_loss_percent: 0.9 },
+    details: { probe_target: 'site-probe.example.com', samples: 60, jitter_ms: 22, packet_loss_percent: 0.9 },
     tags: ['wan', 'branch', 'sla'],
     occurrence_count: 5,
     notifications_sent: 1,
@@ -4727,7 +5275,7 @@ export const alerts = [
     source: 'Branch nightly config backup',
     metric_name: 'backup.job.result',
     metric_value: { value: 'failed', attempts: 3 },
-    details: { job: 'branch-config-nightly', target: 'sftp://backup.freesdn.local/branch', error: 'connection refused', devices_covered: 19 },
+    details: { job: 'branch-config-nightly', target: 'sftp://backup.example.com/branch', error: 'connection refused', devices_covered: 19 },
     tags: ['backup', 'branch'],
     occurrence_count: 1,
     notifications_sent: 2,
@@ -5019,9 +5567,9 @@ export const alertInstances = alerts.map((a) => ({
 // ─── Alert rules that plausibly produced those alerts ──────────────────────
 
 export const demoRuleChannels = {
-  emailInApp: { email: { enabled: true, recipients: ['netops@freesdn.local'] }, in_app: { enabled: true } },
+  emailInApp: { email: { enabled: true, recipients: ['netops@example.com'] }, in_app: { enabled: true } },
   emailSlackInApp: {
-    email: { enabled: true, recipients: ['netops@freesdn.local'] },
+    email: { enabled: true, recipients: ['netops@example.com'] },
     slack: { enabled: true, channel: '#netops-alerts' },
     in_app: { enabled: true },
   },
@@ -5109,7 +5657,7 @@ export const incidents = [
     root_cause: null as string | null,
     resolution_notes: null as string | null,
     tags: ['wan', 'branch'],
-    context: { probe_target: 'site-probe.freesdn.local', peak_rtt_ms: 168, loss_percent: 0.9 },
+    context: { probe_target: 'site-probe.example.com', peak_rtt_ms: 168, loss_percent: 0.9 },
     created_at: demoIso(18),
     updated_at: demoIso(3),
   },
@@ -5281,15 +5829,14 @@ export const incidentEvents: Record<string, Array<Record<string, unknown>>> = {
     { id: 'f1a00001-0000-4000-8000-000000000003', event_id: 'evt-wan-0003', matched_pattern: 'network.wan.latency', added_at: demoIso(12), event_type: 'network.wan.latency', event_category: 'network', event_timestamp: demoIso(12), event_payload: { rtt_ms: 168, site: 'Branch Office' } },
   ],
   'e07a4c39-52b6-4d81-a4f0-000000000002': [
-    { id: 'f1a00002-0000-4000-8000-000000000001', event_id: 'evt-auth-0011', matched_pattern: 'auth.login.failed', added_at: demoIso(52), event_type: 'auth.login.failed', event_category: 'security', event_timestamp: demoIso(52), event_payload: { source_ip: '198.51.100.42', account: 'priya@freesdn.local' } },
-    { id: 'f1a00002-0000-4000-8000-000000000002', event_id: 'evt-auth-0012', matched_pattern: 'auth.login.failed', added_at: demoIso(51), event_type: 'auth.login.failed', event_category: 'security', event_timestamp: demoIso(51), event_payload: { source_ip: '198.51.100.42', account: 'riley@freesdn.local' } },
+    { id: 'f1a00002-0000-4000-8000-000000000001', event_id: 'evt-auth-0011', matched_pattern: 'auth.login.failed', added_at: demoIso(52), event_type: 'auth.login.failed', event_category: 'security', event_timestamp: demoIso(52), event_payload: { source_ip: '198.51.100.42', account: 'priya@example.com' } },
+    { id: 'f1a00002-0000-4000-8000-000000000002', event_id: 'evt-auth-0012', matched_pattern: 'auth.login.failed', added_at: demoIso(51), event_type: 'auth.login.failed', event_category: 'security', event_timestamp: demoIso(51), event_payload: { source_ip: '198.51.100.42', account: 'riley@example.com' } },
     { id: 'f1a00002-0000-4000-8000-000000000003', event_id: 'evt-auth-0013', matched_pattern: 'auth.ip.blocked', added_at: demoIso(46), event_type: 'auth.ip.blocked', event_category: 'security', event_timestamp: demoIso(46), event_payload: { source_ip: '198.51.100.42', duration_minutes: 60 } },
   ],
 };
 
 // ─── Security audit ────────────────────────────────────────────────────────
-// One array serves three endpoints with three historical shapes:
-//   /security/events        → severity + outcome  (SecurityAuditPage)
+// One array serves two endpoints with two historical shapes:
 //   /audit/security-events  → risk_score + success (SecurityPage)
 //   /audit/security         → the same, for the unified /alerts console
 // Addresses are RFC 5737 documentation space or the demo's own RFC 1918
@@ -5297,21 +5844,21 @@ export const incidentEvents: Record<string, Array<Record<string, unknown>>> = {
 
 export const securityEvents = [
   ['000000000001', 4, 'login_success', 'low', 'success', true, 3, demoUser.email, '10.10.20.31', 'session', 'authenticate', { method: 'password', mfa: false, user_agent: 'Firefox 141 / Linux' }],
-  ['000000000002', 9, 'permission_denied', 'medium', 'blocked', false, 55, 'priya@freesdn.local', '10.10.20.58', 'firewall_rule', 'delete', { path: '/api/v1/firewall/rules/3f2a', required_role: 'org_admin', held_role: 'operator' }],
-  ['000000000003', 22, 'api_access', 'low', 'success', true, 8, 'automation@freesdn.local', '10.20.10.44', 'api_key', 'read', { scope: 'devices:read', calls: 42, key_label: 'nms-worker' }],
-  ['000000000004', 46, 'account_locked', 'high', 'blocked', false, 78, 'riley@freesdn.local', '198.51.100.42', 'user', 'lock', { reason: 'five failed attempts in six minutes', unlock_after_minutes: 30 }],
-  ['000000000005', 49, 'brute_force_attempt', 'critical', 'blocked', false, 88, 'riley@freesdn.local', '198.51.100.42', 'session', 'authenticate', { attempts: 14, accounts_targeted: 3, blocked: true }],
-  ['000000000006', 51, 'login_failed', 'medium', 'failure', false, 45, 'priya@freesdn.local', '198.51.100.42', 'session', 'authenticate', { method: 'password', failure: 'invalid_credentials' }],
-  ['000000000007', 52, 'login_failed', 'medium', 'failure', false, 45, 'demo@freesdn.local', '198.51.100.42', 'session', 'authenticate', { method: 'password', failure: 'invalid_credentials' }],
-  ['000000000008', 88, 'mfa_enabled', 'low', 'success', true, 2, 'priya@freesdn.local', '10.10.20.58', 'user', 'update', { factor: 'totp' }],
+  ['000000000002', 9, 'permission_denied', 'medium', 'blocked', false, 55, 'priya@example.com', '10.10.20.58', 'firewall_rule', 'delete', { path: '/api/v1/firewall/rules/3f2a', required_role: 'org_admin', held_role: 'operator' }],
+  ['000000000003', 22, 'api_access', 'low', 'success', true, 8, 'automation@example.com', '10.20.10.44', 'api_key', 'read', { scope: 'devices:read', calls: 42, key_label: 'nms-worker' }],
+  ['000000000004', 46, 'account_locked', 'high', 'blocked', false, 78, 'riley@example.com', '198.51.100.42', 'user', 'lock', { reason: 'five failed attempts in six minutes', unlock_after_minutes: 30 }],
+  ['000000000005', 49, 'brute_force_attempt', 'critical', 'blocked', false, 88, 'riley@example.com', '198.51.100.42', 'session', 'authenticate', { attempts: 14, accounts_targeted: 3, blocked: true }],
+  ['000000000006', 51, 'login_failed', 'medium', 'failure', false, 45, 'priya@example.com', '198.51.100.42', 'session', 'authenticate', { method: 'password', failure: 'invalid_credentials' }],
+  ['000000000007', 52, 'login_failed', 'medium', 'failure', false, 45, 'demo@example.com', '198.51.100.42', 'session', 'authenticate', { method: 'password', failure: 'invalid_credentials' }],
+  ['000000000008', 88, 'mfa_enabled', 'low', 'success', true, 2, 'priya@example.com', '10.10.20.58', 'user', 'update', { factor: 'totp' }],
   ['000000000009', 141, 'data_export', 'medium', 'success', true, 38, demoUser.email, '10.10.20.31', 'audit_log', 'export', { format: 'csv', rows: 4_812, range_hours: 24 }],
-  ['000000000010', 198, 'permission_change', 'high', 'success', true, 64, demoUser.email, '10.10.20.31', 'user', 'update', { target: 'riley@freesdn.local', from_role: 'operator', to_role: 'network_admin' }],
-  ['000000000011', 244, 'login_success', 'low', 'success', true, 3, 'riley@freesdn.local', '10.30.20.14', 'session', 'authenticate', { method: 'oidc', provider: 'demo-idp', mfa: true }],
-  ['000000000012', 312, 'suspicious_activity', 'high', 'blocked', false, 71, 'automation@freesdn.local', '203.0.113.77', 'api_key', 'read', { reason: 'API key used from an address outside its allow-list', allowed: '10.0.0.0/8' }],
-  ['000000000013', 480, 'password_change', 'low', 'success', true, 6, 'priya@freesdn.local', '10.10.20.58', 'user', 'update', { self_service: true }],
-  ['000000000014', 626, 'user_created', 'medium', 'success', true, 22, demoUser.email, '10.10.20.31', 'user', 'create', { new_user: 'contractor-audit@freesdn.local', role: 'viewer', expires_in_days: 14 }],
-  ['000000000015', 918, 'logout', 'low', 'success', true, 1, 'riley@freesdn.local', '10.30.20.14', 'session', 'terminate', { reason: 'user_initiated' }],
-  ['000000000016', 1_204, 'account_unlocked', 'medium', 'success', true, 18, demoUser.email, '10.10.20.31', 'user', 'update', { target: 'riley@freesdn.local' }],
+  ['000000000010', 198, 'permission_change', 'high', 'success', true, 64, demoUser.email, '10.10.20.31', 'user', 'update', { target: 'riley@example.com', from_role: 'operator', to_role: 'network_admin' }],
+  ['000000000011', 244, 'login_success', 'low', 'success', true, 3, 'riley@example.com', '10.30.20.14', 'session', 'authenticate', { method: 'oidc', provider: 'demo-idp', mfa: true }],
+  ['000000000012', 312, 'suspicious_activity', 'high', 'blocked', false, 71, 'automation@example.com', '203.0.113.77', 'api_key', 'read', { reason: 'API key used from an address outside its allow-list', allowed: '10.0.0.0/8' }],
+  ['000000000013', 480, 'password_change', 'low', 'success', true, 6, 'priya@example.com', '10.10.20.58', 'user', 'update', { self_service: true }],
+  ['000000000014', 626, 'user_created', 'medium', 'success', true, 22, demoUser.email, '10.10.20.31', 'user', 'create', { new_user: 'contractor-audit@example.com', role: 'viewer', expires_in_days: 14 }],
+  ['000000000015', 918, 'logout', 'low', 'success', true, 1, 'riley@example.com', '10.30.20.14', 'session', 'terminate', { reason: 'user_initiated' }],
+  ['000000000016', 1_204, 'account_unlocked', 'medium', 'success', true, 18, demoUser.email, '10.10.20.31', 'user', 'update', { target: 'riley@example.com' }],
 ].map((row) => {
   const [suffix, minutesAgo, eventType, severity, outcome, success, riskScore, userEmail, ip, resourceType, action, details] = row as [
     string, number, string, string, string, boolean, number, string, string, string, string, Record<string, unknown>,
@@ -5374,47 +5921,30 @@ export const securityAnomalies = [
   },
 ];
 
-export const securityEventTypes = [
-  { event_type: 'login_success', label: 'Successful sign-in', category: 'authentication', default_severity: 'low' },
-  { event_type: 'login_failed', label: 'Failed sign-in', category: 'authentication', default_severity: 'medium' },
-  { event_type: 'logout', label: 'Sign-out', category: 'authentication', default_severity: 'low' },
-  { event_type: 'brute_force_attempt', label: 'Brute-force attempt', category: 'authentication', default_severity: 'critical' },
-  { event_type: 'account_locked', label: 'Account locked', category: 'authentication', default_severity: 'high' },
-  { event_type: 'account_unlocked', label: 'Account unlocked', category: 'authentication', default_severity: 'medium' },
-  { event_type: 'mfa_enabled', label: 'MFA enabled', category: 'authentication', default_severity: 'low' },
-  { event_type: 'password_change', label: 'Password changed', category: 'authentication', default_severity: 'low' },
-  { event_type: 'permission_denied', label: 'Permission denied', category: 'authorization', default_severity: 'medium' },
-  { event_type: 'permission_change', label: 'Role or permission changed', category: 'authorization', default_severity: 'high' },
-  { event_type: 'user_created', label: 'User created', category: 'administration', default_severity: 'medium' },
-  { event_type: 'api_access', label: 'API key access', category: 'api', default_severity: 'low' },
-  { event_type: 'data_export', label: 'Data export', category: 'data', default_severity: 'medium' },
-  { event_type: 'suspicious_activity', label: 'Suspicious activity', category: 'detection', default_severity: 'high' },
-];
-
 // ─── Audit trail ───────────────────────────────────────────────────────────
 // Who did what, including the staged-change approvals that are the product's
 // central safety mechanism: nothing reaches a device without one.
 
 export const auditLogs = [
   ['0000000001', 6, 'Demo Admin', demoUser.email, '10.10.20.31', 'staged_change.apply', 'staged_change', 'VLAN 60 "Guest-IoT" → Omada OC300 - HQ', 'success', { staged_change_id: 'chg-4821', approved_by: 'Riley Nakamura', devices: 4, force: false }],
-  ['0000000002', 11, 'Riley Nakamura', 'riley@freesdn.local', '10.10.20.58', 'staged_change.approve', 'staged_change', 'VLAN 60 "Guest-IoT" → Omada OC300 - HQ', 'success', { staged_change_id: 'chg-4821', diff_lines: 12 }],
+  ['0000000002', 11, 'Riley Nakamura', 'riley@example.com', '10.10.20.58', 'staged_change.approve', 'staged_change', 'VLAN 60 "Guest-IoT" → Omada OC300 - HQ', 'success', { staged_change_id: 'chg-4821', diff_lines: 12 }],
   ['0000000003', 24, 'Demo Admin', demoUser.email, '10.10.20.31', 'vlan.create', 'vlan', 'VLAN 60 · Guest-IoT', 'success', { vlan_id: 60, site: 'HQ Campus', subnet: '10.10.60.0/24', staged: true }],
-  ['0000000004', 38, 'Riley Nakamura', 'riley@freesdn.local', '10.10.20.58', 'device.config.update', 'device', 'HQ-IDF2-SW-02', 'success', { port: '14', changes: { poe_enabled: [false, true], description: ['', 'Floor 2 AP'] } }],
-  ['0000000005', 52, 'FreeSDN Automation', 'automation@freesdn.local', '10.20.10.44', 'alert.acknowledge', 'alert', 'Nightly configuration backup failed', 'success', { alert_id: 'b4f2a1e0-1c73-4a58-9d21-000000000004', rule: 'Backup job failure' }],
-  ['0000000006', 61, 'Priya Raman', 'priya@freesdn.local', '10.10.20.58', 'staged_change.reject', 'staged_change', 'Firewall rule "Allow-RDP-Any" → OPNsense HA Pair', 'success', { staged_change_id: 'chg-4817', reason: 'Any/any RDP from WAN; needs a source restriction.' }],
-  ['0000000007', 88, 'Demo Admin', demoUser.email, '10.10.20.31', 'user.login', 'session', 'demo@freesdn.local', 'success', { method: 'password', mfa: false }],
-  ['0000000008', 96, 'Riley Nakamura', 'riley@freesdn.local', '10.10.20.58', 'wifi.update', 'wifi_network', 'Acme-Guest', 'success', { changes: { rate_limit_down: [5_000, 10_000] }, staged: true }],
-  ['0000000009', 134, 'Priya Raman', 'priya@freesdn.local', '10.10.20.58', 'credential.update', 'credential', 'Omada controller (HQ)', 'success', { rotated: true, vault_ref: 'cred-omada-hq' }],
-  ['0000000010', 152, 'Riley Nakamura', 'riley@freesdn.local', '10.10.20.58', 'staged_change.apply', 'staged_change', 'PoE port 14 disable → HQ-Core-SW-01', 'success', { staged_change_id: 'chg-4809', force: true, reason: 'PoE budget exhausted' }],
-  ['0000000011', 188, 'FreeSDN Automation', 'automation@freesdn.local', '10.20.10.44', 'backup.create', 'backup', 'HQ nightly config snapshot', 'success', { devices: 42, size_bytes: 842_000, duration_seconds: 74 }],
-  ['0000000012', 219, 'FreeSDN Automation', 'automation@freesdn.local', '10.20.10.44', 'backup.create', 'backup', 'Branch nightly config snapshot', 'failure', { devices: 19, error: 'sftp: connection refused', retries: 3 }],
+  ['0000000004', 38, 'Riley Nakamura', 'riley@example.com', '10.10.20.58', 'device.config.update', 'device', 'HQ-IDF2-SW-02', 'success', { port: '14', changes: { poe_enabled: [false, true], description: ['', 'Floor 2 AP'] } }],
+  ['0000000005', 52, 'FreeSDN Automation', 'automation@example.com', '10.20.10.44', 'alert.acknowledge', 'alert', 'Nightly configuration backup failed', 'success', { alert_id: 'b4f2a1e0-1c73-4a58-9d21-000000000004', rule: 'Backup job failure' }],
+  ['0000000006', 61, 'Priya Raman', 'priya@example.com', '10.10.20.58', 'staged_change.reject', 'staged_change', 'Firewall rule "Allow-RDP-Any" → OPNsense HA Pair', 'success', { staged_change_id: 'chg-4817', reason: 'Any/any RDP from WAN; needs a source restriction.' }],
+  ['0000000007', 88, 'Demo Admin', demoUser.email, '10.10.20.31', 'user.login', 'session', 'demo@example.com', 'success', { method: 'password', mfa: false }],
+  ['0000000008', 96, 'Riley Nakamura', 'riley@example.com', '10.10.20.58', 'wifi.update', 'wifi_network', 'Acme-Guest', 'success', { changes: { rate_limit_down: [5_000, 10_000] }, staged: true }],
+  ['0000000009', 134, 'Priya Raman', 'priya@example.com', '10.10.20.58', 'credential.update', 'credential', 'Omada controller (HQ)', 'success', { rotated: true, vault_ref: 'cred-omada-hq' }],
+  ['0000000010', 152, 'Riley Nakamura', 'riley@example.com', '10.10.20.58', 'staged_change.apply', 'staged_change', 'PoE port 14 disable → HQ-Core-SW-01', 'success', { staged_change_id: 'chg-4809', force: true, reason: 'PoE budget exhausted' }],
+  ['0000000011', 188, 'FreeSDN Automation', 'automation@example.com', '10.20.10.44', 'backup.create', 'backup', 'HQ nightly config snapshot', 'success', { devices: 42, size_bytes: 842_000, duration_seconds: 74 }],
+  ['0000000012', 219, 'FreeSDN Automation', 'automation@example.com', '10.20.10.44', 'backup.create', 'backup', 'Branch nightly config snapshot', 'failure', { devices: 19, error: 'sftp: connection refused', retries: 3 }],
   ['0000000013', 264, 'Demo Admin', demoUser.email, '10.10.20.31', 'firewall_rule.update', 'firewall_rule', 'Allow-Guest-DNS', 'success', { changes: { destination_port: ['53', '53,853'] }, staged: true }],
-  ['0000000014', 318, 'Priya Raman', 'priya@freesdn.local', '10.10.20.58', 'user.logout', 'session', 'priya@freesdn.local', 'success', { reason: 'user_initiated' }],
-  ['0000000015', 402, 'Demo Admin', demoUser.email, '10.10.20.31', 'user.update', 'user', 'riley@freesdn.local', 'success', { changes: { role: ['operator', 'network_admin'] } }],
-  ['0000000016', 478, 'Riley Nakamura', 'riley@freesdn.local', '10.30.20.14', 'device.reboot', 'device', 'Branch-U6-Pro-04', 'success', { staged_change_id: 'chg-4788', confirmed: true }],
-  ['0000000017', 604, 'FreeSDN Automation', 'automation@freesdn.local', '10.20.10.44', 'firmware.apply', 'device', '6 × EAP670 (HQ Campus)', 'success', { from: '1.0.13', to: '1.0.15', window: 'Tue 02:00-04:00' }],
+  ['0000000014', 318, 'Priya Raman', 'priya@example.com', '10.10.20.58', 'user.logout', 'session', 'priya@example.com', 'success', { reason: 'user_initiated' }],
+  ['0000000015', 402, 'Demo Admin', demoUser.email, '10.10.20.31', 'user.update', 'user', 'riley@example.com', 'success', { changes: { role: ['operator', 'network_admin'] } }],
+  ['0000000016', 478, 'Riley Nakamura', 'riley@example.com', '10.30.20.14', 'device.reboot', 'device', 'Branch-U6-Pro-04', 'success', { staged_change_id: 'chg-4788', confirmed: true }],
+  ['0000000017', 604, 'FreeSDN Automation', 'automation@example.com', '10.20.10.44', 'firmware.apply', 'device', '6 × EAP670 (HQ Campus)', 'success', { from: '1.0.13', to: '1.0.15', window: 'Tue 02:00-04:00' }],
   ['0000000018', 742, 'Demo Admin', demoUser.email, '10.10.20.31', 'site.update', 'site', 'Branch Office', 'success', { changes: { timezone: ['America/Chicago', 'America/Denver'] } }],
-  ['0000000019', 906, 'Priya Raman', 'priya@freesdn.local', '10.10.20.58', 'credential.delete', 'credential', 'Legacy pfSense (decommissioned)', 'success', { reason: 'appliance retired' }],
+  ['0000000019', 906, 'Priya Raman', 'priya@example.com', '10.10.20.58', 'credential.delete', 'credential', 'Legacy pfSense (decommissioned)', 'success', { reason: 'appliance retired' }],
   ['0000000020', 1_284, 'Demo Admin', demoUser.email, '10.10.20.31', 'alert_rule.create', 'alert_rule', 'Storage pool capacity', 'success', { severity: 'warning', threshold: 85 }],
 ].map((row) => {
   const [suffix, minutesAgo, actorName, actorEmail, ip, action, resourceType, resourceName, status, changes] = row as [
@@ -5423,7 +5953,7 @@ export const auditLogs = [
   return {
     id: `9d6b3f18-4e27-4a90-bc63-${suffix}`,
     timestamp: demoIso(minutesAgo),
-    actor_type: actorEmail === 'automation@freesdn.local' ? 'service' : 'user',
+    actor_type: actorEmail === 'automation@example.com' ? 'service' : 'user',
     actor_id: demoUser.id,
     actor_name: actorName,
     actor_email: actorEmail,
@@ -5452,18 +5982,18 @@ export const demoLogTemplates = [
   ['info', 'device', 'Controller sync finished for Omada OC300 - HQ', 12_480],
   ['debug', 'device', 'SNMP walk 1.3.6.1.2.1.2.2 completed on HQ-Core-SW-01', 318],
   ['warning', 'device', 'Adapter retry 1/3 after read timeout on Branch Office WAN probe', 8_000],
-  ['info', 'auth', 'Session refreshed for demo@freesdn.local', 22],
+  ['info', 'auth', 'Session refreshed for demo@example.com', 22],
   ['info', 'system', 'Celery queue "metrics" drained, depth 0', 4],
   ['error', 'device', 'HQ-Floor2-AP-03 unreachable after 6 consecutive polls', 8_000],
   ['info', 'config', 'Staged change chg-4821 applied to 4 devices', 2_940],
   ['debug', 'database', 'Connection pool checkout took 3 ms (pool 8/20)', 3],
-  ['info', 'user', 'Dashboard layout saved for demo@freesdn.local', 18],
+  ['info', 'user', 'Dashboard layout saved for demo@example.com', 18],
   ['warning', 'system', 'Metric ingest lagging by 42 s; backlog 1 380 samples', 120],
   ['critical', 'device', 'PoE budget exhausted on HQ-Core-SW-01; port 22 denied power', 60],
   ['info', 'api', 'POST /api/v1/alert-rules/evaluate completed', 1_240],
   ['info', 'device', 'Discovery scan found 3 new hosts at Branch Office', 245_000],
   ['error', 'api', 'Upstream controller returned 502 for GET /api/v2/sites', 8_100],
-  ['info', 'auth', 'OIDC token exchange succeeded for riley@freesdn.local', 210],
+  ['info', 'auth', 'OIDC token exchange succeeded for riley@example.com', 210],
 ];
 
 export const demoSystemLogs = Array.from({ length: 72 }, (_, i) => {
@@ -5472,7 +6002,7 @@ export const demoSystemLogs = Array.from({ length: 72 }, (_, i) => {
   ];
   const site = [demoIds.hq, demoIds.branch, demoIds.dc][i % 3];
   const siteName = ['HQ Campus', 'Branch Office', 'Datacenter'][i % 3];
-  const actorEmail = ['demo@freesdn.local', 'riley@freesdn.local', 'automation@freesdn.local'][i % 3];
+  const actorEmail = ['demo@example.com', 'riley@example.com', 'automation@example.com'][i % 3];
   return {
     id: `logent-${String(i + 1).padStart(4, '0')}`,
     timestamp: demoIso(3 + i * 7),
@@ -5540,7 +6070,7 @@ export const notificationProviders = [
     last_error: undefined,
     rate_limit_per_hour: 120,
     rate_limit_per_day: 600,
-    config_summary: { host: 'smtp.freesdn.local', port: 587, starttls: true, from_address: 'freesdn@freesdn.local' },
+    config_summary: { host: 'smtp.example.com', port: 587, starttls: true, from_address: 'freesdn@example.com' },
     created_at: demoIso(60 * 24 * 40),
     updated_at: demoIso(180),
   },
@@ -5572,7 +6102,7 @@ export const notificationProviders = [
     last_error: 'Last verification returned 503 from the automation host.',
     rate_limit_per_hour: 600,
     rate_limit_per_day: 5_000,
-    config_summary: { url: 'https://automation.freesdn.local/hooks/freesdn', method: 'POST', signed: true },
+    config_summary: { url: 'https://automation.example.com/hooks/freesdn', method: 'POST', signed: true },
     created_at: demoIso(60 * 24 * 21),
     updated_at: demoIso(1_440),
   },

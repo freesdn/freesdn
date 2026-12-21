@@ -2,13 +2,16 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Exercise real client → adapter boundaries, including swallowed exceptions."""
 
+import io
+import re
+
 import httpx
 import pytest
 
 from app.adapters.apply_context import apply_window
 from app.adapters.exceptions import AdapterOutcomeUnknownError
-from app.adapters.proxmox.adapter import ProxmoxAdapter
-from app.adapters.proxmox.client import ProxmoxClient, ProxmoxClientConfig
+from app.adapters.proxmox.adapter import CHANGED_SINCE_READ, ProxmoxAdapter
+from app.adapters.proxmox.client import ProxmoxApiError, ProxmoxClient, ProxmoxClientConfig
 from app.adapters.validation import validate_upid
 from app.services.adapter_staging import outcome_is_unknown
 
@@ -134,6 +137,69 @@ async def test_explicit_rejection_remains_failure_without_replay(status):
         await client._http.aclose()
 
 
+# What Proxmox answers a write whose digest is stale (lab PVE 9.3.1, 2026-12-08).
+DIGEST_REFUSAL = "detected modified configuration - file changed by other user? Try again.\n"
+
+
+@pytest.mark.asyncio
+async def test_a_stale_digest_is_a_definite_refusal_without_replay():
+    """Proxmox checks a write's digest under the configuration lock and refuses before
+    writing, with HTTP 500: FreeSDN reports it as refused, not as an unknown outcome."""
+    calls = []
+
+    def dispatch(request):
+        calls.append(request.method)
+        return httpx.Response(500, json={"data": None, "message": DIGEST_REFUSAL})
+
+    adapter, client = connected(dispatch)
+    guest = {"scope": "guest", "node": "pve1", "vm_type": "qemu", "vmid": 101}
+    try:
+        result = await adapter.apply_firewall_operation(
+            guest, "delete", {"digest": "a" * 40}, 0, force=True
+        )
+        assert not result.success and result.error == CHANGED_SINCE_READ
+        result = await adapter.resize_vm_disk(
+            "pve1", 101, "scsi0", "+1G", digest="a" * 40, force=True
+        )
+        assert not result.success and result.error == CHANGED_SINCE_READ
+        with pytest.raises(ProxmoxApiError) as caught:
+            await client.put("/nodes/pve1/qemu/101/config", data={"digest": "a" * 40}, force=True)
+        assert caught.value.digest_mismatch and caught.value.status_code == 500
+        assert calls == ["DELETE", "PUT", "PUT"]
+        assert client._circuit._failure_count == 0  # Proxmox answered: not a server fault
+    finally:
+        await client._http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,message",
+    [
+        (500, "got timeout\n"),
+        (500, "detected modified configuration\n"),
+        (500, "proxy: " + DIGEST_REFUSAL),
+        (502, DIGEST_REFUSAL),
+        (503, DIGEST_REFUSAL),
+    ],
+)
+async def test_other_server_errors_after_a_write_stay_unknown(status, message):
+    """Only Proxmox's own digest sentence on a 500 is a refusal; anything else after a
+    write may have been applied."""
+    calls = []
+
+    def dispatch(request):
+        calls.append(request.method)
+        return httpx.Response(status, json={"data": None, "message": message})
+
+    adapter, client = connected(dispatch)
+    try:
+        with pytest.raises(AdapterOutcomeUnknownError):
+            await adapter.start_vm("pve1", 101, force=True)
+        assert calls == ["POST"]
+    finally:
+        await client._http.aclose()
+
+
 @pytest.mark.asyncio
 async def test_null_data_is_a_valid_synchronous_acknowledgement():
     _, client = connected(lambda _request: httpx.Response(200, json={"data": None}))
@@ -187,6 +253,30 @@ async def test_task_status_rejects_wrong_provider_identity():
     )
     try:
         assert not (await adapter.get_task_status("pve1", UPID)).success
+    finally:
+        await client._http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_verified_upload_sends_its_fields_in_pveproxys_order():
+    """pveproxy parses an upload's fields in a fixed order (content, checksum-algorithm,
+    checksum, then the file); with checksum first it answered a bare 400 and no verified
+    upload reached a real Proxmox (lab PVE 9.3.1)."""
+    sent = []
+
+    def dispatch(request):
+        sent.append(request)
+        return httpx.Response(200, json={"data": UPID.replace("qmstart:101", "imgcopy:")})
+
+    adapter, client = connected(dispatch)
+    try:
+        result = await adapter.upload_verified_storage_file(
+            "pve1", "local", "x.iso", "iso", io.BytesIO(b"iso"), "a" * 64, force=True
+        )
+        assert result.success
+        body = sent[0].read()
+        names = re.findall(rb'Content-Disposition: form-data; name="([^"]+)"', body)
+        assert names == [b"content", b"checksum-algorithm", b"checksum", b"filename"]
     finally:
         await client._http.aclose()
 

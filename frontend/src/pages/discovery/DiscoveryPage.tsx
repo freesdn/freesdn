@@ -18,6 +18,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -43,6 +44,7 @@ import {
   Search,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
@@ -74,10 +76,11 @@ import { useWebSocket } from '@/hooks/useWebSocket';
 import { useWebSocketStore } from '@/stores';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { textMatches } from '@/lib/search';
 import { PageHeader } from '@/components/layout';
 import { EmptyState } from '@/components/ui/empty-state';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
-import { TypeBadge } from '@/components/ui/type-badge';
+import { TypeBadge, typeTone } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
 
 // Sub-components
@@ -93,6 +96,9 @@ import {
 import type { DiscoveredDevice } from '@/components/discovery/DiscoveredDeviceCard';
 import { AgentDiscoveriesTab } from '@/components/discovery/AgentDiscoveriesTab';
 import { TopologyDiscoveryTab } from '@/components/discovery/TopologyDiscoveryTab';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
+import { useViewPreference } from '@/hooks/useViewPreference';
 
 // ─────────────────────────────────────────────────────────────────────
 // Types
@@ -137,18 +143,6 @@ interface SiteItem {
 
 type DiscoveryTab = 'network' | 'controllers' | 'agent' | 'discovered' | 'topology';
 
-const VENDOR_COLORS: Record<string, string> = {
-  'tp-link': 'bg-teal-500/10 text-teal-500 border-teal-500/20',
-  hikvision: 'bg-red-500/10 text-red-500 border-red-500/20',
-  mikrotik: 'bg-sky-500/10 text-sky-500 border-sky-500/20',
-  ubiquiti: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
-  cisco: 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20',
-  dahua: 'bg-orange-500/10 text-orange-500 border-orange-500/20',
-  fortinet: 'bg-red-600/10 text-red-600 border-red-600/20',
-  grandstream: 'bg-purple-500/10 text-purple-500 border-purple-500/20',
-  netgate: 'bg-blue-600/10 text-blue-600 border-blue-600/20',
-  deciso: 'bg-orange-600/10 text-orange-600 border-orange-600/20',
-};
 
 // ─────────────────────────────────────────────────────────────────────
 // Helpers: convert API device shape → component device shape
@@ -231,7 +225,7 @@ export default function DiscoveryPage() {
 
   // ── Wizard / View State ──
   const [wizardOpen, setWizardOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [viewMode, setViewMode] = useViewPreference('discovery', 'grid', ['grid', 'list'] as const);
   const [searchQuery, setSearchQuery] = useState('');
   const [controllerSearch, setControllerSearch] = useState('');
 
@@ -375,9 +369,7 @@ export default function DiscoveryPage() {
             progress: d.progress_pct ?? prev?.progress ?? 0,
             discovered_hosts: d.discovered,
             total_hosts: d.total,
-            hosts_scanned: prev?.hosts_scanned ?? 0,
             devices_found: d.discovered,
-            devices_identified: prev?.devices_identified ?? 0,
           }));
         }
       }
@@ -636,8 +628,9 @@ export default function DiscoveryPage() {
 
   const handleWizardScan = useCallback(
     (request: ScanRequest) => {
-      startScanMutation.mutate(request);
-      setWizardOpen(false);
+      // The wizard stays open (showing its pending state) until the scan starts, so a failed
+      // start keeps the targets as typed.
+      startScanMutation.mutate(request, { onSuccess: () => setWizardOpen(false) });
     },
     [startScanMutation],
   );
@@ -705,14 +698,14 @@ export default function DiscoveryPage() {
   }, [selectedDevices, bulkAdoptMutation, componentDevices]);
 
   const filteredDevices = componentDevices.filter((d) => {
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
     return (
       d.ip?.toLowerCase().includes(q) ||
       d.hostname?.toLowerCase().includes(q) ||
       d.vendor?.toLowerCase().includes(q) ||
       d.device_type?.toLowerCase().includes(q) ||
-      d.mac?.toLowerCase().includes(q)
+      textMatches(d.mac, q)
     );
   });
 
@@ -764,7 +757,7 @@ export default function DiscoveryPage() {
             <div
               className={cn(
                 'w-2 h-2 rounded-full',
-                wsStatus === 'online' ? 'bg-emerald-500' : 'bg-muted-foreground',
+                wsStatus === 'online' ? 'bg-success' : 'bg-muted-foreground',
               )}
             />
             <span className="text-sm text-muted-foreground">
@@ -838,7 +831,7 @@ export default function DiscoveryPage() {
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
-                  <Zap className="h-5 w-5 text-amber-500" />
+                  <Zap className="h-5 w-5 text-primary" />
                   {t('DiscoveryPage.networkScan.title')}
                 </CardTitle>
                 <CardDescription>
@@ -848,7 +841,7 @@ export default function DiscoveryPage() {
               <CardContent className="space-y-4">
                 <div className="flex flex-col sm:flex-row gap-3">
                   <div className="flex-1">
-                    <Input
+                    <Input aria-label={t('DiscoveryPage.networkScan.targetsPlaceholder')}
                       placeholder={t('DiscoveryPage.networkScan.targetsPlaceholder')}
                       value={scanTargets}
                       onChange={(e) => setScanTargets(e.target.value)}
@@ -858,7 +851,7 @@ export default function DiscoveryPage() {
 
                   {sites.length > 0 && (
                     <Select onValueChange={handleFillFromSite}>
-                      <SelectTrigger className="w-48">
+                      <SelectTrigger aria-label={t('DiscoveryPage.networkScan.fillFromSite')} className="w-48">
                         <SelectValue placeholder={t('DiscoveryPage.networkScan.fillFromSite')} />
                       </SelectTrigger>
                       <SelectContent>
@@ -885,7 +878,7 @@ export default function DiscoveryPage() {
                       {t('DiscoveryPage.networkScan.scan')}
                     </Button>
                   ) : (
-                    <Button
+                    <Button disabled={cancelScanMutation.isPending}
                       variant="destructive"
                       onClick={() => cancelScanMutation.mutate()}
                       className="gap-2"
@@ -936,9 +929,9 @@ export default function DiscoveryPage() {
                 scan_id: activeScanId || '',
                 status: scanProgress.status,
                 progress: scanProgress.progress ?? scanProgress.phase_progress ?? 0,
-                hosts_scanned: scanProgress.hosts_scanned ?? scanProgress.scanned_hosts ?? 0,
+                total_hosts: scanProgress.total_hosts,
+                scanned_hosts: scanProgress.scanned_hosts,
                 devices_found: scanProgress.devices_found ?? scanProgress.discovered_hosts ?? 0,
-                devices_identified: scanProgress.devices_identified ?? 0,
                 current_activity: scanProgress.current_phase || t('DiscoveryPage.scanProgress.scanning'),
                 current_phase: scanProgress.current_phase,
                 errors: scanProgress.errors,
@@ -952,59 +945,23 @@ export default function DiscoveryPage() {
           {scanResults && (
             <div className="space-y-4">
               {/* Results summary bar */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <Card>
-                  <CardContent noOffset>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm text-muted-foreground">{t('DiscoveryPage.results.discovered')}</p>
-                        <p className="text-2xl font-bold">{scanResults.total_discovered}</p>
-                      </div>
-                      <Server className="h-8 w-8 text-muted-foreground" />
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent noOffset>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm text-muted-foreground">{t('DiscoveryPage.results.manageable')}</p>
-                        <p className="text-2xl font-bold text-emerald-500">
-                          {scanResults.total_manageable ?? scanResults.manageable_count ?? 0}
-                        </p>
-                      </div>
-                      <CheckCircle className="h-8 w-8 text-emerald-500" />
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent noOffset>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm text-muted-foreground">{t('DiscoveryPage.results.status')}</p>
-                        <p className="text-lg font-semibold capitalize">{scanResults.status}</p>
-                      </div>
-                      <Clock className="h-8 w-8 text-blue-500" />
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent noOffset>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm text-muted-foreground">{t('DiscoveryPage.results.duration')}</p>
-                        <p className="text-2xl font-bold">
-                          {(() => {
-                            const secs = scanResults.elapsed_seconds ?? scanResults.duration_seconds;
-                            return secs ? `${Math.round(secs)}s` : '-';
-                          })()}
-                        </p>
-                      </div>
-                      <Zap className="h-8 w-8 text-amber-500" />
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
+              <StatsGrid
+                columns={4}
+                stats={[
+                  { title: t('DiscoveryPage.results.discovered'), value: scanResults.total_discovered ?? 0, icon: Server, variant: 'default' },
+                  { title: t('DiscoveryPage.results.manageable'), value: scanResults.total_manageable ?? scanResults.manageable_count ?? 0, icon: CheckCircle, variant: 'success' },
+                  { title: t('DiscoveryPage.results.status'), value: statusText(t, scanResults.status), icon: Clock, variant: 'info' },
+                  {
+                    title: t('DiscoveryPage.results.duration'),
+                    value: (() => {
+                      const secs = scanResults.elapsed_seconds ?? scanResults.duration_seconds;
+                      return secs ? formatUnit(Math.round(secs), 'second') : '-';
+                    })(),
+                    icon: Zap,
+                    variant: 'default',
+                  },
+                ]}
+              />
 
               {/* Device results with toolbar */}
               <Card>
@@ -1017,6 +974,7 @@ export default function DiscoveryPage() {
                       {/* Search */}
                       <SearchBar
                         value={searchQuery}
+                        resultCount={filteredDevices.length}
                         onChange={setSearchQuery}
                         placeholder={t('DiscoveryPage.results.searchPlaceholder')}
                         className="w-56"
@@ -1024,6 +982,7 @@ export default function DiscoveryPage() {
 
                       {/* Selection mode toggle */}
                       <Button
+                        aria-pressed={selectionMode}
                         size="sm"
                         variant={selectionMode ? 'default' : 'outline'}
                         onClick={() => {
@@ -1038,7 +997,7 @@ export default function DiscoveryPage() {
 
                       {/* View mode */}
                       <div className="flex border rounded-md">
-                        <Button
+                        <Button aria-label={t('common:gridView')} aria-pressed={viewMode === 'grid'}
                           size="icon"
                           variant={viewMode === 'grid' ? 'default' : 'ghost'}
                           className="h-9 w-9 rounded-r-none"
@@ -1046,7 +1005,7 @@ export default function DiscoveryPage() {
                         >
                           <Grid3X3 className="h-4 w-4" />
                         </Button>
-                        <Button
+                        <Button aria-label={t('common:listView')} aria-pressed={viewMode === 'list'}
                           size="icon"
                           variant={viewMode === 'list' ? 'default' : 'ghost'}
                           className="h-9 w-9 rounded-l-none"
@@ -1081,7 +1040,7 @@ export default function DiscoveryPage() {
                         )}
                         {t('DiscoveryPage.results.bulkAdopt')}
                       </Button>
-                      <Button
+                      <Button aria-label={t('common:clearSelection')}
                         size="sm"
                         variant="ghost"
                         onClick={() => {
@@ -1195,11 +1154,11 @@ export default function DiscoveryPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-muted-foreground">{t('DiscoveryPage.controllerStats.newDevices')}</p>
-                      <p className="text-2xl font-bold text-emerald-500">
+                      <p className="text-2xl font-bold text-success">
                         {controllerStats.newDevices}
                       </p>
                     </div>
-                    <CheckCircle className="h-8 w-8 text-emerald-500" />
+                    <CheckCircle className="h-8 w-8 text-success" />
                   </div>
                 </CardContent>
               </Card>
@@ -1208,11 +1167,11 @@ export default function DiscoveryPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-muted-foreground">{t('DiscoveryPage.controllerStats.updated')}</p>
-                      <p className="text-2xl font-bold text-blue-500">
+                      <p className="text-2xl font-bold text-info">
                         {controllerStats.updatedDevices}
                       </p>
                     </div>
-                    <RefreshCw className="h-8 w-8 text-blue-500" />
+                    <RefreshCw className="h-8 w-8 text-info" />
                   </div>
                 </CardContent>
               </Card>
@@ -1221,11 +1180,11 @@ export default function DiscoveryPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-muted-foreground">{t('DiscoveryPage.controllerStats.failed')}</p>
-                      <p className="text-2xl font-bold text-red-500">
+                      <p className="text-2xl font-bold text-destructive">
                         {controllerStats.failedControllers}
                       </p>
                     </div>
-                    <AlertTriangle className="h-8 w-8 text-red-500" />
+                    <AlertTriangle className="h-8 w-8 text-destructive" />
                   </div>
                 </CardContent>
               </Card>
@@ -1244,7 +1203,7 @@ export default function DiscoveryPage() {
               <div className="flex flex-wrap items-center gap-4">
                 <div className="w-56">
                   <Select value={selectedController} onValueChange={setSelectedController}>
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t('common:filterLabels.controller')}>
                       <SelectValue placeholder={t('DiscoveryPage.controllerDiscovery.allControllers')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -1260,6 +1219,7 @@ export default function DiscoveryPage() {
 
                 <SearchBar
                   value={controllerSearch}
+                  resultCount={filteredControllers.length}
                   onChange={setControllerSearch}
                   placeholder={t('DiscoveryPage.controllerDiscovery.searchPlaceholder')}
                 />
@@ -1294,10 +1254,10 @@ export default function DiscoveryPage() {
                     <Loader2 className="h-5 w-5 animate-spin text-primary" />
                   )}
                   {controllerDiscoveryStatus === 'completed' && (
-                    <CheckCircle className="h-5 w-5 text-emerald-500" />
+                    <CheckCircle className="h-5 w-5 text-success" />
                   )}
                   {controllerDiscoveryStatus === 'failed' && (
-                    <AlertTriangle className="h-5 w-5 text-red-500" />
+                    <AlertTriangle className="h-5 w-5 text-destructive" />
                   )}
                   <span>{controllerProgressMsg}</span>
                 </div>
@@ -1361,11 +1321,11 @@ export default function DiscoveryPage() {
                           </td>
                           <td className="py-3 px-4 text-muted-foreground">
                             {controller.last_sync
-                              ? new Date(controller.last_sync).toLocaleString()
+                              ? formatDateTime(new Date(controller.last_sync))
                               : t('DiscoveryPage.controllersTable.never')}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <Button
+                            <Button aria-label={t('DiscoveryPage.controllerDiscovery.startDiscovery')}
                               size="sm"
                               variant="ghost"
                               onClick={() => discoverControllerMutation.mutate(controller.id)}
@@ -1402,13 +1362,14 @@ export default function DiscoveryPage() {
                       <div
                         className={cn(
                           'w-10 h-10 rounded-lg flex items-center justify-center',
-                          VENDOR_COLORS[driver.vendor] || 'bg-muted text-muted-foreground',
+                          // The vendor's colour from the shared registry, as on every other page.
+                          typeTone(driver.vendor),
                         )}
                       >
                         <Server className="h-5 w-5" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="font-medium text-sm truncate">{driver.name}</p>
+                        <p title={driver.name} className="font-medium text-sm truncate">{driver.name}</p>
                         <p className="text-xs text-muted-foreground">
                           {driver.device_types?.join(', ')}
                         </p>
@@ -1431,7 +1392,7 @@ export default function DiscoveryPage() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Bot className="h-5 w-5 text-purple-500" />
+                <Bot className="h-5 w-5 text-primary" />
                 {t('DiscoveryPage.agentScan.title')}
               </CardTitle>
               <CardDescription>
@@ -1459,14 +1420,14 @@ export default function DiscoveryPage() {
                       onValueChange={setSelectedAgentId}
                       disabled={agentScanMutation.isPending}
                     >
-                      <SelectTrigger className="sm:w-72">
+                      <SelectTrigger aria-label={t('DiscoveryPage.agentScan.agentLabel')} className="sm:w-72">
                         <SelectValue placeholder={t('DiscoveryPage.agentScan.agentPlaceholder')} />
                       </SelectTrigger>
                       <SelectContent>
                         {onlineAgents.map((agent) => (
                           <SelectItem key={agent.id} value={agent.id}>
                             <div className="flex items-center gap-2">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              <span className="w-1.5 h-1.5 rounded-full bg-success" />
                               {agent.name}
                               {agent.site_name && (
                                 <span className="text-xs text-muted-foreground">
@@ -1482,7 +1443,7 @@ export default function DiscoveryPage() {
 
                   <div className="flex flex-col sm:flex-row gap-3">
                     <div className="flex-1">
-                      <Input
+                      <Input aria-label={t('DiscoveryPage.agentScan.targetPlaceholder')}
                         placeholder={t('DiscoveryPage.agentScan.targetPlaceholder')}
                         value={agentScanTarget}
                         onChange={(e) => setAgentScanTarget(e.target.value)}
@@ -1530,7 +1491,7 @@ export default function DiscoveryPage() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
                 <div className="p-4 rounded-lg border">
                   <div className="flex items-center gap-2 mb-2">
-                    <Network className="h-4 w-4 text-blue-500" />
+                    <Network className="h-4 w-4 text-blue-500" /* scan option colour */ />
                     <span className="text-sm font-medium">{t('DiscoveryPage.agentScan.l2Probes.title')}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -1539,7 +1500,7 @@ export default function DiscoveryPage() {
                 </div>
                 <div className="p-4 rounded-lg border">
                   <div className="flex items-center gap-2 mb-2">
-                    <Globe className="h-4 w-4 text-green-500" />
+                    <Globe className="h-4 w-4 text-green-500" /* scan option colour */ />
                     <span className="text-sm font-medium">{t('DiscoveryPage.agentScan.protocolDiscovery.title')}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -1548,7 +1509,7 @@ export default function DiscoveryPage() {
                 </div>
                 <div className="p-4 rounded-lg border">
                   <div className="flex items-center gap-2 mb-2">
-                    <Fingerprint className="h-4 w-4 text-purple-500" />
+                    <Fingerprint className="h-4 w-4 text-purple-500" /* scan option colour */ />
                     <span className="text-sm font-medium">{t('DiscoveryPage.agentScan.deepFingerprint.title')}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">

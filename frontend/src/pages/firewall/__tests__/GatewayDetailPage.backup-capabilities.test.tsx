@@ -15,7 +15,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   const getById = vi.fn(async (id: string) => ({ data: {
     id, name: 'Owned gateway', vendor: state.vendor, host: 'gateway.example.test', port: 443,
-    is_online: true, capabilities: [], settings: {},
+    is_online: true, settings: {},
   } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   return { ...actual, gatewayApi: new Proxy({ getById, getBackups: state.inventory,
@@ -50,7 +50,9 @@ describe('unsupported generic gateway backup creation', () => {
       await show();
       expect(screen.queryByRole('button', { name: /Create Backup/i })).not.toBeInTheDocument();
       expect(screen.getByText(notice)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Export configuration' })).toBeEnabled();
+      // pfSense's adapter has no config download (gatewayWrites.ts), so only OPNsense offers the export.
+      if (vendor === 'opnsense') expect(screen.getByRole('button', { name: 'Export configuration' })).toBeEnabled();
+      else expect(screen.queryByRole('button', { name: 'Export configuration' })).not.toBeInTheDocument();
       expect(state.create).not.toHaveBeenCalled();
       expect(state.download).not.toHaveBeenCalled();
       expect(state.revert).not.toHaveBeenCalled();

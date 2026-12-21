@@ -13,15 +13,17 @@ Periodic Celery tasks for:
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
-from app.modules.cameras.event_types import PUSH_ALERT_TYPES, normalize_event_type
+from app.modules.cameras.event_types import MOTION, PUSH_ALERT_TYPES, normalize_event_type
 from app.tasks.base import async_task
 
 
@@ -54,6 +56,42 @@ async def _polled_nvr_ids(session: Any, nvr_model: Any) -> list[Any]:
     return [nvr_id for nvr_id, org in rows if org not in disabled]
 
 
+def _isapi_standalone_cameras(camera_model: Any) -> Any:
+    """The cameras with no NVR that speak Hikvision ISAPI, with a saved login: the type
+    says so, or a row without one names Hikvision as its vendor (as the camera API's
+    ``_is_hikvision_camera`` reads it)."""
+    hikvision = or_(
+        func.lower(camera_model.device_type) == "hikvision",
+        and_(
+            camera_model.device_type.is_(None),
+            func.lower(camera_model.vendor).contains("hikvision"),
+        ),
+    )
+    return and_(
+        camera_model.nvr_id.is_(None),
+        camera_model.deleted_at.is_(None),
+        camera_model.username.isnot(None),
+        camera_model.password_encrypted.isnot(None),
+        hikvision,
+    )
+
+
+async def _polled_standalone_camera_ids(session: Any, camera_model: Any) -> list[Any]:
+    """The standalone ISAPI cameras the health poll reads, minus organizations that
+    switched the Cameras module off."""
+    from app.modules.poll_gate import orgs_with_module_disabled
+
+    rows = (
+        await session.execute(
+            select(camera_model.id, camera_model.organization_id).where(
+                _isapi_standalone_cameras(camera_model)
+            )
+        )
+    ).all()
+    disabled = await orgs_with_module_disabled(session, "cameras", {org for _, org in rows})
+    return [camera_id for camera_id, org in rows if org not in disabled]
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,7 +117,7 @@ async def _pinned_nvr_host(nvr: Any) -> tuple[str | None, str | None]:
     try:
         address = await asyncio.to_thread(check_stored_camera_host, nvr.ip_address)
     except CameraHostRefused as exc:
-        logger.warning("NVR %s not contacted, its stored host is refused: %s", nvr.id, exc)
+        logger.warning("Device %s not contacted, its stored host is refused: %s", nvr.id, exc)
         return None, str(exc)
     return address, None
 
@@ -108,7 +146,7 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
     from app.adapters.hikvision.adapter import HikvisionAdapter
     from app.core.crypto import decrypt_credential
     from app.core.device_breaker import nvr_breaker, nvr_key
-    from app.core.device_poll import device_poll
+    from app.core.device_poll import BREAKER_OPEN, device_poll
     from app.core.device_slot import nvr_slot_key
     from app.modules.cameras.models import NVR as NVRModel
     from app.modules.cameras.models import Camera
@@ -125,7 +163,13 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
         return {"nvr_id": str(nvr_id), "error": "NVR has no credentials"}
     address, refused = await _pinned_nvr_host(nvr)
     if address is None:
-        return {"nvr_id": str(nvr_id), "error": "NVR host refused", "saved": 0, "errors": 1}
+        return {
+            "nvr_id": str(nvr_id),
+            "error": "NVR host refused",
+            "saved": 0,
+            "errors": 1,
+            "unread": await _record_unread_recorder(nvr_id, nvr.organization_id),
+        }
 
     password = decrypt_credential(nvr.password_encrypted)
     adapter = HikvisionAdapter(
@@ -138,16 +182,28 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
     # 2) Talk to the recorder. The NVR's shared breaker and its device slot
     # (cameras are polled through it): a recorder that stopped answering is
     # probed by one poller, and one the alert ingest or a UI read is talking
-    # to is left for the next cycle.
+    # to is waited for briefly (_HEALTH_TURN_WAIT_S: the ingest's listen lines up
+    # with this poll on every cycle), then left for the next cycle.
     readings: list[dict[str, Any]] = []
     async with device_poll(
         slot_key=nvr_slot_key(nvr),
         breaker=nvr_breaker,
         breaker_key=nvr_key(nvr.id),
         holder="camera health poll",
+        wait=_HEALTH_TURN_WAIT_S,
     ) as turn:
         if turn.skipped:
-            return {"nvr_id": str(nvr_id), "skipped": True, "reason": turn.reason}
+            skipped: dict[str, Any] = {
+                "nvr_id": str(nvr_id),
+                "skipped": True,
+                "reason": turn.reason,
+            }
+            # An open breaker is a recorder that kept failing: its lost polls are
+            # recorded. A turn left because another reader held the recorder is not
+            # tied to an outage, and adds nothing.
+            if turn.skip_kind == BREAKER_OPEN:
+                skipped["unread"] = await _record_unread_recorder(nvr_id, nvr.organization_id)
+            return skipped
         # Which cameras to read, in a transaction that ends before the first
         # request to the recorder.
         async with AsyncSessionLocal() as session:
@@ -173,7 +229,11 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
             online_map: dict[int, bool] = {}
             for ch in channel_status_list:
                 ch_id = ch.get("id")
-                if ch_id is not None:
+                # An entry that says neither online nor offline (no ``<online>``) is
+                # left out, as an unreported channel is: read as offline, it marked the
+                # camera offline and counted as downtime nobody saw (gate 08 follow-up).
+                reported = ch.get("online_reported", isinstance(ch.get("online"), bool))
+                if ch_id is not None and reported:
                     online_map[ch_id] = bool(ch.get("online", False))
 
             for cam_id, channel in cameras:
@@ -205,8 +265,9 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
                 elif not got_details:
                     continue
                 # A channel the status list did not report (the list was refused,
-                # timed out or omitted it) keeps its stream details as before,
-                # recorded as online, but its status is left unchanged.
+                # timed out or omitted it) keeps its stream details, its status is
+                # left unchanged, and its snapshot says nothing of it (null): recorded
+                # as online, it counted as uptime that nobody saw (gate 08).
                 readings.append(
                     {
                         "camera_id": cam_id,
@@ -216,7 +277,7 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
                         "codec": main_track.get("codec"),
                         "resolution_width": main_track.get("resolution_width"),
                         "resolution_height": main_track.get("resolution_height"),
-                        "is_online": online_map[channel] if reported else True,
+                        "is_online": online_map[channel] if reported else None,
                     }
                 )
 
@@ -230,6 +291,7 @@ async def _poll_single_nvr_health(nvr_id: UUID) -> dict[str, Any]:
                 "error": "Health poll failed",
                 "saved": 0,
                 "errors": 1,
+                "unread": await _record_unread_recorder(nvr_id, nvr.organization_id),
             }
         finally:
             await adapter.disconnect()
@@ -298,6 +360,9 @@ async def _record_camera_health(
     async with AsyncSessionLocal() as session:
         for reading in readings:
             session.add(CameraHealthSnapshot(organization_id=organization_id, **reading))
+        # The recorder first, then its cameras: the NVR sync locks them in that
+        # order, and the other order deadlocked the two (12-19 review).
+        nvr = await session.get(NVRModel, nvr_id, with_for_update=True)
         if online_by_camera:
             cameras = (
                 (
@@ -329,7 +394,6 @@ async def _record_camera_health(
                     camera.status = "offline"
                 if camera.status != previous:
                     transitions.append((camera, previous))
-        nvr = await session.get(NVRModel, nvr_id, with_for_update=True)
         if nvr is not None:
             nvr.last_seen = now
             if nvr.status != "maintenance":
@@ -340,14 +404,271 @@ async def _record_camera_health(
     return len(transitions)
 
 
+async def _record_unread_recorder(nvr_id: UUID, organization_id: Any) -> int:
+    """A snapshot with no reading (``is_online`` null) for each camera behind a recorder
+    this poll could not read: a refused host, a failed login or connection, an open
+    breaker. Returns how many were stored.
+
+    The polls an outage cost used to leave nothing, so the SLA and the daily report
+    measured uptime over the snapshots taken before it, and a recorder down for most of a
+    window still showed its full uptime (gate 08 follow-up). As unknown snapshots they
+    count against coverage, and the history shows no data for them. The cameras' and the
+    recorder's status are left as they were. Best effort: a database that does not take
+    them is logged, and the poll's own result stands."""
+    from app.modules.cameras.models import Camera, CameraHealthSnapshot
+
+    try:
+        async with AsyncSessionLocal() as session:
+            camera_ids = (
+                (
+                    await session.execute(
+                        select(Camera.id).where(
+                            Camera.nvr_id == nvr_id,
+                            Camera.deleted_at.is_(None),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not camera_ids:
+                return 0
+            now = datetime.now(UTC)
+            for camera_id in camera_ids:
+                session.add(
+                    CameraHealthSnapshot(
+                        organization_id=organization_id,
+                        camera_id=camera_id,
+                        captured_at=now,
+                        is_online=None,
+                    )
+                )
+            await session.commit()
+            return len(camera_ids)
+    except Exception as exc:  # noqa: BLE001 (best effort, see above)
+        logger.warning("NVR %s: the polls it missed were not recorded: %s", nvr_id, exc)
+        return 0
+
+
+#: A standalone camera that does not answer goes offline at the second poll in a row
+#: that cannot reach it (its last answer is then over one and a half intervals old), so
+#: one lost poll does not flap it.
+def _standalone_offline_grace() -> timedelta:
+    from app.core.config import settings
+
+    return timedelta(seconds=1.5 * settings.CAMERA_HEALTH_INTERVAL_SECONDS)
+
+
+#: The device facts a standalone camera's deviceInfo answers, with each column's size.
+_CAMERA_FACTS = (
+    ("model", "model", 100),
+    ("firmware_version", "firmware", 50),
+    ("serial_number", "serial", 100),
+    ("mac_address", "macAddress", 17),
+)
+
+
+def _camera_unreachable(exc: BaseException) -> bool:
+    """Whether a failed ISAPI connect means the camera did not answer at all. A refused
+    login or an HTTP error is the camera answering: its status is left alone."""
+    import httpx
+
+    from app.adapters.exceptions import AdapterAuthenticationError
+
+    if isinstance(exc, AdapterAuthenticationError):
+        return False
+    cause = exc.__cause__ or exc.__context__
+    return isinstance(exc, httpx.TransportError | OSError | TimeoutError) or isinstance(
+        cause, httpx.TransportError | OSError | TimeoutError
+    )
+
+
+#: How long a camera health poll waits for its camera's (or recorder's) turn before it
+#: skips. The alert ingest holds that turn for one alert-stream listen (about 5 s, see
+#: ``HikvisionAdapter.EVENT_STATE_WINDOW_S``) every CAMERA_ALERT_POLL_INTERVAL_SECONDS,
+#: and both are interval schedules the same beat starts: with the defaults (300 s and
+#: 30 s) every health poll fires at the same tick as an ingest. A poll that skipped a
+#: busy turn lost to the ingest every time, so the lab cameras' status, last seen,
+#: firmware and PTZ controls were never refreshed by the schedule (2026-12-09).
+_HEALTH_TURN_WAIT_S = 15.0
+
+
+async def _poll_standalone_camera_health(camera_id: UUID) -> dict[str, Any]:
+    """Read one camera that has no NVR: its ISAPI deviceInfo, and its status from it.
+
+    Only cameras behind an NVR were ever polled (the recorder's channel list), so a
+    camera added on its own stayed "unknown" with no last seen, model or firmware, and
+    its live view never started, because the page opens the stream only for an online
+    camera (both lab cameras, 2026-12-08 and 09). It answers: online, last seen now, and
+    the model, firmware, serial and MAC it reports. It does not answer: offline once past
+    the grace. It refuses the login or answers an error: the status is left alone.
+
+    Every poll leaves a health snapshot, the series the camera's SLA and the daily report
+    measure uptime over (only the recorder path wrote them, so a standalone camera's SLA
+    never measured anything, baseline review B15): online when it answered, offline when
+    it did not, and unknown (null) when it could not be read (a refused login, an error
+    answer, a refused host, an open breaker), as for a recorder this poll could not read.
+    """
+    from app.adapters.hikvision.adapter import HikvisionAdapter
+    from app.core.crypto import decrypt_credential
+    from app.core.device_breaker import camera_key, nvr_breaker
+    from app.core.device_poll import BREAKER_OPEN, device_poll
+    from app.core.device_slot import host_slot_key
+    from app.modules.cameras.models import Camera
+    from app.modules.cameras.service import camera_web_port
+
+    async with AsyncSessionLocal() as session:
+        camera = await session.get(Camera, camera_id)
+    if camera is None or camera.deleted_at is not None:
+        return {"camera_id": str(camera_id), "error": "Camera not found"}
+    if not camera.username or not camera.password_encrypted:
+        return {"camera_id": str(camera_id), "error": "Camera has no credentials"}
+    address, _refused = await _pinned_nvr_host(camera)
+    if address is None:
+        await _record_standalone_camera(camera_id, None, {})
+        return {"camera_id": str(camera_id), "error": "Camera host refused", "errors": 1}
+
+    port = camera_web_port(camera, None, "hikvision")
+    adapter = HikvisionAdapter(
+        host=address,
+        username=camera.username,
+        password=decrypt_credential(camera.password_encrypted),
+        port=port,
+    )
+    reachable: bool | None = None
+    info: dict[str, str] = {}
+    ptz: dict[str, bool] | None = None
+    # The camera's turn, the same key a page's live read of it takes.
+    async with device_poll(
+        slot_key=host_slot_key(camera.ip_address, fallback=f"camera:{camera.id}"),
+        breaker=nvr_breaker,
+        breaker_key=camera_key(camera.id),
+        holder="camera health poll",
+        wait=_HEALTH_TURN_WAIT_S,
+    ) as turn:
+        if turn.skipped:
+            # An open breaker is a camera that kept failing: its lost polls are recorded.
+            # A turn left because another reader held the camera adds nothing.
+            if turn.skip_kind == BREAKER_OPEN:
+                await _record_standalone_camera(camera_id, None, {})
+            return {"camera_id": str(camera_id), "skipped": True, "reason": turn.reason}
+        try:
+            await adapter.connect()
+            info = dict(adapter.device_info or {})
+            reachable = True
+            if _ptz_controls_due(camera, info):
+                try:
+                    ptz = await adapter.get_ptz_controls(info.get("model") or camera.model)
+                except Exception as exc:  # the camera answered; its PTZ read is extra
+                    logger.warning(
+                        "PTZ read of camera %s failed: %s", camera_id, type(exc).__name__
+                    )
+        except Exception as exc:
+            turn.failed(exc)
+            if _camera_unreachable(exc):
+                reachable = False
+            logger.warning("Health poll of camera %s failed: %s", camera_id, type(exc).__name__)
+        finally:
+            await adapter.disconnect()
+
+    changed = await _record_standalone_camera(camera_id, reachable, info, ptz)
+    return {
+        "camera_id": str(camera_id),
+        "online": reachable is True,
+        "errors": 0 if reachable else 1,
+        "status_changes": int(changed),
+    }
+
+
+def _ptz_controls_due(camera: Any, info: dict[str, str]) -> bool:
+    """Whether a standalone camera's PTZ controls are read on this poll: once, and again
+    after its firmware changes (two requests; the answer does not change in between)."""
+    settings = camera.settings if isinstance(camera.settings, dict) else {}
+    firmware = (info.get("firmware") or camera.firmware_version or "").strip()
+    return "ptz_controls" not in settings or settings.get("ptz_controls_firmware") != firmware
+
+
+async def _record_standalone_camera(
+    camera_id: UUID,
+    reachable: bool | None,
+    info: dict[str, str],
+    ptz: dict[str, bool] | None = None,
+) -> bool:
+    """Write one standalone camera's poll in a short transaction; True when its status
+    changed (the status event is published after the commit). "maintenance" is the
+    operator's and is never changed, and "recording" stays while the camera answers.
+    ``reachable`` None (the camera could not be read) leaves the status as it was and
+    records an unknown snapshot."""
+    from app.modules.cameras.models import Camera, CameraHealthSnapshot
+    from app.modules.cameras.service import publish_camera_status_change
+
+    now = datetime.now(UTC)
+    async with AsyncSessionLocal() as session:
+        camera = (
+            await session.execute(
+                select(Camera)
+                .where(Camera.id == camera_id, Camera.deleted_at.is_(None))
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if camera is None:
+            return False
+        # What this poll measured, for the SLA and the daily report (baseline review B15).
+        session.add(
+            CameraHealthSnapshot(
+                organization_id=camera.organization_id,
+                camera_id=camera.id,
+                captured_at=now,
+                is_online=reachable,
+            )
+        )
+        if reachable is None:
+            await session.commit()
+            return False
+        previous = camera.status
+        if reachable:
+            camera.last_seen = now
+            for column, key, size in _CAMERA_FACTS:
+                value = (info.get(key) or "").strip()
+                if value:
+                    setattr(camera, column, value[:size])
+            if not camera.device_type:
+                # It answered ISAPI with its login: the camera page's Hikvision tabs
+                # key on this column (rows made through the API carried none).
+                camera.device_type = "hikvision"
+            if ptz is not None:
+                # The reply's ptz_controls (CameraResponse). has_ptz is left as it is:
+                # the UI keys its PTZ controls on ptz_controls first.
+                firmware = (info.get("firmware") or camera.firmware_version or "").strip()
+                camera.settings = {
+                    **(camera.settings if isinstance(camera.settings, dict) else {}),
+                    "ptz_controls": dict(ptz),
+                    "ptz_controls_firmware": firmware,
+                }
+            if previous in (None, "offline", "error", "unknown"):
+                camera.status = "online"
+        elif previous not in ("maintenance", "offline"):
+            seen = camera.last_seen
+            if seen is None or now - seen > _standalone_offline_grace():
+                camera.status = "offline"
+        changed = camera.status != previous
+        await session.commit()
+    if changed:
+        await publish_camera_status_change(camera, previous)
+    return changed
+
+
 async def _poll_all_camera_health() -> dict[str, Any]:
     """
-    Iterate every NVR and poll health for all attached cameras.
+    Iterate every NVR and poll health for all attached cameras, then every camera
+    that has no NVR.
     """
     from app.modules.cameras.models import NVR as NVRModel
+    from app.modules.cameras.models import Camera
 
     async with AsyncSessionLocal() as session:
         nvr_ids = await _polled_nvr_ids(session, NVRModel)
+        standalone_ids = await _polled_standalone_camera_ids(session, Camera)
 
     # Poll NVRs concurrently (bounded to avoid overload)
     sem = asyncio.Semaphore(4)
@@ -376,19 +697,34 @@ async def _poll_all_camera_health() -> dict[str, Any]:
                 "errors": 1,
             }
 
+    async def _bounded_camera_poll(cid: UUID) -> dict[str, Any]:
+        async with sem:
+            try:
+                return await _poll_standalone_camera_health(cid)
+            except Exception as exc:
+                logger.error("Health poll error for camera %s: %s", cid, exc)
+                return {"camera_id": str(cid), "error": "Health poll failed", "errors": 1}
+
+    camera_results = await asyncio.gather(*[_bounded_camera_poll(cid) for cid in standalone_ids])
+
     total_saved = sum(r.get("saved", 0) for r in results if isinstance(r, dict))
     total_errors = sum(r.get("errors", 0) for r in results if isinstance(r, dict))
+    total_errors += sum(r.get("errors", 0) for r in camera_results)
     logger.info(
-        "Camera health poll complete: %d NVRs, %d snapshots saved, %d errors",
+        "Camera health poll complete: %d NVRs, %d standalone cameras, %d snapshots saved, "
+        "%d errors",
         len(nvr_ids),
+        len(standalone_ids),
         total_saved,
         total_errors,
     )
     return {
         "nvrs_polled": len(nvr_ids),
+        "cameras_polled": len(standalone_ids),
         "snapshots_saved": total_saved,
         "errors": total_errors,
         "details": results,
+        "camera_details": camera_results,
     }
 
 
@@ -737,17 +1073,24 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
             port=nvr.port,
         )
         ch = cam.channel_id or 1
-        start_iso = arch.start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
-        end_iso = arch.end_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        start_iso = arch.start_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_iso = arch.end_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         cancelled = False
         try:
             await adapter.connect()
+            # The window moves by the recorder clock's measured error; the hold keeps
+            # how (owner decision 2026-12-07: never silently). A window the recorder
+            # has no footage for yet fails here, saying what its clock reads.
+            clock = await adapter.ensure_recorded(start_iso, end_iso)
+            arch.recorder_clock = clock
             with open(path, "wb") as f:
                 if arch.watermarked:
                     overlay = (
                         f"{arch.camera_name or cam.name}  EVIDENCE "
                         f"{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}  id {str(archive_id)[:8]}"
                     )
+                    if clock["recorder_clock_shift_s"]:
+                        overlay += f"  recorder clock {clock['recorder_clock_shift_s']:+d} s"
                     gen = adapter.stream_clip_watermarked(
                         channel=ch, start_iso=start_iso, end_iso=end_iso, overlay_text=overlay
                     )
@@ -777,7 +1120,7 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("Evidence archive %s failed: %s", archive_id, exc)
             arch.status = "failed"
-            arch.error = str(exc)[:500]
+            arch.error = reply_text(str(exc))[:500]
             try:
                 if os.path.exists(path):
                     os.remove(path)
@@ -878,7 +1221,9 @@ async def _maybe_push_alerts(session: Any, nvr: Any, alert_count: int, sample: s
         logger.warning("Alert push dispatch failed for NVR %s: %s", getattr(nvr, "id", "?"), exc)
 
 
-async def _dispatch_alerts(session: Any, nvr: Any, alerts: list[dict[str, Any]]) -> None:
+async def _dispatch_alerts(
+    session: Any, nvr: Any, alerts: list[dict[str, Any]], *, recorder: bool = True
+) -> None:
     """Route freshly-ingested smart-detection alerts through the platform's
     notification fabric (the camera_events row is already persisted):
 
@@ -892,6 +1237,10 @@ async def _dispatch_alerts(session: Any, nvr: Any, alerts: list[dict[str, Any]])
       3. Browser WebPush (existing) for subscribed devices.
 
     Best-effort throughout — a dispatch failure must never break ingestion.
+
+    ``nvr`` is the source the alerts came from: the NVR, or with ``recorder=False``
+    a camera that has no NVR (its organization, site, name and id); the payload's
+    ``nvr_id`` and ``nvr_name`` are empty then.
     """
     if not alerts:
         return
@@ -934,11 +1283,12 @@ async def _dispatch_alerts(session: Any, nvr: Any, alerts: list[dict[str, Any]])
                     priority=EventPriority.HIGH,
                     source="cameras",
                     organization_id=str(org_id) if org_id else None,
+                    timestamp=_alarm_time(a.get("timestamp")),
                     payload={
                         "camera_id": str(a["camera_id"]),
                         "camera_name": a["camera_name"],
-                        "nvr_id": str(getattr(nvr, "id", "")),
-                        "nvr_name": nvr_name,
+                        "nvr_id": str(getattr(nvr, "id", "")) if recorder else "",
+                        "nvr_name": nvr_name if recorder else "",
                         # site_id lets the WS per-connection site filter match
                         # camera alerts the same way camera.status.* events do.
                         "site_id": str(nvr_site_id) if nvr_site_id else None,
@@ -969,8 +1319,8 @@ async def _dispatch_alerts(session: Any, nvr: Any, alerts: list[dict[str, Any]])
 
     # 2) In-app notification (one summary) to the org's active users → the bell.
     try:
-        from app.models.core import User, UserSiteAccess
-        from app.services.notification_helpers import dispatch_notifications
+        from app.models.core import User
+        from app.services.notification_helpers import dispatch_notifications, who_may_see_site
 
         if org_id is not None:
             base_q = select(User.id).where(
@@ -983,24 +1333,9 @@ async def _dispatch_alerts(session: Any, nvr: Any, alerts: list[dict[str, Any]])
             # granted this site. A site-limited operator without a grant for the
             # camera's site must NOT get the in-app bell for a sibling-site alert.
             # site_id=None (NVR has no site) preserves the legacy org-wide fan.
-            if nvr_site_id is not None:
-                _ADMIN_ROLES = ("super_admin", "admin", "org_admin")
-                # user_ids that have at least one site grant in this org
-                granted = (
-                    select(UserSiteAccess.user_id)
-                    .join(User, User.id == UserSiteAccess.user_id)
-                    .where(User.organization_id == org_id)
-                    .scalar_subquery()
-                )
-                # user_ids explicitly granted THIS site
-                this_site = (
-                    select(UserSiteAccess.user_id)
-                    .where(UserSiteAccess.site_id == nvr_site_id)
-                    .scalar_subquery()
-                )
-                base_q = base_q.where(
-                    User.role.in_(_ADMIN_ROLES) | User.id.not_in(granted) | User.id.in_(this_site)
-                )
+            sees = who_may_see_site(nvr_site_id)
+            if sees is not None:
+                base_q = base_q.where(sees)
             rows = await session.execute(base_q.limit(200))
             user_ids = [str(r[0]) for r in rows.all()]
             if user_ids:
@@ -1038,9 +1373,7 @@ async def _ingest_nvr_alerts(nvr_id: UUID) -> dict[str, Any]:
     from app.core.device_poll import device_poll
     from app.core.device_slot import nvr_slot_key
     from app.modules.cameras.models import NVR as NVRModel
-    from app.modules.cameras.models import Camera, CameraEvent
-
-    ingested = 0
+    from app.modules.cameras.models import Camera
 
     # 1) Read the NVR; leaving the block ends the transaction before the
     # recorder is asked anything.
@@ -1110,120 +1443,14 @@ async def _ingest_nvr_alerts(nvr_id: UUID) -> dict[str, Any]:
                     ch_to_camera[ch_id] = cam_id
                 camera_names[cam_id] = cam_name or "Camera"
 
-            # ── parse raw events into candidates ────────────────────────────
-            # The alertStream long-poll returns whatever is CURRENTLY buffered on
-            # the NVR, so consecutive 30s polls re-return the same physical event.
-            # We dedup on (camera_id, canonical event_type, second-truncated ts)
-            # against already-stored rows so one real event is stored — and
-            # dispatched to the automation Fabric — exactly ONCE (otherwise a
-            # single line-crossing would re-fire every connection every poll).
-            candidates: list[dict[str, Any]] = []
-            for raw in raw_events:
-                ch = raw.get("channel_id")
-                camera_id = ch_to_camera.get(ch) if ch else None
-                if not camera_id:
-                    continue  # Unknown channel — skip
-
-                # Normalize the raw vendor eventType into the canonical taxonomy
-                # so storage, the dispatch gate, the Fabric catalog and the UI all
-                # agree (e.g. Hikvision's ``linedetection`` -> ``line_cross``). The
-                # original device string is preserved in metadata for fidelity.
-                raw_event_type = raw.get("event_type", "unknown")
-                event_type = normalize_event_type(raw_event_type)
-                dt_str = raw.get("date_time", "")
-                try:
-                    ts = datetime.fromisoformat(dt_str) if dt_str else datetime.now(UTC)
-                except (ValueError, TypeError):
-                    ts = datetime.now(UTC)
-                if ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=UTC)
-                candidates.append(
-                    {
-                        "ch": ch,
-                        "camera_id": camera_id,
-                        "event_type": event_type,
-                        "raw_event_type": raw_event_type,
-                        "ts": ts,
-                        "raw": raw,
-                    }
-                )
-
-            # ── dedup against already-stored rows (bounded time-window query) ──
-            seen: set[tuple[UUID, str, datetime]] = set()
-            if candidates:
-                cam_ids = {c["camera_id"] for c in candidates}
-                tss = [c["ts"] for c in candidates]
-                existing = await session.execute(
-                    select(
-                        CameraEvent.camera_id, CameraEvent.event_type, CameraEvent.timestamp
-                    ).where(
-                        CameraEvent.camera_id.in_(cam_ids),
-                        CameraEvent.timestamp >= min(tss) - timedelta(seconds=1),
-                        CameraEvent.timestamp <= max(tss) + timedelta(seconds=1),
-                    )
-                )
-                for cam_e, et_e, ts_e in existing.all():
-                    seen.add(_alert_dedup_key(cam_e, et_e, ts_e))
-
-            alert_details: list[dict[str, Any]] = []
-            skipped_dup = 0
-            for c in candidates:
-                key = _alert_dedup_key(c["camera_id"], c["event_type"], c["ts"])
-                if key in seen:
-                    skipped_dup += 1
-                    continue  # already stored (re-returned by a prior poll)
-                seen.add(key)  # also dedups repeats WITHIN this poll batch
-
-                if c["event_type"] in _PUSH_ALERT_TYPES:
-                    alert_details.append(
-                        {
-                            "event_type": c["event_type"],
-                            "camera_id": c["camera_id"],
-                            "camera_name": camera_names.get(c["camera_id"], "Camera"),
-                            "timestamp": c["ts"].isoformat(),
-                        }
-                    )
-
-                session.add(
-                    CameraEvent(
-                        organization_id=nvr.organization_id,
-                        camera_id=c["camera_id"],
-                        event_type=c["event_type"],
-                        timestamp=c["ts"],
-                        description=c["raw"].get("event_description", ""),
-                        metadata_json={
-                            "event_state": c["raw"].get("event_state", ""),
-                            "channel_id": c["ch"],
-                            "active_post_count": c["raw"].get("active_post_count"),
-                            "source": "alertStream",
-                            # Preserve the device-native eventType so we never lose
-                            # vendor fidelity after canonical normalization.
-                            "raw_event_type": c["raw_event_type"],
-                            # Object class when the NVR classifies it (AcuSense); "" otherwise.
-                            "target_type": c["raw"].get("target_type", ""),
-                        },
-                    )
-                )
-                ingested += 1
-
-            if skipped_dup:
-                logger.debug(
-                    "NVR %s alert ingest: %d new, %d duplicate(s) skipped",
-                    nvr_id,
-                    ingested,
-                    skipped_dup,
-                )
-            if ingested:
-                await session.commit()
-                try:
-                    await _dispatch_alerts(session, nvr, alert_details)
-                    await session.commit()
-                except Exception:
-                    # Camera events already committed above. A notification
-                    # transaction failure must not report their ingestion lost.
-                    with contextlib.suppress(Exception):
-                        await session.rollback()
-                    logger.warning("Camera alert notification persistence failed")
+            ingested = await _store_alerts(
+                session,
+                nvr,
+                raw_events,
+                lambda ch: ch_to_camera.get(ch) if ch else None,
+                camera_names,
+                recorder=True,
+            )
         except Exception as exc:
             logger.error("Alert ingestion failed for NVR %s: %s", nvr_id, exc)
             return {"nvr_id": str(nvr_id), "ingested": 0, "error": "Alert ingestion failed"}
@@ -1231,50 +1458,406 @@ async def _ingest_nvr_alerts(nvr_id: UUID) -> dict[str, Any]:
     return {"nvr_id": str(nvr_id), "ingested": ingested}
 
 
+#: Motion is a state, not a moment: a Hikvision camera repeats its VMD alert about once
+#: a second for as long as something moves, ``activePostCount`` counting up (lab camera
+#: .21, 2026-12-09: five posts in a five second read). Motion alerts of one camera no
+#: further apart than this are one occurrence: its first post stores it, later posts move
+#: its ``last_seen`` (in the row's metadata) forward. Merging on the first post alone
+#: stored a row a minute for .21's motion (seven in its first eight minutes on fsdn-lab).
+#: A read listens five seconds of every 30, so sightings either side of one missed read
+#: are 55 to 65 s apart: at 60 s, .21's motion split at a 61 s gap; 90 s spans it.
+_MOTION_MERGE_GAP = timedelta(seconds=90)
+#: How far back a camera's open motion occurrence is looked for.
+_MOTION_LOOKBACK = timedelta(days=1)
+
+
+def _utc(ts: datetime) -> datetime:
+    return ts.astimezone(UTC) if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+
+
+def _alarm_time(raw: Any) -> datetime:
+    """When an alarm happened, as its device stamped it (ISO text), for the event it
+    becomes: a pattern rule counts events by their time, and alarms stamped when they
+    were ingested (a poll's worth at a time) read as one burst at the poll. Never later
+    than now (a camera clock ahead would keep its events out of every window); now
+    when the device gave no time it can read."""
+    now = datetime.now(UTC)
+    with contextlib.suppress(TypeError, ValueError):
+        return min(_utc(datetime.fromisoformat(str(raw))), now)
+    return now
+
+
+def _last_seen(row: Any) -> datetime:
+    """When a stored motion occurrence was last seen: its ``last_seen``, else its start."""
+    raw = (row.metadata_json or {}).get("last_seen")
+    if raw:
+        with contextlib.suppress(TypeError, ValueError):
+            return _utc(datetime.fromisoformat(raw))
+    return _utc(row.timestamp)
+
+
+async def _store_alerts(
+    session: Any,
+    source: Any,
+    raw_events: list[dict[str, Any]],
+    camera_for: Callable[[Any], UUID | None],
+    camera_names: dict[UUID, str],
+    *,
+    recorder: bool,
+) -> int:
+    """Store the alerts one alert-stream read returned and hand the new ones to the
+    alert fabric; returns how many were stored. ``source`` is the NVR, or the camera
+    itself when it has none; ``camera_for`` maps an alert's channel to its camera.
+    """
+    from app.modules.cameras.models import CameraEvent
+
+    ingested = 0
+    # ── parse raw events into candidates ────────────────────────────
+    # A read is a short listening window on the stream (get_event_state), so
+    # consecutive reads see different posts; a stream may also repeat a post.
+    # We dedup on (camera_id, canonical event_type, second-truncated ts)
+    # against already-stored rows so one real event is stored — and
+    # dispatched to the automation Fabric — exactly ONCE (otherwise a
+    # single line-crossing would re-fire every connection every poll).
+    candidates: list[dict[str, Any]] = []
+    for raw in raw_events:
+        # "inactive" is no occurrence: the stream's heartbeat is a videoloss alert
+        # in state inactive every 10 seconds (both lab cameras), and an alarm that
+        # ended says inactive too.
+        if str(raw.get("event_state") or "").strip().lower() == "inactive":
+            continue
+        ch = raw.get("channel_id")
+        camera_id = camera_for(ch)
+        if not camera_id:
+            continue  # Unknown channel — skip
+
+        # Normalize the raw vendor eventType into the canonical taxonomy
+        # so storage, the dispatch gate, the Fabric catalog and the UI all
+        # agree (e.g. Hikvision's ``linedetection`` -> ``line_cross``). The
+        # original device string is preserved in metadata for fidelity.
+        raw_event_type = raw.get("event_type", "unknown")
+        event_type = normalize_event_type(raw_event_type)
+        dt_str = raw.get("date_time", "")
+        try:
+            ts = datetime.fromisoformat(dt_str) if dt_str else datetime.now(UTC)
+        except (ValueError, TypeError):
+            ts = datetime.now(UTC)
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        candidates.append(
+            {
+                "ch": ch,
+                "camera_id": camera_id,
+                "event_type": event_type,
+                "raw_event_type": raw_event_type,
+                "ts": ts,
+                "raw": raw,
+            }
+        )
+    if not candidates:
+        return 0
+    candidates.sort(key=lambda c: _utc(c["ts"]))
+
+    # ── dedup against already-stored rows (bounded time-window query) ──
+    seen: set[tuple[UUID, str, datetime]] = set()
+    cam_ids = {c["camera_id"] for c in candidates}
+    tss = [c["ts"] for c in candidates]
+    existing = await session.execute(
+        select(CameraEvent.camera_id, CameraEvent.event_type, CameraEvent.timestamp).where(
+            CameraEvent.camera_id.in_(cam_ids),
+            CameraEvent.timestamp >= min(tss) - timedelta(seconds=1),
+            CameraEvent.timestamp <= max(tss) + timedelta(seconds=1),
+        )
+    )
+    for cam_e, et_e, ts_e in existing.all():
+        seen.add(_alert_dedup_key(cam_e, et_e, ts_e))
+
+    # ── each camera's latest motion occurrence, which a motion post may continue ──
+    open_motion: dict[Any, Any] = {}
+    motion_cams = {c["camera_id"] for c in candidates if c["event_type"] == MOTION}
+    if motion_cams:
+        latest = await session.execute(
+            select(CameraEvent)
+            .where(
+                CameraEvent.camera_id.in_(motion_cams),
+                CameraEvent.event_type == MOTION,
+                CameraEvent.timestamp >= min(tss) - _MOTION_LOOKBACK,
+            )
+            .order_by(CameraEvent.camera_id, CameraEvent.timestamp.desc())
+            .distinct(CameraEvent.camera_id)
+        )
+        open_motion = {row.camera_id: row for row in latest.scalars().all()}
+
+    alert_details: list[dict[str, Any]] = []
+    skipped_dup = 0
+    extended = 0
+    for c in candidates:
+        key = _alert_dedup_key(c["camera_id"], c["event_type"], c["ts"])
+        if key in seen:
+            skipped_dup += 1
+            continue  # already stored (re-returned by a prior poll)
+        at = _utc(c["ts"])
+        occurrence = open_motion.get(c["camera_id"]) if c["event_type"] == MOTION else None
+        if (
+            occurrence is not None
+            and _utc(occurrence.timestamp) - _MOTION_MERGE_GAP
+            <= at
+            <= _last_seen(occurrence) + _MOTION_MERGE_GAP
+        ):
+            # The same motion, still going: it was last seen now.
+            if at > _last_seen(occurrence):
+                occurrence.metadata_json = {
+                    **(occurrence.metadata_json or {}),
+                    "last_seen": at.isoformat(),
+                }
+                extended += 1
+            skipped_dup += 1
+            continue
+        seen.add(key)  # also dedups repeats WITHIN this poll batch
+
+        if c["event_type"] in _PUSH_ALERT_TYPES:
+            alert_details.append(
+                {
+                    "event_type": c["event_type"],
+                    "camera_id": c["camera_id"],
+                    "camera_name": camera_names.get(c["camera_id"], "Camera"),
+                    "timestamp": c["ts"].isoformat(),
+                }
+            )
+
+        metadata = {
+            "event_state": c["raw"].get("event_state", ""),
+            "channel_id": c["ch"],
+            "active_post_count": c["raw"].get("active_post_count"),
+            "source": "alertStream",
+            # Preserve the device-native eventType so we never lose
+            # vendor fidelity after canonical normalization.
+            "raw_event_type": c["raw_event_type"],
+            # Object class when the NVR classifies it (AcuSense); "" otherwise.
+            "target_type": c["raw"].get("target_type", ""),
+        }
+        if c["event_type"] == MOTION:
+            metadata["last_seen"] = at.isoformat()
+        event = CameraEvent(
+            organization_id=source.organization_id,
+            camera_id=c["camera_id"],
+            event_type=c["event_type"],
+            timestamp=c["ts"],
+            description=c["raw"].get("event_description", ""),
+            metadata_json=metadata,
+        )
+        session.add(event)
+        if c["event_type"] == MOTION:
+            open_motion[c["camera_id"]] = event
+        ingested += 1
+
+    if skipped_dup:
+        logger.debug(
+            "%s %s alert ingest: %d new, %d duplicate(s) skipped",
+            "NVR" if recorder else "Camera",
+            getattr(source, "id", "?"),
+            ingested,
+            skipped_dup,
+        )
+    if extended and not ingested:
+        await session.commit()  # an occurrence still going: its new last_seen
+    if ingested:
+        await session.commit()
+        try:
+            await _dispatch_alerts(session, source, alert_details, recorder=recorder)
+            await session.commit()
+        except Exception:
+            # Camera events already committed above. A notification
+            # transaction failure must not report their ingestion lost.
+            with contextlib.suppress(Exception):
+                await session.rollback()
+            logger.warning("Camera alert notification persistence failed")
+    return ingested
+
+
+async def _ingest_standalone_camera_alerts(camera_id: UUID) -> dict[str, Any]:
+    """Read the alert stream of one camera that has no NVR and store its new alerts.
+
+    Only NVRs were ever read, so a camera added on its own never had an alert in
+    FreeSDN (both lab cameras). Same shape as the NVR ingest: the camera is read
+    with no transaction open, in the camera's own turn (the key the health poll and
+    a page's live read take), and every alert it sends belongs to it.
+    """
+    from app.adapters.hikvision.adapter import HikvisionAdapter
+    from app.core.crypto import decrypt_credential
+    from app.core.device_breaker import camera_key, nvr_breaker
+    from app.core.device_poll import device_poll
+    from app.core.device_slot import host_slot_key
+    from app.modules.cameras.models import Camera
+    from app.modules.cameras.service import camera_web_port
+
+    async with AsyncSessionLocal() as session:
+        camera = await session.get(Camera, camera_id)
+    if camera is None or camera.deleted_at is not None:
+        return {"camera_id": str(camera_id), "ingested": 0, "error": "Camera not found"}
+    if not camera.username or not camera.password_encrypted:
+        return {"camera_id": str(camera_id), "ingested": 0, "error": "Camera has no credentials"}
+    address, _refused = await _pinned_nvr_host(camera)
+    if address is None:
+        return {"camera_id": str(camera_id), "ingested": 0, "error": "Camera host refused"}
+
+    port = camera_web_port(camera, None, "hikvision")
+    adapter = HikvisionAdapter(
+        host=address,
+        username=camera.username,
+        password=decrypt_credential(camera.password_encrypted),
+        port=port,
+    )
+    async with device_poll(
+        slot_key=host_slot_key(camera.ip_address, fallback=f"camera:{camera.id}"),
+        breaker=nvr_breaker,
+        breaker_key=camera_key(camera.id),
+        holder="camera alert ingest",
+    ) as turn:
+        if turn.skipped:
+            return {
+                "camera_id": str(camera_id),
+                "ingested": 0,
+                "skipped": True,
+                "reason": turn.reason,
+            }
+        try:
+            await adapter.connect()
+            event_state = await adapter.get_event_state()
+        except Exception as exc:
+            turn.failed(exc)
+            logger.error("Alert ingestion failed for camera %s: %s", camera_id, type(exc).__name__)
+            return {"camera_id": str(camera_id), "ingested": 0, "error": "Alert ingestion failed"}
+        finally:
+            await adapter.disconnect()
+
+    if "error" in event_state:
+        return {"camera_id": str(camera_id), "ingested": 0, "error": event_state["error"]}
+    raw_events = event_state.get("events", [])
+    if not raw_events:
+        return {"camera_id": str(camera_id), "ingested": 0}
+
+    async with AsyncSessionLocal() as session:
+        try:
+            ingested = await _store_alerts(
+                session,
+                camera,
+                raw_events,
+                lambda _ch: camera.id,
+                {camera.id: camera.name or "Camera"},
+                recorder=False,
+            )
+        except Exception as exc:
+            logger.error("Alert ingestion failed for camera %s: %s", camera_id, exc)
+            return {"camera_id": str(camera_id), "ingested": 0, "error": "Alert ingestion failed"}
+    return {"camera_id": str(camera_id), "ingested": ingested}
+
+
+#: Alert sources listened to at once, recorders and cameras without one alike.
+ALERT_SWEEP_CONCURRENCY = 4
+#: No new listen starts once this much of a sweep is spent: the listens under way
+#: (about 5 s each) end well inside the 60 s soft limit and before the next sweep is
+#: due, and the sources left are listened to first in the next sweep. At most the
+#: interval less 10 s (at least 10 s), never more than the cap. Listening to every
+#: recorder and then every camera took 100 quiet cameras about 125 s (baseline B36).
+ALERT_SWEEP_BUDGET_MAX_SECONDS = 40.0
+
+
+def _alert_sweep_budget() -> float:
+    from app.core.config import settings
+
+    return max(
+        10.0,
+        min(ALERT_SWEEP_BUDGET_MAX_SECONDS, settings.CAMERA_ALERT_POLL_INTERVAL_SECONDS - 10.0),
+    )
+
+
+def _alert_rotation() -> Any:
+    from app.core.poll_rotation import PollRotation
+
+    return PollRotation("camera-alert-sweep")
+
+
+async def _ingest_alert_source(kind: str, source_id: UUID) -> dict[str, Any]:
+    """One listen to a recorder's or a camera's alert stream; an error is a result."""
+    try:
+        if kind == "nvr":
+            return await _ingest_nvr_alerts(source_id)
+        return await _ingest_standalone_camera_alerts(source_id)
+    except Exception as exc:
+        logger.error("Alert ingestion error for %s %s: %s", kind, source_id, type(exc).__name__)
+        id_key = "nvr_id" if kind == "nvr" else "camera_id"
+        return {id_key: str(source_id), "error": "Alert ingestion failed", "ingested": 0}
+
+
 async def _ingest_all_nvr_alerts() -> dict[str, Any]:
-    """Poll alert streams for all NVRs."""
+    """Listen to the alert streams of the NVRs and of every camera that has no NVR.
+
+    One queue, least recently listened to first, :data:`ALERT_SWEEP_CONCURRENCY` at
+    once, no new listen once :func:`_alert_sweep_budget` is spent. When the sources do
+    not all fit in one sweep, the ones left come first in the next and the gap is
+    logged: a source is then listened to every few sweeps, not every sweep."""
+    import time
+
     from app.modules.cameras.models import NVR as NVRModel
+    from app.modules.cameras.models import Camera
 
     async with AsyncSessionLocal() as session:
         nvr_ids = await _polled_nvr_ids(session, NVRModel)
+        standalone_ids = await _polled_standalone_camera_ids(session, Camera)
 
-    # Ingest alerts from NVRs concurrently (bounded)
-    sem = asyncio.Semaphore(4)
+    rotation = _alert_rotation()
+    sources: list[tuple[str, UUID]] = [("nvr", n) for n in nvr_ids]
+    sources += [("camera", c) for c in standalone_ids]
+    sources = await rotation.order(sources, key=lambda s: f"{s[0]}:{s[1]}")
 
-    async def _bounded_ingest(nid: UUID) -> dict[str, Any]:
-        async with sem:
+    budget = _alert_sweep_budget()
+    deadline = time.monotonic() + budget
+    queue = iter(enumerate(sources))
+    answers: dict[int, dict[str, Any]] = {}
+
+    async def _worker() -> None:
+        while time.monotonic() < deadline:
             try:
-                return await _ingest_nvr_alerts(nid)
-            except Exception as exc:
-                logger.error("Alert ingestion error for NVR %s: %s", nid, exc)
-                return {"nvr_id": str(nid), "error": "Alert ingestion failed", "ingested": 0}
+                index, (kind, source_id) = next(queue)
+            except StopIteration:
+                return
+            answers[index] = await _ingest_alert_source(kind, source_id)
 
-    results = await asyncio.gather(
-        *[_bounded_ingest(nid) for nid in nvr_ids],
-        return_exceptions=True,
+    await asyncio.gather(*(_worker() for _ in range(min(ALERT_SWEEP_CONCURRENCY, len(sources)))))
+
+    # A source whose turn or breaker turned the listen away was not listened to: it
+    # stays first for the next sweep.
+    await rotation.visited(
+        (sources[i] for i, a in answers.items() if not a.get("skipped")),
+        key=lambda s: f"{s[0]}:{s[1]}",
     )
+    results = [answers[i] for i in sorted(answers) if sources[i][0] == "nvr"]
+    camera_results = [answers[i] for i in sorted(answers) if sources[i][0] == "camera"]
+    left = len(sources) - len(answers)
+    total_ingested = sum(r.get("ingested", 0) for r in answers.values())
 
-    # Log any unexpected exceptions from gather
-    for i, r in enumerate(results):
-        if isinstance(r, Exception):
-            logger.error("Unexpected error ingesting alerts for NVR %s: %s", nvr_ids[i], r)
-            results[i] = {
-                "nvr_id": str(nvr_ids[i]),
-                "error": "Unexpected ingestion failure",
-                "ingested": 0,
-            }
-
-    total_ingested = sum(r.get("ingested", 0) for r in results if isinstance(r, dict))
-
+    if left:
+        logger.warning(
+            "Alert ingestion: %d of %d alert sources left for the next sweep (no new "
+            "listen after %.0f s); each is listened to every few sweeps, not every sweep",
+            left,
+            len(sources),
+            budget,
+        )
     logger.info(
-        "Alert ingestion complete: %d NVRs, %d events ingested",
-        len(nvr_ids),
+        "Alert ingestion complete: %d NVRs, %d standalone cameras, %d events ingested",
+        len(results),
+        len(camera_results),
         total_ingested,
     )
     return {
-        "nvrs_polled": len(nvr_ids),
+        "nvrs_polled": len(results),
+        "cameras_polled": len(camera_results),
         "events_ingested": total_ingested,
+        "left": left,
         "details": results,
+        "camera_details": camera_results,
     }
 
 
@@ -1288,7 +1871,8 @@ async def _ingest_all_nvr_alerts() -> dict[str, Any]:
 @async_task
 async def ingest_nvr_alerts(self: Any) -> dict[str, Any]:
     """
-    Periodic task: poll alert streams from all NVRs and store CameraEvent records.
+    Periodic task: poll alert streams from all NVRs and cameras without one, and
+    store CameraEvent records.
     Runs every 30 seconds via beat_schedule.
     """
     return await _ingest_all_nvr_alerts()
@@ -1406,31 +1990,39 @@ async def _generate_daily_report() -> dict[str, Any]:
                 )
                 total_events: int = (await session.execute(events_q)).scalar_one()
 
-                # Uptime % from health snapshots in period
-                total_snapshots_q = (
-                    select(func.count())
+                # Uptime % from health snapshots in period. Over the snapshots that saw
+                # a status (``count(is_online)`` skips nulls): one whose recorder did not
+                # report the channel (null) is neither up nor down (gate 08). The three
+                # counts are one statement over the report's period: read one after
+                # another, polls landing between the reads counted as online and not as
+                # observed, and the uptime could pass 100%.
+                snapshot_counts_q = (
+                    select(
+                        func.count(),
+                        func.count(CameraHealthSnapshot.is_online),
+                        func.count().filter(CameraHealthSnapshot.is_online.is_(True)),
+                    )
                     .select_from(CameraHealthSnapshot)
                     .where(
                         CameraHealthSnapshot.organization_id == org_id,
                         CameraHealthSnapshot.captured_at >= period_start,
+                        CameraHealthSnapshot.captured_at <= now,
                     )
                 )
-                total_snapshots: int = (await session.execute(total_snapshots_q)).scalar_one()
+                total_snapshots, observed_snapshots, online_snapshots = (
+                    await session.execute(snapshot_counts_q)
+                ).one()
 
-                online_snapshots_q = (
-                    select(func.count())
-                    .select_from(CameraHealthSnapshot)
-                    .where(
-                        CameraHealthSnapshot.organization_id == org_id,
-                        CameraHealthSnapshot.captured_at >= period_start,
-                        CameraHealthSnapshot.is_online.is_(True),
-                    )
+                # Measured as the SLA measures it: over the snapshots that saw a status,
+                # once they are its share of the day's (CAMERA_UPTIME_MIN_OBSERVED_SHARE).
+                # Otherwise null, shown "-": a day nothing observed read 0.0% (G08-1).
+                from app.services.sla import CAMERA_UPTIME_MIN_OBSERVED_SHARE
+
+                measured = observed_snapshots and (
+                    observed_snapshots >= total_snapshots * CAMERA_UPTIME_MIN_OBSERVED_SHARE
                 )
-                online_snapshots: int = (await session.execute(online_snapshots_q)).scalar_one()
-
-                uptime_pct = round(
-                    (online_snapshots / total_snapshots * 100) if total_snapshots > 0 else 0.0,
-                    2,
+                uptime_pct = (
+                    round(online_snapshots / observed_snapshots * 100, 2) if measured else None
                 )
 
                 report = CameraReport(
@@ -1445,6 +2037,8 @@ async def _generate_daily_report() -> dict[str, Any]:
                         "uptime_pct": uptime_pct,
                         "total_snapshots": total_snapshots,
                         "online_snapshots": online_snapshots,
+                        # Snapshots that saw a status: the uptime's denominator (gate 08).
+                        "observed_snapshots": observed_snapshots,
                     },
                 )
                 session.add(report)

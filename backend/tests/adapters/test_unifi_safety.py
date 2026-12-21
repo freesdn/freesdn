@@ -99,6 +99,7 @@ class TestSiteValidation:
             "../",
             "site?q=1",
             "site;rm -rf /",
+            "default\n",  # "$" alone matched before a trailing newline
         ],
     )
     def test_rejects_invalid_names(self, value: str) -> None:
@@ -139,6 +140,12 @@ class TestObjectIdValidation:
     def test_accepts_valid_oid(self) -> None:
         assert validate_object_id(_FAKE_OID) == _FAKE_OID
 
+    def test_accepts_a_network_11_uuid(self) -> None:
+        # Network 11 names networks, settings and zones by UUID (lab, 2026-12-15); a
+        # network update or delete by that id was refused before it was sent.
+        uuid = "c065204b-3d7d-43a2-b9d1-0adc7c336a48"
+        assert validate_object_id(uuid, label="network_id") == uuid
+
     @pytest.mark.parametrize(
         "value",
         [
@@ -148,6 +155,13 @@ class TestObjectIdValidation:
             "507f1f77bcf86cd79943901",  # 23 chars
             "507f1f77bcf86cd7994390111",  # 25 chars
             "../507f1f77bcf86cd799439011",
+            "C065204B-3D7D-43A2-B9D1-0ADC7C336A48",  # the console's UUIDs are lowercase
+            "c065204b3d7d43a2b9d10adc7c336a48",  # no dashes
+            "c065204b-3d7d-43a2-b9d1-0adc7c336a4",  # one short
+            "c065204b-3d7d-43a2-b9d1-0adc7c336a48/../self",
+            "../c065204b-3d7d-43a2-b9d1-0adc7c336a48",
+            "c065204b-3d7d-43a2-b9d1-0adc7c336a48\n",  # "$" alone matched before it
+            "507f1f77bcf86cd799439011\n",
         ],
     )
     def test_rejects_invalid(self, value: str) -> None:

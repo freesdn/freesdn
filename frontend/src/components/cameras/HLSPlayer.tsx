@@ -6,6 +6,8 @@ import Hls from 'hls.js';
 
 interface HLSPlayerProps {
   src: string;
+  /** The video's accessible name (the camera or channel it shows); without one a screen reader says only "video". */
+  label?: string;
   className?: string;
   autoPlay?: boolean;
   muted?: boolean;
@@ -34,6 +36,7 @@ export function HLSPlayer({
   onError,
   onPlaying,
   onProgress,
+  label,
 }: HLSPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -231,9 +234,10 @@ export function HLSPlayer({
   }, [paused, src]);
 
   return (
-    <div className={`relative bg-black ${className ?? ''}`}>
+    <div className={`relative on-dark bg-black ${className ?? ''}`}>
       <video
         ref={videoRef}
+        aria-label={label}
         muted={muted}
         playsInline
         className="h-full w-full"
@@ -267,7 +271,7 @@ export function HLSPlayer({
       {error && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/70">
           <div className="px-4 text-center">
-            <p className="text-sm text-red-400">{error}</p>
+            <p className="text-sm text-destructive">{error}</p>
           </div>
         </div>
       )}

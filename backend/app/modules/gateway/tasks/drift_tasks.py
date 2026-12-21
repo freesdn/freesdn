@@ -43,6 +43,9 @@ async def _check_all_sites() -> dict[str, Any]:
     from app.modules.gateway.services.drift_service import DriftService
 
     async with AsyncSessionLocal() as session:
+        # Events about a resource that is gone, on every site (with a role map or not).
+        obsolete = await DriftService(session).close_obsolete_events()
+
         # Get all sites that have a role map, minus organizations that
         # switched the Firewall module off (disabling a module stops its polling)
         from app.modules.poll_gate import module_not_disabled
@@ -54,7 +57,13 @@ async def _check_all_sites() -> dict[str, Any]:
         site_ids = [row[0] for row in result.all()]
 
         if not site_ids:
-            return {"success": True, "message": "No sites configured", "checked": 0}
+            await session.commit()
+            return {
+                "success": True,
+                "message": "No sites configured",
+                "checked": 0,
+                "obsolete_closed": obsolete,
+            }
 
         svc = DriftService(session)
         total_events = 0
@@ -72,6 +81,7 @@ async def _check_all_sites() -> dict[str, Any]:
             "success": len(errors) == 0,
             "sites_checked": len(site_ids),
             "new_events": total_events,
+            "obsolete_closed": obsolete,
             "failed_sites": errors,
         }
 

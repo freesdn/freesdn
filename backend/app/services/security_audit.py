@@ -786,25 +786,42 @@ class PersistentSecurityAuditService:
         blocked_username: str | None = None,
         duration_hours: int = DEFAULT_BLOCK_DURATION_HOURS,
         details: dict[str, Any] | None = None,
+        expires_at: datetime | None = None,
     ) -> IPBlockRecord:
-        """Block an IP address."""
+        """Block an IP address until expires_at, else for duration_hours."""
         from app.models.security_audit import IPBlockRecord
 
         now = datetime.now(UTC)
+        until = expires_at or now + timedelta(hours=duration_hours)
 
-        # Check if already blocked
+        # One row per address (uq_ip_blocks_ip), and an unblock keeps it. Only
+        # active rows were looked up, so blocking an address again after an
+        # unblock inserted a second row and hit the constraint: the manual block
+        # answered 500, and the brute-force sweep, which blocks every address in
+        # one transaction, failed and rolled back each run, so no attacker was
+        # blocked automatically any more (lab, 2026-12-10).
         existing = (
             await session.execute(
-                select(IPBlockRecord).where(
-                    IPBlockRecord.ip_address == ip_address,
-                    IPBlockRecord.is_active == True,  # noqa: E712
-                )
+                select(IPBlockRecord).where(IPBlockRecord.ip_address == ip_address)
             )
         ).scalar_one_or_none()
 
-        if existing:
+        if existing and existing.is_active:
             existing.failed_attempts = max(existing.failed_attempts, failed_attempts)
-            existing.expires_at = now + timedelta(hours=duration_hours)
+            existing.expires_at = until
+            await session.flush()
+            return existing
+        if existing:
+            existing.is_active = True
+            existing.reason = reason
+            existing.blocked_at = now
+            existing.expires_at = until
+            existing.failed_attempts = failed_attempts
+            existing.blocked_username = blocked_username
+            existing.details = details or {}
+            existing.unblocked_at = None
+            existing.unblocked_by = None
+            existing.unblock_reason = None
             await session.flush()
             return existing
 
@@ -812,7 +829,7 @@ class PersistentSecurityAuditService:
             ip_address=ip_address,
             reason=reason,
             blocked_at=now,
-            expires_at=now + timedelta(hours=duration_hours),
+            expires_at=until,
             is_active=True,
             failed_attempts=failed_attempts,
             blocked_username=blocked_username,

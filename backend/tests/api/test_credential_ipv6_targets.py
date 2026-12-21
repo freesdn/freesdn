@@ -86,12 +86,14 @@ async def make_ipv6_fixture(db, case, port=9443):
 
 def ipv6_outgoing_client(f):
     class URLInspectingClient:
-        def __init__(self, *, verify, timeout, trust_env, transport=None):
+        def __init__(self, *, verify, timeout, trust_env, transport=None, event_hooks=None):
             # ``transport``: FreeSDN's connect-time address check (26.11.3).
             assert isinstance(verify, ssl.SSLContext)
             assert verify.verify_mode == ssl.CERT_REQUIRED and verify.check_hostname
             # build_async_client keeps the 10s budget and bounds connect at 8s.
             assert timeout == httpx.Timeout(10, connect=8.0) and trust_env is False
+            # The check reads a redirect as its answer and never follows one (S13).
+            assert [hook.__name__ for hook in event_hooks["response"]] == ["_redirects_observed"]
 
         async def __aenter__(self):
             return self

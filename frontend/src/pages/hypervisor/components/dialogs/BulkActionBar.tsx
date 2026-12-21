@@ -19,9 +19,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import {
-  Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { DeleteGuestDialog } from './DeleteGuestDialog';
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -163,16 +161,16 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
         <div className="h-6 border-l" />
 
         <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('start')}>
-          <Play className="h-3.5 w-3.5 mr-1 text-green-500" /> {t('BulkActionBar.actions.start')}
+          <Play className="h-3.5 w-3.5 mr-1 text-success" /> {t('BulkActionBar.actions.start')}
         </Button>
         <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('shutdown')}>
-          <Power className="h-3.5 w-3.5 mr-1 text-amber-500" /> {t('BulkActionBar.actions.shutdown')}
+          <Power className="h-3.5 w-3.5 mr-1 text-warning" /> {t('BulkActionBar.actions.shutdown')}
         </Button>
         <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('stop')}>
-          <Square className="h-3.5 w-3.5 mr-1 text-red-500" /> {t('BulkActionBar.actions.forceStop')}
+          <Square className="h-3.5 w-3.5 mr-1 text-destructive" /> {t('BulkActionBar.actions.forceStop')}
         </Button>
         <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('reboot')}>
-          <RotateCcw className="h-3.5 w-3.5 mr-1 text-blue-500" /> {t('BulkActionBar.actions.reboot')}
+          <RotateCcw className="h-3.5 w-3.5 mr-1 text-info" /> {t('BulkActionBar.actions.reboot')}
         </Button>
         <Button size="sm" variant="outline" disabled={isPending} onClick={() => { migrationIds.current.clear(); setMigrateOpen(true); }}>
           <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> {t('BulkActionBar.actions.migrate')}
@@ -191,7 +189,7 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
 
         <div className="h-6 border-l" />
 
-        <Button size="sm" variant="ghost" onClick={onClear}>
+        <Button aria-label={t('common:clearSelection')} title={t('common:clearSelection')} size="sm" variant="ghost" onClick={onClear}>
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>
@@ -207,19 +205,20 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('BulkActionBar.results.title')}</DialogTitle>
+            <DialogDescription>{t('BulkActionBar.results.description')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2 max-h-[50vh] overflow-y-auto">
             {results?.map((r) => (
               <div key={`${r.node}-${r.vmid}`} className="flex items-center gap-2 text-sm">
                 {r.success ? (
-                  <CheckCircle className="h-4 w-4 text-green-500 shrink-0" />
+                  <CheckCircle className="h-4 w-4 text-success shrink-0" />
                 ) : (
-                  <XCircle className="h-4 w-4 text-red-500 shrink-0" />
+                  <XCircle className="h-4 w-4 text-destructive shrink-0" />
                 )}
                 <span className="font-mono text-xs">{r.vmid}</span>
                 <span className="text-muted-foreground text-xs">{r.node}</span>
                 {r.change_id && <span className="text-xs text-muted-foreground" title={r.change_id}>{t('BulkActionBar.results.tracked')}</span>}
-                {r.error && <span className="text-xs text-destructive truncate">{r.error}</span>}
+                {r.error && <span className="text-xs text-destructive min-w-0 break-words">{r.error}</span>}
               </div>
             ))}
           </div>
@@ -294,7 +293,7 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
                   </FormItem>
                 )}
               />
-              <p className="text-sm text-amber-600">{t('HypervisorPage.migrateDialog.restartWarning')}</p>
+              <p className="text-sm text-warning">{t('HypervisorPage.migrateDialog.restartWarning')}</p>
             </>}
           </>
         )}

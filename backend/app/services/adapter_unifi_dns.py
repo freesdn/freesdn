@@ -28,6 +28,12 @@ class GatewayUniFiDnsService(GatewayUniFiServiceBase):
 
     FEATURE_PREFIX = "unifi.dns."
     APPLY_MAP = _APPLY
+    # A change the applier has no entry for is refused when staged, not left pending
+    # for an apply that can only fail (lab sweep 2026-12-10).
+    STAGED_WRITES = _APPLY
+    # Lab Network 11.1.61 stores a dynamic DNS entry with only a host name: no service,
+    # no login, an entry that can never update. Refused when staged instead.
+    CREATE_NEEDS = {"unifi.dns.create_dynamic": ("service", "host_name", "login", "x_password")}
 
     async def list_static(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

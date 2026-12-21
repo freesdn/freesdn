@@ -9,6 +9,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -25,9 +26,12 @@ import {
 } from '@/lib/api';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { CameraNotOffered } from './CameraNotOffered';
+import { isNotSupportedError } from '@/lib/api/liveRead';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Slider } from '@/components/ui/slider';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -52,7 +56,6 @@ import {
   Pencil,
   Plus,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
 import { isNativeVendor } from '@/lib/cameraVendors';
 import { RegionEditDialog } from './RegionEditDialog';
 import { VendorCapabilityNote } from './VendorCapabilityNote';
@@ -63,6 +66,7 @@ import {
   LineOverlay,
   PolygonOverlay,
 } from './CameraCanvasOverlay';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -90,14 +94,28 @@ function NotSupportedBadge() {
 }
 
 /** Inline status indicator after a save attempt. */
-function SaveStatus({ status }: { status: 'idle' | 'saving' | 'success' | 'error' }) {
+function SaveStatus({ status, error }: { status: 'idle' | 'saving' | 'success' | 'error'; error?: unknown }) {
   if (status === 'saving')
     return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />;
   if (status === 'success')
-    return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
+    return <CheckCircle2 className="h-4 w-4 text-success" />;
+  // The reason stays until the next save: a red mark that vanished after 3 s said nothing.
   if (status === 'error')
-    return <XCircle className="h-4 w-4 text-destructive" />;
+    return (
+      <span role="alert" className="flex items-center gap-1 text-xs text-destructive">
+        <XCircle className="h-4 w-4 shrink-0" /> {getApiErrorMessage(error)}
+      </span>
+    );
   return null;
+}
+
+/**
+ * The form still holds what the camera sent, so Save has nothing to write. Until 2026-12-08 Save was always enabled
+ * and rewrote the camera's detection settings unchanged. The form is a copy of the reply (same key order), so
+ * comparing the two as JSON is exact.
+ */
+function unchangedFrom(saved: unknown, draft: unknown): boolean {
+  return saved != null && JSON.stringify(saved) === JSON.stringify(draft);
 }
 
 // ---------------------------------------------------------------------------
@@ -108,7 +126,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['camera', cameraId, 'motion-detection'],
     queryFn: () => camerasApi.getMotionDetection(cameraId).then((r) => r.data),
   });
@@ -119,23 +137,29 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
   }, [data]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
+  const settle = useTimeoutSlot();
 
   const mutation = useMutation({
     mutationFn: (payload: MotionDetectionConfig) =>
       camerasApi.setMotionDetection(cameraId, payload),
-    onMutate: () => setSaveStatus('saving'),
+    onMutate: () => {
+      settle.cancel();
+      setSaveStatus('saving');
+    },
     onSuccess: () => {
       setSaveStatus('success');
       qc.invalidateQueries({ queryKey: ['camera', cameraId, 'motion-detection'] });
-      setTimeout(() => setSaveStatus('idle'), 2000);
+      settle.schedule(() => setSaveStatus('idle'), 2000);
     },
     onError: (err) => {
       setSaveStatus('error');
       console.error('[DetectionConfig] Motion detection save failed', err);
-      setTimeout(() => setSaveStatus('idle'), 3000);
     },
   });
 
+  // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
+  if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
+  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -168,7 +192,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
             {t('DetectionConfigPanel.motion.enableDescription')}
           </p>
         </div>
-        <Switch
+        <Switch aria-label={t('DetectionConfigPanel.motion.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
         />
@@ -188,6 +212,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
           min={1}
           max={100}
           step={1}
+          aria-label={t('DetectionConfigPanel.sensitivity')}
           value={[config.sensitivity_level]}
           onValueChange={([v]) => setConfig({ ...config, sensitivity_level: v })}
           disabled={!config.enabled}
@@ -203,10 +228,10 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
 
       {/* Save */}
       <div className="flex items-center gap-3 justify-end">
-        <SaveStatus status={saveStatus} />
+        <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving'}
+          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -229,7 +254,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['camera', cameraId, 'line-crossing'],
     queryFn: () => camerasApi.getLineCrossing(cameraId).then((r) => r.data),
   });
@@ -240,20 +265,23 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
   }, [data]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
+  const settle = useTimeoutSlot();
 
   const mutation = useMutation({
     mutationFn: (payload: LineCrossingConfig) =>
       camerasApi.setLineCrossing(cameraId, payload),
-    onMutate: () => setSaveStatus('saving'),
+    onMutate: () => {
+      settle.cancel();
+      setSaveStatus('saving');
+    },
     onSuccess: () => {
       setSaveStatus('success');
       qc.invalidateQueries({ queryKey: ['camera', cameraId, 'line-crossing'] });
-      setTimeout(() => setSaveStatus('idle'), 2000);
+      settle.schedule(() => setSaveStatus('idle'), 2000);
     },
     onError: (err) => {
       setSaveStatus('error');
       console.error('[DetectionConfig] Line crossing save failed', err);
-      setTimeout(() => setSaveStatus('idle'), 3000);
     },
   });
 
@@ -284,6 +312,9 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
     setEditingIdx(rules.length - 1);
   };
 
+  // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
+  if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
+  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -308,7 +339,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
             {t('DetectionConfigPanel.lineCrossing.enableDescription')}
           </p>
         </div>
-        <Switch
+        <Switch aria-label={t('DetectionConfigPanel.lineCrossing.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
         />
@@ -335,6 +366,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
                   </Badge>
                 </div>
                 <Switch
+                  aria-label={t('DetectionConfigPanel.lineCrossing.rule', { id: rule.id })}
                   checked={rule.enabled}
                   onCheckedChange={(v) => updateRule(idx, { enabled: v })}
                   disabled={!config.enabled}
@@ -352,6 +384,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
                   min={1}
                   max={100}
                   step={1}
+                  aria-label={t('DetectionConfigPanel.sensitivityOf', { name: t('DetectionConfigPanel.lineCrossing.rule', { id: rule.id }) })}
                   value={[rule.sensitivity]}
                   onValueChange={([v]) => updateRule(idx, { sensitivity: v })}
                   disabled={!config.enabled || !rule.enabled}
@@ -394,10 +427,10 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
 
       {/* Save */}
       <div className="flex items-center gap-3 justify-end">
-        <SaveStatus status={saveStatus} />
+        <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving'}
+          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -420,7 +453,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['camera', cameraId, 'intrusion-detection'],
     queryFn: () => camerasApi.getIntrusionDetection(cameraId).then((r) => r.data),
   });
@@ -431,20 +464,23 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
   }, [data]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
+  const settle = useTimeoutSlot();
 
   const mutation = useMutation({
     mutationFn: (payload: IntrusionDetectionConfig) =>
       camerasApi.setIntrusionDetection(cameraId, payload),
-    onMutate: () => setSaveStatus('saving'),
+    onMutate: () => {
+      settle.cancel();
+      setSaveStatus('saving');
+    },
     onSuccess: () => {
       setSaveStatus('success');
       qc.invalidateQueries({ queryKey: ['camera', cameraId, 'intrusion-detection'] });
-      setTimeout(() => setSaveStatus('idle'), 2000);
+      settle.schedule(() => setSaveStatus('idle'), 2000);
     },
     onError: (err) => {
       setSaveStatus('error');
       console.error('[DetectionConfig] Intrusion detection save failed', err);
-      setTimeout(() => setSaveStatus('idle'), 3000);
     },
   });
 
@@ -474,6 +510,9 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
     setEditingIdx(rules.length - 1);
   };
 
+  // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
+  if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
+  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -498,7 +537,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
             {t('DetectionConfigPanel.intrusion.enableDescription')}
           </p>
         </div>
-        <Switch
+        <Switch aria-label={t('DetectionConfigPanel.intrusion.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
         />
@@ -519,6 +558,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
               <div className="flex items-center justify-between">
                 <Label className="text-sm font-medium">{t('DetectionConfigPanel.intrusion.zone', { id: rule.id })}</Label>
                 <Switch
+                  aria-label={t('DetectionConfigPanel.intrusion.zone', { id: rule.id })}
                   checked={rule.enabled}
                   onCheckedChange={(v) => updateRule(idx, { enabled: v })}
                   disabled={!config.enabled}
@@ -537,6 +577,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
                   min={1}
                   max={100}
                   step={1}
+                  aria-label={t('DetectionConfigPanel.sensitivityOf', { name: t('DetectionConfigPanel.intrusion.zone', { id: rule.id }) })}
                   value={[rule.sensitivity]}
                   onValueChange={([v]) => updateRule(idx, { sensitivity: v })}
                   disabled={!config.enabled || !rule.enabled}
@@ -547,20 +588,13 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
               {/* Time threshold */}
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">{t('DetectionConfigPanel.intrusion.timeThreshold')}</Label>
-                <input
-                  type="number"
+                <IntegerInput aria-label={t('DetectionConfigPanel.intrusion.timeThreshold')}
                   min={0}
-                  step={1}
+                  max={10}
                   value={rule.time_threshold}
-                  onChange={(e) =>
-                    updateRule(idx, { time_threshold: Math.max(0, Number(e.target.value)) })
-                  }
+                  onValueChange={(n) => updateRule(idx, { time_threshold: n })}
                   disabled={!config.enabled || !rule.enabled}
-                  className={cn(
-                    'w-24 rounded-md border bg-background px-3 py-1.5 text-sm',
-                    'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-                    'disabled:cursor-not-allowed disabled:opacity-50',
-                  )}
+                  className="w-24"
                 />
               </div>
 
@@ -599,10 +633,10 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
 
       {/* Save */}
       <div className="flex items-center gap-3 justify-end">
-        <SaveStatus status={saveStatus} />
+        <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving'}
+          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -625,7 +659,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['camera', cameraId, 'privacy-masks'],
     queryFn: () => camerasApi.getPrivacyMasks(cameraId).then((r) => r.data),
   });
@@ -636,20 +670,23 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
   }, [data]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
+  const settle = useTimeoutSlot();
 
   const mutation = useMutation({
     mutationFn: (payload: PrivacyMaskConfig) =>
       camerasApi.setPrivacyMasks(cameraId, payload),
-    onMutate: () => setSaveStatus('saving'),
+    onMutate: () => {
+      settle.cancel();
+      setSaveStatus('saving');
+    },
     onSuccess: () => {
       setSaveStatus('success');
       qc.invalidateQueries({ queryKey: ['camera', cameraId, 'privacy-masks'] });
-      setTimeout(() => setSaveStatus('idle'), 2000);
+      settle.schedule(() => setSaveStatus('idle'), 2000);
     },
     onError: (err) => {
       setSaveStatus('error');
       console.error('[DetectionConfig] Privacy masks save failed', err);
-      setTimeout(() => setSaveStatus('idle'), 3000);
     },
   });
 
@@ -674,6 +711,9 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
     setEditingIdx(regions.length - 1);
   };
 
+  // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
+  if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
+  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -698,7 +738,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
             {t('DetectionConfigPanel.privacy.enableDescription')}
           </p>
         </div>
-        <Switch
+        <Switch aria-label={t('DetectionConfigPanel.privacy.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
         />
@@ -724,6 +764,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
                   </Badge>
                 </div>
                 <Switch
+                  aria-label={t('DetectionConfigPanel.privacy.region', { id: region.id })}
                   checked={region.enabled}
                   onCheckedChange={(v) => updateRegion(idx, { enabled: v })}
                   disabled={!config.enabled}
@@ -764,10 +805,10 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
 
       {/* Save */}
       <div className="flex items-center gap-3 justify-end">
-        <SaveStatus status={saveStatus} />
+        <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving'}
+          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -790,7 +831,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['camera', cameraId, 'face-detection'],
     queryFn: () => camerasApi.getFaceDetection(cameraId).then((r) => r.data),
   });
@@ -801,22 +842,28 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
   }, [data]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
+  const settle = useTimeoutSlot();
 
   const mutation = useMutation({
     mutationFn: (payload: Partial<FaceDetectionConfig>) =>
       camerasApi.setFaceDetection(cameraId, payload),
-    onMutate: () => setSaveStatus('saving'),
+    onMutate: () => {
+      settle.cancel();
+      setSaveStatus('saving');
+    },
     onSuccess: () => {
       setSaveStatus('success');
       qc.invalidateQueries({ queryKey: ['camera', cameraId, 'face-detection'] });
-      setTimeout(() => setSaveStatus('idle'), 2000);
+      settle.schedule(() => setSaveStatus('idle'), 2000);
     },
     onError: () => {
       setSaveStatus('error');
-      setTimeout(() => setSaveStatus('idle'), 3000);
     },
   });
 
+  // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
+  if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
+  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -834,7 +881,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
             {t('DetectionConfigPanel.face.enableDescription')}
           </p>
         </div>
-        <Switch
+        <Switch aria-label={t('DetectionConfigPanel.face.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
         />
@@ -854,6 +901,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
           min={0}
           max={100}
           step={1}
+          aria-label={t('DetectionConfigPanel.sensitivity')}
           value={[config.sensitivity]}
           onValueChange={([v]) => setConfig({ ...config, sensitivity: v })}
           disabled={!config.enabled}
@@ -864,20 +912,13 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
       {/* Snap Interval */}
       <div className="space-y-1">
         <Label className="text-xs text-muted-foreground">{t('DetectionConfigPanel.face.snapInterval')}</Label>
-        <input
-          type="number"
+        <IntegerInput aria-label={t('DetectionConfigPanel.face.snapInterval')}
           min={0}
           step={100}
           value={config.snap_interval}
-          onChange={(e) =>
-            setConfig({ ...config, snap_interval: Math.max(0, Number(e.target.value)) })
-          }
+          onValueChange={(n) => setConfig({ ...config, snap_interval: n })}
           disabled={!config.enabled}
-          className={cn(
-            'w-28 rounded-md border bg-background px-3 py-1.5 text-sm',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            'disabled:cursor-not-allowed disabled:opacity-50',
-          )}
+          className="w-28"
         />
       </div>
 
@@ -893,6 +934,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
           min={1}
           max={5}
           step={1}
+          aria-label={t('DetectionConfigPanel.face.generationSpeed')}
           value={[config.generation_speed]}
           onValueChange={([v]) => setConfig({ ...config, generation_speed: v })}
           disabled={!config.enabled}
@@ -905,10 +947,10 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
 
       {/* Save */}
       <div className="flex items-center gap-3 justify-end">
-        <SaveStatus status={saveStatus} />
+        <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving'}
+          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (

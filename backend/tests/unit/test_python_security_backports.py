@@ -46,13 +46,20 @@ def test_applies_both_and_preserves_permissions(inputs):
         assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
+def _unchanged_view(path):
+    # Not st_atime: both passes read every file, and under relatime that read can
+    # move the access time across a second (local CI part 8, 2026-12-10).
+    st = path.stat()
+    return (st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def test_idempotent_apply_and_readonly_verification(inputs):
     stdlib, manifest = inputs
     MODULE.apply(stdlib, manifest)
-    before = {p.name: p.stat() for p in stdlib.iterdir()}
+    before = {p.name: _unchanged_view(p) for p in stdlib.iterdir()}
     assert all(x["action"] == "already_applied" for x in MODULE.apply(stdlib, manifest))
     assert all(x["action"] == "verified" for x in MODULE.apply(stdlib, manifest, verify_only=True))
-    assert before == {p.name: p.stat() for p in stdlib.iterdir()}
+    assert before == {p.name: _unchanged_view(p) for p in stdlib.iterdir()}
 
 
 def test_verification_refuses_unpatched_source_without_changes(inputs):

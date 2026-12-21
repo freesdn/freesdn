@@ -119,6 +119,25 @@ describe('MikroTikFirmwareTab smoke', () => {
     expect(install).not.toBeDisabled();
   });
 
+  // The API's MikroTikFirmwareStatus keeps four fields, so last-checked rarely arrives: no row of "-" then.
+  it('shows Last checked only when the router sends it', async () => {
+    mockStatus.mockResolvedValue({
+      data: { channel: 'stable', 'installed-version': '7.21.3', 'latest-version': '7.21.3', status: 'up to date' },
+    });
+    mockPackages.mockResolvedValue(emptyList);
+    const { unmount } = renderWithProviders(<MikroTikFirmwareTab controllerId="c1" isActive={true} />);
+    expect(await screen.findByText(/Current state/i)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('7.21.3').length).toBeGreaterThan(0));
+    expect(screen.queryByText('Last checked')).toBeNull();
+    unmount();
+    mockStatus.mockResolvedValue({
+      data: { channel: 'stable', 'installed-version': '7.21.3', 'last-checked': 'dec/07/2026 07:00:00' },
+    });
+    renderWithProviders(<MikroTikFirmwareTab controllerId="c1" isActive={true} />);
+    expect(await screen.findByText('dec/07/2026 07:00:00')).toBeInTheDocument();
+    expect(screen.getByText('Last checked')).toBeInTheDocument();
+  });
+
   it('does not fetch when isActive=false', async () => {
     renderWithProviders(<MikroTikFirmwareTab controllerId="c1" isActive={false} />);
     expect(mockStatus).not.toHaveBeenCalled();

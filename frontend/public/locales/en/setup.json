@@ -2,15 +2,15 @@
   "SetupPage": {
     "errors": {
       "checkStatus": "Failed to check setup status",
-      "title": "Setup Error"
+      "title": "Setup error"
     },
     "actions": {
       "retry": "Retry"
     },
     "header": {
-      "mobileTitle": "FreeSDN Setup",
+      "mobileTitle": "FreeSDN setup",
       "mobileStep": "Step {{current}}/{{total}} · {{step}}",
-      "wizard": "Setup Wizard",
+      "wizard": "Setup wizard",
       "stepOf": "Step {{current}} of {{total}}"
     },
     "environment": {
@@ -39,7 +39,7 @@
         "description": "Enable features"
       },
       "accessMode": {
-        "name": "Access Mode",
+        "name": "Access mode",
         "description": "Manage or monitor only"
       },
       "controllers": {
@@ -53,10 +53,10 @@
     }
   },
   "AdminStep": {
-    "title": "Create Admin Account",
+    "title": "Create admin account",
     "subtitle": "Set up the administrator account for managing FreeSDN",
     "card": {
-      "title": "Administrator Details",
+      "title": "Administrator details",
       "description": "This account will have full access to all features"
     },
     "banner": {
@@ -65,15 +65,15 @@
     },
     "fields": {
       "email": {
-        "label": "Email Address *",
+        "label": "Email address *",
         "placeholder": "admin@example.com",
         "helper": "You will use this email to sign in"
       },
       "firstName": {
-        "label": "First Name"
+        "label": "First name"
       },
       "lastName": {
-        "label": "Last Name"
+        "label": "Last name"
       },
       "username": {
         "label": "Username *",
@@ -84,7 +84,7 @@
         "strengthLabel": "Password strength"
       },
       "confirmPassword": {
-        "label": "Confirm Password *",
+        "label": "Confirm password *",
         "match": "Passwords match",
         "mismatch": "Passwords do not match"
       }
@@ -117,7 +117,7 @@
     }
   },
   "AccessModeStep": {
-    "title": "Access Mode",
+    "title": "Access mode",
     "subtitle": "Choose how FreeSDN works with your devices. You can change this later in Settings.",
     "defaultBadge": "Default",
     "hint": "Monitor only is the safe choice for a brand-new install: FreeSDN reads device state but never writes changes. Switch to Manage anytime once you're ready.",
@@ -138,61 +138,64 @@
   },
   "CompleteStep": {
     "progress": {
-      "finalizing": "Finalizing configuration...",
-      "installingSampleData": "Installing sample data (this may take a moment)...",
-      "installingAndDiscovery": "Installing sample data & starting discovery...",
-      "startingDiscovery": "Starting device discovery...",
-      "enablingMonitorOnly": "Enabling monitor-only (read-only) mode..."
+      "finalizing": "Finalizing configuration…",
+      "installingSampleData": "Installing sample data (this may take a moment)…",
+      "installingAndDiscovery": "Installing sample data & starting discovery…",
+      "startingDiscovery": "Starting device discovery…",
+      "enablingMonitorOnly": "Enabling monitor-only (read-only) mode…"
     },
     "errors": {
       "failed": "Failed to complete setup",
       "monitorOnlyFailed": "Could not enable monitor-only mode"
     },
     "done": {
-      "heading": "Setup Complete!",
+      "heading": "Setup complete!",
       "subtitle": "FreeSDN is ready to use",
       "monitorOnlyWarning": "Setup finished, but monitor-only (read-only) mode could not be enabled: {{error}}. You can enable it in Settings."
     },
     "summary": {
-      "title": "Setup Summary",
+      "title": "Setup summary",
       "description": "Here's what you've configured",
-      "adminAccount": "Admin Account",
+      "adminAccount": "Admin account",
       "organization": "Organization",
-      "modulesEnabled": "Modules Enabled",
-      "controllersAdded": "Controllers Added",
-      "devicesCount": "({{count}} devices)"
+      "modulesEnabled": "Modules enabled",
+      "controllersAdded": "Controllers added",
+      "devicesCount": "({{count}} devices)",
+      "devicesCount_one": "({{count}} device)"
     },
     "review": {
-      "heading": "Almost Done!",
+      "heading": "Almost done!",
       "subtitle": "Review your setup and complete the wizard",
       "administrator": "Administrator",
-      "enabledModules": "Enabled Modules",
+      "enabledModules": "Enabled modules",
       "controllers": "Controllers",
-      "controllersFound": "{{controllers}} controller(s), {{devices}} device(s) found",
+      "controllersFound": "Controllers: {{controllers}} · devices: {{devices}}",
       "noControllers": "None added (you can add later)",
-      "accessMode": "Access Mode",
+      "accessMode": "Access mode",
       "accessModeManage": "Manage (read-write)",
       "accessModeMonitor": "Monitor only (read-only)"
     },
     "options": {
-      "title": "Final Options",
+      "title": "Final options",
       "installSampleData": "Install sample data",
       "installSampleDataHelp": "Populate the system with demo devices, networks, alerts, events, audit logs, backups, and firmware data",
       "startDiscovery": "Start device discovery after setup",
       "sendWelcomeEmail": "Send welcome email with login instructions"
     },
     "actions": {
-      "goToLogin": "Go to Login",
-      "completing": "Completing Setup...",
-      "complete": "Complete Setup"
+      "goToLogin": "Go to login",
+      "completing": "Completing setup…",
+      "complete": "Complete setup"
     }
   },
   "ControllersStep": {
-    "title": "Add Controllers",
+    "title": "Add controllers",
     "subtitle": "Connect to device controllers to start managing your network (optional)",
-    "addedControllers": "Added Controllers",
+    "addedControllers": "Added controllers",
     "devicesCount": "{{count}} devices",
+    "devicesCount_one": "{{count}} device",
     "testSuccess": "Connection successful! Found {{count}} devices",
+    "testSuccess_one": "Connection successful! Found {{count}} device",
     "cloud": "cloud",
     "regionCloud": "{{region}} cloud",
     "errors": {
@@ -205,33 +208,33 @@
       "addFailed": "Failed to add controller"
     },
     "form": {
-      "newController": "New Controller",
-      "bindSites": "Bind Sites",
+      "newController": "New controller",
+      "bindSites": "Bind sites",
       "connectionDescription": "Connect to a network controller or management platform",
       "bindSitesDescription": "Map each Omada site to a FreeSDN site. You can use existing sites or skip."
     },
     "fields": {
-      "controllerType": "Controller Type *",
+      "controllerType": "Controller type *",
       "controllerTypePlaceholder": "Select controller type",
-      "connectionMode": "Connection Mode",
+      "connectionMode": "Connection mode",
       "modeLocal": "Local",
       "modeCloud": "Cloud",
       "modeCloudHint": "Connect via TP-Link Cloud OpenAPI (OAuth2). Get credentials from Omada → Settings → Platform Integration → OpenAPI.",
       "modeLocalHint": "Connect directly to a local Omada Controller.",
-      "displayName": "Display Name *",
-      "displayNamePlaceholder": "Main Office Controller",
+      "displayName": "Display name *",
+      "displayNamePlaceholder": "Main office controller",
       "host": "Host/URL *",
       "username": "Username *",
       "usernamePlaceholder": "admin",
       "password": "Password *",
-      "cloudRegion": "Cloud Region *",
+      "cloudRegion": "Cloud region *",
       "cloudRegionPlaceholder": "Select cloud region",
       "regionUsEast": "US East (use1)",
       "regionEuWest": "EU West (euw1)",
       "regionAsiaPacific": "Asia Pacific (aps1)",
       "clientId": "Client ID *",
       "clientIdPlaceholder": "From Omada → Platform Integration → OpenAPI",
-      "clientSecret": "Client Secret *",
+      "clientSecret": "Client secret *",
       "omadaId": "Omada Controller ID (omadacId) *",
       "omadaIdPlaceholder": "e.g., 7f1346dcd01b17a65ad23024e55effe5",
       "omadaIdHintBefore": "Find this in your Omada Cloud URL as the ",
@@ -241,10 +244,10 @@
       "verifySsl": "Verify SSL certificate"
     },
     "actions": {
-      "testConnection": "Test Connection",
-      "probingSites": "Probing Sites...",
-      "nextBindSites": "Next: Bind Sites",
-      "addController": "Add Controller",
+      "testConnection": "Test connection",
+      "probingSites": "Probing sites…",
+      "nextBindSites": "Next: bind sites",
+      "addController": "Add controller",
       "cancel": "Cancel",
       "back": "Back",
       "previous": "Previous",
@@ -270,14 +273,14 @@
     }
   },
   "DatabaseStep": {
-    "title": "Database Setup",
+    "title": "Database setup",
     "subtitle": "Verify database connection and run migrations",
     "errors": {
       "checkFailed": "Failed to check database",
       "migrationsFailed": "Failed to run migrations. Check backend logs for details."
     },
     "status": {
-      "heading": "Database Status",
+      "heading": "Database status",
       "description": "Connection and migration status"
     },
     "connection": {
@@ -286,7 +289,7 @@
       "failed": "Connection failed"
     },
     "databaseType": {
-      "label": "Database Type"
+      "label": "Database type"
     },
     "timescale": {
       "enabledDetail": "v{{version}} on {{location}}",
@@ -295,7 +298,7 @@
       "required": "Required · time-series extension for metrics, health checks, and events"
     },
     "logDatabase": {
-      "label": "Log Database",
+      "label": "Log database",
       "connectedDetail": "Separate TimescaleDB instance for time-series data",
       "required": "Required · separate TimescaleDB for metrics, health checks, heartbeats, and events"
     },
@@ -303,9 +306,9 @@
       "label": "Migrations",
       "upToDate": "Schema up to date",
       "countDetail": "{{applied}} applied, {{pending}} pending",
-      "running": "Running...",
+      "running": "Running…",
       "runningBanner": {
-        "title": "Running database migrations...",
+        "title": "Running database migrations…",
         "description": "This creates all schemas and tables. It may take up to a minute."
       }
     },
@@ -319,13 +322,13 @@
     },
     "actions": {
       "refresh": "Refresh",
-      "runMigrations": "Run Migrations",
+      "runMigrations": "Run migrations",
       "previous": "Previous",
       "continue": "Continue"
     }
   },
   "ModulesStep": {
-    "title": "Enable Modules",
+    "title": "Enable modules",
     "subtitle": "Select the features you want to enable",
     "badges": {
       "recommended": "Recommended",
@@ -335,6 +338,7 @@
     "selected": {
       "label": "Selected:",
       "count": "{{count}} modules",
+      "count_one": "{{count}} module",
       "hint": "You can enable or disable modules later in Settings"
     },
     "actions": {
@@ -348,19 +352,19 @@
     }
   },
   "OrganizationStep": {
-    "title": "Create Organization",
+    "title": "Create organization",
     "subtitle": "Set up your first organization to manage sites and devices",
     "card": {
-      "title": "Organization Details",
+      "title": "Organization details",
       "description": "Organizations help you organize sites, devices, and users"
     },
     "fields": {
       "name": {
-        "label": "Organization Name *",
-        "placeholder": "My Company"
+        "label": "Organization name *",
+        "placeholder": "My company"
       },
       "slug": {
-        "label": "URL Slug *",
+        "label": "URL slug *",
         "placeholder": "my-company",
         "helper": "Used in URLs and API requests"
       },
@@ -373,11 +377,11 @@
         "placeholder": "Select language"
       },
       "timeFormat": {
-        "label": "Time Format",
+        "label": "Time format",
         "placeholder": "Select time format"
       },
       "dateFormat": {
-        "label": "Date Format",
+        "label": "Date format",
         "placeholder": "Select date format"
       }
     },
@@ -388,7 +392,7 @@
       "frFR": "French",
       "deDE": "German",
       "jaJP": "Japanese",
-      "zhCN": "Chinese (Simplified)"
+      "zhCN": "Chinese (simplified)"
     },
     "timeFormats": {
       "h24": "24-hour (14:30)",
@@ -439,17 +443,17 @@
       "version": "Version {{version}}"
     },
     "requirements": {
-      "title": "System Requirements",
+      "title": "System requirements",
       "description": "Checking that your system meets the requirements",
       "required": "Required: {{value}}",
       "allMet": "All system requirements met. You're ready to continue!",
       "notMet": "Some requirements are not met. Please resolve them before continuing."
     },
     "stack": {
-      "title": "Stack Information",
+      "title": "Stack information",
       "backend": "Backend",
       "frontend": "Frontend",
-      "dockerServices": "Docker Services",
+      "dockerServices": "Docker services",
       "unreachable": "unreachable"
     },
     "setupCode": {

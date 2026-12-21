@@ -11,6 +11,7 @@ import type { FleetDashboard, HypervisorDashboard } from '@/lib/api';
 import { DashboardObservation } from './DashboardObservation';
 import { useObservationFreshness } from './dashboardObservationState';
 import { formatBytes } from './helpers';
+import { formatDecimal } from '@/lib/number';
 
 function Loading() {
   return <div className="grid grid-cols-2 md:grid-cols-4 gap-4">{Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-24" />)}</div>;
@@ -31,7 +32,7 @@ export function DashboardMetrics({ data }: { data: HypervisorDashboard | FleetDa
     { title: t('HypervisorPage.stats.nodes'), value: ratio(data.online_nodes, data.total_nodes), icon: Server },
     { title: t('HypervisorPage.stats.vms'), value: ratio(data.running_vms, data.total_vms), icon: Monitor },
     { title: t('HypervisorPage.stats.containers'), value: ratio(data.running_containers, data.total_containers), icon: Box },
-    ...specs.map(item => ({ title: t(`DashboardObservation.metrics.${item.key}`), value: valid(item) ? `${item.value!.toFixed(1)}%` : unknown, icon: item.icon,
+    ...specs.map(item => ({ title: t(`DashboardObservation.metrics.${item.key}`), value: valid(item) ? `${formatDecimal(item.value!, 1)}%` : unknown, icon: item.icon,
       description: valid(item) && item.capacity != null ? item.key === 'cpu' ? t('HypervisorPage.stats.coresCount', { count: item.capacity }) : formatBytes(item.capacity) : t('DashboardObservation.incompleteMetric'),
       variant: !valid(item) ? 'warning' as const : item.value! > 85 ? 'destructive' as const : 'default' as const,
     })),
@@ -40,7 +41,7 @@ export function DashboardMetrics({ data }: { data: HypervisorDashboard | FleetDa
     <StatsGrid stats={stats} columns={3} />
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">{specs.map(item => <Card key={item.key}>
       <CardContent noOffset>
-        <div className="flex items-center justify-between mb-2"><span>{t(`DashboardObservation.metrics.${item.key}`)}</span><strong>{valid(item) ? `${item.value!.toFixed(1)}%` : unknown}</strong></div>
+        <div className="flex items-center justify-between mb-2"><span>{t(`DashboardObservation.metrics.${item.key}`)}</span><strong>{valid(item) ? `${formatDecimal(item.value!, 1)}%` : unknown}</strong></div>
         {valid(item) && <MetricBar value={item.value!} variant="thick" hideValue />}
       </CardContent>
     </Card>)}</div>
@@ -96,7 +97,7 @@ export function FleetTab({ fleetLoading, fleetError, fleet, refetchFleet, taskSt
   if (fleet.total_clusters === 0) return <EmptyState icon={Globe} title={t('HypervisorPage.fleet.emptyTitle')} description={t('HypervisorPage.fleet.emptyDescription')} />;
   return <div className="space-y-6">
     <DashboardObservation data={fleet} fleet />
-    <p>{t('DashboardObservation.controllerCoverage', { observed: fleet.online_clusters, total: fleet.total_clusters, failed: fleet.failed_clusters })}</p>
+    <p>{t('DashboardObservation.controllerCoverage', { count: fleet.total_clusters, observed: fleet.online_clusters, total: fleet.total_clusters, failed: fleet.failed_clusters })}</p>
     {freshness.state === 'current' && <DashboardMetrics data={fleet} />}
     {taskStats && Object.values(taskStats).some(value => typeof value === 'number') && <Card>
       <CardHeader><CardTitle>{t('HypervisorPage.fleet.taskStatistics')}</CardTitle></CardHeader>

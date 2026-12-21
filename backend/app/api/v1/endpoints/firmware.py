@@ -18,7 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
+from app.core.dependencies import changes_nothing, require_permissions
 from app.core.site_access import assert_can_access_site, site_ids_for_request
+from app.core.url_secrets import reply_text
 from app.models import UserRole
 from app.models.core import Site
 from app.schemas.firmware import (
@@ -85,6 +87,20 @@ def _validate_site_grant(
     assert_can_access_site(user, site_id, detail=detail)
 
 
+def _refuse_catalog_schedule() -> None:
+    """Refuses (422) a catalog firmware schedule that would run (saved new, kept or
+    turned on, or run now) while no catalog executor is connected: each of its jobs
+    fails without reaching a device (SORT B44). Reads, a save that leaves a schedule
+    off (turning it off among them) and deletes are not refused."""
+    from app.services.firmware import (
+        CATALOG_EXECUTION_AVAILABLE,
+        CATALOG_SCHEDULE_UNAVAILABLE,
+    )
+
+    if not CATALOG_EXECUTION_AVAILABLE:
+        raise HTTPException(status_code=422, detail=CATALOG_SCHEDULE_UNAVAILABLE)
+
+
 # =========================================================================
 # Firmware Repository
 # =========================================================================
@@ -101,7 +117,7 @@ async def list_firmwares(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -125,7 +141,7 @@ async def list_firmwares(
 async def get_summary(
     site_id: UUID | None = None,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -258,7 +274,7 @@ async def cache_firmware(
     try:
         fw = await svc.cache_firmware(session, firmware_id)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=reply_text(str(exc))) from exc
     except (TimeoutError, OSError) as exc:
         raise HTTPException(status_code=502, detail="Firmware download failed") from exc
     except Exception as exc:
@@ -284,7 +300,7 @@ async def list_device_status(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -309,7 +325,7 @@ async def list_device_status(
 async def get_device_status(
     device_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -334,11 +350,14 @@ async def get_device_status(
     return status
 
 
+# Saves each device's firmware status, so a site it reaches needs a write grant,
+# as any POST's does: not marked ``changes_nothing`` (S3 follow-up). It leaves the
+# module device sync, which writes every site's devices, to the system's own runs.
 @router.post("/devices/check")
 async def check_updates(
     data: CheckUpdatesRequest,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -350,6 +369,7 @@ async def check_updates(
         site_id=data.site_id,
         organization_id=organization_id,
         site_ids=site_ids_for_request(user),
+        sync_registry=False,
     )
     await session.commit()
     return result
@@ -407,11 +427,15 @@ async def rollback_device(
 # =========================================================================
 
 
-@router.post("/compatibility/check", response_model=CompatibilityCheckResponse)
+@router.post(
+    "/compatibility/check",
+    response_model=CompatibilityCheckResponse,
+    dependencies=[Depends(changes_nothing)],
+)
 async def check_compatibility(
     data: CompatibilityCheckRequest,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -453,7 +477,7 @@ async def list_jobs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -474,7 +498,7 @@ async def list_jobs(
 async def get_job(
     job_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -603,7 +627,7 @@ async def list_schedules(
     site_id: UUID | None = None,
     is_enabled: bool | None = None,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 
@@ -631,6 +655,7 @@ async def create_schedule(
     organization_id = _org_id(user)
     payload = data.model_dump(exclude_unset=True)
     _validate_site_grant(user, payload.get("site_id"))
+    _refuse_catalog_schedule()
     payload["organization_id"] = organization_id
     schedule = await svc.create_schedule(session, payload, user_id=user.id)
     await session.commit()
@@ -659,6 +684,12 @@ async def update_schedule(
     # their grants either.
     if "site_id" in payload:
         _validate_site_grant(user, payload.get("site_id"), detail="Schedule not found")
+    # Refused when the schedule is on after the save (kept or turned on); a save that
+    # leaves it off, turning it off among them, is not.
+    enabled = payload.get("is_enabled")
+    on_after = existing.is_enabled if enabled is None else enabled
+    if on_after:
+        _refuse_catalog_schedule()
     schedule = await svc.update_schedule(session, schedule_id, payload)
     if not schedule:
         raise HTTPException(status_code=404, detail="Schedule not found")
@@ -702,6 +733,9 @@ async def toggle_schedule(
         raise HTTPException(status_code=404, detail="Schedule not found")
     # site-grant boundary on toggling a schedule.
     _validate_site_grant(user, existing.site_id, detail="Schedule not found")
+    if not existing.is_enabled:
+        # Turning it on; turning it off is not refused.
+        _refuse_catalog_schedule()
 
     schedule = await svc.toggle_schedule(session, schedule_id)
     if not schedule:
@@ -725,6 +759,7 @@ async def run_schedule_now(
         raise HTTPException(status_code=404, detail="Schedule not found")
     # site-grant boundary on running a schedule now.
     _validate_site_grant(user, existing.site_id, detail="Schedule not found")
+    _refuse_catalog_schedule()
 
     job = await svc.run_schedule_now(session, schedule_id)
     if not job:
@@ -752,7 +787,7 @@ async def run_schedule_now(
 async def get_firmware(
     firmware_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:read")),
 ) -> dict[str, Any]:
     from app.services.firmware import PersistentFirmwareService as svc
 

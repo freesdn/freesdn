@@ -35,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, get_current_active_user
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import User
 from app.models.oauth2 import OAuth2App, OAuth2AuthorizationCode, OAuth2Token
@@ -482,7 +483,7 @@ async def authorize_get(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"redirect_uri rejected: {e}",
+            detail=reply_text(f"redirect_uri rejected: {e}"),
         ) from None
 
     # Public clients (no client_secret) MUST use PKCE — RFC 7636.
@@ -549,7 +550,7 @@ async def authorize_post(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"redirect_uri rejected: {e}",
+            detail=reply_text(f"redirect_uri rejected: {e}"),
         ) from None
 
     # Public clients MUST use PKCE when issuing a code.

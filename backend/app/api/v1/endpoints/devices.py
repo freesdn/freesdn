@@ -25,10 +25,11 @@ from app.core.adapter_result import raise_for_adapter_result
 from app.core.dependencies import (
     CurrentUser,
     is_unscoped_superuser,
+    removes_a_record,
     require_permissions,
 )
 from app.core.security_utils import escape_like
-from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.site_access import assert_can_access_site, can_reach_site, site_scope_filter
 from app.core.tenancy import tenant_filter
 from app.db import get_session
 from app.models import (
@@ -46,7 +47,11 @@ from app.schemas import (
     DeviceWithStats,
     PaginatedResponse,
 )
-from app.services.adapter_factory import adapter_device_id, build_adapter_for_controller
+from app.services.adapter_factory import (
+    DEVICE_ID_KIND,
+    adapter_device_id,
+    build_adapter_for_controller,
+)
 from app.services.device_writes import device_action, within, write_device_config
 
 logger = logging.getLogger(__name__)
@@ -286,13 +291,9 @@ async def update_device(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied to this device",
             )
-        # Site-access enforcement: a site-limited user
-        # cannot modify a device outside their granted sites.
-        if not current_user.can_access_site(device.site_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Device not found",
-            )
+        # Site-access enforcement: a site-limited user cannot modify a device
+        # outside their granted sites, nor where the grant only reads (S3).
+        assert_can_access_site(current_user, device.site_id, detail="Device not found")
 
     # The route permission is only the role/API-key ceiling. Enforce the
     # resolved device site's read/write cap before applying any field changes.
@@ -345,7 +346,11 @@ async def update_device(
 # ===========================================
 
 
-@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{device_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(removes_a_record)],
+)
 async def delete_device(
     device_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("device:delete"))],
@@ -376,12 +381,9 @@ async def delete_device(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied to this device",
             )
-        # Site-access enforcement.
-        if not current_user.can_access_site(device.site_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Device not found",
-            )
+        # Site-access enforcement: removing a device needs a grant that removes
+        # (an admin grant; S3).
+        assert_can_access_site(current_user, device.site_id, detail="Device not found")
 
     if not current_user.has_site_permission("device:delete", device.site_id):
         raise HTTPException(
@@ -399,14 +401,34 @@ async def delete_device(
 # Helpers
 # ===========================================
 
+# A module device's external_id prefix (DeviceSource.external_id_prefix) and the page
+# that reads it live.
+_MODULE_DEVICE_PAGES = {
+    "gateway": "gateway",
+    "firewall": "firewall",
+    "nvr": "camera recorder",
+    "pve": "hypervisor",
+    "voip_phone": "phone",
+}
+
 
 async def _get_adapter_for_device(device: Device) -> Any:
     """Build with the shared controller authentication and TLS configuration."""
     ctrl = device.controller
     if not ctrl:
+        # A module's device (a gateway, recorder, Proxmox node or phone) has no controller
+        # here: its live reads are on its module's pages. "Device has no controller" read
+        # as a broken device (the lab gateways, 2026-12-10).
+        prefix, _, source_id = str(getattr(device, "external_id", None) or "").partition(":")
+        where = _MODULE_DEVICE_PAGES.get(prefix) if source_id else None
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Device has no controller",
+            detail=(
+                f"This device is managed on its {where} page, not through a controller: "
+                "its live reads are there"
+                if where
+                else "Device has no controller"
+            ),
         )
     # A page's live read waits briefly for the controller's turn, or is answered
     # with its last response (app/services/device_live_read.py).
@@ -456,8 +478,8 @@ async def _load_device(
         # through _load_device, which checked org but NOT site — letting a
         # site-limited operator control out-of-scope devices. Enforce
         # it here so every action path inherits the boundary.
-        if not current_user.can_access_site(device.site_id):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+        # A grant that only reads acts on nothing (S3).
+        assert_can_access_site(current_user, device.site_id, detail="Device not found")
     if permission is not None and not current_user.has_site_permission(permission, device.site_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -626,7 +648,7 @@ async def _batch_action(
                 )
                 continue
             # site boundary on batch actions too.
-            if not current_user.can_access_site(device.site_id):
+            if not can_reach_site(current_user, device.site_id):
                 results.append(
                     {
                         "device_id": str(did),
@@ -837,6 +859,15 @@ async def locate_device(
     """Flash LEDs to physically locate a device (APs only)."""
     device = await _load_device(device_id, current_user, session, permission="device:action")
     adapter = await _get_adapter_for_device(device)
+    # A locate is a write to the controller: its gate acts on read-only mode as it is
+    # now, Postgres included, in every process (RO-1),
+    # with the switch held until the request ends, so read-only mode turned on after
+    # the check waits for the locate (RO-2, SORT row 73).
+    from app.core.controller_reach import hold_switch_for_live_action
+    from app.core.runtime_flags import refresh_adapter_read_only
+
+    await hold_switch_for_live_action()
+    await refresh_adapter_read_only()
 
     try:
         async with adapter:
@@ -946,7 +977,7 @@ async def adopt_device(
     }
 
 
-@router.post("/{device_id}/forget")
+@router.post("/{device_id}/forget", dependencies=[Depends(removes_a_record)])
 async def forget_device(
     device_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("device:admin"))],
@@ -1046,6 +1077,26 @@ async def upgrade_device_firmware(
     }
 
 
+def _device_read_reply(result: Any) -> dict[str, Any]:
+    """A per-device read's answer as this route's dict.
+
+    Only Omada has per-device firmware and metrics reads. Every other adapter
+    answers with the base adapter's NOT_SUPPORTED stub, an AdapterResult, which
+    the dict return type turned into a 500 (the Proxmox nodes on fsdn-lab,
+    2026-12-10). A failed result raises its own status (501 when not supported);
+    called outside the routes' ``except Exception`` so that is not made a 502.
+    """
+    from app.adapters.base import AdapterResult
+
+    if isinstance(result, AdapterResult):
+        raise_for_adapter_result(result)
+        data = result.data
+        return data if isinstance(data, dict) else {"data": data}
+    if not isinstance(result, dict):
+        return {"data": result}
+    return result
+
+
 @router.get("/{device_id}/firmware")
 async def get_device_firmware_info(
     device_id: UUID,
@@ -1055,16 +1106,25 @@ async def get_device_firmware_info(
     """Get firmware update availability for a device."""
     device = await _load_device(device_id, current_user, session)
     adapter = await _get_adapter_for_device(device)
+    controller_type = str(device.controller.controller_type or "").lower()
 
     try:
         async with adapter:
-            info = await adapter.get_firmware_info(device.mac_address)
+            if DEVICE_ID_KIND.get(controller_type) == "ignored":
+                # A single-box adapter (OPNsense, pfSense, OpenWrt, MikroTik) reads
+                # its own box and takes no device id: passing the MAC was a
+                # TypeError, answered "Controller error" (502).
+                info = await adapter.get_firmware_info()
+            else:
+                info = await adapter.get_firmware_info(
+                    adapter_device_id(device, controller_type) or ""
+                )
     except AdapterError:
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
-    return info
+    return _device_read_reply(info)
 
 
 @router.get("/{device_id}/metrics")
@@ -1087,7 +1147,7 @@ async def get_device_metrics(
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
-    return metrics
+    return _device_read_reply(metrics)
 
 
 # ===========================================

@@ -19,6 +19,12 @@ describe('kiosk observations', () => {
     expect(screen.getByText('Waiting for a dashboard observation')).toBeInTheDocument();
     expect(screen.queryAllByTestId(/kiosk-gauge/)).toHaveLength(0);
   });
+  it('prints a gauge as a whole percent that fits inside the ring', async () => {
+    respond(dashboard({ cpu_usage_percent: 41.27272727272727 }));
+    renderWithProviders(<KioskMode controllerId="controller" onExit={vi.fn()} />);
+    const gauge = await screen.findByTestId('kiosk-gauge-cpu');
+    expect(gauge).toHaveTextContent(/^41%$/);
+  });
   it('uses nodes from the same successful observation', async () => {
     renderWithProviders(<KioskMode controllerId="controller" onExit={vi.fn()} />);
     await screen.findByTestId('kiosk-gauge-cpu');

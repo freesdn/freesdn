@@ -5,34 +5,34 @@
       "description": "Unified alert console · rule-based alerts, correlated incidents, and security events"
     },
     "actions": {
-      "markAllRead": "Mark All Read",
-      "evaluateRules": "Evaluate Rules",
+      "markAllRead": "Mark all read",
+      "evaluateRules": "Evaluate rules",
       "correlate": "Correlate",
-      "manageRules": "Manage Rules"
+      "manageRules": "Manage rules"
     },
     "stats": {
-      "activeAlerts": "Active Alerts",
+      "activeAlerts": "Active alerts",
       "critical": "Critical",
-      "firingRules": "Firing Rules",
-      "openIncidents": "Open Incidents",
-      "failedSecurity": "Failed Security"
+      "firingRules": "Firing rules",
+      "openIncidents": "Open incidents",
+      "failedSecurity": "Failed security"
     },
     "errors": {
       "partialLoad": "Some data failed to load. Results may be incomplete."
     },
     "search": {
-      "placeholder": "Search alerts by title, description, source..."
+      "placeholder": "Search alerts by title, description, source…"
     },
     "filters": {
       "severityPlaceholder": "Severity",
-      "allSeverities": "All Severities",
+      "allSeverities": "All severities",
       "critical": "Critical",
       "high": "High",
-      "warningMedium": "Warning / Medium",
+      "warningMedium": "Warning / medium",
       "low": "Low",
       "info": "Info",
       "statusPlaceholder": "Status",
-      "allStatus": "All Status",
+      "allStatus": "All status",
       "active": "Active",
       "resolved": "Resolved"
     },
@@ -43,10 +43,10 @@
       "suppress1h": "Suppress (1h)"
     },
     "tabs": {
-      "all": "All ({{count}})",
-      "rules": "Rule Alerts ({{count}})",
-      "incidents": "Incidents ({{count}})",
-      "security": "Security ({{count}})"
+      "all": "All",
+      "rules": "Rule alerts",
+      "incidents": "Incidents",
+      "security": "Security"
     },
     "columns": {
       "severity": "Severity",
@@ -56,12 +56,12 @@
       "time": "Time"
     },
     "sources": {
-      "rule": "Alert Rule",
+      "rule": "Alert rule",
       "incident": "Incident",
       "security": "Security"
     },
     "empty": {
-      "title": "All Clear",
+      "title": "All clear",
       "filtered": "No alerts match your current filters.",
       "none": "No alerts in this category."
     },
@@ -71,7 +71,8 @@
     "engineCard": {
       "title": "Alert Rules Engine",
       "description": "Configure rules, notification channels (Email, Slack, SMS, Webhook), and severity thresholds",
-      "activeRules": "{{count}} active rules"
+      "activeRules": "{{count}} active rules",
+      "activeRules_one": "{{count}} active rule"
     },
     "detail": {
       "status": "Status",
@@ -84,46 +85,46 @@
       "close": "Close"
     },
     "suppress": {
-      "title": "Suppress Alert",
+      "title": "Suppress alert",
       "durationLabel": "Duration (minutes)",
       "reasonLabel": "Reason (optional)",
-      "reasonPlaceholder": "Maintenance window...",
+      "reasonPlaceholder": "Maintenance window…",
       "cancel": "Cancel",
-      "confirm": "Confirm Suppress"
+      "confirm": "Confirm suppress"
     },
     "ruleDetail": {
       "occurrences": "Occurrences",
-      "notificationsSent": "Notifications Sent",
+      "notificationsSent": "Notifications sent",
       "acknowledged": "Acknowledged",
       "resolved": "Resolved",
-      "suppressedUntil": "Suppressed Until",
+      "suppressedUntil": "Suppressed until",
       "tags": "Tags",
       "details": "Details"
     },
     "incidentDetail": {
-      "eventCount": "Event Count",
-      "affectedDevices": "Affected Devices",
+      "eventCount": "Event count",
+      "affectedDevices": "Affected devices",
       "assignedTo": "Assigned To",
       "resolved": "Resolved",
-      "rootCause": "Root Cause",
-      "resolutionNotes": "Resolution Notes",
+      "rootCause": "Root cause",
+      "resolutionNotes": "Resolution notes",
       "tags": "Tags",
-      "linkedEvents": "Linked Events",
+      "linkedEvents": "Linked events",
       "noLinkedEvents": "No linked events.",
       "unknownEventType": "unknown",
       "pattern": "pattern: {{pattern}}"
     },
     "securityDetail": {
-      "eventType": "Event Type",
+      "eventType": "Event type",
       "status": "Status",
       "success": "Success",
       "failed": "Failed",
-      "userEmail": "User Email",
-      "ipAddress": "IP Address",
+      "userEmail": "User email",
+      "ipAddress": "IP address",
       "userId": "User ID",
       "timestamp": "Timestamp",
-      "riskScore": "Risk Score",
-      "additionalDetails": "Additional Details"
+      "riskScore": "Risk score",
+      "additionalDetails": "Additional details"
     },
     "toast": {
       "errorTitle": "Error",
@@ -148,7 +149,8 @@
       "unknownIp": "unknown IP"
     },
     "incidentRow": {
-      "fallbackDescription": "Incident with {{count}} correlated events"
+      "fallbackDescription": "Incident with {{count}} correlated events",
+      "fallbackDescription_one": "Incident with {{count}} correlated event"
     },
     "severity": {
       "critical": "Critical",

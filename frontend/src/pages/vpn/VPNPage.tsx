@@ -3,6 +3,14 @@
 // Copyright (C) 2024-2026 FreeSDN
 import React, { useState, useEffect, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
+import { statusText, keyLabel } from '@/lib/statusText';
+
+// A template's topology as the template dialog names it; it was shown humanized, in English in every language.
+const TOPOLOGY_LABELS: Record<string, string> = {
+  full_mesh: 'VPNPage.templateDialog.topologyFullMesh',
+  hub_spoke: 'VPNPage.templateDialog.topologyHubSpoke',
+  point_to_point: 'VPNPage.templateDialog.topologyPointToPoint',
+};
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -50,13 +58,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { CheckedInput } from '@/components/ui/checked-input';
+import { netProblem } from '@/lib/netInput';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { DataTable } from '@/components/ui/data-table';
 import type { DataTableColumn } from '@/components/ui/data-table';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -77,7 +87,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import {
   vpnApi,
-  sitesApiV2,
+  sitePickerQuery,
   type VPNConnection,
   type VPNConnectionCreate,
   type VPNType,
@@ -92,10 +102,22 @@ import {
 } from '@/lib/api';
 import TailscaleSetupWizard from './TailscaleSetupWizard';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatSpan, formatUnit } from '@/lib/duration';
+import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { useRememberedState } from '@/hooks/useRememberedState';
+import { NewTabHint } from '@/components/ui/new-tab-hint';
+import { vpnTypeLabel } from '@/lib/vpnType';
+import { formatPercent } from '@/lib/number';
 
 const VPNTopologyTab = React.lazy(() => import('./VPNTopologyTab'));
 
 // ─── Status helpers ──────────────────────────────────────────────────────────
+
+/** Status ids from the API, shown through i18n; an unknown id falls back to itself. */
+function vpnStatusLabel(t: (key: string, opts?: { defaultValue: string }) => string, status: string): string {
+  return t(`VPNPage.statusLabel.${status}`, { defaultValue: status });
+}
 
 const statusColors: Record<string, string> = {
   connected: 'bg-success/10 text-success border-success/20',
@@ -121,31 +143,22 @@ const statusIcons: Record<string, React.ComponentType<{ className?: string }>> =
   not_configured: Clock,
 };
 
-const vpnTypeLabels: Record<string, string> = {
-  tailscale: 'Tailscale',
-  wireguard: 'WireGuard',
-  openvpn: 'OpenVPN',
-  netbird: 'Netbird',
-  ipsec: 'IPsec',
-  zerotier: 'ZeroTier',
-  generic: 'Generic',
-};
-
+// A colour per VPN type (a category, not a state), with a lighter shade on the dark theme.
 const vpnTypeColors: Record<string, string> = {
-  tailscale: 'bg-blue-500/10 text-blue-600 border-blue-500/20',
-  wireguard: 'bg-purple-500/10 text-purple-600 border-purple-500/20',
-  openvpn: 'bg-orange-500/10 text-orange-600 border-orange-500/20',
-  netbird: 'bg-teal-500/10 text-teal-600 border-teal-500/20',
-  ipsec: 'bg-yellow-500/10 text-yellow-600 border-yellow-500/20',
-  zerotier: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20',
+  tailscale: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20',
+  wireguard: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20',
+  openvpn: 'bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20',
+  netbird: 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20',
+  ipsec: 'bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/20',
+  zerotier: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
   generic: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20',
 };
 
 const severityColors: Record<string, string> = {
-  info: 'bg-blue-500/10 text-blue-600 border-blue-500/20',
+  info: 'bg-info/10 text-info border-info/20',
   warning: 'bg-warning/10 text-warning border-warning/20',
   error: 'bg-destructive/10 text-destructive border-destructive/20',
-  critical: 'bg-red-700/10 text-red-700 border-red-700/20',
+  critical: 'bg-destructive/10 text-destructive border-destructive/20 font-bold',
 };
 
 const tunnelStatusColors: Record<string, string> = {
@@ -158,20 +171,11 @@ const tunnelStatusColors: Record<string, string> = {
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes === 0) return '0 B';
-  if (bytes < 0) return '-' + formatBytes(-bytes);
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+  return formatByteSize(bytes);
 }
 
 function formatDuration(seconds: number): string {
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  return `${minutes}m`;
+  return formatSpan(seconds, { parts: 3 });
 }
 
 // ─── Reconnect Status Badge ─────────────────────────────────────────────────
@@ -255,14 +259,7 @@ interface HealthChartPoint {
 }
 
 function formatHealthTime(isoString: string, rangeHours: number): string {
-  const d = new Date(isoString);
-  if (rangeHours <= 6) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  if (rangeHours <= 24) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return formatDateTime(new Date(isoString), rangeHours <= 24 ? 'timeShort' : 'dayTime');
 }
 
 // Custom dot that renders green for healthy, red for unhealthy
@@ -277,7 +274,7 @@ function HealthDot(props: any) {
 
 function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
   const { t } = useTranslation('vpn');
-  const [rangeHours, setRangeHours] = useState<number>(24);
+  const [rangeHours, setRangeHours] = useRememberedState<number>(`vpnHealthRange:${connectionId}`, 24);
 
   const { data: healthRecords, isLoading, isError } = useQuery({
     queryKey: ['vpnHealthHistory', connectionId, rangeHours],
@@ -324,7 +321,7 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
           <span className="text-sm font-medium text-muted-foreground">{t('VPNPage.health.title')}</span>
           {stats && (
             <div className="flex items-center gap-3 ml-3 text-xs text-muted-foreground">
-              <span>{t('VPNPage.health.uptime')} <span className={stats.uptimePercent >= 95 ? 'text-green-600 font-medium' : stats.uptimePercent >= 80 ? 'text-yellow-600 font-medium' : 'text-red-600 font-medium'}>{stats.uptimePercent}%</span></span>
+              <span>{t('VPNPage.health.uptime')} <span className={stats.uptimePercent >= 95 ? 'text-success font-medium' : stats.uptimePercent >= 80 ? 'text-warning font-medium' : 'text-destructive font-medium'}>{formatPercent(stats.uptimePercent)}</span></span>
               {stats.avgLatency != null && <span>{t('VPNPage.health.avg', { value: stats.avgLatency })}</span>}
               {stats.maxLatency != null && <span>{t('VPNPage.health.max', { value: stats.maxLatency })}</span>}
             </div>
@@ -333,6 +330,7 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
         <div className="flex gap-1 rounded-lg bg-muted p-0.5">
           {healthTimeRanges.map((range) => (
             <Button
+              aria-pressed={rangeHours === range.value}
               key={range.value}
               variant="ghost"
               size="sm"
@@ -389,17 +387,17 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
                   return (
                     <div className="rounded-lg border bg-popover px-3 py-2 shadow-md text-sm">
                       <p className="text-xs text-muted-foreground mb-1">
-                        {new Date(point.time).toLocaleString()}
+                        {formatDateTime(new Date(point.time))}
                       </p>
                       <div className="flex items-center gap-1.5 mb-0.5">
-                        <span className={`h-2 w-2 rounded-full ${point.healthy ? 'bg-green-500' : 'bg-red-500'}`} />
+                        <span className={`h-2 w-2 rounded-full ${point.healthy ? 'bg-success' : 'bg-destructive'}`} />
                         <span className="font-medium">{point.healthy ? t('VPNPage.health.healthy') : t('VPNPage.health.unhealthy')}</span>
                       </div>
                       {point.latency != null && (
                         <p>{t('VPNPage.health.latency')} <span className="font-mono">{point.latency}ms</span></p>
                       )}
                       {point.error && (
-                        <p className="text-destructive text-xs mt-1 max-w-[200px] truncate">{point.error}</p>
+                        <p className="text-destructive text-xs mt-1 max-w-[200px] break-words">{point.error}</p>
                       )}
                     </div>
                   );
@@ -449,21 +447,21 @@ function VPNConnectionCard({
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
       <Card className="h-full hover:border-primary/30 transition-colors">
         <CardContent noOffset className="p-4">
-          <div className="flex items-start justify-between mb-3">
-            <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-lg ${isConnected ? 'bg-green-500/10' : 'bg-muted'}`}>
-                <Shield className={`h-5 w-5 ${isConnected ? 'text-green-500' : 'text-muted-foreground'}`} />
+          <div className="flex items-start justify-between gap-2 mb-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className={`p-2 rounded-lg ${isConnected ? 'bg-success/10' : 'bg-muted'}`}>
+                <Shield className={`h-5 w-5 ${isConnected ? 'text-success' : 'text-muted-foreground'}`} />
               </div>
-              <div>
-                <div className="font-medium">{connection.name}</div>
+              <div className="min-w-0">
+                <div className="truncate font-medium" title={connection.name}>{connection.name}</div>
                 <Badge variant="outline" className={`text-xs mt-1 ${vpnTypeColors[connection.vpn_type] || vpnTypeColors.generic}`}>
-                  {vpnTypeLabels[connection.vpn_type] || connection.vpn_type}
+                  {vpnTypeLabel(connection.vpn_type)}
                 </Badge>
               </div>
             </div>
-            <Badge variant="outline" className={statusColors[connection.status] || 'bg-muted text-muted-foreground border-border'}>
+            <Badge variant="outline" className={`shrink-0 ${statusColors[connection.status] || 'bg-muted text-muted-foreground border-border'}`}>
               <StatusIcon className="mr-1 h-3 w-3" />
-              {connection.status}
+              {vpnStatusLabel(t, connection.status)}
             </Badge>
           </div>
 
@@ -472,6 +470,14 @@ function VPNConnectionCard({
             <div className="mb-3">
               <ReconnectStatusBadge connectionId={connection.id} />
             </div>
+          )}
+
+          {/* Why the tunnel is not up, from the tunnel's own log (the status sync) */}
+          {!isConnected && typeof connection.extra_data?.tunnel_reason === 'string' && (
+            <p className="mb-3 text-xs text-warning break-words">
+              <span className="font-medium">{t('VPNPage.connectionCard.tunnelReason')}</span>{' '}
+              <span className="font-mono">{connection.extra_data.tunnel_reason}</span>
+            </p>
           )}
 
           {/* Connection details */}
@@ -536,7 +542,7 @@ function VPNConnectionCard({
               <Button
                 variant="outline"
                 size="sm"
-                className="flex-1 text-green-600 hover:text-green-600"
+                className="flex-1 text-success hover:text-success"
                 onClick={() => onAction(connection.id, 'connect')}
                 disabled={isActioning}
               >
@@ -554,6 +560,7 @@ function VPNConnectionCard({
 
           {/* Health History toggle */}
           <button
+            aria-expanded={showHealth}
             type="button"
             className="mt-3 pt-2 border-t w-full flex items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
             onClick={() => setShowHealth((prev) => !prev)}
@@ -688,22 +695,23 @@ function ConnectionFormDialog({
             {isEdit ? t('VPNPage.connectionForm.editDescription') : t('VPNPage.connectionForm.newDescription')}
           </DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); saveMutation.mutate(); }}>
 
         <div className="space-y-4 py-2">
           <div className="space-y-2">
             <Label>{t('VPNPage.connectionForm.connectionName')}</Label>
-            <Input value={name} onChange={e => setName(e.target.value)} placeholder={t('VPNPage.connectionForm.connectionNamePlaceholder')} />
+            <Input aria-label={t('VPNPage.connectionForm.connectionName')} value={name} onChange={e => setName(e.target.value)} placeholder={t('VPNPage.connectionForm.connectionNamePlaceholder')} />
           </div>
 
           <div className="space-y-2">
             <Label>{t('VPNPage.connectionForm.vpnProvider')}</Label>
             <Select value={vpnType} onValueChange={(v) => setVpnType(v as VPNType)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('VPNPage.connectionForm.vpnProvider')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="tailscale">Tailscale</SelectItem>
                 <SelectItem value="wireguard">WireGuard</SelectItem>
                 <SelectItem value="openvpn">OpenVPN</SelectItem>
-                <SelectItem value="netbird">Netbird</SelectItem>
+                <SelectItem value="netbird">NetBird</SelectItem>
                 <SelectItem value="ipsec">IPsec</SelectItem>
                 <SelectItem value="zerotier">ZeroTier</SelectItem>
                 <SelectItem value="generic">Generic</SelectItem>
@@ -714,43 +722,43 @@ function ConnectionFormDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label>{t('VPNPage.connectionForm.endpoint')}</Label>
-              <Input value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="vpn.example.com" />
+              <Input verbatim aria-label={t('VPNPage.connectionForm.endpoint')} value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="vpn.example.com" />
             </div>
             <div className="space-y-2">
               <Label>{t('VPNPage.connectionForm.port')}</Label>
-              <Input value={port} onChange={e => setPort(e.target.value)} placeholder="51820" type="number" />
+              <Input aria-label={t('VPNPage.connectionForm.port')} value={port} onChange={e => setPort(e.target.value)} placeholder="51820" type="number" min={1} max={65535} />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label>{t('VPNPage.connectionForm.localIp')}</Label>
-              <Input value={localIp} onChange={e => setLocalIp(e.target.value)} placeholder="10.0.0.2" />
+              <CheckedInput check="address" aria-label={t('VPNPage.connectionForm.localIp')} value={localIp} onChange={e => setLocalIp(e.target.value)} placeholder="10.0.0.2" />
             </div>
             <div className="space-y-2">
               <Label>{t('VPNPage.connectionForm.remoteIp')}</Label>
-              <Input value={remoteIp} onChange={e => setRemoteIp(e.target.value)} placeholder="10.0.0.1" />
+              <CheckedInput check="address" aria-label={t('VPNPage.connectionForm.remoteIp')} value={remoteIp} onChange={e => setRemoteIp(e.target.value)} placeholder="10.0.0.1" />
             </div>
           </div>
 
           <div className="space-y-2">
             <Label>{t('VPNPage.connectionForm.allowedIps')}</Label>
-            <Input value={allowedIps} onChange={e => setAllowedIps(e.target.value)} placeholder="10.0.0.0/24, 192.168.1.0/24" />
+            <Input verbatim aria-label={t('VPNPage.connectionForm.allowedIps')} value={allowedIps} onChange={e => setAllowedIps(e.target.value)} placeholder="10.0.0.0/24, 192.168.1.0/24" />
             <p className="text-xs text-muted-foreground">{t('VPNPage.connectionForm.allowedIpsHelp')}</p>
           </div>
 
           <div className="space-y-2">
             <Label>{t('VPNPage.connectionForm.dnsServers')}</Label>
-            <Input value={dnsServers} onChange={e => setDnsServers(e.target.value)} placeholder="1.1.1.1, 8.8.8.8" />
+            <Input verbatim aria-label={t('VPNPage.connectionForm.dnsServers')} value={dnsServers} onChange={e => setDnsServers(e.target.value)} placeholder="1.1.1.1, 8.8.8.8" />
           </div>
 
           {/* OpenVPN-specific */}
           {vpnType === 'openvpn' && (
             <div className="space-y-3 p-3 rounded-lg border bg-orange-500/5">
-              <h4 className="text-sm font-medium text-orange-700">{t('VPNPage.connectionForm.openvpnSettings')}</h4>
+              <h3 className="text-sm font-medium text-orange-700 dark:text-orange-400">{t('VPNPage.connectionForm.openvpnSettings')}</h3>
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.ovpnConfigContent')}</Label>
-                <Textarea
+                <Textarea spellCheck={false} aria-label={t('VPNPage.connectionForm.ovpnConfigContent')}
                   value={ovpnConfigContent}
                   onChange={e => setOvpnConfigContent(e.target.value)}
                   placeholder={'client\nremote vpn.example.com 1194\nproto udp\ncipher AES-256-CBC\n<ca>...</ca>\n<cert>...</cert>\n<key>...</key>'}
@@ -762,7 +770,7 @@ function ConnectionFormDialog({
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.protocol')}</Label>
                 <Select value={ovpnProtocol} onValueChange={setOvpnProtocol}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('VPNPage.connectionForm.protocol')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="udp">UDP</SelectItem>
                     <SelectItem value="tcp">TCP</SelectItem>
@@ -775,10 +783,10 @@ function ConnectionFormDialog({
           {/* WireGuard-specific */}
           {vpnType === 'wireguard' && (
             <div className="space-y-3 p-3 rounded-lg border bg-purple-500/5">
-              <h4 className="text-sm font-medium text-purple-700">{t('VPNPage.connectionForm.wireguardSettings')}</h4>
+              <h3 className="text-sm font-medium text-purple-700 dark:text-purple-400">{t('VPNPage.connectionForm.wireguardSettings')}</h3>
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.wgConfigContent')}</Label>
-                <Textarea
+                <Textarea spellCheck={false} aria-label={t('VPNPage.connectionForm.wgConfigContent')}
                   value={wgConfigContent}
                   onChange={e => setWgConfigContent(e.target.value)}
                   placeholder={'[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = vpn.example.com:51820\nAllowedIPs = 10.0.0.0/24'}
@@ -793,25 +801,26 @@ function ConnectionFormDialog({
           {/* Netbird-specific */}
           {vpnType === 'netbird' && (
             <div className="space-y-3 p-3 rounded-lg border bg-teal-500/5">
-              <h4 className="text-sm font-medium text-teal-700">{t('VPNPage.connectionForm.netbirdSettings')}</h4>
+              <h3 className="text-sm font-medium text-teal-700">{t('VPNPage.connectionForm.netbirdSettings')}</h3>
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.setupKey')}</Label>
-                <Input value={netbirdSetupKey} onChange={e => setNetbirdSetupKey(e.target.value)} placeholder={t('VPNPage.connectionForm.setupKeyPlaceholder')} type="password" />
+                <Input aria-label={t('VPNPage.connectionForm.setupKey')} value={netbirdSetupKey} onChange={e => setNetbirdSetupKey(e.target.value)} placeholder={t('VPNPage.connectionForm.setupKeyPlaceholder')} type="password" autoComplete="new-password" />
               </div>
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.managementUrl')}</Label>
-                <Input value={netbirdMgmtUrl} onChange={e => setNetbirdMgmtUrl(e.target.value)} placeholder="https://api.netbird.io" />
+                <Input inputMode="url" verbatim aria-label={t('VPNPage.connectionForm.managementUrl')} value={netbirdMgmtUrl} onChange={e => setNetbirdMgmtUrl(e.target.value)} placeholder="https://api.netbird.io" />
               </div>
             </div>
           )}
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
-          <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || !name}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
+          <Button type="submit" disabled={saveMutation.isPending || !name || netProblem('address', localIp) || netProblem('address', remoteIp)}>
             {saveMutation.isPending ? t('VPNPage.common.saving') : isEdit ? t('VPNPage.connectionForm.updateConnection') : t('VPNPage.connectionForm.createConnection')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -886,41 +895,41 @@ function TailscaleNodeCard({
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
       <Card className="h-full hover:border-primary/30 transition-colors">
         <CardContent noOffset className="p-4">
-          <div className="flex items-start justify-between mb-4">
-            <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-lg ${isOnline ? 'bg-green-500/10' : 'bg-muted'}`}>
-                <Server className={`h-5 w-5 ${isOnline ? 'text-green-500' : 'text-muted-foreground'}`} />
+          <div className="flex items-start justify-between gap-2 mb-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className={`p-2 rounded-lg ${isOnline ? 'bg-success/10' : 'bg-muted'}`}>
+                <Server className={`h-5 w-5 ${isOnline ? 'text-success' : 'text-muted-foreground'}`} />
               </div>
-              <div>
-                <div className="font-medium">{node.name}</div>
-                <div className="text-xs text-muted-foreground font-mono">{node.dns_name}</div>
+              <div className="min-w-0">
+                <div className="truncate font-medium" title={node.name}>{node.name}</div>
+                <div className="truncate text-xs text-muted-foreground font-mono" title={node.dns_name}>{node.dns_name}</div>
               </div>
             </div>
-            <Badge variant="outline" className={statusColors[node.status]}>
+            <Badge variant="outline" className={`shrink-0 ${statusColors[node.status]}`}>
               <StatusIcon className="mr-1 h-3 w-3" />
               {isOnline ? t('VPNPage.common.online') : t('VPNPage.common.offline')}
             </Badge>
           </div>
 
           <div className="space-y-2 text-sm">
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span className="text-muted-foreground">{t('VPNPage.tailscaleNode.tailscaleIp')}</span>
-              <span className="font-mono">{node.tailscale_ip || node.tailscale_ips?.[0] || t('VPNPage.common.na')}</span>
+              <span className="min-w-0 break-words text-right font-mono">{node.tailscale_ip || node.tailscale_ips?.[0] || t('VPNPage.common.na')}</span>
             </div>
             {(node.public_ip || node.tailscale_ips?.[1]) && (
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-muted-foreground">{t('VPNPage.tailscaleNode.publicIp')}</span>
-                <span className="font-mono">{node.public_ip || node.tailscale_ips?.[1]}</span>
+                <span className="min-w-0 break-words text-right font-mono">{node.public_ip || node.tailscale_ips?.[1]}</span>
               </div>
             )}
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span className="text-muted-foreground">{t('VPNPage.tailscaleNode.os')}</span>
-              <span>{node.os}</span>
+              <span className="min-w-0 break-words text-right">{node.os}</span>
             </div>
             {node.relay && (
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-muted-foreground">{t('VPNPage.tailscaleNode.relay')}</span>
-                <span>{node.relay}</span>
+                <span className="min-w-0 break-words text-right">{node.relay}</span>
               </div>
             )}
           </div>
@@ -977,35 +986,35 @@ function NetbirdPeerCard({
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
       <Card className="h-full hover:border-primary/30 transition-colors">
         <CardContent noOffset className="p-4">
-          <div className="flex items-start justify-between mb-4">
-            <div className="flex items-center gap-3">
+          <div className="flex items-start justify-between gap-2 mb-4">
+            <div className="flex min-w-0 items-center gap-3">
               <div className={`p-2 rounded-lg ${isOnline ? 'bg-teal-500/10' : 'bg-muted'}`}>
                 <Network className={`h-5 w-5 ${isOnline ? 'text-teal-500' : 'text-muted-foreground'}`} />
               </div>
-              <div>
-                <div className="font-medium">{peer.name}</div>
-                <div className="text-xs text-muted-foreground font-mono">{peer.hostname}</div>
+              <div className="min-w-0">
+                <div className="truncate font-medium" title={peer.name}>{peer.name}</div>
+                <div className="truncate text-xs text-muted-foreground font-mono" title={peer.hostname}>{peer.hostname}</div>
               </div>
             </div>
-            <Badge variant="outline" className={isOnline ? statusColors.connected : statusColors.disconnected}>
+            <Badge variant="outline" className={`shrink-0 ${isOnline ? statusColors.connected : statusColors.disconnected}`}>
               {isOnline ? <CheckCircle className="mr-1 h-3 w-3" /> : <XCircle className="mr-1 h-3 w-3" />}
-              {peer.status}
+              {vpnStatusLabel(t, peer.status)}
             </Badge>
           </div>
 
           <div className="space-y-2 text-sm">
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span className="text-muted-foreground">{t('VPNPage.netbirdPeer.ipAddress')}</span>
-              <span className="font-mono">{peer.ip}</span>
+              <span className="min-w-0 break-words text-right font-mono">{peer.ip}</span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span className="text-muted-foreground">{t('VPNPage.netbirdPeer.connection')}</span>
-              <span>{peer.direct ? t('VPNPage.netbirdPeer.directP2P') : (peer.relay ? t('VPNPage.netbirdPeer.relayWith', { relay: peer.relay }) : t('VPNPage.netbirdPeer.relay'))}</span>
+              <span className="min-w-0 break-words text-right">{peer.direct ? t('VPNPage.netbirdPeer.directP2P') : (peer.relay ? t('VPNPage.netbirdPeer.relayWith', { relay: peer.relay }) : t('VPNPage.netbirdPeer.relay'))}</span>
             </div>
             {peer.last_handshake && (
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-muted-foreground">{t('VPNPage.netbirdPeer.lastHandshake')}</span>
-                <span>{new Date(peer.last_handshake).toLocaleTimeString()}</span>
+                <span className="min-w-0 break-words text-right">{formatDateTime(new Date(peer.last_handshake), 'time')}</span>
               </div>
             )}
           </div>
@@ -1094,17 +1103,18 @@ function SiteVPNConfigDialog({
           <DialogTitle>{t('VPNPage.siteConfig.title', { name: site.name })}</DialogTitle>
           <DialogDescription>{t('VPNPage.siteConfig.description')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); updateMutation.mutate(); }}>
 
         <div className="space-y-4 py-2">
           <div className="space-y-2">
             <Label>{t('VPNPage.siteConfig.vpnType')}</Label>
             <Select value={vpnType} onValueChange={setVpnType}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('VPNPage.siteConfig.vpnType')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="tailscale">Tailscale</SelectItem>
                 <SelectItem value="wireguard">WireGuard</SelectItem>
                 <SelectItem value="openvpn">OpenVPN</SelectItem>
-                <SelectItem value="netbird">Netbird</SelectItem>
+                <SelectItem value="netbird">NetBird</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -1112,7 +1122,7 @@ function SiteVPNConfigDialog({
           {vpnType === 'tailscale' && (
             <div className="space-y-2">
               <Label>{t('VPNPage.siteConfig.tailscaleHostname')}</Label>
-              <Input value={tailscaleHostname} onChange={e => setTailscaleHostname(e.target.value)} placeholder={t('VPNPage.siteConfig.tailscaleHostnamePlaceholder')} />
+              <Input aria-label={t('VPNPage.siteConfig.tailscaleHostname')} value={tailscaleHostname} onChange={e => setTailscaleHostname(e.target.value)} placeholder={t('VPNPage.siteConfig.tailscaleHostnamePlaceholder')} />
               <p className="text-xs text-muted-foreground">{t('VPNPage.siteConfig.tailscaleHostnameHelp')}</p>
             </div>
           )}
@@ -1120,21 +1130,21 @@ function SiteVPNConfigDialog({
           {vpnType === 'wireguard' && (
             <div className="space-y-2">
               <Label>{t('VPNPage.siteConfig.wireguardInterface')}</Label>
-              <Input value={wireguardInterface} onChange={e => setWireguardInterface(e.target.value)} placeholder="e.g., wg0" />
+              <Input verbatim aria-label={t('VPNPage.siteConfig.wireguardInterface')} value={wireguardInterface} onChange={e => setWireguardInterface(e.target.value)} placeholder="e.g., wg0" />
             </div>
           )}
 
           {vpnType === 'openvpn' && (
             <div className="space-y-3 p-3 rounded-lg border bg-orange-500/5">
-              <h4 className="text-sm font-medium text-orange-700">{t('VPNPage.connectionForm.openvpnSettings')}</h4>
+              <h3 className="text-sm font-medium text-orange-700 dark:text-orange-400">{t('VPNPage.connectionForm.openvpnSettings')}</h3>
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.configFilePath')}</Label>
-                <Input value={ovpnConfigPath} onChange={e => setOvpnConfigPath(e.target.value)} placeholder="/etc/openvpn/client/office.conf" />
+                <Input verbatim aria-label={t('VPNPage.connectionForm.configFilePath')} value={ovpnConfigPath} onChange={e => setOvpnConfigPath(e.target.value)} placeholder="/etc/openvpn/client/office.conf" />
               </div>
               <div className="space-y-2">
                 <Label>{t('VPNPage.connectionForm.protocol')}</Label>
                 <Select value={ovpnProtocol} onValueChange={setOvpnProtocol}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('VPNPage.connectionForm.protocol')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="udp">UDP</SelectItem>
                     <SelectItem value="tcp">TCP</SelectItem>
@@ -1146,37 +1156,38 @@ function SiteVPNConfigDialog({
 
           {vpnType === 'netbird' && (
             <div className="space-y-3 p-3 rounded-lg border bg-teal-500/5">
-              <h4 className="text-sm font-medium text-teal-700">{t('VPNPage.connectionForm.netbirdSettings')}</h4>
+              <h3 className="text-sm font-medium text-teal-700">{t('VPNPage.connectionForm.netbirdSettings')}</h3>
               <div className="space-y-2">
                 <Label>{t('VPNPage.siteConfig.peerId')}</Label>
-                <Input value={netbirdPeerId} onChange={e => setNetbirdPeerId(e.target.value)} placeholder={t('VPNPage.siteConfig.peerIdPlaceholder')} />
+                <Input aria-label={t('VPNPage.siteConfig.peerId')} value={netbirdPeerId} onChange={e => setNetbirdPeerId(e.target.value)} placeholder={t('VPNPage.siteConfig.peerIdPlaceholder')} />
               </div>
               <div className="space-y-2">
                 <Label>{t('VPNPage.siteConfig.networkGroup')}</Label>
-                <Input value={netbirdGroup} onChange={e => setNetbirdGroup(e.target.value)} placeholder="e.g., office-network" />
+                <Input verbatim aria-label={t('VPNPage.siteConfig.networkGroup')} value={netbirdGroup} onChange={e => setNetbirdGroup(e.target.value)} placeholder="e.g., office-network" />
               </div>
             </div>
           )}
 
           <div className="space-y-2">
             <Label>{t('VPNPage.siteConfig.remoteSubnets')}</Label>
-            <Input value={remoteSubnets} onChange={e => setRemoteSubnets(e.target.value)} placeholder="e.g., 192.168.1.0/24, 10.0.0.0/8" />
+            <Input verbatim aria-label={t('VPNPage.siteConfig.remoteSubnets')} value={remoteSubnets} onChange={e => setRemoteSubnets(e.target.value)} placeholder="e.g., 192.168.1.0/24, 10.0.0.0/8" />
             <p className="text-xs text-muted-foreground">{t('VPNPage.siteConfig.remoteSubnetsHelp')}</p>
           </div>
 
           <div className="space-y-2">
             <Label>{t('VPNPage.siteConfig.healthCheckIp')}</Label>
-            <Input value={healthCheckIp} onChange={e => setHealthCheckIp(e.target.value)} placeholder="e.g., 192.168.1.1" />
+            <Input verbatim aria-label={t('VPNPage.siteConfig.healthCheckIp')} value={healthCheckIp} onChange={e => setHealthCheckIp(e.target.value)} placeholder="e.g., 192.168.1.1" />
             <p className="text-xs text-muted-foreground">{t('VPNPage.siteConfig.healthCheckIpHelp')}</p>
           </div>
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
-          <Button onClick={() => updateMutation.mutate()} disabled={updateMutation.isPending}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
+          <Button type="submit" disabled={updateMutation.isPending}>
             {updateMutation.isPending ? t('VPNPage.common.saving') : t('VPNPage.siteConfig.saveConfiguration')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -1235,17 +1246,18 @@ function CreateTemplateDialog({
           <DialogTitle>{t('VPNPage.templateDialog.title')}</DialogTitle>
           <DialogDescription>{t('VPNPage.templateDialog.description')}</DialogDescription>
         </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate(); }}>
 
         <div className="space-y-4 py-2">
           <div className="space-y-2">
             <Label>{t('VPNPage.templateDialog.templateName')}</Label>
-            <Input value={name} onChange={e => setName(e.target.value)} placeholder={t('VPNPage.templateDialog.templateNamePlaceholder')} />
+            <Input aria-label={t('VPNPage.templateDialog.templateName')} value={name} onChange={e => setName(e.target.value)} placeholder={t('VPNPage.templateDialog.templateNamePlaceholder')} />
           </div>
 
           <div className="space-y-2">
             <Label>{t('VPNPage.templateDialog.vpnType')}</Label>
             <Select value={vpnType} onValueChange={(v) => setVpnType(v as 'ipsec' | 'wireguard' | 'openvpn')}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('VPNPage.templateDialog.vpnType')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="wireguard">WireGuard</SelectItem>
                 <SelectItem value="ipsec">IPsec</SelectItem>
@@ -1257,7 +1269,7 @@ function CreateTemplateDialog({
           <div className="space-y-2">
             <Label>{t('VPNPage.templateDialog.topology')}</Label>
             <Select value={topology} onValueChange={(v) => setTopology(v as 'hub_spoke' | 'full_mesh' | 'point_to_point')}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('VPNPage.templateDialog.topology')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="point_to_point">{t('VPNPage.templateDialog.topologyPointToPoint')}</SelectItem>
                 <SelectItem value="hub_spoke">{t('VPNPage.templateDialog.topologyHubSpoke')}</SelectItem>
@@ -1268,17 +1280,18 @@ function CreateTemplateDialog({
 
           <div className="space-y-2">
             <Label>{t('VPNPage.templateDialog.defaultSubnets')}</Label>
-            <Input value={defaultSubnets} onChange={e => setDefaultSubnets(e.target.value)} placeholder="10.0.0.0/24, 192.168.0.0/24" />
+            <Input verbatim aria-label={t('VPNPage.templateDialog.defaultSubnets')} value={defaultSubnets} onChange={e => setDefaultSubnets(e.target.value)} placeholder="10.0.0.0/24, 192.168.0.0/24" />
             <p className="text-xs text-muted-foreground">{t('VPNPage.templateDialog.defaultSubnetsHelp')}</p>
           </div>
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
-          <Button onClick={() => createMutation.mutate()} disabled={createMutation.isPending || !name}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
+          <Button type="submit" disabled={createMutation.isPending || !name}>
             {createMutation.isPending ? t('VPNPage.templateDialog.creating') : t('VPNPage.templateDialog.createTemplate')}
           </Button>
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -1309,7 +1322,7 @@ export default function VPNPage() {
   const [deletingConnection, setDeletingConnection] = useState<VPNConnection | null>(null);
   const [actioningIds, setActioningIds] = useState<Set<string>>(new Set());
   // Events filter
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
+  const [severityFilter, setSeverityFilter] = useRememberedState<string>('severityFilter', 'all');
   // Tunnels
   const [createTemplateOpen, setCreateTemplateOpen] = useState(false);
 
@@ -1373,13 +1386,11 @@ export default function VPNPage() {
     refetchIntervalInBackground: false,
   });
 
-  const { data: sitesData, isError: sitesError } = useQuery({
-    queryKey: ['sites'],
-    queryFn: async () => (await sitesApiV2.list({ page_size: 200 })).data,
-  });
-  const sites = sitesData?.items || [];
+  // The shared site-list query (see sitePickerQuery): the bare ['sites'] key had other fetches elsewhere.
+  const { data: sitesData, isError: sitesError } = useQuery(sitePickerQuery);
+  const sites: Site[] = sitesData?.items || [];
 
-  const { data: vpnDashboard } = useQuery({
+  const { data: vpnDashboard, isError: vpnDashboardError } = useQuery({
     queryKey: ['vpn', 'dashboard'],
     queryFn: async () => (await vpnApi.getDashboard()).data,
     refetchInterval: 30000,
@@ -1391,6 +1402,7 @@ export default function VPNPage() {
     data: eventsData,
     isLoading: eventsLoading,
     isError: eventsError,
+    refetch: refetchEvents,
   } = useQuery({
     queryKey: ['vpnEvents', { severity: severityFilter === 'all' ? undefined : severityFilter, siteId: selectedSiteId }],
     queryFn: async () => (await vpnApi.events.list({
@@ -1476,7 +1488,7 @@ export default function VPNPage() {
       toast({ title: t('VPNPage.toasts.pingResult'), description: data.reachable ? t('VPNPage.toasts.reachable', { latency: data.latency_ms }) : t('VPNPage.toasts.unreachable') });
     },
     onError: (err: Error) => {
-      toast({ title: t('VPNPage.toasts.operationFailed'), description: err.message, variant: 'destructive' });
+      toast({ title: t('VPNPage.toasts.operationFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
     onSettled: () => setPingingNode(null),
   });
@@ -1490,7 +1502,7 @@ export default function VPNPage() {
       toast({ title: t('VPNPage.toasts.pingResult'), description: data.reachable ? t('VPNPage.toasts.reachable', { latency: data.latency_ms }) : t('VPNPage.toasts.unreachable') });
     },
     onError: (err: Error) => {
-      toast({ title: t('VPNPage.toasts.operationFailed'), description: err.message, variant: 'destructive' });
+      toast({ title: t('VPNPage.toasts.operationFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
     onSettled: () => setPingingNode(null),
   });
@@ -1631,6 +1643,13 @@ export default function VPNPage() {
   const tailscalePeers = tailscaleStatus?.peers?.filter((p: TailscaleNode) => p.online).length || 0;
   const netbirdConnected = netbirdStatus?.connected || false;
   const netbirdPeerCount = netbirdStatus?.connected_peers || 0;
+  // A read that failed with nothing cached: its cards say so instead of 0 or "Offline", which the server never said.
+  const connectionsUnknown = connectionsError && !connections;
+  const tailscaleUnknown = tailscaleError && !tailscaleStatus;
+  const netbirdUnknown = netbirdError && !netbirdStatus;
+  // No answer yet (first read or its retries): neither online nor offline is known, so the cards say "Checking…".
+  const tailscalePending = tailscaleLoading && !tailscaleStatus && !tailscaleError;
+  const netbirdPending = netbirdLoading && !netbirdStatus && !netbirdError;
 
   // Tailscale + NetBird both use 100.64.0.0/10 and collide on one host. Warn when
   // both overlays are configured (FreeSDN runs Tailscale with --netfilter-mode=off
@@ -1667,7 +1686,7 @@ export default function VPNPage() {
       header: t('VPNPage.eventColumns.time'),
       cell: (row) => (
         <span className="text-sm whitespace-nowrap">
-          {new Date(row.created_at).toLocaleString()}
+          {formatDateTime(new Date(row.created_at))}
         </span>
       ),
       sortable: true,
@@ -1686,7 +1705,7 @@ export default function VPNPage() {
       header: t('VPNPage.eventColumns.severity'),
       cell: (row) => (
         <Badge variant="outline" className={`text-xs ${severityColors[row.severity] || ''}`}>
-          {row.severity}
+          {t(`VPNPage.severity.${row.severity}`, { defaultValue: row.severity })}
         </Badge>
       ),
       sortable: true,
@@ -1703,7 +1722,7 @@ export default function VPNPage() {
       id: 'site',
       header: t('VPNPage.eventColumns.site'),
       cell: (row) => {
-        if (!row.site_id) return <span className="text-muted-foreground text-sm">--</span>;
+        if (!row.site_id) return <span className="text-muted-foreground text-sm">-</span>;
         const site = sites.find(s => s.id === row.site_id);
         return <span className="text-sm">{site?.name || row.site_id.slice(0, 8)}</span>;
       },
@@ -1734,11 +1753,11 @@ export default function VPNPage() {
       )}
 
       {overlayCoexistence && (
-        <Card className="border-amber-500/50 bg-amber-500/5">
+        <Card className="border-warning/50 bg-warning/5">
           <CardContent noOffset className="p-4 flex items-start gap-3">
-            <AlertTriangle className="h-5 w-5 text-amber-600 mt-0.5 shrink-0" />
+            <AlertTriangle className="h-5 w-5 text-warning mt-0.5 shrink-0" />
             <div className="text-sm space-y-1">
-              <p className="font-medium text-amber-700">{t('VPNPage.coexistence.title')}</p>
+              <p className="font-medium text-warning">{t('VPNPage.coexistence.title')}</p>
               <p className="text-muted-foreground">{t('VPNPage.coexistence.body')}</p>
             </div>
           </CardContent>
@@ -1755,27 +1774,33 @@ export default function VPNPage() {
             icon: Shield,
             variant: 'success',
             description: t('VPNPage.stats.activeConnectionsDesc', { total: totalConnections }),
+            unavailable: connectionsUnknown,
           },
+          // A status word in the big-number slot truncated ("Connec..."): the
+          // number is the peer count and the state is the subtitle.
           {
-            title: t('VPNPage.providers.tailscale'),
-            value: tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline'),
+            title: t('VPNPage.stats.tailscalePeers'),
+            value: tailscalePending ? '-' : tailscalePeers,
             icon: tailscaleOnline ? Wifi : WifiOff,
-            variant: tailscaleOnline ? 'success' : 'destructive',
-            description: t('VPNPage.stats.peersOnline', { count: tailscalePeers }),
+            variant: tailscaleOnline ? 'success' : tailscalePending ? 'primary' : 'destructive',
+            description: tailscalePending ? t('VPNPage.common.checking') : tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline'),
+            unavailable: tailscaleUnknown,
           },
           {
-            title: t('VPNPage.providers.netbird'),
-            value: netbirdConnected ? t('VPNPage.common.connected') : t('VPNPage.common.offline'),
+            title: t('VPNPage.stats.netbirdPeers'),
+            value: netbirdPending ? '-' : netbirdPeerCount,
             icon: netbirdConnected ? Network : WifiOff,
-            variant: netbirdConnected ? 'success' : 'destructive',
-            description: t('VPNPage.stats.peersConnected', { count: netbirdPeerCount }),
+            variant: netbirdConnected ? 'success' : netbirdPending ? 'primary' : 'destructive',
+            description: netbirdPending ? t('VPNPage.common.checking') : netbirdConnected ? t('VPNPage.common.connected') : t('VPNPage.common.offline'),
+            unavailable: netbirdUnknown,
           },
           {
             title: t('VPNPage.stats.onlinePeers'),
-            value: tailscalePeers + netbirdPeerCount,
+            value: tailscalePending || netbirdPending ? '-' : tailscalePeers + netbirdPeerCount,
             icon: Server,
             variant: 'primary',
-            description: t('VPNPage.stats.onlinePeersDesc'),
+            description: tailscalePending || netbirdPending ? t('VPNPage.common.checking') : t('VPNPage.stats.onlinePeersDesc'),
+            unavailable: tailscaleUnknown || netbirdUnknown,
           },
           {
             title: t('VPNPage.stats.sitesWithVpn'),
@@ -1783,6 +1808,7 @@ export default function VPNPage() {
             icon: Globe,
             variant: 'info',
             description: t('VPNPage.stats.sitesWithVpnDesc'),
+            unavailable: vpnDashboardError && !vpnDashboard,
           },
         ]}
       />
@@ -1797,24 +1823,24 @@ export default function VPNPage() {
             content: (
               <div className="space-y-6">
           {/* Provider Status Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             {/* Tailscale */}
             <Card className="hover:border-blue-500/30 transition-colors">
               <CardContent noOffset className="p-4">
-                <div className="flex items-center gap-3 mb-3">
+                <div className="flex items-center gap-3 mb-3 min-w-0">
                   <div className={`p-2 rounded-lg ${tailscaleOnline ? 'bg-blue-500/10' : 'bg-muted'}`}>
                     <Globe className={`h-5 w-5 ${tailscaleOnline ? 'text-blue-500' : 'text-muted-foreground'}`} />
                   </div>
-                  <div>
-                    <div className="font-medium">{t('VPNPage.providers.tailscale')}</div>
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{t('VPNPage.providers.tailscale')}</div>
                     <div className="text-xs text-muted-foreground">{t('VPNPage.providers.meshVpn')}</div>
                   </div>
-                  <Badge variant="outline" className={`ml-auto ${tailscaleOnline ? statusColors.connected : statusColors.disconnected}`}>
-                    {tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline')}
+                  <Badge variant="outline" className={`ml-auto shrink-0 ${tailscaleOnline ? statusColors.connected : statusColors.disconnected}`}>
+                    {tailscaleUnknown ? t('VPNPage.common.unknown') : tailscalePending ? t('VPNPage.common.checking') : tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline')}
                   </Badge>
                 </div>
                 <div className="text-sm text-muted-foreground">
-                  {t('VPNPage.stats.peersOnline', { count: tailscalePeers })}
+                  {tailscaleUnknown ? t('common:StatsGrid.unavailable') : tailscalePending ? t('VPNPage.common.checking') : t('VPNPage.stats.peersOnline', { count: tailscalePeers })}
                   {tailscaleStatus?.tailnet_name && <> &middot; {tailscaleStatus.tailnet_name}</>}
                 </div>
               </CardContent>
@@ -1823,20 +1849,20 @@ export default function VPNPage() {
             {/* Netbird */}
             <Card className="hover:border-teal-500/30 transition-colors">
               <CardContent noOffset className="p-4">
-                <div className="flex items-center gap-3 mb-3">
+                <div className="flex items-center gap-3 mb-3 min-w-0">
                   <div className={`p-2 rounded-lg ${netbirdConnected ? 'bg-teal-500/10' : 'bg-muted'}`}>
                     <Network className={`h-5 w-5 ${netbirdConnected ? 'text-teal-500' : 'text-muted-foreground'}`} />
                   </div>
-                  <div>
-                    <div className="font-medium">{t('VPNPage.providers.netbird')}</div>
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{t('VPNPage.providers.netbird')}</div>
                     <div className="text-xs text-muted-foreground">{t('VPNPage.providers.p2pMesh')}</div>
                   </div>
-                  <Badge variant="outline" className={`ml-auto ${netbirdConnected ? statusColors.connected : statusColors.disconnected}`}>
-                    {netbirdConnected ? t('VPNPage.common.connected') : t('VPNPage.common.offline')}
+                  <Badge variant="outline" className={`ml-auto shrink-0 ${netbirdConnected ? statusColors.connected : statusColors.disconnected}`}>
+                    {netbirdUnknown ? t('VPNPage.common.unknown') : netbirdPending ? t('VPNPage.common.checking') : netbirdConnected ? t('VPNPage.common.connected') : t('VPNPage.common.offline')}
                   </Badge>
                 </div>
                 <div className="text-sm text-muted-foreground">
-                  {t('VPNPage.stats.peersConnected', { count: netbirdPeerCount })}
+                  {netbirdUnknown ? t('common:StatsGrid.unavailable') : netbirdPending ? t('VPNPage.common.checking') : t('VPNPage.stats.peersConnected', { count: netbirdPeerCount })}
                 </div>
               </CardContent>
             </Card>
@@ -1844,20 +1870,20 @@ export default function VPNPage() {
             {/* WireGuard */}
             <Card className="hover:border-purple-500/30 transition-colors">
               <CardContent noOffset className="p-4">
-                <div className="flex items-center gap-3 mb-3">
+                <div className="flex items-center gap-3 mb-3 min-w-0">
                   <div className="p-2 rounded-lg bg-purple-500/10">
                     <Lock className="h-5 w-5 text-purple-500" />
                   </div>
-                  <div>
-                    <div className="font-medium">{t('VPNPage.providers.wireguard')}</div>
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{t('VPNPage.providers.wireguard')}</div>
                     <div className="text-xs text-muted-foreground">{t('VPNPage.providers.tunnelVpn')}</div>
                   </div>
-                  <Badge variant="outline" className="ml-auto bg-muted text-muted-foreground">
-                    {t('VPNPage.providers.activeCount', { count: connections?.filter(c => c.vpn_type === 'wireguard' && (c.status === 'connected')).length || 0 })}
+                  <Badge variant="outline" className="ml-auto shrink-0 bg-muted text-muted-foreground">
+                    {connectionsUnknown ? t('VPNPage.common.unknown') : t('VPNPage.providers.activeCount', { count: connections?.filter(c => c.vpn_type === 'wireguard' && (c.status === 'connected')).length || 0 })}
                   </Badge>
                 </div>
                 <div className="text-sm text-muted-foreground">
-                  {t('VPNPage.providers.tunnelsConfigured', { count: connections?.filter(c => c.vpn_type === 'wireguard').length || 0 })}
+                  {connectionsUnknown ? t('common:StatsGrid.unavailable') : t('VPNPage.providers.tunnelsConfigured', { count: connections?.filter(c => c.vpn_type === 'wireguard').length || 0 })}
                 </div>
               </CardContent>
             </Card>
@@ -1865,20 +1891,20 @@ export default function VPNPage() {
             {/* OpenVPN */}
             <Card className="hover:border-orange-500/30 transition-colors">
               <CardContent noOffset className="p-4">
-                <div className="flex items-center gap-3 mb-3">
+                <div className="flex items-center gap-3 mb-3 min-w-0">
                   <div className="p-2 rounded-lg bg-orange-500/10">
                     <Shield className="h-5 w-5 text-orange-500" />
                   </div>
-                  <div>
-                    <div className="font-medium">{t('VPNPage.providers.openvpn')}</div>
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{t('VPNPage.providers.openvpn')}</div>
                     <div className="text-xs text-muted-foreground">{t('VPNPage.providers.classicVpn')}</div>
                   </div>
-                  <Badge variant="outline" className="ml-auto bg-muted text-muted-foreground">
-                    {t('VPNPage.providers.activeCount', { count: connections?.filter(c => c.vpn_type === 'openvpn' && (c.status === 'connected')).length || 0 })}
+                  <Badge variant="outline" className="ml-auto shrink-0 bg-muted text-muted-foreground">
+                    {connectionsUnknown ? t('VPNPage.common.unknown') : t('VPNPage.providers.activeCount', { count: connections?.filter(c => c.vpn_type === 'openvpn' && (c.status === 'connected')).length || 0 })}
                   </Badge>
                 </div>
                 <div className="text-sm text-muted-foreground">
-                  {t('VPNPage.providers.connectionsConfigured', { count: connections?.filter(c => c.vpn_type === 'openvpn').length || 0 })}
+                  {connectionsUnknown ? t('common:StatsGrid.unavailable') : t('VPNPage.providers.connectionsConfigured', { count: connections?.filter(c => c.vpn_type === 'openvpn').length || 0 })}
                 </div>
               </CardContent>
             </Card>
@@ -1890,7 +1916,7 @@ export default function VPNPage() {
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardTitle className="flex items-center gap-2 text-base">
-                    <Globe className="h-4 w-4 text-blue-500" />
+                    <Globe className="h-4 w-4 text-blue-500" /> {/* Tailscale's type colour */}
                     {t('VPNPage.overview.tailscaleNetwork')}
                   </CardTitle>
                   <Badge variant="outline" className={tailscaleOnline ? statusColors.online : statusColors.offline}>
@@ -1959,9 +1985,10 @@ export default function VPNPage() {
                     <span className="text-muted-foreground">{t('VPNPage.overview.ip')}</span>
                     <span className="ml-1 font-mono">{netbirdStatus.self_ip}</span>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-muted-foreground">{t('VPNPage.overview.fqdn')}</span>
-                    <span className="ml-1 font-mono">{netbirdStatus.fqdn || t('VPNPage.common.na')}</span>
+                    {/* A long FQDN wraps in its own cell instead of running into the next one. */}
+                    <span className="ml-1 font-mono break-all">{netbirdStatus.fqdn || t('VPNPage.common.na')}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('VPNPage.overview.interface')}</span>
@@ -1979,7 +2006,7 @@ export default function VPNPage() {
           {/* Recent Connections */}
           <div>
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold">{t('VPNPage.overview.allConnections')}</h3>
+              <h2 className="text-lg font-semibold">{t('VPNPage.overview.allConnections')}</h2>
               <Button size="sm" onClick={handleNewConnection}>
                 <Plus className="mr-1 h-4 w-4" />
                 {t('VPNPage.actions.newConnection')}
@@ -2004,6 +2031,8 @@ export default function VPNPage() {
                   />
                 ))}
               </div>
+            ) : connectionsError ? (
+              <ErrorState onRetry={() => void refetchConnections()} variant="card" />
             ) : (
               <EmptyState
                 icon={Shield}
@@ -2024,7 +2053,7 @@ export default function VPNPage() {
               <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-lg font-semibold">{t('VPNPage.connections.heading')}</h3>
+              <h2 className="text-lg font-semibold">{t('VPNPage.connections.heading')}</h2>
               <p className="text-sm text-muted-foreground">{t('VPNPage.connections.subtitle')}</p>
             </div>
             <Button onClick={handleNewConnection}>
@@ -2052,6 +2081,8 @@ export default function VPNPage() {
                 />
               ))}
             </div>
+          ) : connectionsError ? (
+            <ErrorState onRetry={() => void refetchConnections()} variant="card" />
           ) : (
             <EmptyState
               icon={Shield}
@@ -2086,7 +2117,7 @@ export default function VPNPage() {
             </div>
           ) : tailscaleStatus?.peers && tailscaleStatus.peers.length > 0 ? (
             <div className="space-y-3">
-              <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('VPNPage.tailscaleTab.tailnetPeers')}</h3>
+              <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('VPNPage.tailscaleTab.tailnetPeers')}</h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {(tailscaleStatus.self || tailscaleStatus.self_node) && (
                   <TailscaleNodeCard
@@ -2107,7 +2138,7 @@ export default function VPNPage() {
             </div>
           ) : (tailscaleStatus?.self || tailscaleStatus?.self_node) ? (
             <div className="space-y-3">
-              <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('VPNPage.tailscaleTab.tailnetPeers')}</h3>
+              <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('VPNPage.tailscaleTab.tailnetPeers')}</h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 <TailscaleNodeCard
                   node={(tailscaleStatus.self || tailscaleStatus.self_node)!}
@@ -2129,7 +2160,7 @@ export default function VPNPage() {
           },
           {
             value: 'netbird',
-            label: 'Netbird',
+            label: 'NetBird',
             content: (
               <div className="space-y-6">
           {netbirdLoading ? (
@@ -2153,7 +2184,7 @@ export default function VPNPage() {
             <Card className="p-12">
               <div className="flex flex-col items-center justify-center text-center">
                 <Network className="h-12 w-12 text-muted-foreground/50 mb-4" />
-                <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.netbirdTab.connectedNoPeersTitle')}</h3>
+                <h2 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.netbirdTab.connectedNoPeersTitle')}</h2>
                 <p className="text-muted-foreground max-w-md">
                   {t('VPNPage.netbirdTab.connectedNoPeersDescription')}
                 </p>
@@ -2163,16 +2194,15 @@ export default function VPNPage() {
             <Card className="p-12">
               <div className="flex flex-col items-center justify-center text-center">
                 <Network className="h-12 w-12 text-muted-foreground/50 mb-4" />
-                <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.netbirdTab.notConnectedTitle')}</h3>
+                <h2 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.netbirdTab.notConnectedTitle')}</h2>
                 <p className="text-muted-foreground max-w-md">
                   {t('VPNPage.netbirdTab.notConnectedDescription')}
                 </p>
-                <a href="https://netbird.io/download" target="_blank" rel="noopener noreferrer" className="mt-4">
-                  <Button variant="outline">
+                <Button asChild variant="outline"><a href="https://netbird.io/download" target="_blank" rel="noopener noreferrer" className="mt-4">
                     <ExternalLink className="mr-1 h-4 w-4" />
                     {t('VPNPage.netbirdTab.getNetbird')}
-                  </Button>
-                </a>
+                    <NewTabHint />
+                  </a></Button>
               </div>
             </Card>
           )}
@@ -2185,7 +2215,7 @@ export default function VPNPage() {
             content: (
               <div className="space-y-6">
           <div>
-            <h3 className="text-lg font-semibold mb-1">{t('VPNPage.sitesTab.heading')}</h3>
+            <h2 className="text-lg font-semibold mb-1">{t('VPNPage.sitesTab.heading')}</h2>
             <p className="text-sm text-muted-foreground mb-4">{t('VPNPage.sitesTab.subtitle')}</p>
           </div>
 
@@ -2225,7 +2255,7 @@ export default function VPNPage() {
               <Card className="p-12">
                 <div className="flex flex-col items-center justify-center text-center">
                   <Globe className="h-12 w-12 text-muted-foreground/50 mb-4" />
-                  <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.sitesTab.emptyTitle')}</h3>
+                  <h2 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.sitesTab.emptyTitle')}</h2>
                   <p className="text-muted-foreground max-w-md">
                     {t('VPNPage.sitesTab.emptyDescription')}
                   </p>
@@ -2243,21 +2273,22 @@ export default function VPNPage() {
               <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-lg font-semibold">{t('VPNPage.eventsTab.heading')}</h3>
+              <h2 className="text-lg font-semibold">{t('VPNPage.eventsTab.heading')}</h2>
               <p className="text-sm text-muted-foreground">{t('VPNPage.eventsTab.subtitle')}</p>
             </div>
           </div>
 
           {/* Severity filter buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted-foreground mr-1">{t('VPNPage.eventsTab.severityLabel')}</span>
             {['all', 'info', 'warning', 'error', 'critical'].map((sev) => (
               <Button
                 key={sev}
+                aria-pressed={severityFilter === sev}
                 variant={severityFilter === sev ? 'default' : 'outline'}
                 size="sm"
                 onClick={() => setSeverityFilter(sev)}
-                className="capitalize"
+               
               >
                 {t(`VPNPage.severity.${sev}`)}
               </Button>
@@ -2280,6 +2311,9 @@ export default function VPNPage() {
             searchable
             searchPlaceholder={t('VPNPage.eventsTab.searchPlaceholder')}
             emptyState={
+              eventsError ? (
+                <ErrorState onRetry={() => void refetchEvents()} />
+              ) : (
               <EmptyState
                 icon={Zap}
                 title={t('VPNPage.eventsTab.emptyTitle')}
@@ -2287,6 +2321,7 @@ export default function VPNPage() {
                   ? t('VPNPage.eventsTab.emptyDescriptionFiltered', { severity: severityFilter })
                   : t('VPNPage.eventsTab.emptyDescription')}
               />
+              )
             }
           />
               </div>
@@ -2298,7 +2333,7 @@ export default function VPNPage() {
             content: (
               <div className="space-y-6">
           <div>
-            <h3 className="text-lg font-semibold">{t('VPNPage.metricsTab.heading')}</h3>
+            <h2 className="text-lg font-semibold">{t('VPNPage.metricsTab.heading')}</h2>
             <p className="text-sm text-muted-foreground">{t('VPNPage.metricsTab.subtitle')}</p>
           </div>
 
@@ -2338,7 +2373,7 @@ export default function VPNPage() {
                   },
                   {
                     title: t('VPNPage.metricsTab.avgLatency'),
-                    value: aggregateMetrics.avg_latency_ms != null ? `${aggregateMetrics.avg_latency_ms.toFixed(1)}ms` : t('VPNPage.common.na'),
+                    value: aggregateMetrics.avg_latency_ms != null ? formatUnit(aggregateMetrics.avg_latency_ms, 'millisecond', 1) : t('VPNPage.common.na'),
                     icon: Clock,
                     variant: 'primary',
                     description: t('VPNPage.metricsTab.avgLatencyDesc'),
@@ -2368,14 +2403,14 @@ export default function VPNPage() {
                         <div key={provider} className="flex items-center justify-between p-3 rounded-lg border">
                           <div className="flex items-center gap-3">
                             <Badge variant="outline" className={`${vpnTypeColors[provider] || vpnTypeColors.generic}`}>
-                              {vpnTypeLabels[provider] || provider}
+                              {vpnTypeLabel(provider)}
                             </Badge>
                             <span className="text-sm font-medium">{t('VPNPage.metricsTab.connectionCount', { count: stats.count })}</span>
                           </div>
                           <div className="flex items-center gap-4 text-sm text-muted-foreground">
                             <span>{t('VPNPage.metricsTab.rx', { value: formatBytes(stats.rx_bytes) })}</span>
                             <span>{t('VPNPage.metricsTab.tx', { value: formatBytes(stats.tx_bytes) })}</span>
-                            <span>{t('VPNPage.metricsTab.latency', { value: stats.avg_latency_ms != null ? `${stats.avg_latency_ms.toFixed(1)}ms` : t('VPNPage.common.na') })}</span>
+                            <span>{t('VPNPage.metricsTab.latency', { value: stats.avg_latency_ms != null ? formatUnit(stats.avg_latency_ms, 'millisecond', 1) : t('VPNPage.common.na') })}</span>
                           </div>
                         </div>
                       ))}
@@ -2384,11 +2419,11 @@ export default function VPNPage() {
                 </Card>
               )}
             </>
-          ) : (
+          ) : metricsError && !aggregateMetrics ? null : (
             <Card className="p-12">
               <div className="flex flex-col items-center justify-center text-center">
                 <BarChart3 className="h-12 w-12 text-muted-foreground/50 mb-4" />
-                <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.metricsTab.emptyTitle')}</h3>
+                <h2 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.metricsTab.emptyTitle')}</h2>
                 <p className="text-muted-foreground max-w-md">
                   {t('VPNPage.metricsTab.emptyDescription')}
                 </p>
@@ -2405,7 +2440,7 @@ export default function VPNPage() {
               <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-lg font-semibold">{t('VPNPage.tunnelsTab.heading')}</h3>
+              <h2 className="text-lg font-semibold">{t('VPNPage.tunnelsTab.heading')}</h2>
               <p className="text-sm text-muted-foreground">{t('VPNPage.tunnelsTab.subtitle')}</p>
             </div>
             <Button size="sm" onClick={() => setCreateTemplateOpen(true)}>
@@ -2425,7 +2460,7 @@ export default function VPNPage() {
 
           {/* Templates section */}
           <div>
-            <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">{t('VPNPage.tunnelsTab.templates')}</h4>
+            <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">{t('VPNPage.tunnelsTab.templates')}</h3>
             {templatesLoading ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {[1, 2].map((i) => (
@@ -2441,16 +2476,16 @@ export default function VPNPage() {
                         <div>
                           <div className="font-medium">{tmpl.name}</div>
                           <div className="text-xs text-muted-foreground mt-1">
-                            {t('VPNPage.tunnelsTab.created', { date: new Date(tmpl.created_at).toLocaleDateString() })}
+                            {t('VPNPage.tunnelsTab.created', { date: formatDateTime(new Date(tmpl.created_at), 'date') })}
                           </div>
                         </div>
                         <Badge variant="outline" className={vpnTypeColors[tmpl.vpn_type] || vpnTypeColors.generic}>
-                          {vpnTypeLabels[tmpl.vpn_type] || tmpl.vpn_type}
+                          {vpnTypeLabel(tmpl.vpn_type)}
                         </Badge>
                       </div>
                       <div className="flex items-center gap-2 text-sm text-muted-foreground">
                         <Route className="h-3 w-3" />
-                        <span className="capitalize">{tmpl.topology.replace('_', ' ')}</span>
+                        <span>{TOPOLOGY_LABELS[tmpl.topology] ? t(TOPOLOGY_LABELS[tmpl.topology]) : keyLabel(tmpl.topology)}</span>
                         {tmpl.default_subnets && tmpl.default_subnets.length > 0 && (
                           <span> &middot; {t('VPNPage.tunnelsTab.subnetCount', { count: tmpl.default_subnets.length })}</span>
                         )}
@@ -2459,7 +2494,7 @@ export default function VPNPage() {
                   </Card>
                 ))}
               </div>
-            ) : (
+            ) : templatesError && !templatesData ? null : (
               <Card className="p-8">
                 <div className="flex flex-col items-center justify-center text-center">
                   <Settings className="h-8 w-8 text-muted-foreground/50 mb-3" />
@@ -2471,7 +2506,7 @@ export default function VPNPage() {
 
           {/* Tunnels section */}
           <div>
-            <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">{t('VPNPage.tunnelsTab.activeTunnels')}</h4>
+            <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">{t('VPNPage.tunnelsTab.activeTunnels')}</h3>
             {tunnelsLoading ? (
               <div className="space-y-3">
                 {[1, 2].map((i) => (
@@ -2489,8 +2524,8 @@ export default function VPNPage() {
                   return (
                     <Card key={tunnel.id} className="hover:border-primary/30 transition-colors">
                       <CardContent noOffset className="p-4">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
                             <div className="flex items-center gap-2">
                               <div className="p-1.5 rounded bg-muted">
                                 <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
@@ -2505,10 +2540,10 @@ export default function VPNPage() {
                               <span className="text-sm font-medium">{siteB?.name || tunnel.site_b_id.slice(0, 8)}</span>
                             </div>
                             <Badge variant="outline" className={`text-xs ${tunnelStatusColors[tunnel.status] || ''}`}>
-                              {tunnel.status}
+                              {vpnStatusLabel(t, tunnel.status)}
                             </Badge>
                             {tunnel.error_message && (
-                              <span className="text-xs text-destructive truncate max-w-[200px]" title={tunnel.error_message}>
+                              <span className="text-xs text-destructive line-clamp-3 break-words max-w-xs" title={tunnel.error_message}>
                                 {tunnel.error_message}
                               </span>
                             )}
@@ -2534,6 +2569,7 @@ export default function VPNPage() {
                                     title: t('VPNPage.tunnelsTab.disableTitle', { siteA: siteA?.name || t('VPNPage.tunnelsTab.siteA'), siteB: siteB?.name || t('VPNPage.tunnelsTab.siteB') }),
                                     description: t('VPNPage.tunnelsTab.disableBody'),
                                     confirmLabel: t('VPNPage.tunnelsTab.disableAction'),
+                                    destructive: true,
                                   });
                                   if (ok) {
                                     tunnelActionMutation.mutate({ id: tunnel.id, action: 'disable' });
@@ -2569,22 +2605,36 @@ export default function VPNPage() {
                         </div>
                         {tunnel.provisioned_at && (
                           <div className="mt-2 text-xs text-muted-foreground">
-                            {t('VPNPage.tunnelsTab.provisioned', { date: new Date(tunnel.provisioned_at).toLocaleString() })}
+                            {t('VPNPage.tunnelsTab.provisioned', { date: formatDateTime(new Date(tunnel.provisioned_at)) })}
                             {tunnel.last_health_check && (
-                              <> &middot; {t('VPNPage.tunnelsTab.lastCheck', { date: new Date(tunnel.last_health_check).toLocaleString() })}</>
+                              <> &middot; {t('VPNPage.tunnelsTab.lastCheck', { date: formatDateTime(new Date(tunnel.last_health_check)) })}</>
                             )}
                           </div>
+                        )}
+                        {/* "Active" is the provisioning state, not health: a tunnel whose health is not checked is
+                            neither healthy nor failed, and says why (backend SORT row 102). */}
+                        {tunnel.status === 'active' && tunnel.health_check === 'not_checked' && (
+                          <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-warning" />
+                            {/* The line in the page language always; the server's reason (English) under it as detail. */}
+                            <span>
+                              {t('VPNPage.tunnelsTab.healthNotChecked')}
+                              {tunnel.health_check_reason && (
+                                <span className="block opacity-80">{tunnel.health_check_reason}</span>
+                              )}
+                            </span>
+                          </p>
                         )}
                       </CardContent>
                     </Card>
                   );
                 })}
               </div>
-            ) : (
+            ) : tunnelsError && !tunnelsData ? null : (
               <Card className="p-12">
                 <div className="flex flex-col items-center justify-center text-center">
                   <Route className="h-12 w-12 text-muted-foreground/50 mb-4" />
-                  <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.tunnelsTab.emptyTitle')}</h3>
+                  <h2 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.tunnelsTab.emptyTitle')}</h2>
                   <p className="text-muted-foreground max-w-md">
                     {t('VPNPage.tunnelsTab.emptyDescription')}
                   </p>
@@ -2627,7 +2677,7 @@ export default function VPNPage() {
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <h3 className="text-lg font-semibold">{t('VPNPage.conflictsTab.heading')}</h3>
+                  <h2 className="text-lg font-semibold">{t('VPNPage.conflictsTab.heading')}</h2>
                   {conflictsData && (
                     <Badge variant="outline" className="text-xs">
                       {t('VPNPage.conflictsTab.sourcesScanned', { count: conflictsData.scanned_sources })}
@@ -2641,7 +2691,7 @@ export default function VPNPage() {
                   <div className="flex items-center gap-3">
                     <CheckCircle className="h-6 w-6 text-success" />
                     <div>
-                      <h4 className="font-medium text-success">{t('VPNPage.conflictsTab.noConflictsTitle')}</h4>
+                      <h3 className="font-medium text-success">{t('VPNPage.conflictsTab.noConflictsTitle')}</h3>
                       <p className="text-sm text-muted-foreground mt-1">
                         {t('VPNPage.conflictsTab.noConflictsDescription')}
                       </p>
@@ -2651,6 +2701,7 @@ export default function VPNPage() {
               ) : (
                 <DataTable<VPNRouteConflict>
                   data={conflictsData.conflicts}
+                  itemName={t('VPNPage.conflictsTab.itemName')}
                   columns={[
                     { id: 'subnet', header: t('VPNPage.conflictsTab.colSubnet'), accessorKey: 'subnet' },
                     { id: 'source_a', header: t('VPNPage.conflictsTab.colSourceA'), accessorKey: 'source_a' },
@@ -2664,7 +2715,7 @@ export default function VPNPage() {
                           ? 'bg-destructive/10 text-destructive border-destructive/20'
                           : 'bg-warning/10 text-warning border-warning/20'
                         }>
-                          {row.severity}
+                          {statusText(t, row.severity)}
                         </Badge>
                       ),
                     },
@@ -2704,7 +2755,7 @@ export default function VPNPage() {
           ) : (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold">{t('VPNPage.certsTab.heading')}</h3>
+                <h2 className="text-lg font-semibold">{t('VPNPage.certsTab.heading')}</h2>
                 <Button
                   variant="outline"
                   size="sm"
@@ -2720,7 +2771,7 @@ export default function VPNPage() {
                 <Card className="p-12">
                   <div className="flex flex-col items-center justify-center text-center">
                     <Lock className="h-12 w-12 text-muted-foreground/50 mb-4" />
-                    <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.certsTab.emptyTitle')}</h3>
+                    <h2 className="text-lg font-medium text-foreground mb-2">{t('VPNPage.certsTab.emptyTitle')}</h2>
                     <p className="text-muted-foreground max-w-md">
                       {t('VPNPage.certsTab.emptyDescription')}
                     </p>
@@ -2729,6 +2780,7 @@ export default function VPNPage() {
               ) : (
                 <DataTable<VPNCertExpiry>
                   data={certsData.certs}
+                  itemName={t('VPNPage.certsTab.itemName')}
                   columns={[
                     { id: 'site_name', header: t('VPNPage.certsTab.colSite'), accessorFn: (row: VPNCertExpiry) => row.site_name || '-' },
                     { id: 'vpn_type', header: t('VPNPage.certsTab.colVpnType'), accessorKey: 'vpn_type' },
@@ -2737,7 +2789,7 @@ export default function VPNPage() {
                       id: 'expires_at',
                       header: t('VPNPage.certsTab.colExpiresAt'),
                       accessorKey: 'expires_at',
-                      cell: (row: VPNCertExpiry) => new Date(row.expires_at).toLocaleDateString(),
+                      cell: (row: VPNCertExpiry) => formatDateTime(new Date(row.expires_at), 'date'),
                     },
                     {
                       id: 'days_remaining',
@@ -2755,14 +2807,14 @@ export default function VPNPage() {
                       accessorKey: 'severity',
                       cell: (row: VPNCertExpiry) => {
                         const severityColors: Record<string, string> = {
-                          info: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
+                          info: 'bg-info/10 text-info border-info/20',
                           warning: 'bg-warning/10 text-warning border-warning/20',
                           error: 'bg-destructive/10 text-destructive border-destructive/20',
                           critical: 'bg-destructive/10 text-destructive border-destructive/20 font-bold',
                         };
                         return (
                           <Badge className={severityColors[row.severity] || ''}>
-                            {row.severity}
+                            {statusText(t, row.severity)}
                           </Badge>
                         );
                       },

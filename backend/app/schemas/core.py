@@ -14,6 +14,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.core.controller_diagnostics import public_controller_error, public_controller_history
+from app.core.redaction import mask_config
 from app.core.security import validate_password as _validate_password
 from app.models.core import ControllerStatus, ControllerType, UserRole
 
@@ -524,6 +525,28 @@ def _validate_date_format(v: str | None) -> str | None:
     return v
 
 
+def _validate_site_timezone(v: str | None) -> str | None:
+    """Refuse a site timezone that is not an installed IANA zone.
+
+    The Sites form takes free text and nothing checked it: a typo such as
+    ``Mars/Base`` was saved (lab, 2026-12-10), and every reader of it (the site
+    clock in the UI, firmware schedules) quietly fell back to UTC, hours off. Only
+    for create and edit: ``SiteResponse`` inherits ``SiteBase``, so a check there
+    would make an existing row with an old bad value fail to read.
+    """
+    if v is None:
+        return v
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo(v)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(
+            "timezone must be an IANA timezone, such as Europe/London, America/New_York or UTC"
+        ) from exc
+    return v
+
+
 def _validate_site_settings_size(v: dict[str, Any] | None) -> dict[str, Any] | None:
     """Cap site.settings JSONB at 32 KiB; previously unbounded.
 
@@ -614,6 +637,11 @@ class SiteCreate(SiteBase):
     def _settings_size(cls, v: dict[str, Any]) -> dict[str, Any]:
         return _validate_site_settings_size(v) or v
 
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        return _validate_site_timezone(v) or v
+
 
 class SiteUpdate(BaseSchema):
     """Site update schema."""
@@ -635,6 +663,11 @@ class SiteUpdate(BaseSchema):
     is_active: bool | None = None
     subnets: list[SiteSubnet] | None = Field(None, max_length=200)
     gateway_ip: str | None = Field(None, max_length=45)
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v: str | None) -> str | None:
+        return _validate_site_timezone(v)
 
     @field_validator("time_format")
     @classmethod
@@ -923,6 +956,11 @@ class ControllerUpdate(BaseSchema):
     # JSONB ``config`` column with encryption.
     username: str | None = Field(None, max_length=512)
     password: str | None = Field(None, max_length=16384)
+    # A Proxmox API token, so a token-authenticated controller can be moved to a new
+    # address (which needs its secret again) or have its token rotated. An empty
+    # ``token_secret`` keeps the stored one, as for ``password``.
+    token_id: str | None = Field(None, max_length=512)
+    token_secret: str | None = Field(None, max_length=16384)
 
     # Site mappings
     site_mappings: dict[str, str] | None = Field(
@@ -1012,7 +1050,9 @@ class ControllerResponse(ControllerBase, TimestampSchema):
                 elif any(s in k.lower() for s in self._SENSITIVE_CONFIG_KEYS):
                     redacted[k] = "***REDACTED***" if v else v
                 else:
-                    redacted[k] = v
+                    # Nested keys and credential-holding text too, not only the
+                    # top-level names above.
+                    redacted[k] = mask_config(v, "***REDACTED***", depth=1)
             self.config = redacted
         return self
 

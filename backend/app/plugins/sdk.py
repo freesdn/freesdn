@@ -22,14 +22,15 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import hashlib
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter
 from sqlalchemy.engine import CursorResult
@@ -43,6 +44,71 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+#: How long a plugin runtime's claim on an event holds (one handling per plugin,
+#: organization and event across the API workers).
+PLUGIN_EVENT_CLAIM_SECONDS = 3600
+
+#: How long an alert's hold lasts: past the guard's ceiling on one event's handling
+#: (30 s), so a handling that runs to it still holds; a worker that died lets go at it.
+PLUGIN_ALERT_HOLD_SECONDS = 45
+#: How long a later event of an alert waits for the alert's hold before it is handled
+#: anyway: past the hold, so only a hold that never lapses is overtaken.
+PLUGIN_ALERT_WAIT_SECONDS = 50.0
+_ALERT_POLL_SECONDS = 0.25
+
+
+def _alert_of(event: Any) -> str | None:
+    """The alert an event of an alert's life (its firing, its resolution) is about;
+    None for any other event, and for one that names no alert."""
+    from app.core.events import REPUBLISHED_EVENT_TYPES
+
+    if getattr(event, "event_type", None) not in REPUBLISHED_EVENT_TYPES:
+        return None
+    payload = getattr(event, "payload", None)
+    alert_id = payload.get("alert_id") if isinstance(payload, dict) else None
+    return str(alert_id) if alert_id else None
+
+
+async def _take_alert_hold(bus: Any, key: str, token: str) -> bool:
+    """Wait for the alert's hold across the workers and take it; True when taken. Past
+    :data:`PLUGIN_ALERT_WAIT_SECONDS`, or without an answer from Valkey, the event goes
+    on without it: handled out of order rather than never."""
+    deadline = time.monotonic() + PLUGIN_ALERT_WAIT_SECONDS
+    while True:
+        taken = await bus.hold(key, token, PLUGIN_ALERT_HOLD_SECONDS)
+        if taken is not False:
+            return taken is True
+        if time.monotonic() >= deadline:
+            logger.warning(
+                "Plugin event waited %.0fs for an earlier event of its alert (%s); handled now",
+                PLUGIN_ALERT_WAIT_SECONDS,
+                key,
+            )
+            return False
+        await asyncio.sleep(_ALERT_POLL_SECONDS)
+
+
+@dataclass
+class _AlertTurn:
+    """One alert's turn on this runtime: its events, one at a time, in arrival order."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+def _claim_seconds(event_type: Any) -> int:
+    """How long a claim on an event of ``event_type`` holds: an hour, and past the bus's
+    horizon for the events it publishes again with the same id (an alert's firing and
+    its resolution, retried for a day). An hour's claim let a worker started later
+    handle a retried firing again."""
+    from app.core.events import REPUBLISH_HORIZON_SECONDS, REPUBLISHED_EVENT_TYPES
+
+    if event_type in REPUBLISHED_EVENT_TYPES:
+        return REPUBLISH_HORIZON_SECONDS + PLUGIN_EVENT_CLAIM_SECONDS
+    return PLUGIN_EVENT_CLAIM_SECONDS
+
+
 _request_plugin_runtime: ContextVar[FreeSDNPlugin | None] = ContextVar(
     "freesdn_request_plugin_runtime",
     default=None,
@@ -858,6 +924,17 @@ class SiteSDK(_SessionBound, _PermissionMixin):
 _PLUGIN_ALERT_DEDUPE_WINDOW_SECONDS = 3600
 
 
+def _plugin_alert_lock_key(org_id: Any, plugin_id: str) -> int:
+    """The key of the transaction lock a plugin's alerts in one organization are
+    raised under: 64 bits of a hash, in a namespace of its own, so it never meets an
+    alert rule's locks."""
+    digest = hashlib.blake2b(
+        b"freesdn.plugin-alert." + str(org_id).encode() + b"." + plugin_id.encode(),
+        digest_size=8,
+    ).digest()
+    return int.from_bytes(digest, "big", signed=True)
+
+
 class AlertSDK(_SessionBound, _PermissionMixin):
     """Read/write access to alerts."""
 
@@ -993,7 +1070,22 @@ class AlertSDK(_SessionBound, _PermissionMixin):
 
         # The rule object, not just its id: its notification_channels are what
         # the operator configured for this plugin's alerts.
-        rule = await self._get_or_create_plugin_rule()
+        from sqlalchemy import func as _lock_func
+        from sqlalchemy import select as _lock_select
+
+        # One raise of this plugin's alerts at a time in the organization (R1): two
+        # at once both read no open alert and both inserted one. Taken before the
+        # plugin's rule is read: on a plugin's first raise each made a rule of its own,
+        # so a lock keyed on the rule held nothing back (12-19 CI, four alerts). The
+        # lock is the transaction's: the commit below, or the rollback of a raise
+        # that failed, lets the next raise read.
+        try:
+            key = _plugin_alert_lock_key(self._org_id, self._plugin_id)
+            await self._db.execute(_lock_select(_lock_func.pg_advisory_xact_lock(key)))
+            rule = await self._get_or_create_plugin_rule()
+        except BaseException:
+            await self._db.rollback()
+            raise
         rule_id = rule.id
         # Generate dedup fingerprint from plugin_id + title + severity
         fp_input = f"plugin:{self._plugin_id}:{title}:{severity}"
@@ -1015,52 +1107,77 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         # per-plugin rule is not operator-tunable.
         from datetime import UTC, datetime, timedelta
 
+        from sqlalchemy import func, update
         from sqlalchemy import select as _select
 
-        cutoff = datetime.now(UTC) - timedelta(seconds=_PLUGIN_ALERT_DEDUPE_WINDOW_SECONDS)
-        existing = (
-            await self._db.execute(
-                _select(Alert)
-                .where(
-                    Alert.rule_id == rule_id,
-                    Alert.fingerprint == fingerprint,
-                    Alert.status.in_(["firing", "acknowledged"]),
-                    Alert.fired_at >= cutoff,
+        # Still under the lock taken above (R1).
+        try:
+            cutoff = datetime.now(UTC) - timedelta(seconds=_PLUGIN_ALERT_DEDUPE_WINDOW_SECONDS)
+            existing = (
+                await self._db.execute(
+                    _select(Alert)
+                    .where(
+                        Alert.rule_id == rule_id,
+                        Alert.fingerprint == fingerprint,
+                        Alert.status.in_(["firing", "acknowledged"]),
+                        Alert.fired_at >= cutoff,
+                    )
+                    .order_by(Alert.fired_at.desc())
+                    .limit(1)
+                    # Locked, so a resolution committed meanwhile is seen (the row no longer
+                    # matches and a new alert is raised) instead of an occurrence counted on
+                    # a resolved alert that never reopens (gate 11 follow-up; the evaluator
+                    # does the same).
+                    .with_for_update()
                 )
-                .order_by(Alert.fired_at.desc())
-                .limit(1)
+            ).scalar_one_or_none()
+
+            # Raising the alert matters more than deduplicating it. If the lookup
+            # returns anything other than an Alert, fall through and create the row
+            # rather than letting a dedup anomaly suppress a real alert.
+            if isinstance(existing, Alert):
+                # Counted by the database (R1): the plugin's session is long-lived and
+                # keeps the alert as it read it the last time, so a repeat another worker
+                # counted meanwhile was overwritten with this copy's count plus one.
+                await self._db.execute(
+                    update(Alert)
+                    .where(Alert.id == existing.id)
+                    .values(
+                        occurrence_count=func.coalesce(Alert.occurrence_count, 1) + 1,
+                        last_occurrence_at=datetime.now(UTC),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                await _persist(self._db)
+                # Deliberately no re-notify: the operator has already been told about
+                # this condition and it has not been resolved.
+                return {
+                    "id": str(existing.id),
+                    "title": existing.title,
+                    "severity": existing.severity,
+                    "deduplicated": True,
+                }
+
+            alert = Alert(
+                organization_id=self._org_id,
+                rule_id=rule_id,
+                title=title[:200],
+                message=message[:2000],
+                severity=severity,
+                fingerprint=fingerprint,
+                device_id=device_id,
+                site_id=site_id,
+                # Every other writer names itself (alert_engine, automation, tunnel_health);
+                # a plugin alert reached the API and webhooks with no source at all.
+                source=f"plugin:{self._plugin_id}"[:100],
             )
-        ).scalar_one_or_none()
-
-        # Raising the alert matters more than deduplicating it. If the lookup
-        # returns anything other than an Alert, fall through and create the row
-        # rather than letting a dedup anomaly suppress a real alert.
-        if isinstance(existing, Alert):
-            existing.occurrence_count = (existing.occurrence_count or 1) + 1
-            if hasattr(existing, "last_occurrence_at"):
-                existing.last_occurrence_at = datetime.now(UTC)
+            self._db.add(alert)
             await _persist(self._db)
-            # Deliberately no re-notify: the operator has already been told about
-            # this condition and it has not been resolved.
-            return {
-                "id": str(existing.id),
-                "title": existing.title,
-                "severity": existing.severity,
-                "deduplicated": True,
-            }
-
-        alert = Alert(
-            organization_id=self._org_id,
-            rule_id=rule_id,
-            title=title[:200],
-            message=message[:2000],
-            severity=severity,
-            fingerprint=fingerprint,
-            device_id=device_id,
-            site_id=site_id,
-        )
-        self._db.add(alert)
-        await _persist(self._db)
+        except BaseException:
+            # A raise that failed ends its transaction: the lock is released and the
+            # plugin's long-lived session can be used again.
+            await self._db.rollback()
+            raise
 
         # A plugin alert must behave like every other alert. Until 2026-08-22 it
         # did not, and the gap was total: this method wrote the row and stopped.
@@ -1236,10 +1353,33 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         result = await self._db.execute(q)
         alert = result.scalar_one_or_none()
         if alert:
-            alert.status = "resolved"
-            if hasattr(alert, "resolution"):
-                alert.resolution = resolution[:2000]
+            from app.services.alert_rules import AlertRuleService
+
+            # The resolution every other path makes: locked and read afresh, stamped
+            # with its time, and its announcement (the ``alert.resolved`` event, the
+            # rule's resolve notification) recorded with it and made once committed,
+            # or by the sweep. A plugin wrote the status alone: no resolved_at, no
+            # event, no notification, and the note was dropped (gate 11 follow-up).
+            service = AlertRuleService(self._db)
+            resolved = await service.resolve_alert(alert.id, None, note=resolution[:2000] or None)
             await _persist(self._db)
+            if resolved is not None:
+                await service.deliver_resolutions()
+
+
+def series_bucket_minutes(hours: float, bucket_minutes: int, max_points: int) -> int:
+    """The bucket width a series uses, in whole minutes: the one asked for (one minute
+    to a day), widened to the smallest that fits ``hours`` in ``max_points`` buckets.
+
+    Buckets start at the window's start, so a window of W minutes at width B holds
+    ``floor(W / B) + 1`` of them (B40)."""
+    import math
+
+    width = max(1, min(int(bucket_minutes), 1440))
+    window = max(0.0, float(hours)) * 60
+    # floor(W / B) + 1 <= max_points holds from B = floor(W / max_points) + 1 up.
+    fits = math.floor(window / max(1, max_points)) + 1
+    return max(width, min(fits, 1440))
 
 
 class MetricsSDK(_PermissionMixin):
@@ -1434,6 +1574,14 @@ class MetricsSDK(_PermissionMixin):
         past ``MAX_POINTS``, so the raw call would silently answer with a
         truncated slice -- right for the last few hours, wrong for the week that
         was asked for, and nothing to say which.
+
+        The whole window always fits. A ``bucket_minutes`` too fine for ``hours``
+        (more than ``MAX_POINTS`` buckets) is widened to the smallest whole minute
+        that fits, and every point says the width it used in ``bucket_minutes``.
+        The series used to keep the OLDEST ``MAX_POINTS`` buckets: a week at one
+        minute (10,080 buckets) ended days before now with nothing to say so
+        (baseline review B40). Were anything still past the cap, the newest
+        buckets are the ones kept.
         """
         self._require_permission("metrics.read")
         factory = self._logdb_factory()
@@ -1457,7 +1605,8 @@ class MetricsSDK(_PermissionMixin):
         from app.models.analytics import MetricDataPoint
 
         hours = max(0.0, min(float(hours), self.MAX_RANGE_DAYS * 24))
-        bucket = timedelta(minutes=max(1, min(int(bucket_minutes), 1440)))
+        width = series_bucket_minutes(hours, bucket_minutes, self.MAX_POINTS)
+        bucket = timedelta(minutes=width)
         since = datetime.now(UTC) - timedelta(hours=hours)
 
         # date_bin, not TimescaleDB time_bucket: plain Postgres has had it since
@@ -1474,7 +1623,9 @@ class MetricsSDK(_PermissionMixin):
                 MetricDataPoint.site_id.in_(site_ids),
             )
             .group_by(bucketed)
-            .order_by(bucketed)
+            # Newest first under the cap, then put back in order: past the cap,
+            # the end of a trailing window is the part to keep.
+            .order_by(bucketed.desc())
             .limit(self.MAX_POINTS)
         )
         if device_id is not None:
@@ -1487,8 +1638,9 @@ class MetricsSDK(_PermissionMixin):
                     "time": row.bucket.isoformat(),
                     "value": float(row.value) if row.value is not None else None,
                     "samples": int(row.samples),
+                    "bucket_minutes": width,
                 }
-                for row in result.all()
+                for row in reversed(result.all())
             ]
 
     async def metric_names(self, *, hours: float = 24.0) -> builtins.list[str]:
@@ -1726,6 +1878,12 @@ class PluginSettingsSDK(_SessionBound):
         await self.set(f"{key}:encrypted", encrypted)
 
 
+class PluginHTTPRedirectError(RuntimeError):
+    """A plugin's request was answered with a redirect, which the SDK does not follow:
+    there is no answer from the vendor, and a write it carried may or may not have been
+    made."""
+
+
 class PluginHTTPClient:
     """SSRF-protected HTTP client for outbound API calls.
 
@@ -1873,6 +2031,16 @@ class PluginHTTPClient:
             allow_hosts=allow_hosts,
             **filtered,
         )
+        if 300 <= response.status_code < 400:
+            # The SDK follows no redirect, so a 3xx is no answer from the vendor. A
+            # plugin that took any answer under 400 as done counted an empty 302 to a
+            # write as a device or asset added and cleared its failure alert (S13-8).
+            # The location is not told: it can carry credentials.
+            raise PluginHTTPRedirectError(
+                f"{method} answered with HTTP {response.status_code}, a redirect the "
+                "plugin SDK does not follow; there is no answer, and a write may or may "
+                "not have been made"
+            )
         # Enforce response size limit (works for both Content-Length
         # and chunked responses since httpx reads the full body)
         body_size = len(response.content)
@@ -2119,6 +2287,9 @@ class FreeSDNPlugin(BaseModule):
         super().__init__()
         self._ctx: PluginContext | None = None
         self._event_subscription_ids: list[str] = []
+        # An alert's events waiting for their turn, and each alert's turn here (F63).
+        self._alert_waiting: set[asyncio.Task[None]] = set()
+        self._alert_turns: dict[str, _AlertTurn] = {}
 
     @property
     def ctx(self) -> PluginContext | None:
@@ -2346,29 +2517,118 @@ class FreeSDNPlugin(BaseModule):
                 # The guard attributes the failure, counts it, and quarantines a
                 # plugin that keeps failing so the platform stops paying the
                 # timeout on every event.
-                from app.plugins.supervision import PluginQuarantined, supervisor
+                from app.plugins.supervision import supervisor
 
                 plugin_id = self.manifest.id
-                try:
-                    # Its own session: an event can land while a route call is
-                    # mid-query, and asyncpg allows one operation per connection.
-                    async with (
-                        plugin_session_scope(),
-                        supervisor.guard(plugin_id, "event"),
-                    ):
-                        await self.on_event(event)
-                except PluginQuarantined:
-                    # Expected while quarantined. Already logged at the trip;
-                    # logging every suppressed event would be the noise the
-                    # quarantine exists to stop.
+                # Every API worker runs every plugin, and every worker's bus dispatches
+                # an event published on any of them: each runtime handled it, and a
+                # ticketing plugin opened one ticket per worker. The first
+                # runtime of this plugin and organization to claim the event handles it.
+                # Without an answer from Valkey this one does: with no Valkey no event
+                # reaches another worker, and an event lost on every worker while the
+                # claim fails would be worse than a second handling.
+                # Not claimed while this worker holds the plugin in quarantine: the
+                # claim won here was then refused by the guard below, and the runtimes
+                # on the other workers, which could have handled it, skipped the event
+                # .
+                if plugin_id in supervisor.quarantined_plugins():
                     return
+                event_id = getattr(event, "id", None)
+                if (
+                    event_id
+                    and await event_bus.claim_once(
+                        f"plugin:event:{plugin_id}:{bound_org_id}:{event_id}",
+                        _claim_seconds(getattr(event, "event_type", None)),
+                    )
+                    is False
+                ):
+                    return
+                # A quarantine that tripped while this worker took the event (another
+                # event's failure, during the awaits above): the other workers have left
+                # the event to this one, so it is still handled here, once, without the
+                # quarantine's refusal (High). Later events are refused above.
+                late_trip = plugin_id in supervisor.quarantined_plugins()
+                alert_id = _alert_of(event)
+                if alert_id is not None:
+                    # An alert's resolution handled on one worker while another still
+                    # filed its firing's ticket found no ticket, and the ticket was never
+                    # closed (F63). Its events go in order, in a task: waiting here would
+                    # hold up every event the bus dispatches after it.
+                    self._in_alert_order(
+                        f"plugin:alert:{plugin_id}:{bound_org_id}:{alert_id}",
+                        event,
+                        plugin_id,
+                        late_trip,
+                    )
+                    return
+                await self._run_event(event, plugin_id, late_trip)
 
             subscription_id = event_bus.subscribe(pattern, _handle_event)
             if isinstance(subscription_id, str):
                 self._event_subscription_ids.append(subscription_id)
 
+    async def _run_event(self, event: Any, plugin_id: str, late_trip: bool) -> None:
+        """Hand one claimed event to the plugin, supervised."""
+        from app.plugins.supervision import PluginQuarantined, supervisor
+
+        try:
+            # Its own session: an event can land while a route call is
+            # mid-query, and asyncpg allows one operation per connection.
+            async with (
+                plugin_session_scope(),
+                supervisor.guard(plugin_id, "event", record_only=late_trip),
+            ):
+                await self.on_event(event)
+        except PluginQuarantined:
+            # Expected while quarantined. Already logged at the trip;
+            # logging every suppressed event would be the noise the
+            # quarantine exists to stop.
+            return
+
+    def _in_alert_order(self, key: str, event: Any, plugin_id: str, late_trip: bool) -> None:
+        """Handle an event of an alert's life after the alert's earlier events: on this
+        worker in arrival order, across the workers behind the alert's hold."""
+        turn = self._alert_turns.get(key)
+        if turn is None:
+            turn = self._alert_turns[key] = _AlertTurn()
+        turn.users += 1
+
+        async def _when_its_turn_comes() -> None:
+            from app.core.events import event_bus
+
+            try:
+                async with turn.lock:
+                    token = uuid4().hex
+                    held = await _take_alert_hold(event_bus, key, token)
+                    # Handling now: no longer one a stop leaves unhandled.
+                    current = asyncio.current_task()
+                    if current is not None:
+                        self._alert_waiting.discard(current)
+                    try:
+                        await self._run_event(event, plugin_id, late_trip)
+                    finally:
+                        if held:
+                            await event_bus.release(key, token)
+            except Exception:  # noqa: BLE001 - nobody awaits this task
+                logger.exception("Plugin %s: an alert event failed", plugin_id)
+
+        def _done(task: asyncio.Task[None]) -> None:
+            # Here, not in the task: one cancelled before it ran never enters it.
+            self._alert_waiting.discard(task)
+            turn.users -= 1
+            if turn.users == 0 and self._alert_turns.get(key) is turn:
+                del self._alert_turns[key]
+
+        task = asyncio.create_task(_when_its_turn_comes())
+        self._alert_waiting.add(task)
+        task.add_done_callback(_done)
+
     def unbind_event_subscriptions(self) -> None:
         """Remove all event bus subscriptions associated with this runtime instance."""
+        # An alert's events still waiting for their turn go with the subscriptions:
+        # handled later, they would run on a runtime that has stopped.
+        for waiting in list(self._alert_waiting):
+            waiting.cancel()
         if not self._event_subscription_ids:
             return
 
@@ -2487,6 +2747,7 @@ class FreeSDNPlugin(BaseModule):
                 trigger_type,
                 description,
                 schema,
+                owner=self,
             )
         except Exception as exc:
             logger.warning("Failed to register automation trigger: %s", exc)
@@ -2541,6 +2802,7 @@ class FreeSDNPlugin(BaseModule):
                 handler,
                 description,
                 params_schema,
+                owner=self,
             )
         except Exception as exc:
             logger.warning("Failed to register automation action: %s", exc)
@@ -2577,6 +2839,7 @@ class FreeSDNPlugin(BaseModule):
                     handler=handler,
                     permission=permission,
                 ),
+                owner=self,
             )
         except Exception as exc:
             logger.warning("Failed to register AI tool: %s", exc)

@@ -18,12 +18,19 @@ Features:
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import hmac
+import io
 import json
 import logging
 import re
+import smtplib
+import socket
 import ssl
+import threading
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -48,6 +55,8 @@ class _NotificationInputError(ValueError):
             "type": "Invalid email header value: expected a string",
             "injection": "Email header value contains newline or NUL byte (header injection attempt)",
             "address": "Invalid email address",
+            "smtp_host": "SMTP host blocked (SSRF): it is, or resolves to, an address "
+            "FreeSDN does not connect to (config error)",
         }
         super().__init__(messages.get(reason, "Invalid notification input (config error)"))
 
@@ -97,6 +106,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.security_utils import safe_http_request
+from app.core.url_secrets import reply_text
 from app.models.notification import (
     InAppNotification,
     NotificationDelivery,
@@ -210,6 +220,35 @@ class ProviderError(NotificationError):
     """Provider configuration error."""
 
     pass
+
+
+class CredentialNotSealed(NotificationError):
+    """A provider setting that holds a credential could not be encrypted, so nothing
+    is stored: it was kept in plain text before (security review, Low)."""
+
+
+class ProviderSecretWouldMove(NotificationError):
+    """A change of a provider's address that keeps a stored secret: refused, so the
+    secret is never sent to an address it was not given for (gate S4)."""
+
+    def __init__(self, moved: list[str], held: list[str]) -> None:
+        self.moved = moved
+        self.held = held
+        super().__init__(
+            f"Changing this provider's {', '.join(moved)} needs its "
+            f"{', '.join(held)} again in the same request; a stored secret is never "
+            "sent to a new address."
+        )
+
+
+def _same_address(new: Any, old: Any) -> bool:
+    """Whether two spellings of a provider's address name the same place: case,
+    spaces and a trailing slash or dot aside; a port or a flag compares as text."""
+
+    def norm(value: Any) -> str:
+        return str(value if value is not None else "").strip().rstrip("/.").lower()
+
+    return norm(new) == norm(old)
 
 
 class TemplateError(NotificationError):
@@ -424,6 +463,32 @@ class NotificationProvider:
 # Neither existed on the send path, so a silent SMTP host froze the worker.
 _SMTP_TIMEOUT_SECONDS = 10
 _SMTP_TOTAL_TIMEOUT_SECONDS = 30
+#: The time a message's submission (MAIL, RCPT, DATA and the message) starts with at
+#: least: a relay that used most of the sender's bound before it is not sent the message
+#: with a moment left to acknowledge it (12-18 recheck).
+_SMTP_SUBMIT_RESERVE_SECONDS = _SMTP_TIMEOUT_SECONDS
+#: A message whose last line went out and whose answer never came: the relay may have
+#: taken it, so it is recorded as sent and not sent again (12-18, High: its retry
+#: delivered it twice). Said with the delivery, as it may not have arrived either.
+_SMTP_UNCONFIRMED = "SMTP relay did not confirm the message; it may not have arrived"
+
+
+class _Submission(threading.Event):
+    """Set while the message itself may have reached the relay (``_PinnedSMTP.send``).
+    ``refusal`` is the code the relay refused it with once it answered a refusal, and
+    the mark is then cleared (``_PinnedSMTP._refused``)."""
+
+    refusal: int | None = None
+
+
+#: The sender's bound for the session this thread opens (``SMTPProvider.send``): the
+#: session holds it from its connect on, so the greeting is read within it too. Held
+#: from after the greeting, a thread started late spent a whole connect timeout and
+#: another reading the greeting past the sender's bound.
+_SessionHold = tuple[float, threading.Event, threading.Event | None]
+_SESSION_HOLD: contextvars.ContextVar[_SessionHold | None] = contextvars.ContextVar(
+    "smtp_session_hold", default=None
+)
 
 
 def _safe_provider_http_error(status_code: int) -> str:
@@ -495,6 +560,270 @@ def _safe_provider_error(error: Exception) -> str:
     return "Notification provider request failed"
 
 
+async def _smtp_address(host: Any, port: Any) -> tuple[str, ...]:
+    """The addresses an SMTP session with ``host`` connects to, in the order the name
+    gave them: the name resolved once and every answer checked (no loopback,
+    link-local or cloud metadata; a relay on the LAN is fine), so a second lookup
+    cannot answer otherwise. SMTP resolved its host unchecked (security review
+    2026-12-12, Low). The session tries each in turn, as a connect to the name does:
+    held to the first, a relay whose name answers with an IPv6 address first was
+    unreachable from a host without IPv6 (12-17 evening reviews). A name that does
+    not resolve stays an unreachable host (``socket.gaierror``, retried); a refused
+    one is a configuration error (``_NotificationInputError``)."""
+    import socket
+
+    from app.core.http_client import checked_addresses
+
+    try:
+        return tuple(await checked_addresses(str(host), int(port)))
+    except socket.gaierror:
+        raise
+    except (OSError, TypeError, ValueError):
+        raise _NotificationInputError("smtp_host") from None
+
+
+class _ReplyReader(socket.SocketIO):
+    """The socket an SMTP session reads its replies from, each read given only what the
+    reply has left (``_PinnedSMTP._reply_left``). smtplib reads a reply line by line,
+    and a line in as many reads as the relay sends it in, each with the whole timeout:
+    a relay trickling its greeting, or any reply, a byte at a time held the thread and
+    the connection long past the sender's bound (12-18)."""
+
+    def __init__(self, sock: socket.socket, session: "_PinnedSMTP") -> None:
+        super().__init__(sock, "rb")
+        self._held = sock
+        self._session = session
+
+    def readinto(self, b: Any) -> int | None:
+        left = self._session._reply_left()
+        if left is not None:
+            if left <= 0:
+                raise TimeoutError("the SMTP reply ran out of time")
+            self._held.settimeout(left)
+        return super().readinto(b)
+
+
+class _PinnedSMTP(smtplib.SMTP):
+    """An SMTP session with a host, over a connection to the first of its addresses
+    that ``_smtp_address`` checked which answers. smtplib keeps the name it was given
+    for STARTTLS (the certificate is checked against it); only the socket goes to the
+    address."""
+
+    def __init__(self, host: str, address: str | Sequence[str], port: int, timeout: float) -> None:
+        self._addresses = (address,) if isinstance(address, str) else tuple(address)
+        hold = _SESSION_HOLD.get()
+        if hold is not None:
+            # Before the connect: the connect and the greeting are within the bound.
+            self.hold_to(*hold)
+        super().__init__(host, port, timeout=timeout)
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        """A connection to the first address that answers, all of them within one
+        ``timeout``: each address taking its own let three slow ones outlast the
+        sender's outer bound, and the thread went on to deliver through a fourth after
+        the send was recorded as failed and set for a retry (12-17 late review, High)."""
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        deadline = None if timeout is None else time.monotonic() + timeout
+        held = self._left()
+        if held is not None:
+            # Never past the sender's bound either.
+            if held <= 0:
+                raise TimeoutError("the SMTP session ran out of time")
+            bound = time.monotonic() + held
+            deadline = bound if deadline is None else min(deadline, bound)
+        failed: OSError | None = None
+        for address in self._addresses:
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                break
+            try:
+                sock = socket.create_connection((address, port), left, self.source_address)
+            except OSError as exc:
+                failed = exc
+                continue
+            # The connects share one budget; each read and write of the session gets the
+            # whole timeout again, as smtplib gives it. What was left of the budget became
+            # the socket's I/O timeout, so a relay answered at the end of it had a moment
+            # to acknowledge the message, and a send it took was retried (12-18 review).
+            sock.settimeout(timeout)
+            return sock
+        raise failed or TimeoutError(f"{host} did not answer in time")
+
+    #: The sender's bound for this session, and the event it sets once it stops waiting
+    #: for it (``hold_to``). None: smtplib's own timeout alone (the connection test).
+    _deadline: float | None = None
+    _given_up: threading.Event | None = None
+    #: Set while the message itself may have reached the relay (``hold_to``).
+    _submitted: threading.Event | None = None
+    #: The sends of the DATA under way (its command, then the message); None outside one.
+    _data_sends: int | None = None
+    #: When the reply being read must be in by (``getreply``); None outside one.
+    _reply_by: float | None = None
+
+    def hold_to(
+        self,
+        deadline: float,
+        given_up: threading.Event,
+        submitted: threading.Event | None = None,
+    ) -> None:
+        """Keep the rest of the session within the sender's bound (12-18 recheck, High).
+
+        The sender records the send as failed, and sets it for a retry, once its outer
+        bound passes. With each step given the whole timeout (12-18 review), a relay
+        slow at every step still took the message after that, and the retry delivered
+        it again. Now no command is sent once the bound has passed or the sender gave
+        up, no reply is awaited past it, and the message's submission starts only with
+        a whole step's time left (``_SMTP_SUBMIT_RESERVE_SECONDS``): a relay reached
+        after a slow connect still has its whole timeout for each of those steps, and
+        one that took most of the bound before them is not sent the message.
+
+        The reserve is checked again before the message itself: one sent with a moment
+        left was acknowledged after the sender gave up, and its retry delivered it twice
+        (12-18, High). ``submitted`` is set once the message's last line may
+        have gone out: a send that ends without the relay's answer after that is not a
+        failed send to retry. A refusal the relay answers the message with clears it
+        (``_refused``)."""
+        self._deadline = deadline
+        self._given_up = given_up
+        self._submitted = submitted
+
+    def _left(self) -> float | None:
+        """The seconds the sender still waits, or None when no bound is held."""
+        if self._deadline is None:
+            return None
+        if self._given_up is not None and self._given_up.is_set():
+            return 0.0
+        return self._deadline - time.monotonic()
+
+    def _within_bound(self) -> None:
+        """Before each command and each reply: none past the bound, and none waits
+        beyond it."""
+        left = self._left()
+        if left is None:
+            return
+        if left <= 0:
+            raise TimeoutError("the SMTP session ran out of time")
+        if self.sock is not None:
+            self.sock.settimeout(min(self.timeout, left))
+
+    def _step_timeout(self) -> None:
+        """After a reply, the socket's timeout is a whole step's again, never past the
+        bound. The reply's reader left on it what the reply had left: a STARTTLS
+        invitation whose last bytes came late left its handshake a moment, and a
+        healthy handshake failed."""
+        sock = self.sock
+        step: Any = getattr(self, "timeout", None)
+        if sock is None or not isinstance(step, (int, float)) or step <= 0:
+            return
+        left = self._left()
+        if left is not None:
+            if left <= 0:
+                return  # the next command or reply refuses (``_within_bound``)
+            step = min(step, left)
+        sock.settimeout(step)
+
+    def _refused(self, code: int) -> None:
+        """The relay answered the message with a refusal: it did not take it.
+
+        Only a negative completion (4xx, 5xx) says so. smtplib raises on any answer but
+        250, and the sender read every such answer as a refusal: a reply cut short (25
+        of 250) or one it could not read may be the relay's acceptance, and its retry
+        delivered the message twice (High). The mark is cleared at once: a
+        refusal whose cleanup (RSET, QUIT) then stalled past the sender's bound was
+        recorded as a message possibly taken, and its retry was lost (High)."""
+        submitted = self._submitted
+        if submitted is None:
+            return
+        if isinstance(submitted, _Submission):
+            submitted.refusal = code
+        submitted.clear()
+
+    def _reply_left(self) -> float | None:
+        """The seconds the reply being read has left: the session's timeout for the
+        whole reply (smtplib gave it to each read), never past the sender's bound."""
+        left = self._left()
+        if self._reply_by is not None:
+            step = self._reply_by - time.monotonic()
+            left = step if left is None else min(left, step)
+        return left
+
+    def _reserve_left(self) -> None:
+        """A whole step's time left for the message's submission, or nothing is sent."""
+        left = self._left()
+        if left is not None and left < _SMTP_SUBMIT_RESERVE_SECONDS:
+            raise TimeoutError("too little time was left to send the message")
+
+    def send(self, s: Any) -> None:
+        if self._data_sends != 1:
+            self._within_bound()
+            super().send(s)
+            if self._data_sends == 0:
+                self._data_sends = 1  # DATA's command went out; next, the message
+            return
+        # The message itself, after the relay's invitation.
+        self._data_sends = 2
+        self._reserve_left()
+        if self._submitted is not None:
+            # Marked before the bound is checked, and the sender gives up before it
+            # reads the mark: a message that went out is always seen as possibly taken,
+            # and one the sender read as not sent never goes out.
+            self._submitted.set()
+        try:
+            self._within_bound()
+            super().send(s)
+        except BaseException:
+            # Its last line did not go out: the relay cannot have taken it.
+            if self._submitted is not None:
+                self._submitted.clear()
+            raise
+
+    def getreply(self) -> tuple[int, bytes]:
+        self._within_bound()
+        if self.file is None and isinstance(self.sock, socket.socket):
+            # smtplib makes a plain reader here (again after STARTTLS, with the new
+            # socket); this one keeps the whole reply within its time.
+            self.file = io.BufferedReader(_ReplyReader(self.sock, self))
+        step: Any = getattr(self, "timeout", None)
+        if isinstance(step, (int, float)) and step > 0:
+            self._reply_by = time.monotonic() + step
+        try:
+            return super().getreply()
+        finally:
+            self._reply_by = None
+            self._step_timeout()
+
+    def mail(self, sender: str, options: Sequence[str] = ()) -> tuple[int, bytes]:
+        self._reserve_left()
+        return super().mail(sender, options)
+
+    def data(self, msg: Any) -> tuple[int, bytes]:
+        self._reserve_left()
+        self._data_sends = 0
+        try:
+            code, reply = super().data(msg)
+            # The message went out and this is the relay's answer to it.
+            if self._data_sends == 2 and type(code) is int and 400 <= code <= 599:
+                self._refused(code)
+            return code, reply
+        finally:
+            self._data_sends = None
+
+    def __exit__(self, *args: Any) -> None:
+        left = self._left()
+        if left is not None and left <= 0:
+            # Past the bound: closed without a QUIT, which would wait on the relay, and
+            # whose refusal would replace the session's own outcome.
+            self.close()
+            return
+        super().__exit__(*args)
+
+
+def _open_smtp(host: str, address: str | Sequence[str], port: int, timeout: float) -> smtplib.SMTP:
+    """The SMTP session both senders open (a test replaces it)."""
+    return _PinnedSMTP(host, address, port, timeout)
+
+
 class SMTPProvider(NotificationProvider):
     """SMTP email provider."""
 
@@ -525,7 +854,6 @@ class SMTPProvider(NotificationProvider):
         that the standard library handles header encoding.
         """
         try:
-            import smtplib
             from email.message import EmailMessage
 
             # --- sanitize every user-supplied header field ----------------
@@ -564,9 +892,27 @@ class SMTPProvider(NotificationProvider):
             # makes the omission here an oversight rather than a policy.
             #
             # to_thread moves the whole conversation off the loop; the timeout
-            # bounds the socket itself.
+            # bounds the socket itself. The host is resolved and checked once, and
+            # the session connects to that address (``_smtp_address``).
+            address = await asyncio.wait_for(
+                _smtp_address(self.host, self.port), timeout=_SMTP_TIMEOUT_SECONDS
+            )
+
+            # The outer bound below is the session's too: past it, or once this send
+            # gives up sooner (a cancel), the session sends nothing more (``hold_to``).
+            given_up = threading.Event()
+            accepted = threading.Event()
+            submitted = _Submission()
+            deadline = time.monotonic() + _SMTP_TOTAL_TIMEOUT_SECONDS
+
             def _deliver() -> None:
-                with smtplib.SMTP(self.host, self.port, timeout=_SMTP_TIMEOUT_SECONDS) as server:
+                # This thread's copy of the context: the session holds the bound from
+                # its connect on (``_PinnedSMTP``).
+                _SESSION_HOLD.set((deadline, given_up, submitted))
+                with _open_smtp(self.host, address, self.port, _SMTP_TIMEOUT_SECONDS) as server:
+                    hold_to = getattr(server, "hold_to", None)
+                    if hold_to is not None:
+                        hold_to(deadline, given_up, submitted=submitted)
                     if self.use_tls:
                         server.starttls(context=ssl.create_default_context())
                     if self.username and self.password:
@@ -576,19 +922,51 @@ class SMTPProvider(NotificationProvider):
                         from_addr=safe_from_email,
                         to_addrs=[safe_recipient],
                     )
+                    accepted.set()
 
             # Outer bound too: a timeout on the socket does not cover a server
             # that trickles one byte at a time through a long conversation.
-            await asyncio.wait_for(
-                asyncio.to_thread(_deliver),
-                timeout=_SMTP_TOTAL_TIMEOUT_SECONDS,
-            )
+            unconfirmed = False
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(_deliver),
+                    timeout=_SMTP_TOTAL_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:
+                # Given up first, then the mark read: the session sends no message
+                # after this, and one it sent before is seen (``_PinnedSMTP.send``).
+                given_up.set()
+                # The relay took the message: what came after it (its QUIT, the bound
+                # passing while the session closed) does not make it a failed send to
+                # retry, which delivered it twice (12-18 recheck). Nor does a message
+                # sent whose answer never came, or came cut short: the relay may have
+                # taken it (12-18 and, High). A refusal it answered with
+                # stays a failed send, also when its cleanup then ran out of time.
+                # And it stays that refusal, whatever the cleanup raised: smtplib's exit
+                # raises a QUIT answered 550 over the message's 451, which made a
+                # refusal to retry a permanent failure, and the reverse retried a
+                # message the relay refused for good (High).
+                if not accepted.is_set():
+                    if submitted.is_set():
+                        unconfirmed = True
+                    elif submitted.refusal is not None:
+                        raise smtplib.SMTPDataError(submitted.refusal, b"refused") from exc
+                    else:
+                        raise
+            finally:
+                given_up.set()
 
+            if unconfirmed:
+                logger.warning(
+                    "SMTP relay did not confirm a message sent to it; recorded as sent and "
+                    "not sent again"
+                )
             return DeliveryResult(
                 success=True,
                 channel=self.channel,
                 status=DeliveryStatus.SENT,
                 message_id=str(uuid4()),
+                error=_SMTP_UNCONFIRMED if unconfirmed else None,
                 provider=self.provider_type,
             )
         except Exception as e:
@@ -597,17 +975,19 @@ class SMTPProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=_safe_provider_error(e),
+                error=reply_text(_safe_provider_error(e)),
                 provider=self.provider_type,
             )
 
     async def verify(self) -> tuple[bool, str]:
         """Verify SMTP configuration."""
         try:
-            import smtplib
+            address = await asyncio.wait_for(
+                _smtp_address(self.host, self.port), timeout=_SMTP_TIMEOUT_SECONDS
+            )
 
             def _probe() -> None:
-                with smtplib.SMTP(self.host, self.port, timeout=_SMTP_TIMEOUT_SECONDS) as server:
+                with _open_smtp(self.host, address, self.port, _SMTP_TIMEOUT_SECONDS) as server:
                     if self.use_tls:
                         server.starttls(context=ssl.create_default_context())
                     if self.username and self.password:
@@ -785,7 +1165,7 @@ class GmailOAuthProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=_safe_provider_error(e),
+                error=reply_text(_safe_provider_error(e)),
                 provider=self.provider_type,
             )
 
@@ -887,7 +1267,7 @@ class SlackProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=_safe_provider_error(e),
+                error=reply_text(_safe_provider_error(e)),
                 provider=self.provider_type,
             )
 
@@ -990,7 +1370,7 @@ class WebhookProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=_safe_provider_error(e),
+                error=reply_text(_safe_provider_error(e)),
                 provider=self.provider_type,
             )
 
@@ -1012,14 +1392,26 @@ class WebhookProvider(NotificationProvider):
         if not self.url:
             return False, "No webhook URL configured"
         try:
-            # DNS-rebinding-safe request
-            response = await safe_http_request("OPTIONS", self.url, timeout=15.0)
+            # DNS-rebinding-safe request, with the same deploy-owner allowlist as
+            # send(): without it a self-hosted receiver that send() reaches was
+            # reported "blocked (SSRF)" (lab, 2026-12-10).
+            response = await safe_http_request(
+                "OPTIONS", self.url, timeout=15.0, allow_hosts=_notification_allowed_hosts()
+            )
         except ValueError:
             return False, "Webhook URL blocked (SSRF)"
         except Exception as e:
             return False, f"Webhook error: {_safe_provider_error(e)}"
 
         code = response.status_code
+        # A redirect is not reachable: send() follows none (raise_for_status refuses
+        # it), so a 3xx read "reachable" here and then dropped every alert (S13
+        # follow-up).
+        if 300 <= code < 400:
+            return False, (
+                f"Webhook answered with a redirect (HTTP {code}); notifications do not "
+                "follow it: use the address it points to"
+            )
         if code < 400 or code in (405, 501):
             return True, f"Webhook reachable (status: {code})"
         if code in (401, 403):
@@ -1113,7 +1505,7 @@ class _PushProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=_safe_provider_error(e),
+                error=reply_text(_safe_provider_error(e)),
                 provider=self.provider_type,
             )
 
@@ -1319,7 +1711,7 @@ class TeamsProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=_safe_provider_error(e),
+                error=reply_text(_safe_provider_error(e)),
                 provider=self.provider_type,
             )
 
@@ -2751,34 +3143,48 @@ class NotificationService:
         the values embedded in ``payload.data``; callers should pass them
         explicitly so SKIPPED rows record the policy that suppressed the
         send rather than falling back to ``"system"`` / ``"info"``.
+
+        The row is written in a savepoint and fitted to its columns: a provider's
+        message id past 255 characters failed the flush, the caller's transaction
+        stayed failed, and an alert check rolled back the alert whose notification had
+        gone out, so the next check could send it again (G05-10).
+        A message id that does not fit is not kept (a cut one matches nothing).
         """
+
+        def _fit(value: Any, size: int) -> str | None:
+            return None if value is None else str(value)[:size]
+
+        message_id = result.message_id
         record = NotificationDelivery(
             user_id=user_id,
             organization_id=organization_id,
-            channel=channel.value,
-            category=(
+            channel=_fit(channel.value, 20),
+            category=_fit(
                 category_override
                 or (payload.data.get("category") if payload.data else None)
-                or "system"
+                or "system",
+                30,
             ),
-            severity=(
+            severity=_fit(
                 severity_override
                 or (payload.data.get("severity") if payload.data else None)
-                or "info"
+                or "info",
+                20,
             ),
-            subject=payload.title,
+            subject=_fit(payload.title, 255),
             success=result.success,
-            status=result.status,
-            error_message=result.error,
-            provider=result.provider,
-            message_id=result.message_id,
+            status=_fit(result.status, 20),
+            error_message=reply_text(result.error),
+            provider=_fit(result.provider, 50),
+            message_id=(message_id if message_id is None or len(str(message_id)) <= 255 else None),
         )
         # Providers cannot supply a tracking-row identity. Clear any stale
         # identity and never let a failed flush borrow another attempt's row.
         result.delivery_id = None
         try:
-            self.db.add(record)
-            await self.db.flush()
+            async with self.db.begin_nested():
+                self.db.add(record)
+                await self.db.flush()
             result.delivery_id = str(record.id)
         except Exception:
             logger.error("Failed to track notification delivery")
@@ -3443,6 +3849,8 @@ class NotificationService:
                 clean = {
                     k: v for k, v in value.items() if not self._is_masked_echo(k, v, existing_plain)
                 }
+                self._hold_secrets_to_their_address(existing_plain, clean)
+                self._keep_masked_headers(existing_plain, clean)
                 merged = {**existing_plain, **clean}
                 if merged != existing_plain:
                     record.is_verified = False
@@ -3590,7 +3998,9 @@ class NotificationService:
         # the transport was running. A completed send cannot be recalled, but
         # it must not certify or overwrite diagnostics for a new configuration.
         values: dict[str, Any] = {
-            "last_error": None if result.success else self._sanitize_last_error(result.error)
+            "last_error": reply_text(
+                None if result.success else self._sanitize_last_error(result.error)
+            )
         }
         if result.success:
             values.update(is_verified=True, last_verified_at=datetime.now(UTC))
@@ -3798,6 +4208,94 @@ class NotificationService:
                 selected[channel] = runtime
         self._providers = selected
 
+    #: Where a provider sends what it holds: a mail server, a webhook, a push server.
+    _ADDRESS_CONFIG_KEYS: tuple[str, ...] = (
+        "host",
+        "port",
+        "use_tls",
+        "url",
+        "server",
+        "webhook_url",
+    )
+    #: What a provider uses when its settings leave the key out (SMTP, ntfy), so a form
+    #: that sends the default is not a move.
+    _ADDRESS_DEFAULTS: dict[str, Any] = {
+        "host": "localhost",
+        "port": 587,
+        "use_tls": True,
+        "server": "https://ntfy.sh",
+    }
+
+    @classmethod
+    def _hold_secrets_to_their_address(
+        cls, existing_plain: dict[str, Any], sent: dict[str, Any]
+    ) -> None:
+        """Refuse a change of a provider's address that keeps a stored secret (S4).
+
+        An administrator who cannot read a provider's password or token could point it
+        at a server of their own, and the next message or test would send the secret
+        there. A change of host, port, TLS, URL or server now needs every stored secret
+        again in the same request, as a controller's address change does; a masked
+        echo of the secret (dropped before this) does not count.
+        """
+        moved = [
+            key
+            for key in cls._ADDRESS_CONFIG_KEYS
+            if key in sent
+            and not _same_address(
+                sent[key], existing_plain.get(key, cls._ADDRESS_DEFAULTS.get(key))
+            )
+        ]
+        if not moved:
+            return
+        held = sorted(
+            key
+            for key, value in existing_plain.items()
+            if key.lower() in cls._SENSITIVE_CONFIG_KEYS
+            and value
+            and key not in sent
+            and key not in cls._ADDRESS_CONFIG_KEYS
+        )
+        if cls._headers_held(existing_plain, sent):
+            held = sorted([*held, "headers"])
+        if held:
+            raise ProviderSecretWouldMove(moved, held)
+
+    @classmethod
+    def _headers_held(cls, existing_plain: dict[str, Any], sent: dict[str, Any]) -> bool:
+        """Whether a generic webhook's stored header values would stay through an
+        address change: the request sends no headers, or sends one back masked. A
+        header holds a credential as often as not (``Authorization``), so a move
+        needs each value typed again, as any other stored secret (SORT row N9)."""
+        for key in cls._HEADER_CONFIG_KEYS:
+            stored = existing_plain.get(key)
+            if not isinstance(stored, dict) or not any(stored.values()):
+                continue
+            if key not in sent:
+                return True
+            given = sent.get(key)
+            if isinstance(given, dict) and any(
+                stored.get(name) and item == cls._CONFIG_MASK for name, item in given.items()
+            ):
+                return True
+        return False
+
+    @classmethod
+    def _keep_masked_headers(cls, existing_plain: dict[str, Any], clean: dict[str, Any]) -> None:
+        """Put each header value the edit form sent back masked back to its stored
+        value, under the same header name only: a mask under another name is never
+        given the stored value. Headers sent are the headers kept: one left out is
+        removed (SORT row N9)."""
+        for key in cls._HEADER_CONFIG_KEYS:
+            stored = existing_plain.get(key)
+            given = clean.get(key)
+            if not isinstance(stored, dict) or not isinstance(given, dict):
+                continue
+            clean[key] = {
+                name: stored[name] if item == cls._CONFIG_MASK and stored.get(name) else item
+                for name, item in given.items()
+            }
+
     @staticmethod
     def _is_masked_echo(key: str, value: Any, existing_plain: dict[str, Any]) -> bool:
         """True when the client echoed back a value produced by
@@ -3817,14 +4315,27 @@ class NotificationService:
     def _safe_config_summary(config: dict[str, Any]) -> dict[str, Any]:
         """Strip secrets from config for API responses."""
         _SECRET_KEYWORDS = ("password", "token", "secret", "auth", "api_key", "apikey")
+        mask = NotificationService._CONFIG_MASK
         safe = {}
         for key, value in config.items():
             k = key.lower()
-            if any(s in k for s in _SECRET_KEYWORDS):
+            if k in NotificationService._HEADER_CONFIG_KEYS:
+                # A generic webhook's headers: their names shown, every value masked
+                # (``Authorization`` and any API key header alike; SORT row N9).
+                if isinstance(value, dict):
+                    safe[key] = {name: mask if item else item for name, item in value.items()}
+                else:
+                    safe[key] = mask if value else value
+            elif any(s in k for s in _SECRET_KEYWORDS):
                 safe[key] = "••••••••" if value else None
             elif k.endswith("url") and isinstance(value, str):
                 # Mask webhook URLs — they often embed secrets in the path
-                safe[key] = value[:25] + "…" if len(value) > 25 else "••••••••"
+                if is_encrypted(value):
+                    # A sealed address's first characters are ciphertext, meaningless to
+                    # a reader: shown as the mask, which an edit may send back (E44).
+                    safe[key] = mask
+                else:
+                    safe[key] = value[:25] + "…" if len(value) > 25 else "••••••••"
             else:
                 safe[key] = value
         return safe
@@ -3838,6 +4349,11 @@ class NotificationService:
     # straight to the database in plaintext. The encryption helpers wrap
     # ``app.core.crypto`` (Fernet) and use :func:`is_encrypted` to remain
     # backward-compatible with rows persisted before this fix.
+    #: The mask a reply shows for a hidden provider setting.
+    _CONFIG_MASK = "••••••••"
+    #: A generic webhook's custom headers (name to value): each value is sealed and
+    #: masked as a credential, the names stay as they are (SORT row N9).
+    _HEADER_CONFIG_KEYS: frozenset[str] = frozenset({"headers"})
     _SENSITIVE_CONFIG_KEYS: frozenset[str] = frozenset(
         {
             "smtp_password",
@@ -3853,6 +4369,9 @@ class NotificationService:
             "server_token",
             "secret_access_key",
             "webhook_url",
+            # A generic webhook's endpoint, which can carry a credential as any webhook
+            # URL can; it was never sealed.
+            "url",
         }
     )
 
@@ -3862,7 +4381,9 @@ class NotificationService:
         out: dict[str, Any] = {}
         for k, v in config.items():
             key_l = k.lower()
-            if (
+            if key_l in cls._HEADER_CONFIG_KEYS and isinstance(v, dict):
+                out[k] = {name: cls._sealed_value(k, item) for name, item in v.items()}
+            elif (
                 key_l in cls._SENSITIVE_CONFIG_KEYS
                 and isinstance(v, str)
                 and v
@@ -3871,11 +4392,33 @@ class NotificationService:
                 try:
                     out[k] = encrypt_credential(v)
                 except Exception as exc:
-                    logger.error("Failed to encrypt config key %s: %s", k, exc)
-                    out[k] = v
+                    # Never the value: it is the credential.
+                    logger.error(
+                        "Config key %s could not be encrypted (%s); nothing is stored",
+                        k,
+                        type(exc).__name__,
+                    )
+                    raise CredentialNotSealed(k) from None
             else:
                 out[k] = v
         return out
+
+    @classmethod
+    def _sealed_value(cls, key: str, value: Any) -> Any:
+        """A header value sealed as a credential; anything empty, not text or
+        already sealed as it is. Never stored plain when sealing fails."""
+        if not isinstance(value, str) or not value or is_encrypted(value):
+            return value
+        try:
+            return encrypt_credential(value)
+        except Exception as exc:
+            # Never the value, nor the header's name: the key it is under.
+            logger.error(
+                "Config key %s could not be encrypted (%s); nothing is stored",
+                key,
+                type(exc).__name__,
+            )
+            raise CredentialNotSealed(key) from None
 
     @classmethod
     def _decrypt_sensitive_config(cls, config: dict[str, Any]) -> dict[str, Any]:
@@ -3886,7 +4429,9 @@ class NotificationService:
         """
         out: dict[str, Any] = {}
         for k, v in config.items():
-            if isinstance(v, str) and v and is_encrypted(v):
+            if k.lower() in cls._HEADER_CONFIG_KEYS and isinstance(v, dict):
+                out[k] = {name: cls._opened_value(k, item) for name, item in v.items()}
+            elif isinstance(v, str) and v and is_encrypted(v):
                 try:
                     out[k] = decrypt_credential(v)
                 except Exception as exc:
@@ -3895,3 +4440,14 @@ class NotificationService:
             else:
                 out[k] = v
         return out
+
+    @staticmethod
+    def _opened_value(key: str, value: Any) -> Any:
+        """A sealed header value opened; one stored before values were sealed as it is."""
+        if not isinstance(value, str) or not value or not is_encrypted(value):
+            return value
+        try:
+            return decrypt_credential(value)
+        except Exception as exc:
+            logger.warning("Failed to decrypt config key %s: %s", key, type(exc).__name__)
+            return value

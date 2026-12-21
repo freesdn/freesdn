@@ -35,6 +35,7 @@ import aiohttp
 
 from app.core.http_client import build_aiohttp_session, checked_connector
 from app.core.security_utils import is_ssrf_blocked_ip
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
 
@@ -423,8 +424,8 @@ async def _probe_grandstream(
     # Browser-like headers required by Grandstream lighttpd CGI
     _BROWSER_HEADERS = {
         "X-Requested-With": "XMLHttpRequest",
-        "Referer": f"http://{ip}/",
-        "Origin": f"http://{ip}",
+        "Referer": f"http://{url_host(ip)}/",
+        "Origin": f"http://{url_host(ip)}",
         "User-Agent": "Mozilla/5.0 (FreeSDN VoIP Discovery)",
     }
 
@@ -524,7 +525,7 @@ async def _probe_grandstream(
         return "Grandstream"
 
     try:
-        api_url = f"http://{ip}/cgi-bin/api.values.get"
+        api_url = f"http://{url_host(ip)}/cgi-bin/api.values.get"
 
         # ── Phase 1: Unauthenticated device identification ──────────────
         # P67 (MAC) and P68 (firmware) are always accessible
@@ -552,7 +553,7 @@ async def _probe_grandstream(
 
         # Try metaconfig_get for model inference (no auth required)
         try:
-            async with session.get(f"http://{ip}/cgi-bin/metaconfig_get") as mc_resp:
+            async with session.get(f"http://{url_host(ip)}/cgi-bin/metaconfig_get") as mc_resp:
                 if mc_resp.status == 200:
                     mc_text = await mc_resp.text()
                     try:
@@ -611,7 +612,7 @@ async def _probe_grandstream(
                 # Step 1: Request challenge token from /cgi-bin/access
                 access_hash = hashlib.sha256(username.encode("utf-8")).hexdigest()
                 async with session.post(
-                    f"http://{ip}/cgi-bin/access",
+                    f"http://{url_host(ip)}/cgi-bin/access",
                     data=f"access={access_hash}",
                     headers=login_headers,
                 ) as access_resp:
@@ -630,7 +631,7 @@ async def _probe_grandstream(
                 login_body = f"username={username}&password={login_hash}"
 
                 async with session.post(
-                    f"http://{ip}/cgi-bin/dologin",
+                    f"http://{url_host(ip)}/cgi-bin/dologin",
                     data=login_body,
                     headers=login_headers,
                 ) as login_resp:
@@ -672,7 +673,7 @@ async def _probe_grandstream(
             # Try api-get_accounts for SIP registration status
             try:
                 async with session.get(
-                    f"http://{ip}/cgi-bin/api-get_accounts",
+                    f"http://{url_host(ip)}/cgi-bin/api-get_accounts",
                     params={"registered": "true"},
                     headers=_BROWSER_HEADERS,
                 ) as acct_resp:
@@ -724,7 +725,7 @@ async def _probe_grandstream(
         # ── Phase 4: GWT JavaScript fallback for model detection ────────
         if not phone.model:
             try:
-                async with session.get(f"http://{ip}/") as root_resp:
+                async with session.get(f"http://{url_host(ip)}/") as root_resp:
                     if root_resp.status == 200:
                         html = await root_resp.text()
                         import re as _re
@@ -732,7 +733,7 @@ async def _probe_grandstream(
                         # Check if this is a Grandstream GWT app
                         if "webapp.nocache.js" in html:
                             # Find the GWT permutation JS file
-                            nocache_url = f"http://{ip}/webapp/webapp.nocache.js"
+                            nocache_url = f"http://{url_host(ip)}/webapp/webapp.nocache.js"
                             try:
                                 async with session.get(nocache_url) as nc_resp:
                                     if nc_resp.status == 200:
@@ -740,7 +741,9 @@ async def _probe_grandstream(
                                         perm_match = _re.search(r"([A-F0-9]{32})", nc_text)
                                         if perm_match:
                                             perm_hash = perm_match.group(1)
-                                            cache_url = f"http://{ip}/webapp/{perm_hash}.cache.js"
+                                            cache_url = (
+                                                f"http://{url_host(ip)}/webapp/{perm_hash}.cache.js"
+                                            )
                                             async with session.get(cache_url) as cache_resp:
                                                 if cache_resp.status == 200:
                                                     cache_text = await cache_resp.text()
@@ -760,9 +763,9 @@ async def _probe_grandstream(
                             js_files = _re.findall(r'src="([^"]*\.js[^"]*)"', html)
                             for js_path in js_files[:3]:
                                 js_url = (
-                                    f"http://{ip}/{js_path}"
+                                    f"http://{url_host(ip)}/{js_path}"
                                     if not js_path.startswith("/")
-                                    else f"http://{ip}{js_path}"
+                                    else f"http://{url_host(ip)}{js_path}"
                                 )
                                 try:
                                     async with session.get(js_url) as js_resp:
@@ -815,7 +818,7 @@ async def _probe_yealink(
     if credentials and credentials.get("username") and credentials.get("password"):
         attempts.append(aiohttp.BasicAuth(credentials["username"], credentials["password"]))
     try:
-        url = f"http://{ip}/servlet"
+        url = f"http://{url_host(ip)}/servlet"
         params = {"m": "mod_data", "p": "status-dev", "q": "load"}
 
         # Try unauthenticated first, then with basic auth if we were given any
@@ -887,7 +890,7 @@ async def _probe_generic_http(session: aiohttp.ClientSession, ip: str) -> Discov
     try:
         # No redirects: a device answering the scan could point the probe at
         # any internal address the scan's own address check excluded.
-        async with session.get(f"http://{ip}/", allow_redirects=False) as resp:
+        async with session.get(f"http://{url_host(ip)}/", allow_redirects=False) as resp:
             if resp.status == 200:
                 body = await resp.text(encoding="utf-8", errors="replace")
                 body_lower = body.lower()
@@ -952,9 +955,9 @@ async def sip_probe_host(
             # Get local IP for Via header
             local_ip = await _get_local_ip()
 
-            message = _SIP_OPTIONS_TEMPLATE.format(host=ip, port=port, local_ip=local_ip).encode(
-                "utf-8"
-            )
+            message = _SIP_OPTIONS_TEMPLATE.format(
+                host=url_host(ip), port=port, local_ip=local_ip
+            ).encode("utf-8")
 
             transport, protocol = await asyncio.wait_for(
                 asyncio.get_running_loop().create_datagram_endpoint(
@@ -1375,8 +1378,16 @@ async def test_phone_connection(
     username: str,
     password: str,
     timeout: float = 8.0,
+    *,
+    use_ssl: bool = True,
+    allow_plaintext: bool = False,
 ) -> dict[str, Any]:
     """Test connectivity and login to a specific phone.
+
+    HTTPS first (``use_ssl``), plain HTTP only when HTTPS does not answer; the login
+    goes over plain HTTP only with ``allow_plaintext`` (the phone record's
+    ``acknowledge_plaintext``), the rule every phone action follows
+    (``GrandstreamPhoneClient``).
 
     Performs a comprehensive probe of a single phone:
     1. HTTP reachability check
@@ -1543,8 +1554,8 @@ async def test_phone_connection(
 
     _BROWSER_HEADERS = {
         "X-Requested-With": "XMLHttpRequest",
-        "Referer": f"http://{ip}/",
-        "Origin": f"http://{ip}",
+        "Referer": f"http://{url_host(ip)}/",
+        "Origin": f"http://{url_host(ip)}",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     }
 
@@ -1601,27 +1612,46 @@ async def test_phone_connection(
             cookie_jar=jar,
             same_host_redirects=True,
         ) as session:
-            # Step 1: HTTP reachability
-            try:
-                async with session.get(f"http://{ip}/") as resp:
-                    if resp.status != 200:
-                        result["status"] = "unreachable"
-                        result["error"] = f"HTTP {resp.status}"
-                        return result
-                    html = await resp.text()
-                    if "webapp.nocache.js" in html:
-                        result["vendor"] = "grandstream"
-                    elif "yealink" in html.lower():
-                        result["vendor"] = "yealink"
-            except (TimeoutError, aiohttp.ClientError, OSError) as exc:
-                result["status"] = "unreachable"
-                result["error"] = f"Connection failed ({type(exc).__name__})"
+            # Step 1: reachability, HTTPS first. Every step used plain HTTP: a phone that
+            # serves its web interface over HTTPS answers that with a redirect, the GETs
+            # followed it, but the login's POST turned into a GET and never reached the
+            # phone (the lab GXP2170, firmware 1.0.11.106, 2026-12-09). Plain HTTP only
+            # when HTTPS does not answer; Origin and Referer name the scheme used (the
+            # phone checks them).
+            base = ""
+            for scheme in ("https", "http") if use_ssl else ("http",):
+                try:
+                    async with session.get(f"{scheme}://{url_host(ip)}/") as resp:
+                        if resp.status != 200:
+                            result["status"] = "unreachable"
+                            result["error"] = f"HTTP {resp.status}"
+                            return result
+                        html = await resp.text()
+                        if "webapp.nocache.js" in html:
+                            result["vendor"] = "grandstream"
+                        elif "yealink" in html.lower():
+                            result["vendor"] = "yealink"
+                    base = f"{scheme}://{url_host(ip)}"
+                    break
+                except (TimeoutError, aiohttp.ClientError, OSError) as exc:
+                    result["status"] = "unreachable"
+                    result["error"] = f"Connection failed ({type(exc).__name__})"
+            if not base:
                 return result
+            result["status"], result["error"] = "unknown", None
+            _BROWSER_HEADERS["Referer"] = f"{base}/"
+            _BROWSER_HEADERS["Origin"] = base
+            login_allowed = base.startswith("https://") or allow_plaintext
+            if not login_allowed:
+                result["auth_note"] = (
+                    "The phone answers only plain HTTP, and FreeSDN does not send a login "
+                    "over plain HTTP unless the phone record allows it."
+                )
 
             # Step 2: Unauthenticated P67/P68 (MAC + firmware — always accessible)
             try:
                 async with session.get(
-                    f"http://{ip}/cgi-bin/api.values.get",
+                    f"{base}/cgi-bin/api.values.get",
                     params={"request": "P67:P68"},
                 ) as pv_resp:
                     if pv_resp.status == 200:
@@ -1642,7 +1672,7 @@ async def test_phone_connection(
             # Step 3: Metaconfig for model inference (no auth required)
             try:
                 async with session.get(
-                    f"http://{ip}/cgi-bin/metaconfig_get",
+                    f"{base}/cgi-bin/metaconfig_get",
                 ) as mc_resp:
                     if mc_resp.status == 200:
                         mc_text = await mc_resp.text()
@@ -1673,7 +1703,7 @@ async def test_phone_connection(
             # Step 4: Lockout check
             try:
                 async with session.get(
-                    f"http://{ip}/cgi-bin/api-get_lockout",
+                    f"{base}/cgi-bin/api-get_lockout",
                     headers=_BROWSER_HEADERS,
                 ) as lock_resp:
                     if lock_resp.status == 200:
@@ -1690,38 +1720,39 @@ async def test_phone_connection(
 
             # Step 5: Challenge-response login
             sid = ""
-            try:
-                login_headers = {
-                    **_BROWSER_HEADERS,
-                    "Content-Type": "application/x-www-form-urlencoded",
-                }
-                access_hash = hashlib.sha256(username.encode("utf-8")).hexdigest()
-                async with session.post(
-                    f"http://{ip}/cgi-bin/access",
-                    data=f"access={access_hash}",
-                    headers=login_headers,
-                ) as access_resp:
-                    if access_resp.status == 200:
-                        access_data = _json.loads(await access_resp.text())
-                        if access_data.get("response") == "success":
-                            token = access_data.get("body", "")
-                            if token and isinstance(token, str):
-                                login_hash = hashlib.sha256(
-                                    (password + token).encode("utf-8")
-                                ).hexdigest()
-                                async with session.post(
-                                    f"http://{ip}/cgi-bin/dologin",
-                                    data=f"username={username}&password={login_hash}",
-                                    headers=login_headers,
-                                ) as login_resp:
-                                    if login_resp.status == 200:
-                                        login_data = _json.loads(await login_resp.text())
-                                        if login_data.get("response") == "success":
-                                            body = login_data.get("body", {})
-                                            if isinstance(body, dict):
-                                                sid = body.get("sid", "")
-            except (TimeoutError, aiohttp.ClientError, ValueError, KeyError):
-                pass
+            if login_allowed:
+                try:
+                    login_headers = {
+                        **_BROWSER_HEADERS,
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    }
+                    access_hash = hashlib.sha256(username.encode("utf-8")).hexdigest()
+                    async with session.post(
+                        f"{base}/cgi-bin/access",
+                        data=f"access={access_hash}",
+                        headers=login_headers,
+                    ) as access_resp:
+                        if access_resp.status == 200:
+                            access_data = _json.loads(await access_resp.text())
+                            if access_data.get("response") == "success":
+                                token = access_data.get("body", "")
+                                if token and isinstance(token, str):
+                                    login_hash = hashlib.sha256(
+                                        (password + token).encode("utf-8")
+                                    ).hexdigest()
+                                    async with session.post(
+                                        f"{base}/cgi-bin/dologin",
+                                        data=f"username={username}&password={login_hash}",
+                                        headers=login_headers,
+                                    ) as login_resp:
+                                        if login_resp.status == 200:
+                                            login_data = _json.loads(await login_resp.text())
+                                            if login_data.get("response") == "success":
+                                                body = login_data.get("body", {})
+                                                if isinstance(body, dict):
+                                                    sid = body.get("sid", "")
+                except (TimeoutError, aiohttp.ClientError, ValueError, KeyError):
+                    pass
 
             if sid:
                 result["authenticated"] = True
@@ -1732,7 +1763,7 @@ async def test_phone_connection(
             if sid:
                 try:
                     async with session.get(
-                        f"http://{ip}/cgi-bin/config_get",
+                        f"{base}/cgi-bin/config_get",
                         params={
                             "pvalues": ",".join(_AUTH_CONFIG_PVALS),
                             "sid": "",
@@ -1897,7 +1928,7 @@ async def test_phone_connection(
             if sid:
                 try:
                     async with session.get(
-                        f"http://{ip}/cgi-bin/api-get_accounts",
+                        f"{base}/cgi-bin/api-get_accounts",
                         params={"registered": "true"},
                         headers=_BROWSER_HEADERS,
                     ) as acct_resp:
@@ -1944,7 +1975,7 @@ async def test_phone_connection(
             if sid:
                 try:
                     async with session.get(
-                        f"http://{ip}/cgi-bin/api-get_phone_status",
+                        f"{base}/cgi-bin/api-get_phone_status",
                         headers=_BROWSER_HEADERS,
                     ) as ps_resp:
                         if ps_resp.status == 200:
@@ -1957,7 +1988,7 @@ async def test_phone_connection(
 
                 try:
                     async with session.get(
-                        f"http://{ip}/cgi-bin/api-get_line_status",
+                        f"{base}/cgi-bin/api-get_line_status",
                         headers=_BROWSER_HEADERS,
                     ) as ls_resp:
                         if ls_resp.status == 200:

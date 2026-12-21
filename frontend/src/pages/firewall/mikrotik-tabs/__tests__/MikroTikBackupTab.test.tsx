@@ -24,7 +24,6 @@ vi.mock('@/lib/api', async () => {
       downloadBackupContent: vi.fn(),
       createBinaryBackup: vi.fn(),
       exportTextConfig: vi.fn(),
-      uploadBackupContent: vi.fn(),
       deleteMikrotikBackup: vi.fn(),
       restoreMikrotikBackup: vi.fn(),
     },
@@ -50,9 +49,8 @@ describe('MikroTikBackupTab smoke', () => {
     expect(
       screen.getByRole('button', { name: /Export config/i }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /Upload backup/i }),
-    ).toBeInTheDocument();
+    // No upload action: nothing in the tab can restore from an uploaded file.
+    expect(screen.queryByRole('button', { name: /Upload/i })).toBeNull();
     expect(screen.getByText(/Saved backups/i)).toBeInTheDocument();
     expect(
       screen.getByText(/No backups on the device/i),

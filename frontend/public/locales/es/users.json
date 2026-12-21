@@ -12,6 +12,7 @@
     "roles": {
       "super_admin": "Superadministrador",
       "org_admin": "Administrador de organización",
+      "site_admin": "Administrador de sitio",
       "operator": "Operador",
       "viewer": "Lector",
       "api_key": "Clave de API"

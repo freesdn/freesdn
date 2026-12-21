@@ -27,9 +27,8 @@ PRIVATE = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nPRIVATEBODY\n-----END PGP PRIV
 @pytest.fixture
 def tree(tmp_path):
     (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts/backup-keygen.sh").write_text(
-        (ROOT / "scripts/backup-keygen.sh").read_text()
-    )
+    for script in ("backup-keygen.sh", "env_value.py", "install_config.py"):
+        (tmp_path / "scripts" / script).write_text((ROOT / "scripts" / script).read_text())
     (tmp_path / "secrets").mkdir()
     (tmp_path / "secrets/backup-public.asc").write_text("")
     (tmp_path / ".env.max").write_text(
@@ -90,6 +89,30 @@ def test_public_key_installed_in_place_and_private_key_only_on_stdout(tree):
         if path.is_file() and path.name not in ("stdin", "docker"):
             assert "PRIVATEBODY" not in path.read_text(errors="replace"), path
     assert (tree / "stdin").read_text() == "a-long-enough-passphrase\n"
+
+
+def test_the_key_goes_where_compose_reads_the_path(tree):
+    """the helper read the env file line by line, so
+    a line inside a multiline quoted value after the path was taken for it, and the key
+    went where pg-backup never looks."""
+    env = tree / ".env.max"
+    env.write_text(env.read_text() + "NOTES='a\nBACKUP_GPG_PUBLIC_KEY_PATH=./elsewhere.asc\n'\n")
+
+    result = run(tree)
+
+    assert result.returncode == 0, result.stderr
+    assert (tree / "secrets/backup-public.asc").read_text().strip() == PUBLIC
+    assert not (tree / "elsewhere.asc").exists()
+
+
+def test_a_file_compose_cannot_read_is_refused(tree):
+    (tree / ".env.max").write_text("NOTES='a\nBACKUP_GPG_PUBLIC_KEY_PATH=./x.asc\n")
+
+    result = run(tree)
+
+    assert result.returncode == 3
+    assert "never closes" in result.stderr
+    assert not (tree / "stdin").exists()
 
 
 def test_private_key_out_is_private_and_never_overwritten(tree, tmp_path_factory):

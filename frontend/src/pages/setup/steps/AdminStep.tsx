@@ -44,11 +44,11 @@ const PASSWORD_RULES = [
 function getPasswordStrength(password: string): { score: number; labelKey: string; color: string } {
   if (!password) return { score: 0, labelKey: '', color: '' };
   const passed = PASSWORD_RULES.filter(r => r.test(password)).length;
-  if (passed <= 1) return { score: 20,  labelKey: 'strength.veryWeak',   color: 'bg-red-500' };
-  if (passed === 2) return { score: 40,  labelKey: 'strength.weak',       color: 'bg-red-400' };
-  if (passed === 3) return { score: 60,  labelKey: 'strength.fair',       color: 'bg-yellow-500' };
-  if (passed === 4) return { score: 80,  labelKey: 'strength.strong',     color: 'bg-green-400' };
-  return { score: 100, labelKey: 'strength.veryStrong', color: 'bg-green-500' };
+  if (passed <= 1) return { score: 20,  labelKey: 'strength.veryWeak',   color: 'bg-destructive' };
+  if (passed === 2) return { score: 40,  labelKey: 'strength.weak',       color: 'bg-destructive/70' };
+  if (passed === 3) return { score: 60,  labelKey: 'strength.fair',       color: 'bg-warning' };
+  if (passed === 4) return { score: 80,  labelKey: 'strength.strong',     color: 'bg-success/70' };
+  return { score: 100, labelKey: 'strength.veryStrong', color: 'bg-success' };
 }
 
 /* ------------------------------------------------------------------ */
@@ -206,8 +206,8 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               {/* Info banner */}
-              <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
-                <p className="text-sm text-blue-600 dark:text-blue-400">
+              <div className="p-3 bg-info/10 border border-info/20 rounded-lg">
+                <p className="text-sm text-info">
                   <strong>{t('AdminStep.banner.emailLabel')}</strong> {t('AdminStep.banner.text')}
                 </p>
               </div>
@@ -235,7 +235,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                   <Label htmlFor="first_name">{t('AdminStep.fields.firstName.label')}</Label>
                   <Input
                     id="first_name"
-                    placeholder="John"
+                    placeholder={t('common:examplePlaceholders.firstName')}
                     autoComplete="given-name"
                     value={formData.first_name}
                     onChange={(e) => handleChange('first_name', e.target.value)}
@@ -245,7 +245,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                   <Label htmlFor="last_name">{t('AdminStep.fields.lastName.label')}</Label>
                   <Input
                     id="last_name"
-                    placeholder="Doe"
+                    placeholder={t('common:examplePlaceholders.lastName')}
                     autoComplete="family-name"
                     value={formData.last_name}
                     onChange={(e) => handleChange('last_name', e.target.value)}
@@ -256,7 +256,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
               {/* Username */}
               <div className="space-y-2">
                 <Label htmlFor="username">{t('AdminStep.fields.username.label')}</Label>
-                <Input
+                <Input verbatim
                   id="username"
                   placeholder="admin"
                   autoComplete="username"
@@ -273,7 +273,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
               <div className="space-y-2">
                 <Label htmlFor="password">{t('AdminStep.fields.password.label')}</Label>
                 <div className="relative">
-                  <Input
+                  <Input className="pr-10"
                     id="password"
                     type={showPasswords ? 'text' : 'password'}
                     placeholder="••••••••••••"
@@ -284,7 +284,9 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                   />
                   <button
                     type="button"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                    aria-pressed={showPasswords}
+                    aria-label={showPasswords ? t('common:hidePassword') : t('common:showPassword')}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => setShowPasswords(v => !v)}
                     tabIndex={-1}
                   >
@@ -298,9 +300,9 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-muted-foreground">{t('AdminStep.fields.password.strengthLabel')}</span>
                       <span className={`text-xs font-medium ${
-                        strength.score <= 40 ? 'text-red-500'
-                        : strength.score <= 60 ? 'text-yellow-500'
-                        : 'text-green-500'
+                        strength.score <= 40 ? 'text-destructive'
+                        : strength.score <= 60 ? 'text-warning'
+                        : 'text-success'
                       }`}>
                         {strength.labelKey ? t(`AdminStep.${strength.labelKey}`) : ''}
                       </span>
@@ -318,7 +320,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                         <div
                           key={rule.id}
                           className={`flex items-center gap-1.5 text-xs ${
-                            rule.passed ? 'text-green-600 dark:text-green-400' : 'text-muted-foreground'
+                            rule.passed ? 'text-success' : 'text-muted-foreground'
                           }`}
                         >
                           {rule.passed
@@ -337,7 +339,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
               <div className="space-y-2">
                 <Label htmlFor="confirm_password">{t('AdminStep.fields.confirmPassword.label')}</Label>
                 <div className="relative">
-                  <Input
+                  <Input className="pr-10"
                     id="confirm_password"
                     type={showPasswords ? 'text' : 'password'}
                     placeholder="••••••••••••"
@@ -348,7 +350,9 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                   />
                   <button
                     type="button"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                    aria-pressed={showPasswords}
+                    aria-label={showPasswords ? t('common:hidePassword') : t('common:showPassword')}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => setShowPasswords(v => !v)}
                     tabIndex={-1}
                   >
@@ -358,13 +362,13 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
 
                 {/* Match indicator */}
                 {passwordsMatch && (
-                  <div className="flex items-center gap-1.5 text-xs text-green-600 dark:text-green-400">
+                  <div className="flex items-center gap-1.5 text-xs text-success">
                     <Check className="h-3 w-3" />
                     <span>{t('AdminStep.fields.confirmPassword.match')}</span>
                   </div>
                 )}
                 {passwordsMismatch && (
-                  <div className="flex items-center gap-1.5 text-xs text-red-500">
+                  <div className="flex items-center gap-1.5 text-xs text-destructive">
                     <X className="h-3 w-3" />
                     <span>{t('AdminStep.fields.confirmPassword.mismatch')}</span>
                   </div>

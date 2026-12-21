@@ -138,9 +138,11 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
         <p className="text-muted-foreground mt-2">
           {t('WelcomeStep.hero.subtitle')}
         </p>
-        <Badge variant="secondary" className="mt-2">
-          {t('WelcomeStep.hero.version', { version: data.app_version })}
-        </Badge>
+        {data.app_version && (
+          <Badge variant="secondary" className="mt-2">
+            {t('WelcomeStep.hero.version', { version: data.app_version })}
+          </Badge>
+        )}
       </div>
 
       <Card>
@@ -159,7 +161,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
               >
                 <div className="flex items-center gap-3">
                   {req.passed ? (
-                    <CheckCircle2 className="h-5 w-5 text-green-500" />
+                    <CheckCircle2 className="h-5 w-5 text-success" />
                   ) : (
                     <XCircle className="h-5 w-5 text-destructive" />
                   )}
@@ -171,7 +173,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
                   </div>
                 </div>
                 <div className="text-right">
-                  <p className={req.passed ? 'text-green-500' : 'text-destructive'}>
+                  <p className={req.passed ? 'text-success' : 'text-destructive'}>
                     {req.actual}
                   </p>
                   {req.message && (
@@ -274,7 +276,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
                       <span className="text-muted-foreground">{svc.name}</span>
                       <span className="flex items-center gap-1.5">
                         {svc.reachable ? (
-                          <CheckCircle2 className="h-3 w-3 text-green-500" />
+                          <CheckCircle2 className="h-3 w-3 text-success" />
                         ) : (
                           <XCircle className="h-3 w-3 text-muted-foreground/50" />
                         )}
@@ -294,7 +296,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
       <Card>
         <CardContent className="space-y-2 pt-4">
           <Label htmlFor="setup-code">{t('WelcomeStep.setupCode.label')}</Label>
-          <Input
+          <Input verbatim
             id="setup-code"
             value={code}
             autoComplete="off"
@@ -313,6 +315,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
       <Card>
         <CardHeader className="py-3 px-4">
           <button
+            aria-expanded={restoreOpen}
             type="button"
             onClick={() => setRestoreOpen((o) => !o)}
             disabled={restoring}
@@ -348,7 +351,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
                 id="restore-pass"
                 disabled={restoring}
                 type="password"
-                autoComplete="off"
+                autoComplete="new-password"
                 value={restorePass}
                 onChange={(e) => setRestorePass(e.target.value)}
                 placeholder={t('WelcomeStep.restore.passPlaceholder')}

@@ -76,7 +76,6 @@ VPN source licenses and modification notices are included in the image under
 | multidict | 7.2.1 | Apache-2.0 | https://github.com/aio-libs/multidict |
 | onvif-zeep | 0.2.12 | MIT | http://github.com/quatanium/python-onvif |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
-| orjson | 3.13.0 | MPL-2.0 AND (Apache-2.0 OR MIT) | https://github.com/ijl/orjson |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 | paramiko | 5.1.0 | LGPL-2.1 | https://github.com/paramiko/paramiko |
 | pillow | 13.0.0 | MIT-CMU | https://python-pillow.org |

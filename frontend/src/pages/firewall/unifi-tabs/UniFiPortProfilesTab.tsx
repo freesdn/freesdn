@@ -34,6 +34,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 interface UniFiPortProfile {
@@ -99,7 +100,7 @@ export function UniFiPortProfilesTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchProfiles(controllerId, site),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -160,7 +161,7 @@ export function UniFiPortProfilesTab({
             {t('UniFiPortProfilesTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -209,8 +210,7 @@ export function UniFiPortProfilesTab({
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiPortProfilesTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiPortProfilesTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiPortProfilesTab.unknownError'))}
           </div>
         )}
 
@@ -242,7 +242,7 @@ export function UniFiPortProfilesTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
+                    <Button aria-label={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

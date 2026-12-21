@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -123,9 +123,7 @@ class TestMtBoolParser:
             (-1, True),  # any non-zero numeric is truthy
         ],
     )
-    def test_mt_bool_parser_accepts_bool_and_string(
-        self, value: Any, expected: bool
-    ) -> None:
+    def test_mt_bool_parser_accepts_bool_and_string(self, value: Any, expected: bool) -> None:
         assert _mt_bool(value) is expected
 
 
@@ -198,50 +196,47 @@ class TestDeleteDhcpScopeExactMatch:
             "interface": "ether1",
             "address-pool": "FreeSdn_ether1_pool",
         }
-        api.get_dhcp_servers = AsyncMock(return_value=[
-            ether1_server,
-            {
-                ".id": "*S10",
-                "interface": "ether10",
-                "address-pool": "FreeSdn_ether10_pool",
-            },
-        ])
+        api.get_dhcp_servers = AsyncMock(
+            return_value=[
+                ether1_server,
+                {
+                    ".id": "*S10",
+                    "interface": "ether10",
+                    "address-pool": "FreeSdn_ether10_pool",
+                },
+            ]
+        )
         api.delete_dhcp_server = AsyncMock(return_value={})
-        api.get_ip_pools = AsyncMock(return_value=[
-            {".id": "*P1", "name": "FreeSdn_ether1_pool"},
-            {".id": "*P10", "name": "FreeSdn_ether10_pool"},
-        ])
+        api.get_ip_pools = AsyncMock(
+            return_value=[
+                {".id": "*P1", "name": "FreeSdn_ether1_pool"},
+                {".id": "*P10", "name": "FreeSdn_ether10_pool"},
+            ]
+        )
         api.delete_ip_pool = AsyncMock(return_value={})
-        api.get_dhcp_networks = AsyncMock(return_value=[
-            {".id": "*N1", "comment": "FreeSdn managed – ether1"},
-            {".id": "*N10", "comment": "FreeSdn managed – ether10"},
-        ])
+        api.get_dhcp_networks = AsyncMock(
+            return_value=[
+                {".id": "*N1", "comment": "FreeSdn managed – ether1"},
+                {".id": "*N10", "comment": "FreeSdn managed – ether10"},
+            ]
+        )
         api.delete_dhcp_network = AsyncMock(return_value={})
 
         result = await adapter.delete_dhcp_scope("ether1")
         assert result.success
 
         # The ether1 row was deleted; the ether10 row was NOT.
-        deleted_ids = {
-            call.args[0]
-            for call in api.delete_dhcp_network.await_args_list
-        }
+        deleted_ids = {call.args[0] for call in api.delete_dhcp_network.await_args_list}
         assert "*N1" in deleted_ids
         assert "*N10" not in deleted_ids, (
-            "ether1 deletion must not cascade to ether10 — substring "
-            "match was the original bug"
+            "ether1 deletion must not cascade to ether10 — substring match was the original bug"
         )
         # Pool deletion is also exact — we delete only ether1's pool.
-        pool_deleted = {
-            call.args[0] for call in api.delete_ip_pool.await_args_list
-        }
+        pool_deleted = {call.args[0] for call in api.delete_ip_pool.await_args_list}
         assert "*P1" in pool_deleted
         assert "*P10" not in pool_deleted
         # Server deletion identical
-        server_deleted = {
-            call.args[0]
-            for call in api.delete_dhcp_server.await_args_list
-        }
+        server_deleted = {call.args[0] for call in api.delete_dhcp_server.await_args_list}
         assert "*S1" in server_deleted
         assert "*S10" not in server_deleted
 
@@ -249,30 +244,37 @@ class TestDeleteDhcpScopeExactMatch:
     async def test_delete_dhcp_scope_records_per_row_status(self) -> None:
         """Each per-row delete is wrapped in try/except so a partial
         failure leaves a precise audit trail rather than a single
-        ambiguous bubble."""
+        ambiguous bubble; a scope half removed is a failure, not a
+        success (the distribution's undo reported it done)."""
         adapter, api = _make_adapter_with_mock_api()
-        api.get_dhcp_servers = AsyncMock(return_value=[
-            {
-                ".id": "*S1",
-                "interface": "ether1",
-                "address-pool": "p1",
-            },
-        ])
+        api.get_dhcp_servers = AsyncMock(
+            return_value=[
+                {
+                    ".id": "*S1",
+                    "interface": "ether1",
+                    "address-pool": "p1",
+                },
+            ]
+        )
         # First network delete fails, but the server + pool succeed.
         api.delete_dhcp_server = AsyncMock(return_value={})
-        api.get_ip_pools = AsyncMock(return_value=[
-            {".id": "*P1", "name": "p1"},
-        ])
-        api.delete_ip_pool = AsyncMock(return_value={})
-        api.get_dhcp_networks = AsyncMock(return_value=[
-            {".id": "*N1", "comment": "FreeSdn managed – ether1"},
-        ])
-        api.delete_dhcp_network = AsyncMock(
-            side_effect=MikroTikAPIError("network busy")
+        api.get_ip_pools = AsyncMock(
+            return_value=[
+                {".id": "*P1", "name": "p1"},
+            ]
         )
+        api.delete_ip_pool = AsyncMock(return_value={})
+        api.get_dhcp_networks = AsyncMock(
+            return_value=[
+                {".id": "*N1", "comment": "FreeSdn managed – ether1"},
+            ]
+        )
+        api.delete_dhcp_network = AsyncMock(side_effect=MikroTikAPIError("network busy"))
 
         result = await adapter.delete_dhcp_scope("ether1")
-        assert result.success
+        assert not result.success
+        assert result.error_code == "PARTIAL_DELETE"
+        assert "network *N1" in (result.error or "")
         # The deleted list should include both the successes AND the
         # failure so the operator can audit what happened.
         deleted = result.data["deleted"]
@@ -296,9 +298,11 @@ class TestRestartServiceRetry:
         """Re-enable fails twice then succeeds — adapter must NOT
         leave the service disabled, must NOT raise."""
         adapter, api = _make_adapter_with_mock_api()
-        api.get_services = AsyncMock(return_value=[
-            {".id": "*1", "name": "api", "disabled": "false"},
-        ])
+        api.get_services = AsyncMock(
+            return_value=[
+                {".id": "*1", "name": "api", "disabled": "false"},
+            ]
+        )
         # disable succeeds; re-enable fails twice then succeeds.
         # The applier issues:
         #   call 1: disable=true (succeeds)
@@ -312,13 +316,8 @@ class TestRestartServiceRetry:
             # First disable=false call (call_index == 1) and the
             # second (call_index == 2) raise; third (call_index == 3)
             # succeeds.
-            disable_false_calls = [
-                c for c in update_calls if c[1].get("disabled") == "false"
-            ]
-            if (
-                body.get("disabled") == "false"
-                and len(disable_false_calls) <= 2
-            ):
+            disable_false_calls = [c for c in update_calls if c[1].get("disabled") == "false"]
+            if body.get("disabled") == "false" and len(disable_false_calls) <= 2:
                 raise MikroTikAPIError("transient")
             return {}
 
@@ -329,38 +328,85 @@ class TestRestartServiceRetry:
         with patch("app.adapters.mikrotik.adapter.asyncio.sleep", new=AsyncMock()):
             result = await adapter.restart_service("api")
 
-        assert result.success, (
-            f"restart_service must succeed after retries, got: "
-            f"{result.message}"
-        )
+        assert result.success, f"restart_service must succeed after retries, got: {result.message}"
         # Check call count: 1 disable + 3 re-enable attempts
-        disable_calls = [
-            c for c in update_calls if c[1].get("disabled") == "true"
-        ]
-        re_enable_calls = [
-            c for c in update_calls if c[1].get("disabled") == "false"
-        ]
+        disable_calls = [c for c in update_calls if c[1].get("disabled") == "true"]
+        re_enable_calls = [c for c in update_calls if c[1].get("disabled") == "false"]
         assert len(disable_calls) == 1
         assert len(re_enable_calls) == 3
 
-    @pytest.mark.asyncio
-    async def test_restart_service_idempotent_when_already_disabled(
-        self,
-    ) -> None:
-        """If service is already disabled, restart should NOT issue
-        a redundant disable — just re-enable."""
+    async def test_a_disable_without_an_acknowledgement_is_enabled_again(self) -> None:
+        """RouterOS answered the disable without its
+        acknowledgement (an empty body), the client raised, and the restart stopped
+        before its re-enable: the service may have stayed off. It is enabled again, and
+        the restart says it does not know whether the service went off first."""
+        from app.adapters.base import OUTCOME_UNKNOWN
+        from app.adapters.mikrotik.client import MikroTikUnsettledWriteError
+
         adapter, api = _make_adapter_with_mock_api()
-        api.get_services = AsyncMock(return_value=[
-            {".id": "*1", "name": "api", "disabled": "true"},
-        ])
-        api.update_service = AsyncMock(return_value={})
+        api.get_services = AsyncMock(
+            return_value=[{".id": "*1", "name": "api", "disabled": "false"}]
+        )
+        bodies: list[dict[str, Any]] = []
+
+        async def _update(sid: str, body: dict, *, force: bool = False) -> Any:
+            bodies.append(dict(body))
+            if body.get("disabled") == "true":
+                raise MikroTikUnsettledWriteError("no acknowledgement", error_code=200)
+            return []
+
+        api.update_service = AsyncMock(side_effect=_update)
+        result = await adapter.restart_service("api")
+
+        assert bodies == [{"disabled": "true"}, {"disabled": "false"}]
+        assert not result.success and result.error_code == OUTCOME_UNKNOWN
+
+    async def test_a_refused_disable_sends_nothing_more(self) -> None:
+        """A disable RouterOS refused changed nothing: no re-enable, a plain failure."""
+        adapter, api = _make_adapter_with_mock_api()
+        api.get_services = AsyncMock(
+            return_value=[{".id": "*1", "name": "api", "disabled": "false"}]
+        )
+        api.update_service = AsyncMock(side_effect=MikroTikAPIError("failure: no such item"))
 
         result = await adapter.restart_service("api")
-        assert result.success
-        # Only one update call — the re-enable. No redundant disable.
+
         assert api.update_service.await_count == 1
-        call = api.update_service.await_args
-        assert call.args[1] == {"disabled": "false"}
+        assert not result.success and result.error_code is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", [None, "", "maybe", 0])
+    async def test_restart_service_needs_a_readable_state(self, state) -> None:
+        """a service whose on/off state is missing or
+        unreadable was read as on, and switched on by the restart."""
+        adapter, api = _make_adapter_with_mock_api()
+        row = {".id": "*1", "name": "telnet"}
+        if state is not None:
+            row["disabled"] = state
+        api.get_services = AsyncMock(return_value=[row])
+        api.update_service = AsyncMock(return_value={})
+
+        result = await adapter.restart_service("telnet")
+        assert not result.success and "unreadable" in (result.error or "")
+        api.update_service.assert_not_called()
+
+    async def test_restart_service_leaves_a_service_that_is_off_off(
+        self,
+    ) -> None:
+        """A restart of a service the operator turned off (telnet) switched it on:
+        it was re-enabled "idempotently"."""
+        adapter, api = _make_adapter_with_mock_api()
+        api.get_services = AsyncMock(
+            return_value=[
+                {".id": "*1", "name": "telnet", "disabled": "true"},
+            ]
+        )
+        api.update_service = AsyncMock(return_value={})
+
+        result = await adapter.restart_service("telnet")
+        assert not result.success and result.error_code == "CONFLICT"
+        assert "is off" in (result.error or "")
+        api.update_service.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_restart_service_lockout_on_final_failure(self) -> None:
@@ -368,9 +414,11 @@ class TestRestartServiceRetry:
         a failure (the service is now disabled) rather than reporting
         success."""
         adapter, api = _make_adapter_with_mock_api()
-        api.get_services = AsyncMock(return_value=[
-            {".id": "*1", "name": "www-ssl", "disabled": "false"},
-        ])
+        api.get_services = AsyncMock(
+            return_value=[
+                {".id": "*1", "name": "www-ssl", "disabled": "false"},
+            ]
+        )
 
         async def _update(sid: str, body: dict, *, force: bool = False) -> Any:
             if body.get("disabled") == "false":
@@ -379,9 +427,7 @@ class TestRestartServiceRetry:
 
         api.update_service = AsyncMock(side_effect=_update)
 
-        with patch(
-            "app.adapters.mikrotik.adapter.asyncio.sleep", new=AsyncMock()
-        ):
+        with patch("app.adapters.mikrotik.adapter.asyncio.sleep", new=AsyncMock()):
             result = await adapter.restart_service("www-ssl")
         assert not result.success
         # AdapterResult.fail() stores the message in ``error`` —
@@ -409,12 +455,12 @@ class TestDhcpRollbackResponseShapes:
         [".id", "ret"],
         ids=["routeros_7_6_plus_shape", "routeros_7_5_shape"],
     )
-    async def test_dhcp_rollback_handles_both_id_and_ret_response_shapes(
-        self, id_key: str
-    ) -> None:
+    async def test_dhcp_rollback_handles_both_id_and_ret_response_shapes(self, id_key: str) -> None:
         adapter, api = _make_adapter_with_mock_api()
-        # No existing server.
+        # No existing server, pool or network.
         api.get_dhcp_servers = AsyncMock(return_value=[])
+        api.get_ip_pools = AsyncMock(return_value=[])
+        api.get_dhcp_networks = AsyncMock(return_value=[])
 
         # add_ip_pool succeeds, add_dhcp_network succeeds,
         # add_dhcp_server FAILS — rollback should fire and delete both
@@ -422,9 +468,7 @@ class TestDhcpRollbackResponseShapes:
         # returned.
         api.add_ip_pool = AsyncMock(return_value={id_key: "*P1"})
         api.add_dhcp_network = AsyncMock(return_value={id_key: "*N1"})
-        api.add_dhcp_server = AsyncMock(
-            side_effect=MikroTikAPIError("server insert failed")
-        )
+        api.add_dhcp_server = AsyncMock(side_effect=MikroTikAPIError("server insert failed"))
         api.delete_ip_pool = AsyncMock(return_value={})
         api.delete_dhcp_network = AsyncMock(return_value={})
         api.delete_dhcp_server = AsyncMock(return_value={})
@@ -511,9 +555,7 @@ class TestAggregateReadsUseGather:
         await adapter.get_device_status("dev1")
         elapsed = time.monotonic() - start
         # 3 calls sequential = 150ms; concurrent ~50ms.
-        assert elapsed < 0.12, (
-            f"get_device_status took {elapsed:.3f}s — expected gather"
-        )
+        assert elapsed < 0.12, f"get_device_status took {elapsed:.3f}s — expected gather"
 
     @pytest.mark.asyncio
     async def test_get_vpn_status_partial_failure_does_not_blank_whole(
@@ -526,9 +568,7 @@ class TestAggregateReadsUseGather:
         api.get_ipsec_policies = AsyncMock(return_value=[{"id": "p1"}])
         api.get_ipsec_peers = AsyncMock(return_value=[{"id": "pe1"}])
         api.get_ipsec_active = AsyncMock(return_value=[{"id": "a1"}])
-        api.get_wireguard_interfaces = AsyncMock(
-            side_effect=MikroTikAPIError("wg package missing")
-        )
+        api.get_wireguard_interfaces = AsyncMock(side_effect=MikroTikAPIError("wg package missing"))
         api.get_wireguard_peers = AsyncMock(return_value=[])
         api.get_l2tp_server = AsyncMock(return_value={"enabled": "true"})
         api.get_pptp_server = AsyncMock(return_value={})
@@ -582,9 +622,7 @@ class TestBuildTopologyLldp:
         ]
         http = AsyncMock()
         http.is_closed = False
-        http.request = AsyncMock(
-            side_effect=[ident_resp, iface_resp, ip_neigh_resp, lldp_resp]
-        )
+        http.request = AsyncMock(side_effect=[ident_resp, iface_resp, ip_neigh_resp, lldp_resp])
         c._client = http
 
         with patch(
@@ -599,10 +637,7 @@ class TestBuildTopologyLldp:
             "build_topology skipped /interface/lldp/neighbor entirely"
         )
         # An edge tagged ``lldp`` must connect the local router to it.
-        lldp_edges = [
-            e for e in topo["edges"]
-            if e.get("target") == "neighbor:BB:CC:DD:EE:FF:01"
-        ]
+        lldp_edges = [e for e in topo["edges"] if e.get("target") == "neighbor:BB:CC:DD:EE:FF:01"]
         assert len(lldp_edges) == 1
         assert lldp_edges[0]["protocol"] == "lldp"
 
@@ -637,9 +672,7 @@ class TestBuildTopologyLldp:
         ok_resp.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
-        http.request = AsyncMock(
-            side_effect=[bad_resp, ok_resp, ok_resp, ok_resp]
-        )
+        http.request = AsyncMock(side_effect=[bad_resp, ok_resp, ok_resp, ok_resp])
         c._client = http
 
         with patch(
@@ -693,9 +726,7 @@ class TestDeleteBackupIdempotent:
         # List returns the file once, second list (after failed remove)
         # returns empty.
         list_resp_1 = MagicMock(status_code=200, text="ok")
-        list_resp_1.json.return_value = [
-            {"name": "freesdn.backup", ".id": "*A"}
-        ]
+        list_resp_1.json.return_value = [{"name": "freesdn.backup", ".id": "*A"}]
         # /remove fails with 400 "file not found" (RouterOS shape)
         remove_resp = MagicMock(status_code=400, text="not found")
         remove_resp.json.return_value = {"message": "file not found"}
@@ -703,9 +734,7 @@ class TestDeleteBackupIdempotent:
         list_resp_2.json.return_value = []
         http = AsyncMock()
         http.is_closed = False
-        http.request = AsyncMock(
-            side_effect=[list_resp_1, remove_resp, list_resp_2]
-        )
+        http.request = AsyncMock(side_effect=[list_resp_1, remove_resp, list_resp_2])
         c._client = http
 
         with patch(
@@ -737,9 +766,7 @@ class TestValidateFilterRuleIdsExist:
             "app.adapters.mikrotik.client._is_adapter_read_only",
             lambda: False,
         ):
-            existing, missing = await c.validate_filter_rule_ids_exist(
-                ["*1", "*3", "*99"]
-            )
+            existing, missing = await c.validate_filter_rule_ids_exist(["*1", "*3", "*99"])
         assert existing == {"*1", "*3"}
         assert missing == {"*99"}
 
@@ -772,9 +799,7 @@ class TestValidateFilterRuleIdsExist:
         http.is_closed = False
         http.request = AsyncMock(return_value=fail_resp)
         c._client = http
-        existing, missing = await c.validate_filter_rule_ids_exist(
-            ["*1", "*2"]
-        )
+        existing, missing = await c.validate_filter_rule_ids_exist(["*1", "*2"])
         assert existing == set()
         assert missing == {"*1", "*2"}
 
@@ -788,9 +813,7 @@ class TestValidateFilterRuleIdsExist:
 class TestBreakerTripsOnOverloadCodes:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status_code", [408, 429])
-    async def test_breaker_trips_on_overload_codes(
-        self, status_code: int
-    ) -> None:
+    async def test_breaker_trips_on_overload_codes(self, status_code: int) -> None:
         """RouterOS REST emits 408 (request timeout) and 429 (too many
         requests) when the device is overloaded. Both should trip the
         breaker so a thundering-herd client doesn't pin the device."""
@@ -833,10 +856,12 @@ class TestDhcpServerRowMissingId:
         from /ip/dhcp-server when the server has never been touched.
         The list iteration must not crash."""
         adapter, api = _make_adapter_with_mock_api()
-        api.get_dhcp_servers = AsyncMock(return_value=[
-            {"name": "srv1", "interface": "ether2"},  # no .id
-            {"name": "srv2", "interface": "ether3", ".id": "*S2"},
-        ])
+        api.get_dhcp_servers = AsyncMock(
+            return_value=[
+                {"name": "srv1", "interface": "ether2"},  # no .id
+                {"name": "srv2", "interface": "ether3", ".id": "*S2"},
+            ]
+        )
         # Lookup by interface name — should find srv1 even without .id.
         helper = adapter._find_dhcp_server_for_interface
         result = await helper("ether2")
@@ -846,3 +871,413 @@ class TestDhcpServerRowMissingId:
         result2 = await helper("ether3")
         assert result2 is not None
         assert result2.get(".id") == "*S2"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# The distribution's VLAN steps on the router's own interface (lab CHR, 2026-12-08)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestDistributionVlanSteps:
+    """The distribution names the brain's VLAN interface ``vlan<id>``; on MikroTik it
+    carries the VLAN's own name, so RouterOS refused the scope's DHCP server ("input does
+    not match any value of interface", recorded on the lab CHR). And a VLAN delete took
+    only the first address on the interface: RouterOS keeps the others as invalid
+    entries on a deleted interface (``*B``, seen on the CHR)."""
+
+    GUEST: ClassVar[dict[str, str]] = {".id": "*7", "name": "Guest", "vlan-id": "30"}
+
+    @staticmethod
+    def _scope_api(api: MagicMock, *, interfaces: list[str], vlans: list[dict[str, Any]]) -> None:
+        api.get_interfaces = AsyncMock(
+            return_value=[{".id": f"*{i}", "name": n} for i, n in enumerate(interfaces)]
+        )
+        api.get_vlan_interfaces = AsyncMock(return_value=vlans)
+        api.get_dhcp_servers = AsyncMock(return_value=[])
+        api.get_ip_pools = AsyncMock(return_value=[])
+        api.get_dhcp_networks = AsyncMock(return_value=[])
+        api.add_ip_pool = AsyncMock(return_value={".id": "*P"})
+        api.add_dhcp_network = AsyncMock(return_value={".id": "*N"})
+        api.add_dhcp_server = AsyncMock(return_value={".id": "*S"})
+
+    async def _create(self, adapter: MikroTikAdapter, interface: str) -> Any:
+        return await adapter.create_dhcp_scope(
+            interface,
+            "10.30.0.100",
+            "10.30.0.150",
+            gateway="10.30.0.1",
+            subnet="10.30.0.0/24",
+        )
+
+    async def test_the_engines_vlan_name_reaches_the_router_interface(self) -> None:
+        adapter, api = _make_adapter_with_mock_api()
+        self._scope_api(api, interfaces=["ether1", "Guest"], vlans=[self.GUEST])
+        result = await self._create(adapter, "vlan30")
+        assert result.success, result.error
+        server = api.add_dhcp_server.await_args.args[0]
+        assert (server["interface"], server["name"], server["address-pool"]) == (
+            "Guest",
+            "FreeSdn_vlan30",
+            "FreeSdn_vlan30_pool",
+        )
+
+    async def test_an_interface_of_that_name_wins(self) -> None:
+        adapter, api = _make_adapter_with_mock_api()
+        self._scope_api(api, interfaces=["ether1", "vlan30"], vlans=[self.GUEST])
+        result = await self._create(adapter, "vlan30")
+        assert result.success, result.error
+        assert api.add_dhcp_server.await_args.args[0]["interface"] == "vlan30"
+
+    async def test_two_interfaces_with_the_tag_write_nothing(self) -> None:
+        adapter, api = _make_adapter_with_mock_api()
+        vlans = [
+            {".id": "*7", "name": "Guest", "vlan-id": "30"},
+            {".id": "*8", "name": "Guest2", "vlan-id": "30"},
+        ]
+        self._scope_api(api, interfaces=["ether1", "Guest", "Guest2"], vlans=vlans)
+        result = await self._create(adapter, "vlan30")
+        assert not result.success and result.error_code == "AMBIGUOUS_VLAN"
+        api.add_ip_pool.assert_not_awaited()
+        api.add_dhcp_server.assert_not_awaited()
+
+    async def test_the_scope_is_removed_from_the_router_interface(self) -> None:
+        adapter, api = _make_adapter_with_mock_api()
+        api.get_interfaces = AsyncMock(
+            return_value=[{".id": "*1", "name": "ether1"}, {".id": "*7", "name": "Guest"}]
+        )
+        api.get_vlan_interfaces = AsyncMock(return_value=[self.GUEST])
+        server = {".id": "*S", "interface": "Guest", "address-pool": "FreeSdn_vlan30_pool"}
+        api.get_dhcp_servers = AsyncMock(return_value=[server])
+        api.delete_dhcp_server = AsyncMock(return_value={})
+        api.get_ip_pools = AsyncMock(return_value=[{".id": "*P", "name": "FreeSdn_vlan30_pool"}])
+        api.delete_ip_pool = AsyncMock(return_value={})
+        api.get_dhcp_networks = AsyncMock(
+            return_value=[{".id": "*N", "comment": "FreeSdn managed – vlan30"}]
+        )
+        api.delete_dhcp_network = AsyncMock(return_value={})
+        result = await adapter.delete_dhcp_scope("vlan30")
+        assert result.success, result.error
+        assert sorted(d["kind"] for d in result.data["deleted"]) == ["network", "pool", "server"]
+        api.delete_dhcp_server.assert_awaited_once_with("*S", force=False)
+
+    @pytest.mark.parametrize("by", ["tag", "id"])
+    async def test_a_vlan_delete_takes_every_address_on_it(self, by: str) -> None:
+        adapter, api = _make_adapter_with_mock_api()
+        api.get_vlan_interfaces = AsyncMock(
+            return_value=[{".id": "*7", "name": "Guest", "vlan-id": "30"}]
+        )
+        api.get_ip_addresses = AsyncMock(
+            return_value=[
+                {".id": "*A1", "address": "10.30.0.1/24", "interface": "Guest"},
+                {".id": "*A2", "address": "198.51.100.1/24", "interface": "Guest"},
+                {".id": "*A3", "address": "10.0.0.1/24", "interface": "ether1"},
+            ]
+        )
+        api.delete_ip_address = AsyncMock(return_value={})
+        api.delete_vlan_interface = AsyncMock(return_value={})
+        result = await (
+            adapter.delete_vlan_interface(vlan_id=30)
+            if by == "tag"
+            else adapter.delete_vlan_interface(iface_id="*7")
+        )
+        assert result.success, result.error
+        assert result.data["addresses_deleted"] == 2
+        assert [c.args[0] for c in api.delete_ip_address.await_args_list] == ["*A1", "*A2"]
+        api.delete_vlan_interface.assert_awaited_once_with("*7", force=False)
+
+
+async def test_a_dhcp_scope_whose_every_delete_was_refused_is_a_plain_failure() -> None:
+    """Nothing went, so nothing is unsettled: not PARTIAL_DELETE, which the staging
+    chokepoint keeps for reconciliation."""
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_dhcp_servers = AsyncMock(
+        return_value=[{".id": "*S1", "interface": "ether1", "address-pool": "p1"}]
+    )
+    api.delete_dhcp_server = AsyncMock(side_effect=MikroTikAPIError("busy"))
+    api.get_ip_pools = AsyncMock(return_value=[{".id": "*P1", "name": "p1"}])
+    api.delete_ip_pool = AsyncMock(side_effect=MikroTikAPIError("busy"))
+    api.get_dhcp_networks = AsyncMock(
+        return_value=[{".id": "*N1", "comment": "FreeSdn managed – ether1"}]
+    )
+    api.delete_dhcp_network = AsyncMock(side_effect=MikroTikAPIError("busy"))
+
+    result = await adapter.delete_dhcp_scope("ether1")
+
+    assert not result.success
+    assert result.error_code == "DELETE_FAILED"
+    assert result.error.startswith("DHCP scope on ether1 not removed; still there:")
+
+
+async def test_a_dhcp_scope_delete_whose_answer_was_lost_stays_partial() -> None:
+    import httpx
+
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_dhcp_servers = AsyncMock(return_value=[])
+    api.get_ip_pools = AsyncMock(return_value=[])
+    api.get_dhcp_networks = AsyncMock(
+        return_value=[{".id": "*N1", "comment": "FreeSdn managed – ether1"}]
+    )
+    api.delete_dhcp_network = AsyncMock(side_effect=httpx.ReadTimeout("no answer"))
+
+    result = await adapter.delete_dhcp_scope("ether1")
+
+    assert result.error_code == "PARTIAL_DELETE"
+
+
+async def test_a_dhcp_scope_lookup_failing_after_a_delete_is_partial() -> None:
+    """The server went, then the pool lookup failed: not a plain failure."""
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_dhcp_servers = AsyncMock(
+        return_value=[{".id": "*S1", "interface": "ether1", "address-pool": "p1"}]
+    )
+    api.delete_dhcp_server = AsyncMock(return_value={})
+    api.get_ip_pools = AsyncMock(side_effect=MikroTikAPIError("busy"))
+
+    result = await adapter.delete_dhcp_scope("ether1")
+
+    assert result.error_code == "PARTIAL_DELETE"
+    assert result.error.startswith("DHCP scope on ether1 only partly removed")
+
+
+def _routeros_interface(row: dict[str, Any] | None) -> tuple[Any, Any]:
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_vlan_interfaces = AsyncMock(return_value=[row] if row else [])
+    api.get_ip_addresses = AsyncMock(
+        return_value=[{".id": "*A1", "address": "10.40.0.1/24", "interface": "vlan40"}]
+    )
+    api.delete_ip_address = AsyncMock(return_value={})
+    api.delete_vlan_interface = AsyncMock(return_value={})
+    return adapter, api
+
+
+MADE = {".id": "*B", "name": "vlan40", "vlan-id": "40", "interface": "ether1"}
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        pytest.param({**MADE, "vlan-id": "41"}, id="another tag"),
+        pytest.param({**MADE, "interface": "ether2"}, id="another parent"),
+        # read with int() these were VLAN 40 (and True VLAN 1).
+        pytest.param({**MADE, "vlan-id": 40.5}, id="tag not whole"),
+        pytest.param({**MADE, "vlan-id": "40.5"}, id="tag text not whole"),
+        pytest.param({**MADE, "vlan-id": True}, id="tag not a number"),
+        pytest.param({k: v for k, v in MADE.items() if k != "vlan-id"}, id="no tag"),
+    ],
+)
+async def test_an_interface_undo_by_id_leaves_one_that_changed(now) -> None:
+    """the undo of the L3 interface a create made went by its
+    tag and removed a replacement, addresses and all. By its id it removes that one
+    only while it still has the tag and parent it was made with."""
+    adapter, api = _routeros_interface(now)
+
+    result = await adapter.delete_vlan_interface(vlan_id=40, iface_id="*B", parent="ether1")
+
+    assert not result.success and result.error_code == "VLAN_INTERFACE_CHANGED"
+    api.delete_ip_address.assert_not_awaited()
+    api.delete_vlan_interface.assert_not_awaited()
+
+
+@pytest.mark.parametrize("made_with", ["40.5", 40.5, True, 0, ""], ids=repr)
+async def test_an_interface_undo_by_id_needs_a_tag_it_can_read(made_with) -> None:
+    """an expected tag that is not a tag skipped the
+    comparison, and the interface went whatever its tag now."""
+    adapter, api = _routeros_interface({**MADE, "vlan-id": "41"})
+
+    result = await adapter.delete_vlan_interface(vlan_id=made_with, iface_id="*B", parent="ether1")
+
+    assert not result.success and result.error_code == "INVALID_VLAN_ID"
+    api.delete_ip_address.assert_not_awaited()
+    api.delete_vlan_interface.assert_not_awaited()
+
+
+async def test_an_interface_undo_by_id_after_it_went_leaves_a_replacement() -> None:
+    """The interface it made is gone; another interface carries the tag (a
+    replacement, under another id): nothing is removed."""
+    adapter, api = _routeros_interface({**MADE, ".id": "*C"})
+
+    result = await adapter.delete_vlan_interface(vlan_id=40, iface_id="*B", parent="ether1")
+
+    assert result.success and result.data["already_absent"] is True
+    api.delete_ip_address.assert_not_awaited()
+    api.delete_vlan_interface.assert_not_awaited()
+
+
+async def test_an_interface_undo_by_id_removes_the_one_it_made() -> None:
+    adapter, api = _routeros_interface(MADE)
+
+    result = await adapter.delete_vlan_interface(vlan_id=40, iface_id="*B", parent="ether1")
+
+    assert result.success, result.error
+    api.delete_ip_address.assert_awaited_once()
+    api.delete_vlan_interface.assert_awaited_once_with("*B", force=False)
+
+
+async def test_a_vlan_interface_create_names_its_id_and_parent() -> None:
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_vlan_interfaces = AsyncMock(return_value=[])
+    api.add_vlan_interface = AsyncMock(return_value={".id": "*B"})
+
+    made = await adapter.create_vlan_interface(40, parent_if="ether1")
+
+    assert made.success, made.error
+    assert (made.data["interface_id"], made.data["parent"]) == ("*B", "ether1")
+    # And says what it made, a brain's interface as a limb's: the distribution keeps its
+    # id and parent for the undo by them.
+    assert made.data["made"] == "vlan_interface"
+
+
+# ── gate 10, ──────────────────────────────────────
+
+
+async def test_a_dhcp_server_listed_with_another_s_id_is_not_removed() -> None:
+    """two servers listed with ``*1`` (vlan40 and
+    ether1): the lookup by interface skipped the id check, and the removal by ``*1``
+    could take ether1's. Nothing is removed."""
+    from app.adapters.mikrotik.adapter import MikroTikAdapter
+
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_dhcp_servers = AsyncMock(
+        return_value=[
+            {".id": "*1", "interface": "ether1", "address-pool": "p1"},
+            {".id": "*1", "interface": "ether2", "address-pool": "p2"},
+        ]
+    )
+    api.delete_dhcp_server = AsyncMock(return_value={})
+    api.get_ip_pools = AsyncMock(return_value=[])
+    api.get_dhcp_networks = AsyncMock(return_value=[])
+
+    result = await adapter.delete_dhcp_scope("ether1")
+
+    assert not result.success
+    api.delete_dhcp_server.assert_not_awaited()
+    with pytest.raises(Exception, match="one id twice"):
+        await MikroTikAdapter._find_dhcp_server_for_interface(adapter, "ether1")
+
+
+def _vlan_box(addresses: list[str]) -> tuple[Any, MagicMock]:
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_vlan_interfaces = AsyncMock(
+        return_value=[{".id": "*V", "name": "vlan40", "vlan-id": "40", "interface": "bridge1"}]
+    )
+    adapter._addresses_on = AsyncMock(return_value=addresses)  # type: ignore[method-assign]
+    return adapter, api
+
+
+@pytest.mark.parametrize(
+    ("addresses", "refusing", "unknown"),
+    [
+        pytest.param([], "interface", False, id="no address, the interface refused"),
+        pytest.param(["*A1"], "address", False, id="the first address refused"),
+        pytest.param(["*A1", "*A2"], "second address", True, id="one address gone"),
+        pytest.param(["*A1"], "interface", True, id="its address gone, interface refused"),
+    ],
+)
+async def test_a_first_routeros_delete_refused_is_a_refusal(addresses, refusing, unknown) -> None:
+    """``touched`` was set before the first delete,
+    so a plain refusal of it (nothing gone) read as an unknown outcome. Unknown only
+    once a delete went through."""
+    from app.adapters.base import OUTCOME_UNKNOWN
+    from app.adapters.mikrotik.client import MikroTikAPIError
+
+    adapter, api = _vlan_box(addresses)
+    refusal = MikroTikAPIError("RouterOS refused: no such item", error_code=400)
+    if refusing == "interface":
+        api.delete_ip_address = AsyncMock(return_value=[])
+        api.delete_vlan_interface = AsyncMock(side_effect=refusal)
+    elif refusing == "address":
+        api.delete_ip_address = AsyncMock(side_effect=refusal)
+        api.delete_vlan_interface = AsyncMock(return_value=[])
+    else:
+        api.delete_ip_address = AsyncMock(side_effect=[[], refusal])
+        api.delete_vlan_interface = AsyncMock(return_value=[])
+
+    result = await adapter.delete_vlan_interface(vlan_id=40)
+
+    assert not result.success
+    assert (result.error_code == OUTCOME_UNKNOWN) is unknown, result.error
+
+
+async def test_a_routeros_id_with_space_around_it_deletes_nothing() -> None:
+    """an id recorded as ``*B `` named no row of the
+    listing, and the undo answered "already absent" while the interface stayed."""
+    adapter, api = _vlan_box([])
+    api.delete_vlan_interface = AsyncMock(return_value=[])
+    api.delete_bridge_vlan = AsyncMock(return_value=[])
+
+    result = await adapter.delete_vlan_interface(iface_id="*V ", vlan_id=40, parent="bridge1")
+
+    assert not result.success and result.error_code == "INVALID_IDENTIFIER"
+    api.delete_vlan_interface.assert_not_awaited()
+
+
+async def test_a_routeros_bridge_entry_id_with_space_around_it_deletes_nothing() -> None:
+    """the undo of a bridge VLAN entry named ``*B ``
+    (as an add once answered) deletes nothing: the id names no row as written."""
+    adapter, api = _vlan_box([])
+    api.get_bridge_vlans = AsyncMock(
+        return_value=[{".id": "*B", "bridge": "bridge1", "vlan-ids": "40"}]
+    )
+    api.delete_bridge_vlan = AsyncMock(return_value=[])
+    api.delete_vlan_interface = AsyncMock(return_value=[])
+
+    result = await adapter.delete_vlan(40, bridge_only=True, bridge="bridge1", entry_id="*B ")
+
+    assert not result.success and result.error_code == "INVALID_IDENTIFIER"
+    api.delete_bridge_vlan.assert_not_awaited()
+    api.delete_vlan_interface.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("listed", "found"),
+    [("10.40.0.0/24", True), ("10.40.0.7/24", True), ("10.40.1.0/24", False)],
+)
+async def test_a_dhcp_network_is_found_as_the_add_reads_it(listed, found) -> None:
+    """a subnet given as 10.40.0.7/24 is the network
+    RouterOS lists as 10.40.0.0/24; read as no network, a reapply added a second."""
+    adapter, api = _make_adapter_with_mock_api()
+    api.get_dhcp_networks = AsyncMock(return_value=[{".id": "*3", "address": listed}])
+
+    row = await adapter._find_dhcp_network_for_subnet("10.40.0.7/24")
+
+    assert (row is not None) is found
+
+
+async def test_an_interface_undo_finds_its_id_in_either_case() -> None:
+    """an add answered ``ret: *1b`` and listed as
+    ``*1B``: the undo read it as gone and left the interface. Found either way, it is
+    deleted by the id as listed."""
+    adapter, api = _routeros_interface({**MADE, ".id": "*1B"})
+
+    result = await adapter.delete_vlan_interface(vlan_id=40, iface_id="*1b", parent="ether1")
+
+    assert result.success, result.error
+    assert not result.data.get("already_absent")
+    api.delete_vlan_interface.assert_awaited_once()
+    assert api.delete_vlan_interface.await_args.args[0] == "*1B"
+
+
+async def test_a_bridge_entry_undo_finds_its_id_in_either_case() -> None:
+    adapter, api = _vlan_box([])
+    api.get_bridge_vlans = AsyncMock(
+        return_value=[{".id": "*B", "bridge": "bridge1", "vlan-ids": "40"}]
+    )
+    api.delete_bridge_vlan = AsyncMock(return_value=[])
+    api.delete_vlan_interface = AsyncMock(return_value=[])
+
+    result = await adapter.delete_vlan(40, bridge_only=True, bridge="bridge1", entry_id="*b")
+
+    assert result.success, result.error
+    assert not (result.data or {}).get("already_absent")
+    api.delete_bridge_vlan.assert_awaited_once()
+    assert api.delete_bridge_vlan.await_args.args[0] == "*B"
+
+
+def test_a_listing_naming_one_id_in_two_spellings_is_refused() -> None:
+    """``*1a`` and ``*1A`` are one row to RouterOS."""
+    from app.adapters.mikrotik.adapter import _rows
+    from app.adapters.mikrotik.client import MikroTikAPIError
+
+    rows = [{".id": "*1a", "interface": "vlan40"}, {".id": "*1A", "interface": "ether1"}]
+    with pytest.raises(MikroTikAPIError):
+        _rows(rows, "DHCP server", "interface", need_id=True)

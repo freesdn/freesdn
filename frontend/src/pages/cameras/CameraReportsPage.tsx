@@ -14,16 +14,18 @@ import { cameraReportsApi, type CameraReport } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatDecimal } from '@/lib/number';
 
-function pct(v?: number): string {
+function pct(v?: number | null): string {
   if (v === undefined || v === null) return '-';
-  return `${v.toFixed(1)}%`;
+  return `${formatDecimal(v, 1)}%`;
 }
 
-function uptimeColor(v?: number): string {
+function uptimeColor(v?: number | null): string {
   if (v === undefined || v === null) return 'text-muted-foreground';
-  if (v >= 99) return 'text-green-600';
-  if (v >= 95) return 'text-amber-600';
+  if (v >= 99) return 'text-success';
+  if (v >= 95) return 'text-warning';
   return 'text-destructive';
 }
 
@@ -66,7 +68,7 @@ export default function CameraReportsPage() {
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-sm font-medium">
                     <CalendarDays className="h-4 w-4 text-muted-foreground" />
-                    {new Date(rep.period_start).toLocaleDateString()}
+                    {formatDateTime(new Date(rep.period_start), 'date')}
                   </span>
                   <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
                     {t('CameraReportsPage.dailySummary')}
@@ -111,7 +113,7 @@ export default function CameraReportsPage() {
 
                 <div className="text-[11px] text-muted-foreground">
                   {t('CameraReportsPage.generated')}{' '}
-                  {new Date(rep.generated_at).toLocaleString()}
+                  {formatDateTime(new Date(rep.generated_at))}
                 </div>
               </CardContent>
             </Card>

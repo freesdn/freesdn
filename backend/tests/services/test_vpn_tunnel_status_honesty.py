@@ -23,15 +23,18 @@ its message now says what it does.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+import itertools
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 
 from app.adapters.base import AdapterResult
+from app.adapters.exceptions import AdapterRefusedError
 from app.api.v1.endpoints import vpn_orchestration as ep
 from app.services import adapter_factory
 from app.services.vpn_orchestration import VPNOrchestrationService
@@ -56,17 +59,69 @@ def _db(tunnel: Any = None, devices: list[Any] | None = None) -> Any:
     return db
 
 
-def _device(gw_id: Any) -> Any:
+_HOSTS = itertools.count(1)
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_db_has_no_ledger(monkeypatch):
+    """This file's database is a stand-in that answers the tunnel and its gateways:
+    the re-check right before a side is written and the ledger's destinations are
+    tested on a real database (``tests/services/test_change_groups.py``)."""
+    from app.services.vpn_orchestration import VPNOrchestrationService
+
+    async def _still(self, *_args: Any) -> str | None:
+        return None
+
+    async def _none(self, _tunnel: Any) -> dict:
+        return {}
+
+    async def _as_recorded(self, tunnel: Any) -> bool:
+        return tunnel.provisioned_at is not None
+
+    async def _settled(self, _tunnel: Any) -> set:
+        return set()
+
+    async def _free(self, *_args: Any, **_kwargs: Any) -> set:
+        return set()
+
+    async def _not_left(self, *_args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(VPNOrchestrationService, "_side_moved", _still)
+    # Nor does another tunnel's write hold a gateway (read with the ledger).
+    monkeypatch.setattr(VPNOrchestrationService, "gateways_held_by_others", _free)
+    # Nor was the other side left on a side's hardware (read with the ledger).
+    monkeypatch.setattr(VPNOrchestrationService, "other_side_left_on", _not_left)
+    monkeypatch.setattr(VPNOrchestrationService, "_ledger_destinations", _none)
+    monkeypatch.setattr(VPNOrchestrationService, "provisioned", _as_recorded)
+    monkeypatch.setattr(VPNOrchestrationService, "unsettled_sides", _settled)
+
+
+def _removed_since_pushed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ledger holds a removal since the tunnel was pushed (tested on a real
+    database: ``test_a_removal_since_the_last_push_means_not_provisioned``)."""
+    from app.services.vpn_orchestration import VPNOrchestrationService
+
+    async def _no(self, _tunnel: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(VPNOrchestrationService, "provisioned", _no)
+
+
+def _device(gw_id: Any, site: Any = None) -> Any:
+    site = site or uuid4()  # the gateway and its controller on one site
     ctrl = SimpleNamespace(
+        site_id=site,
         controller_type="omada",
-        host="192.0.2.1",
+        # Each gateway its own box (two sides on one box are refused).
+        host=f"192.0.2.{next(_HOSTS)}",
         username="viewer",
         password="not-encrypted",
         port=443,
         use_ssl=True,
         verify_ssl=False,
     )
-    return SimpleNamespace(id=gw_id, mac_address="aa:bb:cc:dd:ee:ff", controller=ctrl)
+    return SimpleNamespace(id=gw_id, site_id=site, mac_address="aa:bb:cc:dd:ee:ff", controller=ctrl)
 
 
 def _tunnel(*, gateways: int = 2, status: str = "error", pushed: bool = False) -> Any:
@@ -121,8 +176,12 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> _Adapter:
 
 
 def _gateways(tunnel: Any) -> list[Any]:
-    ids = (tunnel.gateway_a_device_id, tunnel.gateway_b_device_id)
-    return [_device(gw) for gw in ids if gw]
+    # Each gateway at the site the tunnel names for its side.
+    ids = (
+        (tunnel.gateway_a_device_id, tunnel.site_a_id),
+        (tunnel.gateway_b_device_id, tunnel.site_b_id),
+    )
+    return [_device(gw, site) for gw, site in ids if gw]
 
 
 # ── the shared push ──────────────────────────────────────────────
@@ -151,7 +210,7 @@ async def test_a_tunnel_with_no_gateway_stays_pending(adapter: _Adapter) -> None
 async def test_a_side_whose_gateway_is_gone_is_a_failure(adapter: _Adapter) -> None:
     """The query filters soft-deleted devices, so a removed gateway returns no row."""
     tunnel = _tunnel()
-    only_a = [_device(tunnel.gateway_a_device_id)]
+    only_a = [_device(tunnel.gateway_a_device_id, tunnel.site_a_id)]
     ok = await VPNOrchestrationService(_db(devices=only_a))._reprovision_tunnel(tunnel)
     assert ok is False
     assert tunnel.status == "error"
@@ -250,16 +309,93 @@ async def test_disable_does_not_claim_the_traffic_stopped(
     assert "traffic keeps flowing" in resp.message
 
 
+@pytest.mark.parametrize("record", ["on the tunnel", "in the ledger"])
+async def test_disable_after_a_push_that_stopped_partway_says_part_may_be_there(
+    monkeypatch: pytest.MonkeyPatch, adapter: _Adapter, record: str
+) -> None:
+    """a push or teardown that stopped partway leaves the
+    tunnel unprovisioned with a side possibly on its gateway; disable said nothing had
+    been pushed."""
+    from app.services.vpn_orchestration import VPNOrchestrationService
+
+    tunnel = _tunnel(status="error", pushed=False)
+    if record == "on the tunnel":
+        tunnel.config_a = {**tunnel.config_a, "pushed_to": ["opnsense|192.0.2.10|443"]}
+    else:
+        monkeypatch.setattr(
+            VPNOrchestrationService,
+            "_ledger_destinations",
+            AsyncMock(return_value={"b": {"opnsense|192.0.2.20|443"}}),
+        )
+    resp = await _act(monkeypatch, tunnel, "disable")
+
+    assert adapter.pushes == 0
+    assert resp.new_status == "disabled"
+    assert "part of it may still be on the gateways" in resp.message
+    assert "Nothing had been pushed" not in resp.message
+
+
+@pytest.mark.parametrize("status", ["active", "disabled"])
+async def test_enable_after_a_teardown_that_stopped_pushes_both_sides_again(
+    monkeypatch: pytest.MonkeyPatch, adapter: _Adapter, status: str
+) -> None:
+    """a teardown whose request stopped after one side was
+    removed left the tunnel provisioned; enable answered it was already enabled, or
+    that its configuration was still on the gateways."""
+    _removed_since_pushed(monkeypatch)
+    tunnel = _tunnel(status=status, pushed=True)
+
+    resp = await _act(monkeypatch, tunnel, "enable")
+
+    assert adapter.pushes == 2
+    assert resp.success is True
+    assert resp.message == "Tunnel pushed to its gateways and enabled"
+
+
+async def test_disable_after_a_teardown_that_stopped_says_part_may_be_there(
+    monkeypatch: pytest.MonkeyPatch, adapter: _Adapter
+) -> None:
+    _removed_since_pushed(monkeypatch)
+    tunnel = _tunnel(status="active", pushed=True)
+    tunnel.config_a = {**tunnel.config_a, "pushed_to": ["omada|192.0.2.10|443"]}
+
+    resp = await _act(monkeypatch, tunnel, "disable")
+
+    assert adapter.pushes == 0
+    assert "part of it may still be on the gateways" in resp.message
+
+
+async def test_disable_of_a_tunnel_never_pushed_says_so(
+    monkeypatch: pytest.MonkeyPatch, adapter: _Adapter
+) -> None:
+    resp = await _act(monkeypatch, _tunnel(status="error", pushed=False), "disable")
+
+    assert resp.message == "Tunnel marked disabled. Nothing had been pushed to its gateways."
+
+
 # ── the health check ─────────────────────────────────────────────
 
 
-def _run_health_check(monkeypatch: pytest.MonkeyPatch, tunnel: Any) -> dict[str, Any]:
+def _run_health_check(
+    monkeypatch: pytest.MonkeyPatch,
+    tunnel: Any,
+    history: list[Any] | None = None,
+    meanwhile: Any = None,
+) -> dict[str, Any]:
+    """``meanwhile``: run on the tunnel as the verdict re-reads it (a change another
+    request committed since the check observed it)."""
     from app.core import redis_client
     from app.services import vpn_alerts
     from app.tasks import vpn as vpn_task
 
+    async def _reread(_stmt: Any) -> Any:
+        if meanwhile is not None:
+            meanwhile(tunnel)
+        return tunnel
+
     class _Session:
         execute = AsyncMock(return_value=_Result(None, [tunnel]))
+        scalar = AsyncMock(side_effect=_reread)
         commit = AsyncMock()
         rollback = AsyncMock()
 
@@ -271,7 +407,8 @@ def _run_health_check(monkeypatch: pytest.MonkeyPatch, tunnel: Any) -> dict[str,
 
     class _LogDB(_Session):
         def add(self, row: Any) -> None:
-            return None
+            if history is not None:
+                history.append(row)
 
     class _Proc:
         returncode = 0
@@ -299,6 +436,51 @@ def test_a_reachable_gateway_does_not_activate_a_tunnel_never_pushed(
     out = _run_health_check(monkeypatch, tunnel)
     assert out["checked"] == 1
     assert tunnel.status == "error"
+
+
+def test_a_reachable_gateway_does_not_keep_a_tunnel_active_after_a_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """one side may be gone (a teardown that stopped); a
+    reply from the far gateway says nothing about the tunnel."""
+    _removed_since_pushed(monkeypatch)
+    tunnel = _tunnel(status="active", pushed=True)
+    history: list[Any] = []
+    out = _run_health_check(monkeypatch, tunnel, history)
+    assert out["checked"] == 1
+    assert tunnel.status == "error"
+    assert "removed or replaced on its gateway since it was pushed" in tunnel.error_message
+    # the history row said healthy and active beside it.
+    assert [(h.status, h.is_healthy) for h in history] == [("error", False)]
+
+
+def test_a_removal_is_found_with_no_health_result_at_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """a teardown removed both sides and the request
+    stopped before it recorded anything. The gateways list no peer (no handshake
+    verdict) and the config names no address to ping, so the tunnel had no health
+    result: the ledger was never read and the tunnel stayed active."""
+    _removed_since_pushed(monkeypatch)
+    tunnel = _tunnel(status="active", pushed=True)
+    tunnel.config_a, tunnel.config_b = {"peer_endpoint": "vpn-b.example:51820"}, {}
+    history: list[Any] = []
+    out = _run_health_check(monkeypatch, tunnel, history)
+    assert out["checked"] == 1
+    assert tunnel.status == "error"
+    assert [(h.status, h.is_healthy) for h in history] == [("error", False)]
+
+
+def test_a_tunnel_without_a_health_result_keeps_its_status_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: the ledger check does not invent a result for a tunnel the ledger
+    has nothing against."""
+    tunnel = _tunnel(status="active", pushed=True)
+    tunnel.config_a, tunnel.config_b = {}, {}
+    out = _run_health_check(monkeypatch, tunnel)
+    assert out["checked"] == 0
+    assert tunnel.status == "active"
 
 
 def test_a_pushed_tunnel_still_recovers_on_a_passing_check(
@@ -337,7 +519,7 @@ async def test_opnsense_wireguard_push_with_one_part_refused_fails(failing: str)
     from app.adapters.opnsense.adapter import OPNsenseAdapter
 
     created = AsyncMock(return_value={"uuid": "created-uuid"})
-    refused = AsyncMock(side_effect=RuntimeError("refused"))
+    refused = AsyncMock(side_effect=AdapterRefusedError("refused"))
     api = SimpleNamespace(
         add_wireguard_server=refused if failing == "server" else created,
         add_wireguard_peer=refused if failing == "peer" else created,
@@ -348,6 +530,175 @@ async def test_opnsense_wireguard_push_with_one_part_refused_fails(failing: str)
         fake_self, {"server": {"name": "wg0"}, "peer": {"name": "b"}}
     )
     assert result.success is False
-    assert result.error_code == "WIREGUARD_PUSH_PARTIAL"
-    kept = "peer" if failing == "server" else "server"
-    assert result.data == {kept: {"uuid": "created-uuid"}}
+    # A refused server stops the peer: nothing was made.
+    if failing == "server":
+        assert result.error_code == "WIREGUARD_PUSH_FAILED"
+        assert result.data == {}
+    else:
+        assert result.error_code == "WIREGUARD_PUSH_PARTIAL"
+        assert result.data == {"server": {"uuid": "created-uuid"}}
+    api.apply_wireguard_changes.assert_not_awaited()
+
+
+# ── a verdict on an earlier state of the tunnel ──────
+
+
+def test_a_verdict_is_not_written_over_a_push_that_finished_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check saw a reprovision's ledger row in flight beside the earlier push time
+    and judged the tunnel broken; the push committed, then the verdict was written
+    over it."""
+    _removed_since_pushed(monkeypatch)
+    tunnel = _tunnel(status="active", pushed=True)
+
+    def _pushed_again(t: Any) -> None:
+        t.provisioned_at = datetime.now(UTC) + timedelta(seconds=1)
+
+    out = _run_health_check(monkeypatch, tunnel, meanwhile=_pushed_again)
+
+    assert out["checked"] == 0
+    assert tunnel.status == "active"
+
+
+def test_a_verdict_is_not_written_over_a_push_that_failed_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reverse: a passing check restored "active" after a reprovision that failed
+    meanwhile had cleared the push time."""
+    tunnel = _tunnel(status="error", pushed=True)
+
+    def _push_failed(t: Any) -> None:
+        t.provisioned_at = None
+
+    out = _run_health_check(monkeypatch, tunnel, meanwhile=_push_failed)
+
+    assert out["checked"] == 0
+    assert tunnel.status == "error"
+
+
+def test_a_reply_from_a_tunnel_it_keeps_in_error_is_recorded_as_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """the next passing ping after a removal kept the tunnel in error
+    and recorded the check as healthy and active."""
+    _removed_since_pushed(monkeypatch)
+    tunnel = _tunnel(status="error", pushed=True)
+    tunnel.error_message = "Side b was removed"
+    history: list[Any] = []
+
+    _run_health_check(monkeypatch, tunnel, history)
+
+    assert tunnel.status == "error"
+    assert [(h.status, h.is_healthy, h.error_message) for h in history] == [
+        ("error", False, "Side b was removed")
+    ]
+
+
+# The verdict's re-read, on a real database with sessions of their own.
+
+
+@pytest_asyncio.fixture
+async def stored_tunnel():
+    from sqlalchemy import delete
+
+    from app.db.session import CelerySessionLocal
+    from app.models.core import Organization, Site
+    from app.models.vpn import SiteToSiteTunnel
+
+    org, pushed = uuid4(), datetime.now(UTC)
+    sites = [uuid4(), uuid4()]
+    tunnel_id = uuid4()
+    async with CelerySessionLocal() as db:
+        db.add(Organization(id=org, name="verdict lock", slug="vl-" + org.hex))
+        await db.flush()
+        for site in sites:
+            db.add(Site(id=site, name=site.hex[:8], slug=site.hex, organization_id=org))
+        await db.flush()
+        db.add(
+            SiteToSiteTunnel(
+                id=tunnel_id,
+                organization_id=org,
+                site_a_id=sites[0],
+                site_b_id=sites[1],
+                status="active",
+                config_a={},
+                config_b={},
+                provisioned_at=pushed,
+            )
+        )
+        await db.commit()
+    try:
+        yield SimpleNamespace(id=tunnel_id, observed=("active", pushed))
+    finally:
+        async with CelerySessionLocal() as db:
+            await db.execute(delete(SiteToSiteTunnel).where(SiteToSiteTunnel.id == tunnel_id))
+            await db.execute(delete(Site).where(Site.id.in_(sites)))
+            await db.execute(delete(Organization).where(Organization.id == org))
+            await db.commit()
+
+
+def _for_update(tunnel_id: Any, **kw: Any) -> Any:
+    from sqlalchemy import select
+
+    from app.models.vpn import SiteToSiteTunnel
+
+    return select(SiteToSiteTunnel).where(SiteToSiteTunnel.id == tunnel_id).with_for_update(**kw)
+
+
+async def test_a_tunnel_a_request_holds_is_left_to_the_next_check(stored_tunnel) -> None:
+    """A push or a teardown holds the tunnel's row for its whole request: the check
+    neither waits for it nor writes a verdict beside it."""
+    from app.db.session import CelerySessionLocal
+    from app.tasks.vpn import _held_as_observed
+
+    async with CelerySessionLocal() as request, CelerySessionLocal() as check:
+        await request.execute(_for_update(stored_tunnel.id))
+
+        held = _held_as_observed(check, stored_tunnel.id, stored_tunnel.observed)
+        assert await asyncio.wait_for(held, timeout=10) is False
+
+        await request.rollback()
+        assert await _held_as_observed(check, stored_tunnel.id, stored_tunnel.observed)
+        await check.rollback()
+
+
+async def test_a_tunnel_the_check_holds_waits_for_its_verdict(stored_tunnel) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    from app.db.session import CelerySessionLocal
+    from app.tasks.vpn import _held_as_observed
+
+    async with CelerySessionLocal() as check, CelerySessionLocal() as request:
+        assert await _held_as_observed(check, stored_tunnel.id, stored_tunnel.observed)
+
+        with pytest.raises(DBAPIError):
+            await request.execute(_for_update(stored_tunnel.id, nowait=True))
+        await request.rollback()
+        await check.rollback()
+
+
+@pytest.mark.parametrize("change", ["pushed again", "push failed", "status"])
+async def test_a_tunnel_changed_since_it_was_observed_gets_no_verdict(
+    stored_tunnel, change: str
+) -> None:
+    from sqlalchemy import update
+
+    from app.db.session import CelerySessionLocal
+    from app.models.vpn import SiteToSiteTunnel
+    from app.tasks.vpn import _held_as_observed
+
+    values: dict[str, Any] = {
+        "pushed again": {"provisioned_at": datetime.now(UTC) + timedelta(seconds=5)},
+        "push failed": {"provisioned_at": None, "status": "error"},
+        "status": {"status": "error"},
+    }[change]
+    async with CelerySessionLocal() as request:
+        await request.execute(
+            update(SiteToSiteTunnel).where(SiteToSiteTunnel.id == stored_tunnel.id).values(**values)
+        )
+        await request.commit()
+
+    async with CelerySessionLocal() as check:
+        assert not await _held_as_observed(check, stored_tunnel.id, stored_tunnel.observed)
+        await check.rollback()

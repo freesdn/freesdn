@@ -33,6 +33,8 @@ import type {
   QoSConfig,
   DHCPSnoopingConfig,
 } from '@/lib/api';
+import { formatUnit } from '@/lib/duration';
+import { humanizeValue } from '@/lib/statusText';
 
 export interface ConfigTabProps {
   stpConfig: unknown;
@@ -67,10 +69,10 @@ export function ConfigTab({
                 {[
                   { label: t('ConfigTab.stp.mode'), value: (stpConfig as STPConfig).mode?.toUpperCase() || 'RSTP' },
                   { label: t('ConfigTab.stp.priority'), value: String((stpConfig as STPConfig).priority ?? 32768) },
-                  { label: t('ConfigTab.stp.helloTime'), value: `${(stpConfig as STPConfig).hello_time ?? 2}s` },
-                  { label: t('ConfigTab.stp.forwardDelay'), value: `${(stpConfig as STPConfig).forward_delay ?? 15}s` },
-                  { label: t('ConfigTab.stp.maxAge'), value: `${(stpConfig as STPConfig).max_age ?? 20}s` },
-                  { label: t('ConfigTab.stp.rootBridge'), value: (stpConfig as STPConfig).root_bridge || 'N/A' },
+                  { label: t('ConfigTab.stp.helloTime'), value: formatUnit((stpConfig as STPConfig).hello_time ?? 2, 'second') },
+                  { label: t('ConfigTab.stp.forwardDelay'), value: formatUnit((stpConfig as STPConfig).forward_delay ?? 15, 'second') },
+                  { label: t('ConfigTab.stp.maxAge'), value: formatUnit((stpConfig as STPConfig).max_age ?? 20, 'second') },
+                  { label: t('ConfigTab.stp.rootBridge'), value: (stpConfig as STPConfig).root_bridge || t('common:Value.notAvailable') },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{row.label}</span>
@@ -103,7 +105,7 @@ export function ConfigTab({
                   { label: t('ConfigTab.igmp.version'), value: String((igmpConfig as IGMPConfig).version ?? 2) },
                   { label: t('ConfigTab.igmp.fastLeave'), value: (igmpConfig as IGMPConfig).fast_leave ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled') },
                   { label: t('ConfigTab.igmp.querier'), value: (igmpConfig as IGMPConfig).querier ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled') },
-                  { label: t('ConfigTab.igmp.queryInterval'), value: `${(igmpConfig as IGMPConfig).query_interval ?? 125}s` },
+                  { label: t('ConfigTab.igmp.queryInterval'), value: formatUnit((igmpConfig as IGMPConfig).query_interval ?? 125, 'second') },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{row.label}</span>
@@ -147,7 +149,7 @@ export function ConfigTab({
                 {(mirrorConfig as MirrorConfig).direction && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.common.direction')}</span>
-                    <span className="font-medium capitalize">{(mirrorConfig as MirrorConfig).direction}</span>
+                    <span className="font-medium">{humanizeValue(String((mirrorConfig as MirrorConfig).direction))}</span>
                   </div>
                 )}
               </div>
@@ -175,13 +177,13 @@ export function ConfigTab({
                 {(qosConfig as QoSConfig).mode && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.qos.mode')}</span>
-                    <span className="font-medium capitalize">{(qosConfig as QoSConfig).mode?.replace(/_/g, ' ')}</span>
+                    <span className="font-medium">{humanizeValue(String((qosConfig as QoSConfig).mode))}</span>
                   </div>
                 )}
                 {(qosConfig as QoSConfig).trust_mode && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.qos.trustMode')}</span>
-                    <span className="font-medium capitalize">{(qosConfig as QoSConfig).trust_mode}</span>
+                    <span className="font-medium">{humanizeValue(String((qosConfig as QoSConfig).trust_mode))}</span>
                   </div>
                 )}
               </div>
@@ -267,7 +269,7 @@ export function ConfigTab({
                     <TableCell className="font-mono text-xs">
                       {rule.dst_ip ? `${rule.dst_ip}${rule.dst_port ? `:${rule.dst_port}` : ''}` : t('ConfigTab.acl.any')}
                     </TableCell>
-                    <TableCell className="capitalize">{rule.direction || '-'}</TableCell>
+                    <TableCell>{rule.direction ? humanizeValue(rule.direction) : '-'}</TableCell>
                     <TableCell>
                       <Badge variant={rule.enabled ? 'default' : 'secondary'} className="text-xs">
                         {rule.enabled ? t('ConfigTab.common.active') : t('ConfigTab.common.disabled')}

@@ -227,3 +227,63 @@ async def test_config_xml_is_downloaded_once_per_refresh_window(db_session, monk
 
     assert flags == [True, False, False]
     assert await _count(db_session, ImportedFirewallRule, gw) == 1  # last-known rules kept
+
+
+class _IdentifiedAdapter(_Adapter):
+    """A box that also says what it is, as ``discover_devices`` does."""
+
+    def __init__(self, db, found):
+        super().__init__(db)
+        self.found = found
+
+    async def discover_devices(self):
+        self._note("identity")
+        return self.found
+
+
+async def test_the_sync_keeps_the_box_name_model_and_version(db_session, monkeypatch):
+    """Only the Test and Sync buttons stored them: three of the four lab gateways
+    showed "-" as their version, and their device rows no firmware (fsdn-lab,
+    2026-12-10)."""
+    gw = await _gateway(db_session)
+    found = [SimpleNamespace(name="core-fw", model="OPNsense 26.7", firmware_version="26.7")]
+    adapter = _IdentifiedAdapter(db_session, found)
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: adapter)
+
+    result = await SyncService(db_session).sync_gateway(gw.id)
+
+    assert result["status"] == "success"
+    assert adapter.calls == ["connect", "rules", "nat", "vpn", "interfaces", "leases", "identity"]
+    assert adapter.open_tx == []
+    await db_session.refresh(gw)
+    assert (gw.detected_hostname, gw.detected_model, gw.detected_version) == (
+        "core-fw",
+        "OPNsense 26.7",
+        "26.7",
+    )
+
+
+async def test_an_unknown_version_does_not_replace_a_known_one(db_session, monkeypatch):
+    gw = await _gateway(db_session)
+    gw.detected_model, gw.detected_version = "OPNsense 26.1", "26.1"
+    await db_session.flush()
+    found = [SimpleNamespace(name="core-fw", model="OPNsense unknown", firmware_version="unknown")]
+    adapter = _IdentifiedAdapter(db_session, found)
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: adapter)
+
+    await SyncService(db_session).sync_gateway(gw.id)
+
+    await db_session.refresh(gw)
+    assert (gw.detected_model, gw.detected_version) == ("OPNsense 26.1", "26.1")
+    assert gw.detected_hostname == "core-fw"
+
+
+async def test_a_box_that_stalls_is_not_asked_what_it_is(db_session, monkeypatch):
+    gw = await _gateway(db_session)
+    adapter = _IdentifiedAdapter(db_session, [SimpleNamespace(name="x", model="y")])
+    adapter.fail_from = "leases"
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: adapter)
+
+    await SyncService(db_session).sync_gateway(gw.id)
+
+    assert "identity" not in adapter.calls

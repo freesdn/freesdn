@@ -19,6 +19,7 @@ optimistic local state:
 These are unit-level: no DB / no live controller — the session and adapter are
 mocked, and the module-level ``_get_adapter_for_controller`` is monkeypatched.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -188,3 +189,377 @@ def _no_chokepoint(monkeypatch, module):
 
     monkeypatch.setattr(module, "write_through_staging", _straight_through)
     monkeypatch.setattr(module, "controller_scope", _AsyncMock(return_value=(_uuid4(), _uuid4())))
+
+
+# ── wifi PATCH: what it saves, it sends (D2 review, 2026-12-12) ───────────────
+
+
+class _RecordingAdapter(_FakeAdapter):
+    def __init__(self):
+        self.updates: list[dict] = []
+
+    async def update_ssid(self, ssid_id, config):
+        from app.adapters.base import AdapterResult
+
+        self.updates.append(dict(config))
+        return AdapterResult.ok({"id": ssid_id})
+
+
+def _stored_wifi(**overrides):
+    from app.modules.network.models import WifiNetwork
+
+    values = {
+        "id": uuid4(),
+        "site_id": uuid4(),
+        "controller_id": uuid4(),
+        "external_id": "ssid-1",
+        "ssid": "net",
+        "security": "open",
+        "band": "both",
+        "hidden": False,
+        "enabled": True,
+        "vlan_id": None,
+        "client_isolation": False,
+        "band_steering": False,
+        "fast_roaming": False,
+        "rate_limit_enabled": False,
+        "rate_limit_up": None,
+        "rate_limit_down": None,
+        "wifi_metadata": {},
+    }
+    values.update(overrides)
+    return WifiNetwork(**values)
+
+
+def _patch_session(wifi):
+    ctrl = SimpleNamespace(id=wifi.controller_id)
+    session = MagicMock()
+    session.execute = AsyncMock(
+        return_value=MagicMock(
+            scalar_one_or_none=MagicMock(side_effect=[wifi, ctrl]),
+            first=MagicMock(return_value=(wifi.controller_id,)),
+        )
+    )
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    return session
+
+
+async def _patch_wifi(monkeypatch, wifi, adapter, **fields):
+    monkeypatch.setattr(net, "_get_adapter_for_controller", AsyncMock(return_value=adapter))
+    monkeypatch.setattr(net, "_verify_site_grant", MagicMock())
+    # The fake session answers every read with a record; the rename check (R9) is not
+    # what these tests are about.
+    monkeypatch.setattr(net, "_refuse_a_second_ssid", AsyncMock())
+    _no_chokepoint(monkeypatch, net)
+    session = _patch_session(wifi)
+    out = await net.update_wifi(
+        str(wifi.id), net.WifiNetworkUpdate(**fields), session, _unrestricted_user(uuid4())
+    )
+    return out, session
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_a_patch_of_enabled_is_refused_before_saving(monkeypatch, enabled):
+    """The PATCH saved ``enabled`` and pushed an update without it: the SSID kept
+    broadcasting while FreeSDN answered controller_synced: true (D2 review). The
+    controller turns an SSID on or off per access point (6.3), so a change of it is
+    refused before anything is saved, not saved and refused after."""
+    wifi = _stored_wifi(enabled=not enabled)
+    adapter = _RecordingAdapter()
+
+    with pytest.raises(HTTPException) as exc:
+        await _patch_wifi(monkeypatch, wifi, adapter, enabled=enabled)
+
+    assert exc.value.status_code == 422 and "per access point" in exc.value.detail
+    assert wifi.enabled is not enabled and adapter.updates == []
+
+
+async def test_a_stale_enabled_does_not_block_a_rename(monkeypatch):
+    """``enabled`` is not sent, so an SSID FreeSDN holds as off (saved before) is still
+    renamed; a sent one was refused by the controller after the save."""
+    wifi = _stored_wifi(enabled=False)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed")
+
+    assert adapter.updates and "enable" not in adapter.updates[0]
+    assert out.controller_synced is True and wifi.ssid == "renamed"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"client_isolation": True}, {"ssid": "renamed"}, {"enabled": False}],
+    ids=lambda c: next(iter(c)),
+)
+async def test_a_site_with_several_controllers_answers_its_refusal_before_saving(
+    monkeypatch, change
+):
+    """Any PATCH, a rename too, answers the 409 before it saves."""
+    wifi = _stored_wifi(controller_id=None)
+    adapter = _RecordingAdapter()
+    monkeypatch.setattr(
+        net,
+        "_site_controller",
+        AsyncMock(side_effect=net.ControllerRefusedError(409, "This site has 2 controllers")),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await _patch_wifi(monkeypatch, wifi, adapter, **change)
+
+    assert exc.value.status_code == 409 and "2 controllers" in exc.value.detail
+    assert (wifi.ssid, wifi.enabled, wifi.client_isolation) == ("net", True, False)
+    assert adapter.updates == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"client_isolation": True},
+        {"band_steering": True},
+        {"fast_roaming": True},
+        {"rate_limit_enabled": True},
+        {"rate_limit_up": 5000},
+        {"rate_limit_down": 5000},
+    ],
+    ids=lambda c: next(iter(c)),
+)
+async def test_a_change_the_controller_cannot_take_is_refused_and_not_saved(monkeypatch, change):
+    wifi = _stored_wifi()
+    adapter = _RecordingAdapter()
+
+    with pytest.raises(HTTPException) as exc:
+        await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed", **change)
+
+    assert exc.value.status_code == 422 and next(iter(change)) in exc.value.detail
+    assert wifi.ssid == "net" and adapter.updates == []
+
+
+async def test_the_edit_form_resending_unchanged_settings_is_not_refused(monkeypatch):
+    wifi = _stored_wifi(client_isolation=True, rate_limit_enabled=True, rate_limit_up=5000)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(
+        monkeypatch,
+        wifi,
+        adapter,
+        ssid="renamed",
+        client_isolation=True,
+        band_steering=False,
+        fast_roaming=False,
+        rate_limit_enabled=True,
+        rate_limit_up=5000,
+        rate_limit_down=None,
+    )
+
+    assert out.controller_synced is True and wifi.ssid == "renamed"
+
+
+async def test_a_wifi_kept_only_in_freesdn_saves_every_setting(monkeypatch):
+    wifi = _stored_wifi(controller_id=None, site_id=None, external_id=None)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, client_isolation=True)
+
+    assert wifi.client_isolation is True and adapter.updates == []
+    assert out.controller_synced is True
+
+
+@pytest.mark.parametrize(
+    ("security", "version"),
+    [
+        ("wpa_personal", 1),
+        ("wpa2_personal", 2),
+        ("wpa_wpa2_personal", 3),
+        ("wpa2_wpa3_personal", 4),
+    ],
+)
+async def test_an_omada_ssid_is_sent_the_key_version_of_its_security(
+    monkeypatch, security, version
+):
+    """Every personal security went out as Omada security 3 with no version, which the
+    controller makes WPA2. The versions are the 6.3 web UI's for a 2.4/5 GHz SSID (lab
+    6.3.0.111), the ones the reader names the same."""
+    wifi = _stored_wifi(security="open")
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(
+        monkeypatch, wifi, adapter, security=security, password="test-key-1"
+    )
+
+    sent = adapter.updates[0]
+    assert sent["pskSetting"] == {"versionPsk": version, "securityKey": "test-key-1"}
+    assert "pmfMode" not in sent  # the client keeps the SSID's own PMF
+    assert out.controller_synced is True
+
+
+@pytest.mark.parametrize(
+    "security", ["wpa3_personal", "wpa2_enterprise", "wpa3_enterprise", "ppsk"]
+)
+async def test_a_security_the_controller_cannot_be_sent_is_refused_and_not_saved(
+    monkeypatch, security
+):
+    """WPA3-only has no recorded form on a 2.4/5 GHz SSID, and an enterprise SSID needs a
+    RADIUS profile FreeSDN does not send (its old value 4 is PPSK on Omada): refused,
+    never made as something weaker."""
+    wifi = _stored_wifi(security="wpa2_personal")
+    adapter = _RecordingAdapter()
+
+    with pytest.raises(HTTPException) as exc:
+        await _patch_wifi(monkeypatch, wifi, adapter, security=security)
+
+    assert exc.value.status_code == 422 and security in exc.value.detail
+    assert wifi.security == "wpa2_personal" and adapter.updates == []
+
+
+@pytest.mark.parametrize("security", ["wpa2_enterprise", "ppsk"])
+async def test_a_rename_of_an_enterprise_ssid_is_refused_before_saving(monkeypatch, security):
+    """Every update sends the SSID's security; one FreeSDN cannot send is refused before
+    the rename is saved, not after. A PPSK SSID too (SORT row 60): the
+    edit form sends its ppsk back unchanged, and it is never sent as another mode."""
+    wifi = _stored_wifi(security=security)
+    adapter = _RecordingAdapter()
+
+    with pytest.raises(HTTPException) as exc:
+        await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed")
+
+    assert exc.value.status_code == 422
+    assert wifi.ssid == "net" and adapter.updates == []
+
+
+async def test_a_change_to_a_personal_security_without_a_key_is_refused(monkeypatch):
+    """An open SSID has no key on the controller, which refuses a key version alone:
+    the change was saved and refused after."""
+    wifi = _stored_wifi(security="open")
+    adapter = _RecordingAdapter()
+
+    with pytest.raises(HTTPException) as exc:
+        await _patch_wifi(monkeypatch, wifi, adapter, security="wpa2_wpa3_personal")
+
+    assert exc.value.status_code == 422 and "needs a password" in exc.value.detail
+    assert wifi.security == "open" and adapter.updates == []
+
+
+async def test_a_personal_ssid_changes_its_wpa_version_with_the_key_it_has(monkeypatch):
+    wifi = _stored_wifi(security="wpa2_personal")
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, security="wpa2_wpa3_personal")
+
+    assert adapter.updates[0]["pskSetting"] == {"versionPsk": 4}
+    assert out.controller_synced is True
+
+
+async def test_a_wifi_kept_only_in_freesdn_takes_any_security(monkeypatch):
+    wifi = _stored_wifi(security="wpa2_personal", controller_id=None)
+    adapter = _RecordingAdapter()
+    monkeypatch.setattr(net, "_site_controller", AsyncMock(return_value=None))
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, security="wpa3_personal")
+
+    assert wifi.security == "wpa3_personal" and adapter.updates == []
+    assert out.controller_synced is True
+
+
+async def _create_wifi(monkeypatch, *, goes_to_a_controller=True, **fields):
+    monkeypatch.setattr(net, "_verify_site_grant", MagicMock())
+    monkeypatch.setattr(
+        net, "_wifi_goes_to_a_controller", AsyncMock(return_value=goes_to_a_controller)
+    )
+    push = AsyncMock(return_value={"controller_synced": True, "controller_warning": None})
+    monkeypatch.setattr(net, "_push_wifi_to_controller", push)
+    monkeypatch.setattr(net, "_refuse_a_second_ssid", AsyncMock(), raising=False)
+    session = MagicMock()
+    session.execute = AsyncMock(
+        return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=uuid4()))
+    )
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    data = net.WifiNetworkCreate(site_id=str(uuid4()), ssid="net", **fields)
+    out = await net.create_wifi(data, session, _unrestricted_user(uuid4()))
+    return out, session, push
+
+
+@pytest.mark.parametrize(
+    ("fields", "why"),
+    [
+        ({"security": "wpa3_personal"}, "6 GHz"),
+        ({"security": "wpa2_enterprise"}, "RADIUS"),
+        ({"security": "ppsk"}, "a key for each client"),
+        ({"security": "wpa2_wpa3_personal"}, "needs a password"),
+        ({"enabled": False, "password": "test-key-1"}, "turned off"),
+    ],
+    ids=["wpa3", "enterprise", "ppsk", "no-key", "off"],
+)
+async def test_a_new_ssid_the_controller_cannot_be_sent_is_refused_before_saving(
+    monkeypatch, fields, why
+):
+    """A create saved the row first and answered a sync warning; an
+    SSID made off was made on, as the create never sent it."""
+    with pytest.raises(HTTPException) as exc:
+        await _create_wifi(monkeypatch, **fields)
+
+    assert exc.value.status_code == 422 and why in exc.value.detail
+
+
+async def test_a_new_ssid_is_saved_and_pushed_when_the_controller_can_take_it(monkeypatch):
+    out, session, push = await _create_wifi(
+        monkeypatch, security="wpa2_wpa3_personal", password="test-key-1"
+    )
+
+    session.commit.assert_awaited()
+    push.assert_awaited()
+    assert out.controller_synced is True
+
+
+async def test_a_new_ssid_kept_only_in_freesdn_is_saved_as_asked(monkeypatch):
+    out, session, push = await _create_wifi(
+        monkeypatch, goes_to_a_controller=False, security="wpa3_personal", enabled=False
+    )
+
+    session.commit.assert_awaited()
+    assert out.security == "wpa3_personal" and out.enabled is False
+
+
+async def test_a_push_of_a_security_the_controller_cannot_take_is_refused():
+    with pytest.raises(net.ControllerRefusedError) as exc:
+        net._omada_key_settings("wpa3_personal", "test-key-1")
+
+    assert exc.value.status_code == 422
+
+
+def test_every_key_version_sent_reads_back_as_the_same_security():
+    from app.adapters.omada.adapter import OmadaAdapter
+
+    for security, version in net._OMADA_KEY_VERSIONS.items():
+        row = {"id": "s", "name": "n", "security": 3, "pskSetting": {"versionPsk": version}}
+        assert OmadaAdapter._normalize_ssid(row).security == security
+
+
+class _RefusingToggleAdapter(_FakeAdapter):
+    async def toggle_ssid(self, ssid_id, enabled):
+        from app.adapters.base import AdapterResult
+
+        return AdapterResult.fail("This controller does not turn an SSID on or off")
+
+
+async def test_a_refused_toggle_keeps_the_ssids_state(monkeypatch):
+    """A refused toggle was saved anyway: FreeSDN showed the SSID off while it kept
+    broadcasting."""
+    wifi = _stored_wifi(enabled=True)
+    monkeypatch.setattr(
+        net, "_get_adapter_for_controller", AsyncMock(return_value=_RefusingToggleAdapter())
+    )
+    monkeypatch.setattr(net, "_verify_site_grant", MagicMock())
+    _no_chokepoint(monkeypatch, net)
+    session = _patch_session(wifi)
+
+    out = await net.toggle_wifi(
+        str(wifi.id), net.WifiToggleIn(enabled=False), session, _unrestricted_user(uuid4())
+    )
+
+    assert out.controller_synced is False and "does not turn" in out.controller_warning
+    assert wifi.enabled is True and out.enabled is True
+    session.commit.assert_not_awaited()

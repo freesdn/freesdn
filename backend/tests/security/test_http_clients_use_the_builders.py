@@ -21,9 +21,16 @@ APP = Path(__file__).resolve().parents[2] / "app"
 ALLOWED: dict[str, str] = {
     "core/http_client.py::build_async_client": "the builder itself",
     "core/http_client.py::build_aiohttp_session": "the builder itself",
-    "modules/cameras/api.py::_ensure_go2rtc_stream": (
+    "modules/cameras/restream.py::register": (
         "go2rtc is FreeSDN's own sidecar on the compose network (GO2RTC_URL), not a "
         "device; the overlay proxy cannot reach it. Bounded by a 10s timeout."
+    ),
+    "modules/cameras/restream.py::remove": (
+        "the same go2rtc sidecar, dropping a stream it holds; bounded by a 5s timeout."
+    ),
+    "modules/cameras/restream.py::read_once": (
+        "the same go2rtc sidecar, switching a recorded window's source once it has "
+        "connected; 5s per request, the polling ends at its `wait` deadline."
     ),
     "modules/cameras/api.py::_proxy": (
         "live_stream_mp4's relay from the same go2rtc sidecar; 15s connect, 30s "

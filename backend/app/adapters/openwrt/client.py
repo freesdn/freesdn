@@ -28,31 +28,100 @@ import asyncio
 import contextlib
 import gzip
 import io
+import json
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
-from app.adapters.apply_context import in_apply_window
+from app.adapters.apply_context import (
+    count_device_read,
+    count_device_write,
+    in_apply_window,
+)
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
+    AdapterError,
+    AdapterOutcomeUnknownError,
     AdapterTimeoutError,
+    AdapterUnreadableWriteError,
 )
 from app.adapters.http_utils import CircuitBreaker
 from app.core.http_client import build_async_client
+from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
+
+
+#: A UCI section's name as OpenWrt writes it (``uci_validate_name``).
+_UCI_NAME = re.compile(r"[A-Za-z0-9_]+")
+#: A UCI section's type as OpenWrt writes it (``uci_validate_type``): printable ASCII
+#: without a space; ``bridge-vlan`` and ``wifi-iface`` are types, and a network read
+#: with one was refused whole.
+_UCI_TYPE = re.compile(r"[!-~]+")
+
+
+def _uci_section_read(name: Any, section: Any) -> bool:
+    """Whether a section of a ``uci.get`` answer is one OpenWrt wrote: named as UCI
+    names a section, an object naming its type the same way, each option text or a
+    list of texts (the ``.``-named fields are UCI's). One with an empty type (or none
+    to speak of) was passed over by a reader of a type, and a DHCP removal found its
+    scope absent."""
+    kind = section.get(".type") if isinstance(section, dict) else None
+    return (
+        isinstance(name, str)
+        and _UCI_NAME.fullmatch(name) is not None
+        and isinstance(kind, str)
+        and _UCI_TYPE.fullmatch(kind) is not None
+        and all(
+            isinstance(value, str)
+            or (isinstance(value, list) and all(isinstance(item, str) for item in value))
+            for key, value in section.items()
+            if not (isinstance(key, str) and key.startswith("."))
+        )
+    )
+
+
+def _uci_read(
+    answer: dict[str, Any], config: str, option: str | None, *, whole: bool = False
+) -> dict[str, Any]:
+    """A ``uci.get`` answer that holds what it read: ``{"values": {...}}`` for a
+        configuration or a section (an empty one answers ``{"values": {}}``), ``{"value":
+        ...}`` for an option. A status alone (``[0]``) or ``{"values": null}`` read nothing,
+        and was taken for an empty configuration: a DHCP removal found no scope and reported
+        it already gone while it stayed configured. A
+        configuration's (``whole``) sections are each one OpenWrt wrote: one it did not
+        (``{"dhcp_vlan40": null}``) was passed over, and the removal found its scope absent
+    ."""
+    if option is None:
+        values = answer.get("values")
+        held = isinstance(values, dict) and (
+            not whole or all(_uci_section_read(name, section) for name, section in values.items())
+        )
+    else:
+        held = isinstance(answer.get("value"), (str, list))
+    if not held:
+        raise AdapterConnectionError(f"OpenWRT answered uci.get of {config} without what it read")
+    return answer
 
 
 class OpenWRTAPIError(Exception):
     """Error returned by OpenWRT ubus RPC."""
 
+    #: The client's own error for an answer it read (not an ``AdapterError``): the
+    #: write ledger counts it as the device's refusal.
+    client_error: ClassVar[bool] = True
+
     def __init__(self, message: str, code: int = 0):
         super().__init__(message)
         self.code = code
+
+
+class OpenWRTUnsettledWriteError(OpenWRTAPIError, AdapterOutcomeUnknownError):
+    """A write ubus answered with its TIMEOUT status: it may have been made."""
 
 
 # ── Read-only write gate (parity with omada/opnsense/pfsense/mikrotik/…) ──────
@@ -62,27 +131,40 @@ class OpenWRTAPIError(Exception):
 # REST adapters (which classify by HTTP verb), ubus tunnels BOTH reads and
 # writes over the same ``POST /ubus``, so the gate must classify by the ubus
 # *method verb*. Every read on this client uses a distinct, non-mutating verb
-# (board / info / dump / status / get / changes / list / read / backup /
-# getDHCPLeases / getARPTable / diskfree / process_list / syslog / packagelist /
-# *_count …), so a mutating-verb denylist catches every write wrapper
-# (system.reboot|halt, network.restart, uci.add|set|delete|commit|revert,
-# service.restart, rc.exec) and never a read. Any NEW mutating RPC verb MUST be
-# added here.
+# (board / info / dump / get / changes / list / read / getDHCPLeases /
+# getMountPoints / getProcessList / packagelist …), so a mutating-verb denylist
+# catches every write wrapper (system.reboot, network.restart,
+# uci.add|set|delete|commit|revert, rc.init) and never a read. The list also
+# holds the other mutating verbs OpenWrt 25.12's ubus objects offer (uci.apply|
+# rollback, network.interface.up|down|renew, service.signal, ...), so a future
+# wrapper around one of them is refused until someone decides otherwise. Any NEW
+# mutating RPC verb MUST be added here. ``file.exec`` is a write except for the
+# fixed read-only commands in ``_is_read_only_exec``.
 _UBUS_WRITE_METHODS: frozenset[str] = frozenset(
     {
         "reboot",
         "halt",
         "poweroff",
         "shutdown",
+        "sysupgrade",
         "restart",
         "reload",
+        "reload_config",
         "start",
         "stop",
+        "init",
+        "signal",
+        "up",
+        "down",
+        "renew",
         "add",
         "set",
         "delete",
         "commit",
         "revert",
+        "apply",
+        "confirm",
+        "rollback",
         "rename",
         "order",
         "exec",
@@ -93,6 +175,66 @@ _UBUS_WRITE_METHODS: frozenset[str] = frozenset(
         "update",
     }
 )
+
+# A diagnostic target as it reaches ``ping`` / ``traceroute`` / ``nslookup``: a
+# host name or an IPv4/IPv6 address. Never a leading "-", which those tools would
+# read as an option (rpcd passes ``params`` as argv, so there is no shell).
+_DIAG_TARGET_RE = re.compile(r"[A-Za-z0-9._:][A-Za-z0-9._:-]{0,252}")
+
+# The commands FreeSDN runs through rpcd ``file exec`` for its reads, with the
+# exact arguments (the binaries LuCI's own ACLs grant). They read state or send a
+# probe; none changes the device, so they pass the read-only gate. Any other
+# ``file exec`` is a write.
+_ARP_COMMAND = ("/sbin/ip", ["-4", "neigh", "show"])
+_NDP_COMMAND = ("/sbin/ip", ["-6", "neigh", "show"])
+_SYSLOG_COMMAND = "/usr/libexec/syslog-wrapper"
+_PING_COMMAND = "/bin/ping"
+_TRACEROUTE_COMMAND = "/bin/traceroute"
+_TRACEROUTE_ARGS = ["-n", "-m", "10", "-w", "1", "-q", "1"]
+_NSLOOKUP_COMMAND = "/usr/bin/nslookup"
+#: The running ruleset as LuCI's firewall status page reads it (terse: no set
+#: elements); FreeSDN reads fw4's table handle from it after a firewall restart.
+_FW4_RULESET_COMMAND = ("/usr/sbin/nft", ["--terse", "--json", "list", "ruleset"])
+_MAX_PING_COUNT = 10
+
+
+def is_diagnostic_target(value: str) -> bool:
+    """True for a host name or address that is safe to hand to a diagnostic tool."""
+    return isinstance(value, str) and _DIAG_TARGET_RE.fullmatch(value) is not None
+
+
+def _ping_args(target: str, count: int) -> list[str]:
+    return ["-c", str(count), "-W", "1", target]
+
+
+def _is_read_only_exec(params: dict[str, Any] | None) -> bool:
+    """True when a ``file exec`` call is one of the fixed read-only commands."""
+    if not isinstance(params, dict) or set(params) - {"command", "params"}:
+        return False  # no ``env``, nothing extra
+    command = params.get("command")
+    args = params.get("params") or []
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return False
+    if (command, args) in (_ARP_COMMAND, _NDP_COMMAND, _FW4_RULESET_COMMAND):
+        return True
+    if command == _SYSLOG_COMMAND:
+        return args == []
+    if command == _NSLOOKUP_COMMAND:
+        return len(args) == 1 and is_diagnostic_target(args[0])
+    if command == _TRACEROUTE_COMMAND:
+        return (
+            len(args) == len(_TRACEROUTE_ARGS) + 1
+            and args[:-1] == _TRACEROUTE_ARGS
+            and is_diagnostic_target(args[-1])
+        )
+    if command == _PING_COMMAND and len(args) == 5 and is_diagnostic_target(args[-1]):
+        count = args[1]
+        return (
+            count.isdigit()
+            and 1 <= int(count) <= _MAX_PING_COUNT
+            and args == _ping_args(args[-1], int(count))
+        )
+    return False
 
 
 def _is_adapter_read_only() -> bool:
@@ -112,6 +254,13 @@ def _is_ubus_write(method: str) -> bool:
     return method.lower() in _UBUS_WRITE_METHODS
 
 
+def _is_ubus_call_write(path: str, method: str, params: dict[str, Any] | None) -> bool:
+    """``_is_ubus_write``, except the fixed read-only ``file exec`` commands."""
+    if path == "file" and method == "exec" and _is_read_only_exec(params):
+        return False
+    return _is_ubus_write(method)
+
+
 # ubus RPC error codes
 _UBUS_ERRORS = {
     0: "OK",
@@ -122,7 +271,68 @@ _UBUS_ERRORS = {
     5: "NO_DATA",
     6: "PERMISSION_DENIED",
     7: "TIMEOUT",
+    8: "NOT_SUPPORTED",
+    9: "UNKNOWN_ERROR",
+    10: "CONNECTION_FAILED",
+    11: "NO_MEMORY",
+    12: "PARSE_ERROR",
+    13: "SYSTEM_ERROR",
 }
+
+# The ubus statuses that say a call was not run. Any other (a timeout, an unknown
+# or system error, no memory) may come after the call made its change.
+_UBUS_REFUSALS = frozenset({1, 2, 3, 4, 5, 6, 8, 12})
+
+# uhttpd's JSON-RPC errors for a call it did not run: parse error, invalid request,
+# method not found, invalid parameters, object not found, session not found,
+# access denied. An internal error (-32603) or a ubus timeout (-32003) may come
+# after the call ran.
+_RPC_REFUSALS = frozenset({-32700, -32600, -32601, -32602, -32000, -32001, -32002})
+
+
+def _reply_is_to(reply: dict[str, Any], rpc_id: int) -> bool:
+    """Whether a JSON-RPC reply answers the call numbered ``rpc_id``: its id is that
+    number, or it names none, or it is a null id on an error alone (the JSON-RPC answer
+    to a request whose id could not be read, which was not run)."""
+    if "id" not in reply:
+        return True
+    said = reply["id"]
+    if said is None:
+        return reply.get("error") is not None and reply.get("result") is None
+    return type(said) is int and said == rpc_id  # noqa: E721 - true or 12.0 is no id
+
+
+def _reply_disagrees(response: httpx.Response, rpc_id: int) -> bool:
+    """Whether a write's HTTP 4xx carries a JSON-RPC reply that does not refuse it:
+    a ubus status that made or may have made the change, a JSON-RPC error that is not
+    a refusal, both a result and an error, a refusal of another shape than ubus gives
+    (``[6]``, an error object with its code), or the reply to another call. A body
+    that is no JSON-RPC reply says nothing, and the HTTP status stands; one too large
+    to read may say anything (it was taken as agreeing, as
+    were ``{"id": 11, "result": null}`` for call 12 and ``{"result": [6, {}, 0]}``)."""
+    if len(response.content) > _MAX_OPENWRT_RESPONSE_BYTES:
+        return True
+    try:
+        reply = response.json()
+    except ValueError:
+        return False
+    if not isinstance(reply, dict):
+        return False
+    if "id" in reply and not _reply_is_to(reply, rpc_id):
+        return True
+    result, error = reply.get("result"), reply.get("error")
+    if result is None and error is None:
+        return False
+    if result is not None and error is not None:
+        return True
+    if error is not None:
+        code = error.get("code") if isinstance(error, dict) else None
+        return not (type(code) is int and code in _RPC_REFUSALS)  # noqa: E721
+    # ubus refuses with its status alone: a status next to data is no refusal.
+    if not (isinstance(result, list) and len(result) == 1 and type(result[0]) is int):  # noqa: E721
+        return True
+    return result[0] not in _UBUS_REFUSALS
+
 
 # Maximum size of any single ubus response. Bounded so a runaway
 # ``uci_get_all`` on a complex deployment (50+ VLANs × DHCP rules +
@@ -149,6 +359,22 @@ def _validate_backup_gzip(data: bytes) -> None:
                 raise ValueError(_BACKUP_DOWNLOAD_ERROR)
     if not total:
         raise ValueError(_BACKUP_DOWNLOAD_ERROR)
+
+
+def _permission_denied(path: str, method: str, params: dict[str, Any] | None) -> str:
+    """rpcd's refusal names no reason. For a UCI call it is nearly always the
+    configuration file: rpcd checks the ACL's ``uci`` list apart from the call, and a
+    ``root`` login gets only the files an installed LuCI app grants, so with OpenVPN
+    installed and no luci-app-openvpn every OpenVPN read was refused as
+    "permission denied: uci.get" (the lab OpenWrt, 2026-12-09)."""
+    config = (params or {}).get("config") if path == "uci" else None
+    if not isinstance(config, str) or not config:
+        return f"OpenWRT permission denied: {path}.{method}"
+    return (
+        f"OpenWRT permission denied: {path}.{method} on the '{config}' configuration: "
+        "the login's rpcd ACL does not list it (add it to the uci lists of FreeSDN's "
+        "rpcd ACL file, as in FreeSDN's OpenWrt adapter docs)"
+    )
 
 
 class OpenWRTClient:
@@ -194,13 +420,16 @@ class OpenWRTClient:
         self.timeout = timeout
 
         scheme = "https" if verify_ssl or port == 443 else "http"
-        self.base_url = f"{scheme}://{host}:{port}"
+        self.base_url = f"{scheme}://{url_host(host)}:{port}"
 
         self._session_id: str = "00000000000000000000000000000000"
         self._session_time: float = 0.0
         self._rpc_id: int = 0
         self._client: httpx.AsyncClient | None = None
         self._breaker = CircuitBreaker(failure_threshold=5, reset_timeout=60.0)
+        #: The comments of fw4's rules as the last :meth:`get_fw4_table_handle` read
+        #: them (``!fw4: <name>``), None when that read failed.
+        self.last_fw4_rule_comments: frozenset[str] | None = None
 
     # ── Connection lifecycle ─────────────────────────────────────────────
 
@@ -243,13 +472,20 @@ class OpenWRTClient:
     # ── Authentication ───────────────────────────────────────────────────
 
     async def _login(self) -> None:
-        """Obtain a ubus session token."""
+        """Obtain a ubus session token.
+
+        A login changes nothing on the router: one that fails inside a staged apply
+        that has sent no write is marked as such (``count_device_read``). Its timeout
+        left the change unknown though every write goes through ``call`` and none had
+        left (SORT row 106)."""
         try:
-            result = await self._raw_call(
-                "session",
-                "login",
-                {"username": self.username, "password": self.password},
-                session="00000000000000000000000000000000",
+            result = await count_device_read(
+                self._raw_call(
+                    "session",
+                    "login",
+                    {"username": self.username, "password": self.password},
+                    session="00000000000000000000000000000000",
+                )
             )
             sid = result.get("ubus_rpc_session", "")
             if not sid or sid == "00000000000000000000000000000000":
@@ -296,6 +532,9 @@ class OpenWRTClient:
         session: str | None = None,
     ) -> dict[str, Any]:
         """Send a single ubus JSON-RPC call and return the result dict."""
+        # A write answered with a server error, a body that is not JSON-RPC, or
+        # ubus's TIMEOUT status may have been made: those are not refusals.
+        write = _is_ubus_call_write(path, method, params)
         if not self._client:
             raise AdapterConnectionError("Not connected")
 
@@ -303,9 +542,10 @@ class OpenWRTClient:
             raise AdapterConnectionError("Circuit breaker OPEN — too many recent failures")
 
         self._rpc_id += 1
+        rpc_id = self._rpc_id
         payload = {
             "jsonrpc": "2.0",
-            "id": self._rpc_id,
+            "id": rpc_id,
             "method": "call",
             "params": [
                 session or self._session_id,
@@ -318,6 +558,22 @@ class OpenWRTClient:
         try:
             resp = await self._client.post("/ubus", json=payload)
             resp.raise_for_status()
+            if resp.status_code != 200:
+                # ubus answers a call it ran with 200. A 202 is accepted, not done, and
+                # a 206 part of an answer (``{"result":[0]}`` so answered counted as a
+                # write made): whatever the body says, a write
+                # may still be made, or not, and a read is not a whole answer.
+                self._breaker.record_success()
+                what = {
+                    202: f"accepted {path}.{method} (HTTP 202) without saying it was done",
+                    206: f"answered {path}.{method} with part of its answer (HTTP 206)",
+                }.get(resp.status_code, f"answered {path}.{method} with HTTP {resp.status_code}")
+                if write:
+                    raise OpenWRTUnsettledWriteError(
+                        f"OpenWRT {what}; the change may have been made, check the device",
+                        code=0,
+                    )
+                raise AdapterConnectionError(f"OpenWRT {what}")
             # Response-size guard: UCI
             # exports on multi-SSID / multi-VLAN boxes can hit 50MB+;
             # holding that in memory + parsing JSON blocks the event
@@ -329,18 +585,20 @@ class OpenWRTClient:
             content_length = resp.headers.get("content-length")
             if content_length and int(content_length) > _MAX_OPENWRT_RESPONSE_BYTES:
                 self._breaker.record_failure()
-                raise AdapterConnectionError(
+                raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
                     f"OpenWRT response too large "
                     f"({content_length} bytes > "
                     f"{_MAX_OPENWRT_RESPONSE_BYTES}): {path}.{method}"
+                    + ("; the change may have been made, check the device" if write else "")
                 )
             body_bytes = resp.content
             if len(body_bytes) > _MAX_OPENWRT_RESPONSE_BYTES:
                 self._breaker.record_failure()
-                raise AdapterConnectionError(
+                raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
                     f"OpenWRT response too large "
                     f"({len(body_bytes)} bytes > "
                     f"{_MAX_OPENWRT_RESPONSE_BYTES}): {path}.{method}"
+                    + ("; the change may have been made, check the device" if write else "")
                 )
             data = resp.json()
         except httpx.TimeoutException as exc:
@@ -348,39 +606,132 @@ class OpenWRTClient:
             raise AdapterTimeoutError(f"OpenWRT request timed out: {path}.{method}") from exc
         except httpx.HTTPStatusError as exc:
             self._breaker.record_failure()
-            if exc.response.status_code in (401, 403):
+            refused_as = exc.response.status_code
+            if write and 400 <= refused_as < 500 and _reply_disagrees(exc.response, rpc_id):
+                # Refused by its HTTP status in a reply that does not refuse it (a 403
+                # with ``{"result":[0]}`` was an authentication refusal before the
+                # reply was read): the write may have been
+                # made.
+                raise AdapterUnreadableWriteError(
+                    f"OpenWRT refused {path}.{method} with HTTP {refused_as} in a reply "
+                    "that does not refuse it; the change may have been made, check the "
+                    "device"
+                ) from exc
+            if refused_as in (401, 403):
                 raise AdapterAuthenticationError("OpenWRT authentication failed") from exc
-            raise AdapterConnectionError(
+            unsettled = write and not 400 <= exc.response.status_code < 500
+            raise (AdapterUnreadableWriteError if unsettled else AdapterConnectionError)(
                 f"OpenWRT HTTP {exc.response.status_code}: {path}.{method}"
+                + ("; the change may have been made, check the device" if unsettled else "")
             ) from exc
-        except Exception as exc:
+        except ValueError as exc:
             self._breaker.record_failure()
-            raise AdapterConnectionError(f"OpenWRT request failed: {exc}") from exc
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT request failed: {exc}"
+                + ("; the change may have been made, check the device" if write else "")
+            ) from exc
+        except AdapterError:
+            raise
+        except Exception as exc:
+            # Anything else (a transport failure, a reply that broke the decoder)
+            # came after a write was sent, unless the request never left.
+            self._breaker.record_failure()
+            from app.services.adapter_staging import never_sent
+
+            sent = write and not never_sent(exc)
+            raise (AdapterUnreadableWriteError if sent else AdapterConnectionError)(
+                f"OpenWRT request failed: {exc}"
+                + ("; the change may have been made, check the device" if sent else "")
+            ) from exc
 
         # Parse JSON-RPC response
-        if "error" in data:
-            err = data["error"]
+        if not isinstance(data, dict):
             self._breaker.record_failure()
-            raise OpenWRTAPIError(
-                f"ubus error: {err.get('message', err)}",
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT answered {path}.{method} without a JSON-RPC reply"
+                + ("; the change may have been made, check the device" if write else "")
+            )
+        if not _reply_is_to(data, rpc_id):
+            # The reply names another call (request 12 answered as 11):
+            # what it says, done or refused, is not this call's answer.
+            self._breaker.record_failure()
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT answered {path}.{method} with the reply to another call "
+                f"(id {str(data.get('id'))[:20]!r}, not {rpc_id})"
+                + ("; the change may have been made, check the device" if write else "")
+            )
+        if data.get("error") is not None and data.get("result") is not None:
+            # A reply that carries both a result and an error says two things: a
+            # write so answered may have been made, and a read read nothing (one was
+            # counted a refusal, and a group undid its other members).
+            self._breaker.record_failure()
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT answered {path}.{method} with both a result and an error"
+                + ("; the change may have been made, check the device" if write else "")
+            )
+        if data.get("error") is not None:
+            err = data["error"]
+            if write and not (isinstance(err, dict) and type(err.get("code")) is int):  # noqa: E721
+                # A JSON-RPC error with its code was not run; one without may have.
+                self._breaker.record_failure()
+                raise AdapterUnreadableWriteError(
+                    f"OpenWRT answered {path}.{method} with an unreadable error; "
+                    "the change may have been made, check the device"
+                )
+            err = err if isinstance(err, dict) else {"message": err}
+            self._breaker.record_failure()
+            unsettled = write and err.get("code") not in _RPC_REFUSALS
+            raise (OpenWRTUnsettledWriteError if unsettled else OpenWRTAPIError)(
+                f"ubus error: {err.get('message', err)}"
+                + ("; the change may have been made, check the device" if unsettled else ""),
                 code=err.get("code", 0),
             )
 
         result = data.get("result")
-        if isinstance(result, list):
-            # ubus returns [code, {data}] or [code]
-            code = result[0] if result else 0
-            if code != 0:
-                err_msg = _UBUS_ERRORS.get(code, f"ubus error code {code}")
-                if code == 6:
-                    raise AdapterAuthenticationError(f"OpenWRT permission denied: {path}.{method}")
-                self._breaker.record_failure()
-                raise OpenWRTAPIError(err_msg, code=code)
-            self._breaker.record_success()
-            return result[1] if len(result) > 1 else {}
-
+        if not (
+            isinstance(result, list)
+            and result
+            and type(result[0]) is int  # noqa: E721
+            and (len(result) == 1 or (len(result) == 2 and isinstance(result[1], dict)))
+        ):
+            # ubus answers ``[status]`` or ``[status, {data}]``. A write is made or
+            # refused by its status; without one, either. A read without one, or
+            # with data that is no object, read nothing: ``{"error": null}`` alone or
+            # an empty list was taken as an empty configuration,
+            # and so was ``[0, {}, 7]``, what came after its data unread
+            # .
+            self._breaker.record_failure()
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT answered {path}.{method} without a ubus status"
+                + ("; the change may have been made, check the device" if write else "")
+            )
+        code = result[0]
+        if code != 0 and len(result) == 2:
+            # ubus refuses with its status alone (``[4]``: every refusal the lab box
+            # answered), as the HTTP refusals are read (``_reply_disagrees``). One next
+            # to data is none ubus gives: under HTTP 200, ``[6, {}]`` sent the reload's
+            # fallback restart, and ``[4, {"values": ...}]`` to a delete was taken as
+            # the section already gone. A write so answered
+            # may have been made; a read read nothing.
+            self._breaker.record_failure()
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT answered {path}.{method} with a refusal next to data"
+                + ("; the change may have been made, check the device" if write else "")
+            )
+        if code != 0:
+            err_msg = _UBUS_ERRORS.get(code, f"ubus error code {code}")
+            if code == 6:
+                raise AdapterAuthenticationError(_permission_denied(path, method, params))
+            self._breaker.record_failure()
+            unsettled = write and code not in _UBUS_REFUSALS
+            raise (OpenWRTUnsettledWriteError if unsettled else OpenWRTAPIError)(
+                err_msg
+                + ("; the change may have been made, check the device" if unsettled else ""),
+                code=code,
+            )
         self._breaker.record_success()
-        return result if isinstance(result, dict) else {}
+        answer: dict[str, Any] = result[1] if len(result) > 1 else {}
+        return answer
 
     async def call(
         self,
@@ -388,24 +739,50 @@ class OpenWRTClient:
         method: str,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Authenticated ubus RPC call with automatic session refresh.
+        """``_call_uncounted``, each write counted for the staged apply that sends
+        it (``count_device_write``). Only the write itself is counted: the read-only
+        check and the session renewal come first, as a login that timed out never
+        sent the write (it was counted as a write that may
+        have been made)."""
+        if not _is_ubus_call_write(path, method, params):
+            return await self._call_uncounted(path, method, params)
+        self._refuse_read_only_write(path, method, params)
+        await self._ensure_session()
+        return await count_device_write(self._raw_call(path, method, params))
 
-        Refuses state-mutating ubus calls while read-only mode is engaged,
+    async def _call_uncounted(
+        self,
+        path: str,
+        method: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Authenticated ubus RPC call with automatic session refresh."""
+        self._refuse_read_only_write(path, method, params)
+        await self._ensure_session()
+        return await self._raw_call(path, method, params)
+
+    def _refuse_read_only_write(
+        self, path: str, method: str, params: dict[str, Any] | None
+    ) -> None:
+        """Refuse a state-mutating ubus call while read-only mode is engaged.
+
         UNLESS we are inside an approved staged-apply window opened by
         ``AdapterStagingService.apply_change`` (which already enforced
         ``ADAPTER_READ_ONLY`` + ``force``). No-op when read-only is off, so
         live-write deployments are unaffected. Authentication (``_login`` →
         ``_raw_call``) bypasses this — it is not a device-state write.
         """
-        if _is_ubus_write(method) and _is_adapter_read_only() and not in_apply_window():
+        if (
+            _is_ubus_call_write(path, method, params)
+            and _is_adapter_read_only()
+            and not in_apply_window()
+        ):
             raise OpenWRTAPIError(
                 f"ADAPTER_READ_ONLY is set — OpenWrt write ({path}.{method}) "
                 "refused outside an approved staged apply. Route the change "
                 "through AdapterStagingService (stage → apply), or set "
                 "ADAPTER_READ_ONLY=false to permit direct live writes."
             )
-        await self._ensure_session()
-        return await self._raw_call(path, method, params)
 
     # ═══════════════════════════════════════════════════════════════════════
     # System
@@ -431,12 +808,40 @@ class OpenWRTClient:
         """Dump all network interface status."""
         return await self.call("network.interface", "dump")
 
+    async def get_network_devices(self) -> dict[str, Any]:
+        """Every network device's status by device name: MAC, MTU and counters,
+        which ``network.interface dump`` does not carry."""
+        return await self.call("network.device", "status")
+
     async def get_interface_status(self, iface: str) -> dict[str, Any]:
-        """Status of a single logical interface."""
-        return await self.call(f"network.interface.{iface}", "status")
+        """Status of a single logical interface, from the full dump.
+
+        The per-interface ``network.interface.<name> status`` object is not in
+        LuCI's ACLs, so a non-root rpcd user is refused it; the dump is granted.
+        """
+        dump = await self.get_network_interfaces()
+        for entry in dump.get("interface", []):
+            if isinstance(entry, dict) and entry.get("interface") == iface:
+                return entry
+        raise OpenWRTAPIError(f"Interface {iface!r} not found", code=4)
+
+    async def restart_interface(self, name: str) -> None:
+        """Take a logical interface down and up again, as ``ifup`` does, through
+        netifd's shared ``network.interface`` object (``{"interface": name}``); the
+        per-interface objects are in no ACL of LuCI's."""
+        await self.call("network.interface", "down", {"interface": name})
+        await self.call("network.interface", "up", {"interface": name})
 
     async def reload_network(self) -> dict[str, Any]:
-        """Reload the network service.
+        """Reload the network configuration, as LuCI's apply does.
+
+        ``network reload`` (what ``/etc/init.d/network reload`` calls) applies
+        the changed sections only. This used ``network restart``, which takes
+        every interface down and up again: on the lab OpenWrt 25.12 a static
+        route added this way left lan, wan and wan6 all at uptime 0, and the
+        route was not installed yet when read back. An account whose rpcd ACL
+        grants ``restart`` only (the file the docs gave before 27.01) falls back
+        to it.
 
         Best-effort: the UCI writes preceding this call have already
         been committed to ``/etc/config/*``, so a failed reload still
@@ -450,7 +855,10 @@ class OpenWRTClient:
         503 that suggests the data didn't land.
         """
         try:
-            return await self.call("network", "restart")
+            try:
+                return await self.call("network", "reload")
+            except AdapterAuthenticationError:
+                return await self.call("network", "restart")
         except Exception as exc:
             return {"reload_skipped": True, "reason": str(exc)}
 
@@ -474,11 +882,18 @@ class OpenWRTClient:
             params["option"] = option
         if type:
             params["type"] = type
-        return await self.call("uci", "get", params)
+        return _uci_read(
+            await self.call("uci", "get", params),
+            config,
+            option,
+            whole=not section and not option,
+        )
 
     async def uci_get_all(self, config: str) -> dict[str, Any]:
         """Read entire UCI config file."""
-        return await self.call("uci", "get", {"config": config})
+        return _uci_read(
+            await self.call("uci", "get", {"config": config}), config, None, whole=True
+        )
 
     async def uci_add(
         self,
@@ -501,16 +916,33 @@ class OpenWRTClient:
         section: str,
         values: dict[str, Any],
     ) -> dict[str, Any]:
-        """Set values on an existing UCI config section."""
-        return await self.call(
-            "uci",
-            "set",
-            {
-                "config": config,
-                "section": section,
-                "values": values,
-            },
-        )
+        """Set values on an existing UCI config section.
+
+        An empty list means "no entries": rpcd refuses it in ``uci set``
+        (INVALID_ARGUMENT on the lab OpenWrt 25.12), so deleting the last DNS
+        domain override failed and left it in place. Such an option is deleted
+        instead (an empty string already deletes an option in rpcd).
+        """
+        empty = [k for k, v in values.items() if isinstance(v, list) and not v]
+        rest = {k: v for k, v in values.items() if k not in empty}
+        result: dict[str, Any] = {}
+        if rest or not empty:
+            result = await self.call(
+                "uci",
+                "set",
+                {
+                    "config": config,
+                    "section": section,
+                    "values": rest,
+                },
+            )
+        for option in empty:
+            try:
+                await self.uci_delete(config, section, option)
+            except OpenWRTAPIError as exc:
+                if exc.code != 4:  # NOT_FOUND: the option is already absent
+                    raise
+        return result
 
     async def uci_delete(
         self,
@@ -584,15 +1016,20 @@ class OpenWRTClient:
         sentinel dict on any failure so the calling write reports
         success rather than a misleading 503.
         """
-        # OpenWRT uses /etc/init.d/<name> restart via procd
         try:
-            return await self.call(
-                "rc",
-                "exec",
-                {"name": name, "command": "restart"},
-            )
+            return await self.service_action(name, "restart")
         except Exception as exc:
             return {"reload_skipped": True, "service": name, "reason": str(exc)}
+
+    async def service_action(self, name: str, action: str) -> dict[str, Any]:
+        """Run ``/etc/init.d/<name> <action>`` through rpcd's ``rc init``.
+
+        rpcd has no ``rc exec``: ``rc`` offers ``list`` and ``init {name,
+        action}``, and LuCI's System > Startup page grants ``rc init``.
+        """
+        if action not in ("start", "stop", "restart", "reload", "enable", "disable"):
+            raise ValueError(f"Unsupported service action {action!r}")
+        return await self.call("rc", "init", {"name": name, "action": action})
 
     # ═══════════════════════════════════════════════════════════════════════
     # System utilities
@@ -685,59 +1122,192 @@ class OpenWRTClient:
             self._breaker.record_failure()
             raise AdapterConnectionError(_BACKUP_DOWNLOAD_ERROR) from None
 
+    # The reads below use the ubus calls LuCI itself makes on OpenWrt 24.10/25.12
+    # (``luci`` object, ``file read|exec``, ``log read``), which LuCI's ACLs grant.
+    # The ``luci2.*`` objects older code called do not exist on current releases.
+
     async def get_filesystem_usage(self) -> dict[str, Any]:
-        """Disk/flash usage stats."""
-        try:
-            return await self.call("luci2.system", "diskfree")
-        except OpenWRTAPIError:
-            return {}
+        """Mounted filesystems: ``{"filesystems": [{mount, device, total, used,
+        available, used_percent}]}``, sizes in bytes (``luci getMountPoints``)."""
+        raw = await self.call("luci", "getMountPoints")
+        filesystems = []
+        for row in raw.get("result", []):
+            if not isinstance(row, dict):
+                continue
+            total = _as_int(row.get("size"))
+            free = _as_int(row.get("free"))
+            used = max(total - free, 0)
+            filesystems.append(
+                {
+                    "mount": str(row.get("mount", "")),
+                    "device": str(row.get("device", "")),
+                    "total": total,
+                    "used": used,
+                    "available": _as_int(row.get("avail")),
+                    "used_percent": round(used * 100 / total, 1) if total else 0.0,
+                }
+            )
+        return {"filesystems": filesystems}
 
     async def get_process_list(self) -> dict[str, Any]:
-        """Running process list."""
-        try:
-            return await self.call("luci2.system", "process_list")
-        except OpenWRTAPIError:
-            return {}
+        """Running processes as ``luci getProcessList`` lists them."""
+        raw = await self.call("luci", "getProcessList")
+        rows = raw.get("result", [])
+        return {"processes": [r for r in rows if isinstance(r, dict)]}
 
     # ═══════════════════════════════════════════════════════════════════════
     # Extended system / network
     # ═══════════════════════════════════════════════════════════════════════
 
+    async def exec_command(self, command: str, args: list[str] | None = None) -> dict[str, Any]:
+        """rpcd ``file exec``: ``{"code": int, "stdout": str, "stderr": str}``.
+
+        A write unless it is one of the fixed read-only commands
+        (``_is_read_only_exec``); rpcd passes ``args`` as argv, without a shell.
+        """
+        params: dict[str, Any] = {"command": command}
+        if args:
+            params["params"] = list(args)
+        return await self.call("file", "exec", params)
+
     async def get_system_log(self, lines: int = 100) -> dict[str, Any]:
-        """Read system log entries."""
+        """The last ``lines`` log entries: ``{"log": [{msg, time (ms), priority,
+        ...}]}`` from logd, or ``{"log": "<text>"}`` from the syslog wrapper.
+
+        ``stream`` must be false: logd otherwise answers over a file descriptor,
+        which a JSON-RPC caller never receives.
+        """
         try:
-            return await self.call("log", "read", {"lines": lines})
+            return await self.call("log", "read", {"lines": lines, "stream": False})
         except OpenWRTAPIError:
-            try:
-                return await self.call("luci2.system", "syslog")
-            except OpenWRTAPIError:
-                return {"log": []}
+            out = await self.exec_command(_SYSLOG_COMMAND)
+            return {"log": str(out.get("stdout", ""))}
+
+    async def get_fw4_table_handle(self) -> int | None:
+        """The handle of fw4's nftables table (``inet fw4``), or None when fw4 has no
+        table. Raises when the ruleset cannot be read (an account without the
+        ``nft`` grant, or an answer that is not nft's JSON)."""
+        self.last_fw4_rule_comments = None
+        out = await self.exec_command(*_FW4_RULESET_COMMAND)
+        items = json.loads(str(out.get("stdout") or "")).get("nftables")
+        if not isinstance(items, list):
+            raise ValueError("not an nft ruleset")
+        self.last_fw4_rule_comments = frozenset(
+            rule["comment"]
+            for item in items
+            if isinstance(item, dict)
+            and isinstance(rule := item.get("rule"), dict)
+            and rule.get("family") == "inet"
+            and rule.get("table") == "fw4"
+            and isinstance(rule.get("comment"), str)
+        )
+        for item in items:
+            table = item.get("table") if isinstance(item, dict) else None
+            if (
+                isinstance(table, dict)
+                and table.get("family") == "inet"
+                and table.get("name") == "fw4"
+            ):
+                handle = table.get("handle")
+                return handle if isinstance(handle, int) else None
+        return None
+
+    async def fw4_rule_loaded(self, name: str) -> bool:
+        """Whether fw4's running ruleset holds the rule named ``name``: fw4 writes a
+        named rule with the comment ``!fw4: <name>`` (the lab OpenWrt 25.12's ruleset).
+        Raises when the ruleset cannot be read, as :meth:`get_fw4_table_handle`."""
+        out = await self.exec_command(*_FW4_RULESET_COMMAND)
+        items = json.loads(str(out.get("stdout") or "")).get("nftables")
+        if not isinstance(items, list):
+            raise ValueError("not an nft ruleset")
+        comment = f"!fw4: {name}"
+        for item in items:
+            rule = item.get("rule") if isinstance(item, dict) else None
+            if (
+                isinstance(rule, dict)
+                and rule.get("family") == "inet"
+                and rule.get("table") == "fw4"
+                and rule.get("comment") == comment
+            ):
+                return True
+        return False
 
     async def get_arp_table(self) -> dict[str, Any]:
-        """ARP table entries."""
-        try:
-            return await self.call("luci-rpc", "getARPTable")
-        except OpenWRTAPIError:
-            try:
-                return await self.call("luci2.network", "arp_table")
-            except OpenWRTAPIError:
-                return {"entries": []}
+        """IPv4 neighbours (``ip -4 neigh show``, as LuCI reads them)."""
+        out = await self.exec_command(*_ARP_COMMAND)
+        return {"entries": parse_ip_neigh(str(out.get("stdout", "")))}
+
+    async def get_ndp_table(self) -> dict[str, Any]:
+        """IPv6 neighbours (``ip -6 neigh show``)."""
+        out = await self.exec_command(*_NDP_COMMAND)
+        return {"entries": parse_ip_neigh(str(out.get("stdout", "")))}
 
     async def get_conntrack_count(self) -> dict[str, Any]:
-        """Connection tracking count."""
-        try:
-            return await self.call("luci2.network", "conntrack_count")
-        except OpenWRTAPIError:
-            return {}
+        """Tracked connections and the table limit, from ``/proc`` (``file read``)."""
+        values = {}
+        for key, name in (("count", "nf_conntrack_count"), ("limit", "nf_conntrack_max")):
+            raw = await self.call("file", "read", {"path": f"/proc/sys/net/netfilter/{name}"})
+            values[key] = _as_int(str(raw.get("data", "")).strip())
+        return values
+
+    async def run_ping(self, target: str, count: int = 3) -> dict[str, Any]:
+        """``ping -c <count> -W 1 <target>`` on the device (count 1..10)."""
+        if not is_diagnostic_target(target):
+            raise ValueError("Invalid diagnostic target")
+        count = max(1, min(int(count), _MAX_PING_COUNT))
+        return await self.exec_command(_PING_COMMAND, _ping_args(target, count))
+
+    async def run_traceroute(self, target: str) -> dict[str, Any]:
+        """``traceroute -n -m 10 -w 1 -q 1 <target>`` on the device."""
+        if not is_diagnostic_target(target):
+            raise ValueError("Invalid diagnostic target")
+        return await self.exec_command(_TRACEROUTE_COMMAND, [*_TRACEROUTE_ARGS, target])
+
+    async def run_nslookup(self, name: str) -> dict[str, Any]:
+        """``nslookup <name>`` on the device (its own resolver)."""
+        if not is_diagnostic_target(name):
+            raise ValueError("Invalid diagnostic target")
+        return await self.exec_command(_NSLOOKUP_COMMAND, [name])
 
     async def start_service(self, name: str) -> dict[str, Any]:
         """Start a service by init script name."""
-        return await self.call("rc", "exec", {"name": name, "command": "start"})
+        return await self.service_action(name, "start")
 
     async def stop_service(self, name: str) -> dict[str, Any]:
         """Stop a service by init script name."""
-        return await self.call("rc", "exec", {"name": name, "command": "stop"})
+        return await self.service_action(name, "stop")
 
-    async def halt(self) -> dict[str, Any]:
-        """Shutdown the device."""
-        return await self.call("system", "halt")
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def parse_ip_neigh(text: str) -> list[dict[str, Any]]:
+    """Parse ``ip neigh show`` lines into ``{ipaddr, macaddr, device, state}``.
+
+    ``10.0.0.1 dev br-lan lladdr aa:bb:cc:dd:ee:ff ref 1 used 0/0/0 probes 1
+    REACHABLE``. Entries without a link-layer address (FAILED, INCOMPLETE) are
+    left out: they are lookups in progress, not neighbours.
+    """
+    entries = []
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < 2 or "lladdr" not in words:
+            continue
+        lladdr = words.index("lladdr")
+        if lladdr + 1 >= len(words):
+            continue
+        device = words[words.index("dev") + 1] if "dev" in words[:-1] else ""
+        state = words[-1] if words[-1].isupper() else ""
+        entries.append(
+            {
+                "ipaddr": words[0],
+                "macaddr": words[lladdr + 1].lower(),
+                "device": device,
+                "state": state,
+            }
+        )
+    return entries

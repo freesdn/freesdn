@@ -620,3 +620,41 @@ it.each([
   await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith('manual-result', { force: true }));
   expect(mockApply).not.toHaveBeenCalled();
 });
+
+// 7d2738acb: the backend refuses a newer change to an object while an older one waits; the drawer says so first.
+it('holds a newer change to the same object behind the older one', async () => {
+  mockList.mockResolvedValue([
+    makeChange({ id: 'older', operation: 'update', target_id: '*B2', created_at: new Date(Date.now() - 600_000).toISOString() }),
+    makeChange({ id: 'newer', operation: 'update', target_id: '*B2' }),
+    makeChange({ id: 'other', operation: 'update', target_id: '*C3' }),
+  ]);
+  renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+  const applies = await screen.findAllByRole('button', { name: /apply mikrotik\.firewall\.filter_rule/i });
+  expect(applies.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, false]);
+  expect(screen.getAllByRole('note')).toHaveLength(1);
+  expect(screen.getByRole('note')).toHaveTextContent(/older change to the same object/i);
+});
+
+// A migration whose guest location stayed unverified blocks reviewed changes to that guest; the backend lets a
+// forced discard acknowledge it (discard_change, MIGRATION_FEATURES), but the drawer offered no Resolve for it.
+describe('unverified Proxmox migration', () => {
+  it.each(['proxmox.vm.migrate', 'proxmox.container.migrate'])('offers Resolve for %s and force-discards it', async (feature) => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([makeChange({ id: 'change-m', status: 'applied', feature, operation: 'create',
+      provider_task: { status: 'unknown', id: 'UPID:pve1:fixture', node: 'pve1' } })]);
+    mockDiscard.mockResolvedValue(ok(makeChange({ id: 'change-m', status: 'discarded' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} vendor="proxmox" />);
+    await user.click(await screen.findByRole('button', { name: /mark as resolved/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /mark this change as resolved/i });
+    await user.click(within(dialog).getByRole('button', { name: /^mark as resolved$/i }));
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith('change-m', { force: true }));
+  });
+
+  it('offers no Resolve for a migration still running', async () => {
+    mockList.mockResolvedValue([makeChange({ status: 'applied', feature: 'proxmox.vm.migrate', operation: 'create',
+      provider_task: { status: 'running', id: 'UPID:pve1:fixture', node: 'pve1' } })]);
+    renderWithProviders(<PendingChangesDrawer {...baseProps} vendor="proxmox" />);
+    expect(await screen.findByText('Running on Proxmox')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark as resolved/i })).toBeNull();
+  });
+});

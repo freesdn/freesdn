@@ -218,7 +218,86 @@
         "enable_ssh": false,
         "disable_snat": false,
         "use_exit_node": []
+      },
+      "tailnet": {
+        "backend_state": "NotRunning"
       }
+    },
+    "optional": {
+      "/api/tailscale/status/status": {
+        "error": "Unable to determine Tailscale status, is the service running?"
+      }
+    }
+  },
+  "netbird": {
+    "method": "get_netbird_status",
+    "wire": {
+      "/api/netbird/settings/get": {
+        "settings": {
+          "general": {
+            "enable": "1",
+            "wireguardPort": "51820",
+            "ipmapping": ""
+          },
+          "firewall": {
+            "allowConfig": "1",
+            "blockInboundConnection": "0"
+          },
+          "ssh": {
+            "enable": "0",
+            "enableRoot": "0",
+            "enableSFTP": "0",
+            "enableLocalPortForwarding": "0",
+            "enableRemotePortForwarding": "0",
+            "enableAuth": "1"
+          },
+          "dns": {
+            "enable": "1"
+          },
+          "routing": {
+            "accessLan": "1",
+            "acceptClientRoutes": "0",
+            "acceptServerRoutes": "1"
+          },
+          "postquantum": {
+            "enableRosenpass": "0",
+            "rosenpassPermissive": "0"
+          },
+          "syslog": {
+            "logLevel": {
+              "info": {
+                "value": "Info",
+                "selected": 1
+              },
+              "debug": {
+                "value": "Debug",
+                "selected": 0
+              }
+            }
+          }
+        }
+      },
+      "/api/netbird/service/status": {
+        "status": "running"
+      }
+    },
+    "optional": {
+      "/api/netbird/status/status": []
+    },
+    "expected": {
+      "running": true,
+      "settings": {
+        "enabled": true,
+        "wireguard_port": "51820",
+        "access_lan": true,
+        "accept_client_routes": false,
+        "accept_server_routes": true,
+        "ssh_enabled": false,
+        "dns_enabled": true,
+        "block_inbound": false,
+        "quantum_resistance": false
+      },
+      "mesh": null
     }
   }
 }

@@ -39,6 +39,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+import { pollUntilFinal } from '@/lib/api/liveRead';
 const enc = encodeURIComponent;
 
 type DnsKind = 'static' | 'dynamic';
@@ -122,7 +123,7 @@ export function UniFiDnsTab({
     queryKey: LIST_KEY,
     queryFn: () => fetchDns(controllerId, site, recordKind),
     enabled: isActive && !!controllerId,
-    refetchInterval: 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const stageMut = useMutation({
@@ -209,7 +210,7 @@ export function UniFiDnsTab({
             {t('UniFiDnsTab.description')}
           </p>
         </div>
-        <Button
+        <Button aria-label={t('common:refresh')}
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
@@ -231,7 +232,7 @@ export function UniFiDnsTab({
             value={recordKind}
             onValueChange={(v) => setRecordKind(v as DnsKind)}
           >
-            <SelectTrigger className="w-40 text-sm">
+            <SelectTrigger aria-label={t('UniFiDnsTab.fields.recordKind')} className="w-40 text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -245,7 +246,12 @@ export function UniFiDnsTab({
           </Select>
         </div>
 
-        {/* Stage create form */}
+        {/* Stage create form. Dynamic DNS needs the provider service, its login and password, which this form does
+            not collect; staging refuses it without them (422), so it is set up on the UniFi console. */}
+        {recordKind === 'dynamic' && (
+          <p role="note" className="text-xs text-muted-foreground">{t('UniFiDnsTab.form.dynamicOnConsole')}</p>
+        )}
+        {recordKind === 'static' && (
         <div className="border border-border rounded-lg p-3 space-y-3">
           <Label className="text-sm font-medium">
             {recordKind === 'static'
@@ -293,7 +299,7 @@ export function UniFiDnsTab({
                   setForm((f) => ({ ...f, record_type: v }))
                 }
               >
-                <SelectTrigger className="text-sm">
+                <SelectTrigger aria-label={t('UniFiDnsTab.fields.recordType')} className="text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -320,12 +326,12 @@ export function UniFiDnsTab({
             </Button>
           </div>
         </div>
+        )}
 
         {query.isError && (
           <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiDnsTab.loadError')}{' '}
-            {(query.error as Error)?.message ||
-              t('UniFiDnsTab.unknownError')}
+            {getApiErrorMessage(query.error, t('UniFiDnsTab.unknownError'))}
           </div>
         )}
 
@@ -336,7 +342,7 @@ export function UniFiDnsTab({
           </div>
         ) : records.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
-            {t('UniFiDnsTab.empty')}
+            {t(recordKind === 'static' ? 'UniFiDnsTab.empty' : 'UniFiDnsTab.emptyNoCreate')}
           </div>
         ) : (
           <ul className="space-y-2">
@@ -360,7 +366,7 @@ export function UniFiDnsTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
+                    <Button aria-label={t('common:delete')}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

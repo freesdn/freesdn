@@ -57,7 +57,7 @@
         "description": "添加带有支持 PoE 的交换机的控制器即可在此处查看。设备上报后将显示 PoE 预算和每端口功耗。"
       },
       "card": {
-        "portsSummary": "{{total}} 个 PoE 端口 • {{active}} 个活动",
+        "portsSummary": "{{count}} 个 PoE 端口 • {{active}} 个活动",
         "powerUsage": "功率使用",
         "active": "活动",
         "disabled": "已禁用",
@@ -67,7 +67,8 @@
       }
     },
     "ports": {
-      "searchPlaceholder": "搜索端口...",
+      "searchPlaceholder": "搜索端口…",
+      "itemName": "端口",
       "allDevicesPlaceholder": "所有设备",
       "allDevices": "所有设备",
       "bulk": {
@@ -172,7 +173,7 @@
       "devicePlaceholder": "选择交换机",
       "ports": "端口",
       "portsSelectDeviceFirst": "请先选择交换机以选择端口",
-      "portsLoading": "正在加载端口...",
+      "portsLoading": "正在加载端口…",
       "portsEmpty": "此交换机上未找到 PoE 端口",
       "portsRequired": "请至少选择一个端口，此计划才能生效",
       "action": "操作",

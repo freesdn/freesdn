@@ -5,8 +5,9 @@ FreeSDN — Gateway MikroTik DNS service
 ========================================
 
 Read-and-stage for RouterOS DNS: the singleton ``/ip/dns`` settings
-object (servers, allow-remote-requests, cache size), static A/AAAA
-records, and the DNS resolver cache (read-only). Mirrors the shape
+object (servers, allow-remote-requests, cache size), static records
+(A, AAAA, CNAME, TXT and the other RouterOS types), and the DNS resolver
+cache (read-only). Mirrors the shape
 of the OPNsense / pfSense gateway services.
 
 - Reads run live against the controller.
@@ -32,6 +33,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 
 # (feature, operation) → bound MikroTik client method name. The
 # applier reads this to dispatch by shape.
@@ -47,11 +49,38 @@ _APPLY: dict[tuple[str, str], str] = {
     ("mikrotik.dns.static", "delete"): "delete_dns_static_entry",
 }
 
+# The field that carries a static record's value, by RouterOS record type (no
+# type means A). The DNS tab offers these four; until 27.01 every create needed
+# an ``address``, so a CNAME or TXT record from the tab was always refused.
+# Other types (FWD, MX, NS, SRV, NXDOMAIN) are left to RouterOS to check.
+RECORD_VALUE_FIELD: dict[str, str] = {
+    "A": "address",
+    "AAAA": "address",
+    "CNAME": "cname",
+    "TXT": "text",
+}
+
 
 class GatewayMikrotikDNSService(GatewayServiceBase):
     """Live reads + staged writes for RouterOS DNS config."""
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
+    STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse an edit emptying a field RouterOS cannot clear (adapter_mikrotik_clears)."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        refuse_emptied_fields(feature, operation, payload, staged=True)
+        return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -118,6 +147,8 @@ class GatewayMikrotikDNSService(GatewayServiceBase):
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
             payload = c.payload or {}
+            # A change staged before the stage-time check (adapter_mikrotik_clears).
+            refuse_emptied_fields(c.feature, c.operation, payload, staged=False)
             target_id = c.target_id
 
             method_name = _APPLY.get((c.feature, c.operation))
@@ -159,12 +190,18 @@ class GatewayMikrotikDNSService(GatewayServiceBase):
             if c.feature == "mikrotik.dns.static":
                 if c.operation == "create":
                     name = payload.get("name")
-                    address = payload.get("address")
-                    if not (name and address):
+                    record_type = str(payload.get("type") or "A").upper()
+                    value_field = RECORD_VALUE_FIELD.get(record_type)
+                    if not name or (value_field and not payload.get(value_field)):
                         raise HTTPException(
                             400,
-                            detail=("dns.static create requires payload {name, address}"),
+                            detail=(
+                                f"dns.static create of a {record_type} record requires "
+                                f"payload {{name, {value_field or 'type'}}}; nothing was "
+                                "written"
+                            ),
                         )
+                    address = payload.get("address") or None
                     # Drop ``force`` from the spread — applier
                     # already passes force=True explicitly; a
                     # ``force`` key in the staged payload would

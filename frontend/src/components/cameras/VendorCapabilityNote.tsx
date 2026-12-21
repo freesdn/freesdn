@@ -24,8 +24,8 @@ export function VendorCapabilityNote({ vendor, feature, className }: VendorCapab
   const { t } = useTranslation('common');
   if (isNativeVendor(vendor)) return null;
   return (
-    <Alert className={cn('border-amber-500/40 bg-amber-500/5', className)}>
-      <Info className="h-4 w-4 text-amber-500" />
+    <Alert className={cn('border-warning/40 bg-warning/5', className)}>
+      <Info className="h-4 w-4 text-warning" />
       <AlertDescription className="text-xs text-muted-foreground">
         {t(`vendorSupport.notes.${feature}`)}
       </AlertDescription>

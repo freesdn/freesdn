@@ -265,6 +265,34 @@ async def get_organization(
     )
 
 
+# Written by setup, never by a settings edit (the setup wizard's
+# double-finalization guard reads setup_completed).
+_SERVER_OWNED_SETTINGS = frozenset({"setup_completed", "setup_completed_at"})
+
+
+def _merged_settings(
+    current: dict[str, Any] | None, incoming: dict[str, Any], *, may_set_tier: bool
+) -> dict[str, Any]:
+    """A settings PATCH merges into the organization's settings.
+
+    A key sent as null is removed (JSON merge patch). The whole object used to
+    be replaced, so every edit from the Organizations page, which sends only
+    the fields it shows, dropped setup_completed and, for a super admin, the
+    tier. ``tier`` drives the quotas (_check_quota reads settings["tier"]): only
+    a super admin may change it, so a tier=unlimited PATCH cannot defeat them.
+    Server-owned keys are never taken from the request.
+    """
+    merged = dict(current or {})
+    for key, value in incoming.items():
+        if key in _SERVER_OWNED_SETTINGS or (key == "tier" and not may_set_tier):
+            continue
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    return merged
+
+
 @router.patch("/{org_id}", response_model=OrganizationResponse)
 async def update_organization(
     org_id: UUID,
@@ -333,21 +361,14 @@ async def update_organization(
         else:
             switching = True
 
-    # SECURITY: strip setup_completed from settings to prevent re-opening wizard
-    if "settings" in update_data and isinstance(update_data.get("settings"), dict):
-        update_data["settings"].pop("setup_completed", None)
-        update_data["settings"].pop("setup_completed_at", None)
-        # SECURITY: `tier` is the subscription tier that drives
-        # every resource/seat quota (_check_quota reads settings["tier"]). It is
-        # a privileged/billing field — only super_admin may change it. For any
-        # other caller, drop the incoming value AND re-inject the org's current
-        # tier, so a settings PATCH can neither escalate it (tier=unlimited to
-        # defeat quotas) nor accidentally drop it (wholesale settings replace).
-        if not is_super:
-            update_data["settings"].pop("tier", None)
-            existing_tier = (org.settings or {}).get("tier")
-            if existing_tier is not None:
-                update_data["settings"]["tier"] = existing_tier
+    # Settings merge into what the organization has (see _merged_settings).
+    if "settings" in update_data:
+        if isinstance(update_data["settings"], dict):
+            update_data["settings"] = _merged_settings(
+                org.settings, update_data["settings"], may_set_tier=is_super
+            )
+        else:
+            update_data.pop("settings")
 
     for field, value in update_data.items():
         if field in _BLOCKED_ORG_FIELDS:

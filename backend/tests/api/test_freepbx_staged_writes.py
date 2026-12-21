@@ -15,6 +15,7 @@ Two layers, both fast + offline:
 No DB or network: the applier's controller/client resolution is monkeypatched
 to a recording fake adapter.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -33,7 +34,9 @@ from app.services.adapter_freepbx_extensions import FreePBXExtensionsService
 @pytest.mark.asyncio
 async def test_adapter_extension_writes_blocked_in_read_only_without_force():
     """read-only + force=False ⇒ refused before any transport call."""
-    adapter = FreePBXAdapter(host="pbx.example.test", username="admin", password="x", read_only=True)
+    adapter = FreePBXAdapter(
+        host="pbx.example.test", username="admin", password="x", read_only=True
+    )
     for coro in (
         adapter.create_extension("100", {"name": "X"}, force=False),
         adapter.update_extension("100", {"name": "X"}, force=False),
@@ -49,7 +52,9 @@ async def test_adapter_extension_writes_pass_gate_in_staged_apply():
     """read-only + inside the staged-apply window ⇒ gate passes; the NEXT check
     (REST API availability) is what stops it, proving the gate is not the
     blocker. (force alone no longer passes it, since 26.12.0.)"""
-    adapter = FreePBXAdapter(host="pbx.example.test", username="admin", password="x", read_only=True)
+    adapter = FreePBXAdapter(
+        host="pbx.example.test", username="admin", password="x", read_only=True
+    )
     with apply_window():
         res = await adapter.update_extension("100", {"name": "X"}, force=True)
     assert res.success is False
@@ -115,7 +120,9 @@ def _change(feature: str, *, target_id=None, payload=None):
 async def test_applier_update_calls_adapter_with_force():
     fake = _RecordingAdapter()
     svc = _service_with_fake_adapter(fake)
-    applier = svc.build_applier(_change("pbx.extension.update", target_id="100", payload={"name": "New"}))
+    applier = svc.build_applier(
+        _change("pbx.extension.update", target_id="100", payload={"name": "New"})
+    )
     await applier(_change("pbx.extension.update", target_id="100", payload={"name": "New"}))
     assert fake.calls == [("update", "100", {"name": "New"}, True)]
 
@@ -124,9 +131,9 @@ async def test_applier_update_calls_adapter_with_force():
 async def test_applier_create_and_delete_pass_force():
     fake = _RecordingAdapter()
     svc = _service_with_fake_adapter(fake)
-    await svc.build_applier(_change("pbx.extension.create", target_id="200", payload={"name": "C"}))(
+    await svc.build_applier(
         _change("pbx.extension.create", target_id="200", payload={"name": "C"})
-    )
+    )(_change("pbx.extension.create", target_id="200", payload={"name": "C"}))
     await svc.build_applier(_change("pbx.extension.delete", target_id="200"))(
         _change("pbx.extension.delete", target_id="200")
     )
@@ -186,16 +193,35 @@ def _const_async(val):
 
 # (module, class, feature, expected adapter method, target_id)
 _FANOUT = [
-    ("app.services.adapter_freepbx_trunks", "FreePBXTrunksService",
-     "pbx.trunk.update", "update_trunk", "t1"),
-    ("app.services.adapter_freepbx_ring_groups", "FreePBXRingGroupsService",
-     "pbx.ring_group.update", "update_ring_group", "600"),
-    ("app.services.adapter_freepbx_queues", "FreePBXQueuesService",
-     "pbx.queue.update", "update_queue", "700"),
-    ("app.services.adapter_freepbx_ivr", "FreePBXIVRService",
-     "pbx.ivr.update", "update_ivr", "1"),
-    ("app.services.adapter_freepbx_inbound_routes", "FreePBXInboundRoutesService",
-     "pbx.inbound_route.update", "update_did", "5"),
+    (
+        "app.services.adapter_freepbx_trunks",
+        "FreePBXTrunksService",
+        "pbx.trunk.update",
+        "update_trunk",
+        "t1",
+    ),
+    (
+        "app.services.adapter_freepbx_ring_groups",
+        "FreePBXRingGroupsService",
+        "pbx.ring_group.update",
+        "update_ring_group",
+        "600",
+    ),
+    (
+        "app.services.adapter_freepbx_queues",
+        "FreePBXQueuesService",
+        "pbx.queue.update",
+        "update_queue",
+        "700",
+    ),
+    ("app.services.adapter_freepbx_ivr", "FreePBXIVRService", "pbx.ivr.update", "update_ivr", "1"),
+    (
+        "app.services.adapter_freepbx_inbound_routes",
+        "FreePBXInboundRoutesService",
+        "pbx.inbound_route.update",
+        "update_did",
+        "5",
+    ),
 ]
 
 
@@ -277,21 +303,25 @@ async def test_every_config_write_is_dual_gated(method, args):
     """Every FreePBX write adapter method refuses in read-only mode without
     force. Config writes are also refused WITH force outside a staged apply
     (26.12.0) and pass the gate inside one (failing later on transport). Live
-    queue-member state keeps its documented operational exception: force alone
-    passes. Locks in the gating across all 6 features."""
-    adapter = FreePBXAdapter(host="pbx.example.test", username="admin", password="x", read_only=True)
+    queue-member state too (owner, 2026-12-12: it used to pass with force alone).
+    Locks in the gating across all 6 features."""
+    adapter = FreePBXAdapter(
+        host="pbx.example.test", username="admin", password="x", read_only=True
+    )
 
     blocked = await getattr(adapter, method)(*args, force=False)
     assert blocked.success is False
     assert "read-only" in (blocked.error or "").lower(), f"{method} not gated"
 
-    if method.startswith("queue_"):
+    forced = await getattr(adapter, method)(*args, force=True)
+    assert "read-only" in (forced.error or "").lower(), f"{method}: force lifted read-only"
+    with apply_window():
         passed = await getattr(adapter, method)(*args, force=True)
-    else:
-        forced = await getattr(adapter, method)(*args, force=True)
-        assert "read-only" in (forced.error or "").lower(), f"{method}: force lifted read-only"
-        with apply_window():
-            passed = await getattr(adapter, method)(*args, force=True)
+    if method.startswith("queue_"):
+        # Live queue-member state is never part of a staged apply: an apply window
+        # does not open it (S6).
+        assert "read-only" in (passed.error or "").lower(), f"{method}: a window opened it"
+        return
     assert passed.success is False  # no live transport in the test
     assert "read-only" not in (passed.error or "").lower(), f"{method} gate not bypassable by force"
 
@@ -370,3 +400,63 @@ async def test_inbound_route_delete_rebuilds_composite_with_cidnum():
     assert name == "delete_did"
     assert args == ("15551234/8005551212",)
     assert kwargs.get("force") is True
+
+
+@pytest.mark.parametrize(
+    "module,cls_name,entity,what",
+    [
+        ("app.services.adapter_freepbx_trunks", "FreePBXTrunksService", "trunk", "trunks"),
+        ("app.services.adapter_freepbx_queues", "FreePBXQueuesService", "queue", "queues"),
+        ("app.services.adapter_freepbx_ivr", "FreePBXIVRService", "ivr", "IVR menus"),
+    ],
+)
+@pytest.mark.parametrize("operation", ["create", "update", "delete"])
+@pytest.mark.asyncio
+async def test_a_change_freepbx_cannot_make_is_refused_when_staged(
+    module, cls_name, entity, what, operation
+):
+    """FreePBX's API writes extensions, ring groups and inbound routes only. A trunk,
+    queue or IVR change used to be staged and reviewed, then failed at apply; it is
+    refused before anything is recorded (``db=None``: a recording would crash)."""
+    import importlib
+
+    service_cls = getattr(importlib.import_module(module), cls_name)
+    with pytest.raises(HTTPException) as ei:
+        await service_cls(db=None).stage_change(
+            feature=f"pbx.{entity}.{operation}",
+            operation=operation,
+            payload={"name": "x"},
+            controller_id="11111111-1111-1111-1111-111111111111",
+            organization_id="22222222-2222-2222-2222-222222222222",
+            target_id="1",
+        )
+    assert ei.value.status_code == 400
+    assert f"FreePBX's API has no way to change {what}" in ei.value.detail
+
+
+async def test_the_controller_paired_with_a_pbx_is_never_polled():
+    """The FK row a staged PBX write creates carries no login, so the controller
+    health check must skip it: polled, it logged in to the PBX with no credentials
+    every few minutes and marked the PBX unreachable (lab, 2026-12-08)."""
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    db = MagicMock()
+    db.get = AsyncMock(return_value=None)
+    db.flush = AsyncMock()
+    svc = FreePBXExtensionsService(db=db)
+    pbx = SimpleNamespace(
+        id=uuid4(),
+        site_id=uuid4(),
+        name="lab-freepbx",
+        ip_address="10.0.0.16",
+        api_port=443,
+        tls_verify_disabled_acknowledged=False,
+    )
+
+    ctrl = await svc._auto_pair_controller_for_pbx(pbx)
+
+    db.add.assert_called_once_with(ctrl)
+    assert ctrl.id == pbx.id
+    assert ctrl.sync_enabled is False
+    assert ctrl.config == {"paired_from": "voip.pbx"}

@@ -4,8 +4,9 @@
  * SSO Admin Settings Page · CRUD management for SSO/OIDC/SAML/LDAP identity providers.
  */
 
+import { distinctLabel } from '@/lib/distinctLabel';
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ssoApi, type SSOProvider } from '@/lib/ssoApi';
 import { getApiErrorMessage } from '@/lib/api';
@@ -15,7 +16,7 @@ import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent } from '@/components/ui/card';
@@ -42,6 +43,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { TableScroller } from '@/components/ui/table';
 
 type PageView = 'list' | 'create' | 'edit';
 
@@ -50,6 +52,8 @@ interface FormData {
   slug: string;
   protocol: 'oidc' | 'saml' | 'ldap';
   is_enabled: boolean;
+  /** The provider's status when the form opened: a provider under test stays in testing unless switched on. */
+  saved_status?: 'active' | 'inactive' | 'testing';
   // OIDC
   client_id: string;
   client_secret: string;
@@ -107,8 +111,12 @@ const protocolLabels: Record<string, string> = {
   ldap: 'LDAP / Active Directory',
 };
 
-const statusBadge = (enabled: boolean, t: (key: string) => string) =>
-  enabled ? (
+const statusBadge = (status: string, t: (key: string) => string) =>
+  status === 'testing' ? (
+    <StatusBadge variant="warning" hideIcon size="sm">
+      <FlaskConical className="h-3 w-3 mr-1" /> {t('SSOSettingsPage.status.testing')}
+    </StatusBadge>
+  ) : status === 'active' ? (
     <StatusBadge variant="success" hideIcon size="sm">
       <CheckCircle className="h-3 w-3 mr-1" /> {t('SSOSettingsPage.status.active')}
     </StatusBadge>
@@ -121,7 +129,6 @@ const statusBadge = (enabled: boolean, t: (key: string) => string) =>
 export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {}) {
   const { t } = useTranslation('settings');
   const confirm = useConfirm();
-  const navigate = useNavigate();
   const { user } = useAuthStore();
   const [view, setView] = useState<PageView>('list');
   const [providers, setProviders] = useState<SSOProvider[]>([]);
@@ -165,6 +172,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       protocol: p.protocol as any,
       is_enabled: p.status === 'active',
+      saved_status: p.status,
       client_id: p.oidc_client_id || '',
       client_secret: '', // Never echoed from server
       issuer_url: p.oidc_issuer || '',
@@ -198,7 +206,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         name: form.name,
         slug: form.slug,
         protocol: form.protocol,
-        status: form.is_enabled ? 'active' : 'inactive',
+        status: form.is_enabled ? 'active' : form.saved_status === 'testing' ? 'testing' : 'inactive',
         jit_provisioning: form.auto_create_users,
         default_role: form.default_role,
       };
@@ -281,15 +289,10 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       <div className="space-y-6">
         {!embedded && (
           <>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => navigate('/settings/security')}
-              className="gap-1"
-            >
-              <ArrowLeft className="h-4 w-4" />
+            <Link to="/settings/security" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+              <ArrowLeft className="h-3.5 w-3.5" />
               {t('SSOSettingsPage.backToSecurity')}
-            </Button>
+            </Link>
 
             <PageHeader
               icon={Shield}
@@ -348,8 +351,8 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         ) : (
           <Card>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-border">
+              <TableScroller>
+              <table className="ui-table min-w-full divide-y divide-border">
                 <thead className="bg-muted/50">
                   <tr>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase text-muted-foreground">
@@ -371,13 +374,13 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                     <tr key={p.id}>
                       <td className="whitespace-nowrap px-4 py-3 text-sm font-medium text-foreground">
                         {p.name}
-                        <span className="ml-2 text-xs text-muted-foreground">({p.slug})</span>
+                        {distinctLabel(p.name, p.slug) && <span className="ml-2 text-xs text-muted-foreground">({p.slug})</span>}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
-                        {protocolLabels[p.protocol] || p.protocol?.toUpperCase() || '—'}
+                        {protocolLabels[p.protocol] || p.protocol?.toUpperCase() || '-'}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-sm">
-                        {statusBadge(p.status === 'active', t)}
+                        {statusBadge(p.status, t)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-sm">
                         <div className="inline-flex items-center gap-1">
@@ -386,6 +389,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             size="icon"
                             onClick={() => handleTest(p.id)}
                             disabled={testing === p.id}
+                            aria-label={t('SSOSettingsPage.actions.testConnection')}
                             title={t('SSOSettingsPage.actions.testConnection')}
                           >
                             {testing === p.id ? (
@@ -398,7 +402,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             variant="ghost"
                             size="icon"
                             onClick={() => openEdit(p)}
-                            title={t('SSOSettingsPage.actions.edit')}
+                            aria-label={t('SSOSettingsPage.actions.edit')} title={t('SSOSettingsPage.actions.edit')}
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -406,14 +410,14 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             variant="ghost"
                             size="icon"
                             onClick={() => handleDelete(p)}
-                            title={t('SSOSettingsPage.actions.delete')}
+                            aria-label={t('SSOSettingsPage.actions.delete')} title={t('SSOSettingsPage.actions.delete')}
                             className="text-destructive hover:text-destructive/80 hover:bg-destructive/10"
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
                         {testResult?.id === p.id && (
-                          <div className={`mt-1 text-xs ${testResult.ok ? 'text-green-600' : 'text-destructive'}`}>
+                          <div className={`mt-1 text-xs ${testResult.ok ? 'text-success' : 'text-destructive'}`}>
                             {testResult.msg}
                           </div>
                         )}
@@ -422,7 +426,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                   ))}
                 </tbody>
               </table>
-              </div>
+              </TableScroller>
             </CardContent>
           </Card>
         )}
@@ -460,8 +464,8 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         {/* Basic Info */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label>{t('SSOSettingsPage.fields.providerName')}</Label>
-              <Input
+              <Label>{t('SSOSettingsPage.fields.providerName')}<RequiredMark /></Label>
+              <Input required aria-required="true" aria-label={t('SSOSettingsPage.fields.providerName')}
                 value={form.name}
                 onChange={(e) => {
                   setField('name', e.target.value);
@@ -473,8 +477,8 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               />
             </div>
             <div className="space-y-2">
-              <Label>{t('SSOSettingsPage.fields.slug')}</Label>
-              <Input
+              <Label>{t('SSOSettingsPage.fields.slug')}<RequiredMark /></Label>
+              <Input required verbatim aria-required="true" aria-label={t('SSOSettingsPage.fields.slug')}
                 value={form.slug}
                 onChange={(e) => setField('slug', e.target.value)}
                 placeholder="company-azure-ad"
@@ -491,7 +495,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                 onValueChange={(v) => setField('protocol', v as any)}
                 disabled={!!editId}
               >
-                <SelectTrigger>
+                <SelectTrigger aria-required="true" aria-label={t('SSOSettingsPage.fields.protocol')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -507,6 +511,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
             <div className="flex items-end gap-3 pb-1">
               <div className="flex items-center gap-2">
                 <Switch
+                  aria-label={t('SSOSettingsPage.fields.enabled')}
                   checked={form.is_enabled}
                   onCheckedChange={(v) => setField('is_enabled', v)}
                 />
@@ -522,9 +527,9 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               {t('SSOSettingsPage.oidc.legend')}
             </legend>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={t('SSOSettingsPage.oidc.clientId')} value={form.client_id} onChange={(v) => setField('client_id', v)} />
+              <Field required label={t('SSOSettingsPage.oidc.clientId')} value={form.client_id} onChange={(v) => setField('client_id', v)} />
               <Field label={t('SSOSettingsPage.oidc.clientSecret')} value={form.client_secret} onChange={(v) => setField('client_secret', v)} type="password" placeholder={editId ? t('SSOSettingsPage.placeholders.unchanged') : ''} />
-              <Field label={t('SSOSettingsPage.oidc.issuerUrl')} value={form.issuer_url} onChange={(v) => setField('issuer_url', v)} placeholder="https://accounts.google.com" />
+              <Field required label={t('SSOSettingsPage.oidc.issuerUrl')} value={form.issuer_url} onChange={(v) => setField('issuer_url', v)} placeholder="https://accounts.google.com" />
               <Field label={t('SSOSettingsPage.oidc.scopes')} value={form.scopes} onChange={(v) => setField('scopes', v)} />
               <Field label={t('SSOSettingsPage.oidc.authorizationEndpoint')} value={form.authorization_endpoint} onChange={(v) => setField('authorization_endpoint', v)} placeholder={t('SSOSettingsPage.placeholders.autoDiscoveredFromIssuer')} />
               <Field label={t('SSOSettingsPage.oidc.tokenEndpoint')} value={form.token_endpoint} onChange={(v) => setField('token_endpoint', v)} placeholder={t('SSOSettingsPage.placeholders.autoDiscovered')} />
@@ -540,13 +545,13 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               {t('SSOSettingsPage.saml.legend')}
             </legend>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={t('SSOSettingsPage.saml.entityId')} value={form.entity_id} onChange={(v) => setField('entity_id', v)} />
-              <Field label={t('SSOSettingsPage.saml.ssoUrl')} value={form.sso_url} onChange={(v) => setField('sso_url', v)} />
+              <Field required label={t('SSOSettingsPage.saml.entityId')} value={form.entity_id} onChange={(v) => setField('entity_id', v)} />
+              <Field required label={t('SSOSettingsPage.saml.ssoUrl')} value={form.sso_url} onChange={(v) => setField('sso_url', v)} />
               <Field label={t('SSOSettingsPage.saml.sloUrl')} value={form.slo_url} onChange={(v) => setField('slo_url', v)} />
             </div>
             <div className="space-y-2">
               <Label>{t('SSOSettingsPage.saml.certificate')}</Label>
-              <Textarea
+              <Textarea spellCheck={false} aria-required="true" aria-label={t('SSOSettingsPage.saml.certificate')}
                 value={form.certificate}
                 onChange={(e) => setField('certificate', e.target.value)}
                 rows={5}
@@ -564,14 +569,15 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               {t('SSOSettingsPage.ldap.legend')}
             </legend>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={t('SSOSettingsPage.ldap.url')} value={form.ldap_url} onChange={(v) => setField('ldap_url', v)} placeholder="ldaps://ldap.example.com:636" />
-              <Field label={t('SSOSettingsPage.ldap.baseDn')} value={form.ldap_base_dn} onChange={(v) => setField('ldap_base_dn', v)} placeholder="dc=example,dc=com" />
-              <Field label={t('SSOSettingsPage.ldap.bindDn')} value={form.ldap_bind_dn} onChange={(v) => setField('ldap_bind_dn', v)} placeholder="cn=admin,dc=example,dc=com" />
+              <Field required label={t('SSOSettingsPage.ldap.url')} value={form.ldap_url} onChange={(v) => setField('ldap_url', v)} placeholder="ldaps://ldap.example.com:636" />
+              <Field required label={t('SSOSettingsPage.ldap.baseDn')} value={form.ldap_base_dn} onChange={(v) => setField('ldap_base_dn', v)} placeholder="dc=example,dc=com" />
+              <Field required label={t('SSOSettingsPage.ldap.bindDn')} value={form.ldap_bind_dn} onChange={(v) => setField('ldap_bind_dn', v)} placeholder="cn=admin,dc=example,dc=com" />
               <Field label={t('SSOSettingsPage.ldap.bindPassword')} value={form.ldap_bind_password} onChange={(v) => setField('ldap_bind_password', v)} type="password" placeholder={editId ? t('SSOSettingsPage.placeholders.unchanged') : ''} />
               <Field label={t('SSOSettingsPage.ldap.userFilter')} value={form.ldap_user_filter} onChange={(v) => setField('ldap_user_filter', v)} />
             </div>
             <div className="flex items-center gap-2">
               <Switch
+                aria-label={t('SSOSettingsPage.ldap.useSsl')}
                 checked={form.ldap_use_ssl}
                 onCheckedChange={(v) => setField('ldap_use_ssl', v)}
               />
@@ -587,6 +593,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
           </legend>
           <div className="flex items-center gap-2">
             <Switch
+              aria-label={t('SSOSettingsPage.provisioning.autoCreate')}
               checked={form.auto_create_users}
               onCheckedChange={(v) => setField('auto_create_users', v)}
             />
@@ -600,7 +607,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               value={form.default_role}
               onValueChange={(v) => setField('default_role', v)}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('SSOSettingsPage.provisioning.defaultRole')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -638,17 +645,20 @@ function Field({
   onChange,
   type = 'text',
   placeholder = '',
+  required = false,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   type?: string;
   placeholder?: string;
+  required?: boolean;
 }) {
   return (
     <div className="space-y-2">
       <Label>{label}</Label>
-      <Input
+      <Input aria-label={label}
+        aria-required={required || undefined}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}

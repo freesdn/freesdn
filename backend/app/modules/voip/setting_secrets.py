@@ -88,8 +88,15 @@ def secret_values(payload: Any, *, minimum: int = 3) -> list[str]:
 
     def walk(value: Any, key: str) -> None:
         if isinstance(value, dict):
+            # A name/value pair ({"variable": "SIP_PASS", "value": ...}, as ARI's
+            # variable endpoints take): the value is judged by the pair's name,
+            # since "value" itself never reads as a credential (26.11.3 review).
+            pair = value.get("variable", value.get("name")) if "value" in value else None
             for name, item in value.items():
-                walk(item, str(name))
+                if name == "value" and isinstance(pair, str):
+                    walk(item, pair)
+                else:
+                    walk(item, str(name))
         elif isinstance(value, (list, tuple)):
             for item in value:
                 walk(item, key)

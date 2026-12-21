@@ -70,8 +70,14 @@ async def test_success_is_exact_and_discards_arbitrary_provider_fields(wire, sta
     state["body"] = {"status": expected, "message": SECRET, "config": SECRET}
     result = await getattr(adapter, operation + "_backup")(FILENAME)
     assert result.success is True
-    assert result.data == {"status": expected, "filename": FILENAME}
-    assert result.message == ("Backup deleted" if operation == "delete" else "Backup reverted")
+    if operation == "delete":
+        assert result.data == {"status": expected, "filename": FILENAME}
+        assert result.message == "Backup deleted"
+    else:
+        # A revert only rewrites config.xml (lab 26.7): the services keep running
+        # on the previous settings, and the answer says so.
+        assert result.data == {"status": expected, "filename": FILENAME, "services_reloaded": False}
+        assert "does not reload its services" in result.message
     assert state["requests"] == [("POST", f"/api/core/backup/{operation}Backup/{FILENAME}", {})]
 
 

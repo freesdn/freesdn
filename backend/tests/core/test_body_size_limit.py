@@ -113,3 +113,20 @@ def test_allow_list_prefixes_are_absolute_api_paths() -> None:
     """
     for prefix in _LARGE_BODY_PATH_PREFIXES:
         assert prefix.startswith("/api/v1/"), f"{prefix!r} is not an absolute API path"
+
+
+_ISO_PATH = "/api/v1/hypervisor/controllers/0b7e/nodes/pve1/storage/local/upload"
+
+
+def test_a_4_gib_iso_with_its_form_fields_is_not_refused(client: TestClient) -> None:
+    """Release gate 20: the UI takes a 4 GiB ISO; its body is that plus the form's framing,
+    and the 4 GiB ceiling of the large-body routes refused it."""
+    resp = client.post(_ISO_PATH, headers={"content-length": str(4 * 1024**3 + 4096)}, content=b"")
+    assert resp.status_code != 413
+
+
+def test_the_iso_upload_is_still_bounded(client: TestClient) -> None:
+    resp = client.post(
+        _ISO_PATH, headers={"content-length": str(4 * 1024**3 + 1024**2 + 1)}, content=b""
+    )
+    assert resp.status_code == 413

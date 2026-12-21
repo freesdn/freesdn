@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * Gateway-scoped UI components shared by the MikroTik / OPNsense /
- * pfSense / OpenWRT detail pages.
+ * pfSense / OpenWrt detail pages.
  */
 export {
   PendingChangesDrawer,

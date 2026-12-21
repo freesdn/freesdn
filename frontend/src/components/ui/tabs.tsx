@@ -5,6 +5,7 @@ import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../../lib/utils';
+import { scrollBehavior } from '@/lib/motion';
 
 const Tabs = TabsPrimitive.Root;
 
@@ -46,13 +47,17 @@ const TabsList = React.forwardRef<
     setShowRightFade(scrollLeft + clientWidth < scrollWidth - 2);
   }, []);
 
-  // Auto-scroll active tab into view (centered, smooth)
+  // Centre the active tab in the strip (smooth). Only the strip scrolls, sideways: scrollIntoView also scrolled the
+  // page, so a page whose tabs sat below the fold (Backups on a phone) opened scrolled down past its header.
   const scrollActiveIntoView = React.useCallback(() => {
     const el = innerRef.current;
     if (!el) return;
     const active = el.querySelector<HTMLElement>('[data-state="active"]');
     if (!active) return;
-    active.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    const strip = el.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    const left = el.scrollLeft + (tab.left - strip.left) - (el.clientWidth - tab.width) / 2;
+    if (typeof el.scrollTo === 'function') el.scrollTo({ left: Math.max(0, left), behavior: scrollBehavior() });
   }, []);
 
   React.useEffect(() => {
@@ -124,7 +129,7 @@ const TabsList = React.forwardRef<
     const el = innerRef.current;
     if (!el) return;
     const delta = el.clientWidth * 0.8 * (dir === 'left' ? -1 : 1);
-    el.scrollBy({ left: delta, behavior: 'smooth' });
+    el.scrollBy({ left: delta, behavior: scrollBehavior() });
   };
 
   return (
@@ -243,4 +248,21 @@ const TabsContent = React.forwardRef<
 ));
 TabsContent.displayName = TabsPrimitive.Content.displayName;
 
-export { Tabs, TabsList, TabsTrigger, TabsContent };
+/**
+ * A tab's item count, as a neutral pill after the label ("Policies 4"). Tabs used to write it into the label in
+ * brackets ("Policies (4)") on some pages and as this pill on others (PageTabs).
+ */
+function TabCount({ children, className }: { children: React.ReactNode; className?: string }) {
+  return (
+    <span
+      className={cn(
+        'ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-muted-foreground',
+        className
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+export { Tabs, TabsList, TabsTrigger, TabsContent, TabCount };

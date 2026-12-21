@@ -10,6 +10,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { Link } from 'react-router-dom';
 import { Activity, CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -24,13 +25,15 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { agentFleetApi, type FleetRun } from '@/lib/api/agents';
+import { formatDateTime } from '@/lib/formatLocale';
+import { formatUnit } from '@/lib/duration';
 
 function _formatRelative(
   iso: string,
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): string {
   const ms = Date.now() - new Date(iso).getTime();
-  if (ms < 0) return new Date(iso).toLocaleString();
+  if (ms < 0) return formatDateTime(new Date(iso));
   const s = Math.floor(ms / 1000);
   if (s < 60) return t('FleetActivityPanel.relative.seconds', { n: s });
   const m = Math.floor(s / 60);
@@ -55,7 +58,7 @@ export function FleetActivityPanel() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2">
             <Activity className="h-5 w-5 text-indigo-600" />
             {t('FleetActivityPanel.title')}
@@ -65,7 +68,7 @@ export function FleetActivityPanel() {
               </Badge>
             ) : null}
           </CardTitle>
-          <Button variant="outline" size="sm" onClick={() => refetch()}>
+          <Button aria-label={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
             <RefreshCw className="h-4 w-4" />
           </Button>
         </div>
@@ -101,7 +104,7 @@ export function FleetActivityPanel() {
                 <TableRow key={r.id}>
                   <TableCell>
                     {r.status === 'completed' ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-600">
+                      <span className="inline-flex items-center gap-1 text-success">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                       </span>
                     ) : r.status === 'failed' ? (
@@ -110,7 +113,7 @@ export function FleetActivityPanel() {
                       </span>
                     ) : (
                       <Badge variant="outline" className="text-xs">
-                        {r.status}
+                        {statusText(t, r.status)}
                       </Badge>
                     )}
                   </TableCell>
@@ -130,13 +133,13 @@ export function FleetActivityPanel() {
                   </TableCell>
                   <TableCell
                     className="text-xs text-muted-foreground"
-                    title={new Date(r.started_at).toLocaleString()}
+                    title={formatDateTime(new Date(r.started_at))}
                   >
                     {_formatRelative(r.started_at, t)}
                   </TableCell>
                   <TableCell className="text-xs">
                     {r.duration_seconds != null
-                      ? `${r.duration_seconds.toFixed(1)}s`
+                      ? formatUnit(r.duration_seconds, 'second', 1)
                       : '-'}
                   </TableCell>
                   <TableCell className="text-xs tabular-nums">

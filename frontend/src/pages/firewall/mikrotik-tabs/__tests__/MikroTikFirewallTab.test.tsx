@@ -282,6 +282,8 @@ describe('MikroTikFirewallTab edits', () => {
       expect(mockUpdate).toHaveBeenCalledWith('c1', '*1', {
         _edit_format: 'changed_fields',
         comment: 'ssh admins',
+        // D5: the rule as the tab read it, so the apply refuses it if the router changed it since.
+        _opened: rule,
       }),
     );
   });
@@ -293,6 +295,7 @@ describe('MikroTikFirewallTab edits', () => {
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('c1', '*1', {
         _edit_format: 'changed_fields',
         'dst-port': '',
+        _opened: rule,
       }));
   });
 });

@@ -3,6 +3,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { auditActionText, resourceTypeText, securityEventText, statusText, humanizeValue } from '@/lib/statusText';
 import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { motion } from 'framer-motion';
@@ -51,20 +52,23 @@ import {
 } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { api, getApiErrorMessage } from '@/lib/api';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, SearchEmptyState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
-import { formatDistanceToNow, format, isValid } from 'date-fns';
+import { format, isValid } from 'date-fns';
+import { relativeTime } from '@/lib/relativeTime';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useRememberedState } from '@/hooks/useRememberedState';
 
 // date-fns throws a RangeError on an invalid Date, which takes the whole page
 // down with the route error boundary. A missing or malformed timestamp on one
 // row should only blank that row's time.
-function relativeTime(value: string | null | undefined): string {
-  const d = value ? new Date(value) : null;
-  return d && isValid(d) ? formatDistanceToNow(d, { addSuffix: true }) : '-';
+function relativeTimeLabel(value: string | null | undefined): string {
+  return relativeTime(value, { style: 'long' }) ?? '-';
 }
 function absoluteTime(value: string | null | undefined): string {
   const d = value ? new Date(value) : null;
-  return d && isValid(d) ? format(d, 'PPpp') : '-';
+  return d && isValid(d) ? formatDateTime(d, 'dateTime') : '-';
 }
 
 interface SecurityEvent {
@@ -202,9 +206,11 @@ export default function SecurityPage() {
 
 // Security Events Tab
 function SecurityEventsTab() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('security');
   const [search, setSearch] = useState('');
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
+  const [severityFilter, setSeverityFilter] = useRememberedState<string>('severityFilter', 'all');
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
 
   // NOTE: SecurityEventRecord has no site_id column, so the backend cannot
@@ -245,11 +251,11 @@ function SecurityEventsTab() {
   const getSeverityColor = (severity?: string) => {
     switch ((severity ?? 'info').toLowerCase()) {
       case 'critical':
-        return 'bg-red-500/10 text-red-600 border-red-500/20';
+        return 'bg-destructive/10 text-destructive border-destructive/20';
       case 'high':
-        return 'bg-orange-500/10 text-orange-600 border-orange-500/20';
+        return 'bg-degraded/10 text-degraded border-degraded/20';
       case 'medium':
-        return 'bg-yellow-500/10 text-yellow-600 border-yellow-500/20';
+        return 'bg-warning/10 text-warning border-warning/20';
       case 'low':
         return 'bg-primary/10 text-primary border-primary/20';
       default:
@@ -275,24 +281,24 @@ function SecurityEventsTab() {
   const getEventIcon = (eventType: string) => {
     switch (eventType) {
       case 'login_success':
-        return <LogIn className="h-4 w-4 text-green-500" />;
+        return <LogIn className="h-4 w-4 text-success" />;
       case 'login_failed':
-        return <LogIn className="h-4 w-4 text-red-500" />;
+        return <LogIn className="h-4 w-4 text-destructive" />;
       case 'logout':
-        return <LogOut className="h-4 w-4 text-blue-500" />;
+        return <LogOut className="h-4 w-4 text-info" />;
       case 'password_change':
-        return <Key className="h-4 w-4 text-yellow-500" />;
+        return <Key className="h-4 w-4 text-warning" />;
       case 'mfa_enabled':
       case 'mfa_disabled':
         return <Shield className="h-4 w-4 text-purple-500" />;
       case 'account_locked':
-        return <Lock className="h-4 w-4 text-red-500" />;
+        return <Lock className="h-4 w-4 text-destructive" />;
       case 'account_unlocked':
-        return <Unlock className="h-4 w-4 text-green-500" />;
+        return <Unlock className="h-4 w-4 text-success" />;
       case 'user_created':
-        return <UserPlus className="h-4 w-4 text-blue-500" />;
+        return <UserPlus className="h-4 w-4 text-info" />;
       case 'permission_change':
-        return <Settings className="h-4 w-4 text-orange-500" />;
+        return <Settings className="h-4 w-4 text-warning" />;
       default:
         return <AlertCircle className="h-4 w-4 text-muted-foreground" />;
     }
@@ -346,10 +352,11 @@ function SecurityEventsTab() {
             value={search}
             onChange={setSearch}
             placeholder={t('SecurityPage.events.searchPlaceholder')}
+            resultCount={eventsData?.total ?? events.length} resultsPending={isLoading}
           />
         </div>
         <Select value={severityFilter} onValueChange={setSeverityFilter}>
-          <SelectTrigger className="w-[150px]">
+          <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-[150px]">
             <SelectValue placeholder={t('SecurityPage.events.severityPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -360,7 +367,7 @@ function SecurityEventsTab() {
             <SelectItem value="low">{t('SecurityPage.severity.low')}</SelectItem>
           </SelectContent>
         </Select>
-        <Button variant="outline" size="icon" onClick={() => refetch()}>
+        <Button aria-label={t('common:refresh')} variant="outline" size="icon" onClick={() => refetch()}>
           <RefreshCw className="h-4 w-4" />
         </Button>
       </motion.div>
@@ -386,13 +393,19 @@ function SecurityEventsTab() {
               ))}
             </CardContent>
           </Card>
+        ) : events.length === 0 && isError ? (
+          <ErrorState onRetry={() => void refetch()} variant="card" />
         ) : events.length === 0 ? (
-          <EmptyState
-            icon={Shield}
-            title={t('SecurityPage.events.emptyTitle')}
-            description={t('SecurityPage.events.emptyDescription')}
-            variant="card"
-          />
+          search.trim() ? (
+            <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+          ) : (
+            <EmptyState
+              icon={Shield}
+              title={t('SecurityPage.events.emptyTitle')}
+              description={t('SecurityPage.events.emptyDescription')}
+              variant="card"
+            />
+          )
         ) : (
           <Card>
             <CardContent className="p-0">
@@ -419,14 +432,14 @@ function SecurityEventsTab() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-medium">
-                              {event.event_type.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}
+                              {securityEventText(t, event.event_type)}
                             </span>
                             <Badge className={getSeverityColor(deriveSeverity(event))}>
                               {getSeverityIcon(deriveSeverity(event))}
-                              <span className="ml-1">{deriveSeverity(event)}</span>
+                              <span className="ml-1">{statusText(t, deriveSeverity(event))}</span>
                             </Badge>
                             {event.success === false && (
-                              <Badge variant="outline" className="text-yellow-600 border-yellow-500/20">
+                              <Badge variant="outline" className="text-warning border-warning/20">
                                 {t('SecurityPage.events.unreviewed')}
                               </Badge>
                             )}
@@ -449,7 +462,7 @@ function SecurityEventsTab() {
                             )}
                             <span className="flex items-center gap-1">
                               <Clock className="h-3 w-3" />
-                              {relativeTime(event.timestamp)}
+                              {relativeTimeLabel(event.timestamp)}
                             </span>
                           </div>
                         </div>
@@ -457,9 +470,9 @@ function SecurityEventsTab() {
                           <div className="text-right">
                             <span className="text-sm font-medium">{t('SecurityPage.fields.riskScore')}</span>
                             <p className={`text-lg font-bold ${
-                              event.risk_score >= 80 ? 'text-red-500' :
-                              event.risk_score >= 50 ? 'text-orange-500' :
-                              'text-green-500'
+                              event.risk_score >= 80 ? 'text-destructive' :
+                              event.risk_score >= 50 ? 'text-degraded' :
+                              'text-success'
                             }`}>
                               {event.risk_score}
                             </p>
@@ -481,7 +494,7 @@ function SecurityEventsTab() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               {selectedEvent && getEventIcon(selectedEvent.event_type)}
-              {selectedEvent?.event_type.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}
+              {securityEventText(t, selectedEvent?.event_type)}
             </DialogTitle>
             <DialogDescription>
               {selectedEvent?.timestamp && absoluteTime(selectedEvent.timestamp)}
@@ -493,7 +506,7 @@ function SecurityEventsTab() {
                 <div>
                   <p className="text-sm font-medium">{t('SecurityPage.fields.severity')}</p>
                   <Badge className={getSeverityColor(deriveSeverity(selectedEvent))}>
-                    {deriveSeverity(selectedEvent)}
+                    {statusText(t, deriveSeverity(selectedEvent))}
                   </Badge>
                 </div>
                 <div>
@@ -518,9 +531,9 @@ function SecurityEventsTab() {
                   <div>
                     <p className="text-sm font-medium">{t('SecurityPage.fields.riskScore')}</p>
                     <p className={`text-lg font-bold ${
-                      selectedEvent.risk_score >= 80 ? 'text-red-500' :
-                      selectedEvent.risk_score >= 50 ? 'text-orange-500' :
-                      'text-green-500'
+                      selectedEvent.risk_score >= 80 ? 'text-destructive' :
+                      selectedEvent.risk_score >= 50 ? 'text-degraded' :
+                      'text-success'
                     }`}>
                       {selectedEvent.risk_score}/100
                     </p>
@@ -545,9 +558,11 @@ function SecurityEventsTab() {
 
 // Audit Logs Tab
 function AuditLogsTab() {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('security');
   const [search, setSearch] = useState('');
-  const [actionFilter, setActionFilter] = useState<string>('all');
+  const [actionFilter, setActionFilter] = useRememberedState<string>('actionFilter', 'all');
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
@@ -573,7 +588,7 @@ function AuditLogsTab() {
   const getStatusColor = (status: string) => {
     switch (status.toLowerCase()) {
       case 'success':
-        return 'bg-green-500/10 text-green-600 border-green-500/20';
+        return 'bg-success/10 text-success border-success/20';
       case 'failure':
       case 'failed':
         return 'bg-destructive/10 text-destructive border-destructive/20';
@@ -583,11 +598,11 @@ function AuditLogsTab() {
   };
 
   const getActionIcon = (action: string) => {
-    if (action.includes('create')) return <UserPlus className="h-4 w-4 text-green-500" />;
-    if (action.includes('update')) return <Settings className="h-4 w-4 text-blue-500" />;
-    if (action.includes('delete')) return <XCircle className="h-4 w-4 text-red-500" />;
+    if (action.includes('create')) return <UserPlus className="h-4 w-4 text-success" />;
+    if (action.includes('update')) return <Settings className="h-4 w-4 text-info" />;
+    if (action.includes('delete')) return <XCircle className="h-4 w-4 text-destructive" />;
     if (action.includes('login')) return <LogIn className="h-4 w-4 text-purple-500" />;
-    if (action.includes('logout')) return <LogOut className="h-4 w-4 text-orange-500" />;
+    if (action.includes('logout')) return <LogOut className="h-4 w-4 text-muted-foreground" />;
     return <Clock className="h-4 w-4 text-muted-foreground" />;
   };
 
@@ -604,10 +619,11 @@ function AuditLogsTab() {
             value={search}
             onChange={setSearch}
             placeholder={t('SecurityPage.audit.searchPlaceholder')}
+            resultCount={logsData?.total ?? logs.length} resultsPending={isLoading}
           />
         </div>
         <Select value={actionFilter} onValueChange={setActionFilter}>
-          <SelectTrigger className="w-[150px]">
+          <SelectTrigger aria-label={t('common:filterLabels.action')} className="w-[150px]">
             <SelectValue placeholder={t('SecurityPage.audit.actionPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -619,7 +635,7 @@ function AuditLogsTab() {
             <SelectItem value="logout">{t('SecurityPage.actionFilter.logout')}</SelectItem>
           </SelectContent>
         </Select>
-        <Button variant="outline" size="icon" onClick={() => refetch()}>
+        <Button aria-label={t('common:refresh')} variant="outline" size="icon" onClick={() => refetch()}>
           <RefreshCw className="h-4 w-4" />
         </Button>
       </motion.div>
@@ -654,13 +670,19 @@ function AuditLogsTab() {
                   </div>
                 ))}
               </div>
+            ) : logs.length === 0 && isError ? (
+              <ErrorState onRetry={() => void refetch()} variant="card" />
             ) : logs.length === 0 ? (
-              <EmptyState
-                icon={Clock}
-                title={t('SecurityPage.audit.emptyTitle')}
-                description={t('SecurityPage.audit.emptyDescription')}
-                variant="card"
-              />
+              search.trim() ? (
+                <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+              ) : (
+                <EmptyState
+                  icon={Clock}
+                  title={t('SecurityPage.audit.emptyTitle')}
+                  description={t('SecurityPage.audit.emptyDescription')}
+                  variant="card"
+                />
+              )
             ) : (
               <ScrollArea className="h-[500px]">
                 <div className="divide-y">
@@ -685,16 +707,16 @@ function AuditLogsTab() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-medium">
-                              {log.action.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}
+                              {auditActionText(t, log.action)}
                             </span>
-                            <Badge variant="outline">{log.resource_type}</Badge>
+                            <Badge variant="outline">{resourceTypeText(t, log.resource_type)}</Badge>
                             <Badge className={getStatusColor(log.status)}>
                               {log.status === 'success' ? (
                                 <CheckCircle className="h-3 w-3 mr-1" />
                               ) : (
                                 <XCircle className="h-3 w-3 mr-1" />
                               )}
-                              {log.status}
+                              {statusText(t, log.status)}
                             </Badge>
                           </div>
                           <p className="text-sm text-muted-foreground mt-1">
@@ -715,7 +737,7 @@ function AuditLogsTab() {
                             )}
                             <span className="flex items-center gap-1">
                               <Clock className="h-3 w-3" />
-                              {relativeTime(log.timestamp)}
+                              {relativeTimeLabel(log.timestamp)}
                             </span>
                           </div>
                         </div>
@@ -735,7 +757,7 @@ function AuditLogsTab() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               {selectedLog && getActionIcon(selectedLog.action)}
-              {selectedLog?.action.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}
+              {selectedLog?.action ? humanizeValue(selectedLog.action) : null}
             </DialogTitle>
             <DialogDescription>
               {selectedLog?.timestamp && absoluteTime(selectedLog.timestamp)}
@@ -747,12 +769,12 @@ function AuditLogsTab() {
                 <div>
                   <p className="text-sm font-medium">{t('SecurityPage.fields.status')}</p>
                   <Badge className={getStatusColor(selectedLog.status)}>
-                    {selectedLog.status}
+                    {statusText(t, selectedLog.status)}
                   </Badge>
                 </div>
                 <div>
                   <p className="text-sm font-medium">{t('SecurityPage.fields.resourceType')}</p>
-                  <Badge variant="outline">{selectedLog.resource_type}</Badge>
+                  <Badge variant="outline">{resourceTypeText(t, selectedLog.resource_type)}</Badge>
                 </div>
                 {selectedLog.actor_name && (
                   <div>

@@ -21,6 +21,9 @@ import { formatTimeAgo } from '../components';
 import type {
   PBXSystem, PBXDashboard, Extension, Trunk, Queue,
 } from '../types';
+import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { ringStrategyLabel } from '../ringStrategy';
 
 function ConnectionDot({ connected, label }: { connected: boolean; label: string }) {
   const { t } = useTranslation('voip');
@@ -57,6 +60,8 @@ export function PBXOverviewTab({
   onSync,
   onNavigateToExtensions,
 }: PBXOverviewTabProps) {
+  // Relative times ("5m ago") move on with the clock.
+  useMinuteTick();
   const { t } = useTranslation('voip');
   const trunksOnline = trunks.filter(tr => { const s = (tr.status || '').toLowerCase(); return s.includes('ok') || s.includes('registered') || s.includes('online'); }).length;
   return (
@@ -88,10 +93,12 @@ export function PBXOverviewTab({
           },
           {
             title: t('PBXOverviewTab.stats.voicemails'),
-            value: dash?.unread_voicemails ?? 0,
+            // FreeSDN does not import voicemail messages yet (see the Voicemail page's notice), so the backend's
+            // unread count is always 0; say so rather than report an empty inbox.
+            value: '-',
             icon: Voicemail,
-            variant: 'warning',
-            description: t('PBXOverviewTab.stats.unreadMessages'),
+            variant: 'default',
+            description: t('PBXOverviewTab.stats.voicemailNotImported'),
           },
         ]}
       />
@@ -110,17 +117,17 @@ export function PBXOverviewTab({
 
       {/* Trunk Status · V1-style rows with registration dot */}
       <div className="bg-card rounded-lg border border-border p-4">
-        <h3 className="font-semibold mb-4 flex items-center gap-2">
+        <h2 className="font-semibold mb-4 flex items-center gap-2">
           <GitBranch className="h-5 w-5" />
           {t('PBXOverviewTab.trunks.heading')}
-        </h3>
+        </h2>
         {trunks.length > 0 ? (
           <div className="space-y-3">
             {trunks.map((trunk, i) => {
               const s = (trunk.status || '').toLowerCase();
               const isUp = s.includes('ok') || s.includes('registered') || s.includes('online');
               const isDisabled = s.includes('disabled');
-              const dotColor = isUp ? 'bg-emerald-500' : isDisabled ? 'bg-muted-foreground' : s.includes('configured') ? 'bg-amber-500' : 'bg-red-500';
+              const dotColor = isUp ? 'bg-success' : isDisabled ? 'bg-muted-foreground' : s.includes('configured') ? 'bg-warning' : 'bg-destructive';
               return (
                 <div key={i} className="flex items-center justify-between p-3 bg-muted rounded-lg">
                   <div className="flex items-center gap-3">
@@ -128,7 +135,7 @@ export function PBXOverviewTab({
                     <div>
                       <p className="font-medium">{trunk.name}</p>
                       <p className="text-sm text-muted-foreground">
-                        {trunk.technology || trunk.tech || trunk.trunk_type || 'SIP'} · {trunk.sip_server || trunk.host || 'N/A'}
+                        {trunk.technology || trunk.tech || trunk.trunk_type || 'SIP'} · {trunk.sip_server || trunk.host || t('common:Value.notAvailable')}
                       </p>
                     </div>
                   </div>
@@ -151,11 +158,11 @@ export function PBXOverviewTab({
             <div key={i} className="bg-card rounded-lg border border-border p-4">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="font-semibold">{queue.display_name || queue.name}</h3>
-                  <p className="text-sm text-muted-foreground">{queue.strategy || 'ringall'}</p>
+                  <h2 className="font-semibold">{queue.display_name || queue.name}</h2>
+                  <p className="text-sm text-muted-foreground">{ringStrategyLabel(t, queue.strategy)}</p>
                 </div>
                 {(queue.callers_waiting ?? 0) > 0 && (
-                  <span className="px-2 py-1 bg-amber-500/10 text-amber-600 rounded text-sm font-medium">
+                  <span className="px-2 py-1 bg-warning/10 text-warning rounded text-sm font-medium">
                     {t('PBXOverviewTab.queues.waitingBadge', { count: queue.callers_waiting })}
                   </span>
                 )}
@@ -166,7 +173,7 @@ export function PBXOverviewTab({
                   <p className="text-xs text-muted-foreground">{t('PBXOverviewTab.queues.agents')}</p>
                 </div>
                 <div>
-                  <p className="text-2xl font-bold text-emerald-600">{queue.completed ?? 0}</p>
+                  <p className="text-2xl font-bold text-success">{queue.completed ?? 0}</p>
                   <p className="text-xs text-muted-foreground">{t('PBXOverviewTab.queues.completed')}</p>
                 </div>
                 <div>
@@ -183,7 +190,7 @@ export function PBXOverviewTab({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Connection Status */}
         <div className="bg-card rounded-lg border border-border p-4 lg:col-span-1">
-          <h3 className="font-semibold text-sm mb-3">{t('PBXOverviewTab.connection.heading')}</h3>
+          <h2 className="font-semibold text-sm mb-3">{t('PBXOverviewTab.connection.heading')}</h2>
           <div className="space-y-3">
             <ConnectionDot connected={dash?.ami_connected ?? false} label="AMI" />
             <ConnectionDot connected={dash?.ari_connected ?? false} label="ARI" />
@@ -219,9 +226,9 @@ export function PBXOverviewTab({
         {/* Extensions · V1-style native table with bg-muted header */}
         <div className="bg-card rounded-lg border border-border lg:col-span-2 overflow-hidden">
           <div className="p-4 border-b border-border flex items-center justify-between">
-            <h3 className="font-semibold text-sm flex items-center gap-2">
+            <h2 className="font-semibold text-sm flex items-center gap-2">
               <Hash className="h-4 w-4" /> {t('PBXOverviewTab.extensions.heading')}
-            </h3>
+            </h2>
             <button
               onClick={onNavigateToExtensions}
               className="text-sm text-primary hover:underline flex items-center gap-1"
@@ -249,14 +256,14 @@ export function PBXOverviewTab({
                 </thead>
                 <tbody className="divide-y divide-border">
                   {extensions.slice(0, 10).map((ext) => (
-                    <tr key={ext.id} className="hover:bg-muted/50 cursor-pointer" onClick={onNavigateToExtensions}>
+                    <tr key={ext.id} className={cn('hover:bg-muted/50 cursor-pointer', PRESSABLE_ROW_FOCUS)} onClick={onNavigateToExtensions} {...pressable(onNavigateToExtensions, { role: null })}>
                       <td className="px-4 py-2">
                         <span className="font-mono font-medium text-primary">{ext.extension_number}</span>
                       </td>
                       <td className="px-4 py-2 text-sm">{ext.display_name}</td>
                       <td className="px-4 py-2">
                         {ext.is_active
-                          ? <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600">{t('PBXOverviewTab.extensions.active')}</span>
+                          ? <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXOverviewTab.extensions.active')}</span>
                           : <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{t('PBXOverviewTab.extensions.inactive')}</span>
                         }
                       </td>

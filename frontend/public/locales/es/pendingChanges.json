@@ -22,7 +22,9 @@
       "pickControllerSite": "Elige un controlador y un sitio",
       "inboxZero": "Bandeja vacía",
       "noStatusChanges": "Sin cambios en estado {{status}}",
-      "noneWaiting": "No hay cambios esperando para aplicarse."
+      "noneWaiting": "No hay cambios esperando para aplicarse.",
+      "noneInReadSources": "No hay cambios en las fuentes que se pudieron leer",
+      "offline": "Sin conexión: los cambios pendientes se cargarán cuando vuelva la conexión"
     },
     "list": {
       "countOne": "{{count}} cambio",
@@ -66,7 +68,11 @@
       }
     },
     "errors": {
-      "loadFailed": "No se pudieron cargar los cambios pendientes"
+      "loadFailed": "No se pudieron cargar los cambios pendientes",
+      "someSourcesFailed_one": "No se pudo leer {{failed}} de {{total}} fuente de cambios, así que esta lista puede estar incompleta.",
+      "someSourcesFailed_other": "No se pudieron leer {{failed}} de {{total}} fuentes de cambios, así que esta lista puede estar incompleta.",
+      "someSourcesForbidden_one": "{{count}} de {{total}} fuentes de cambios no se muestra: su rol no puede leerla.",
+      "someSourcesForbidden_other": "{{count}} de {{total}} fuentes de cambios no se muestran: su rol no puede leerlas."
     }
   }
 }
