@@ -80,7 +80,7 @@ RUN go test -mod=readonly . \
 # ============================================
 # The patched Alpine variant avoids Debian media/system packages that have
 # unresolved advisories. Preserve UID/GID 999 for existing Compose tmpfs mounts.
-FROM nginx:1.30.7-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3 AS production
+FROM nginx:1.31.0-alpine@sha256:2f07d83bf561b506400dc183b1b2003803e39efbd22451f848adaba14d28c7c7 AS production
 # install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
 ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache && apk add --no-cache curl \
