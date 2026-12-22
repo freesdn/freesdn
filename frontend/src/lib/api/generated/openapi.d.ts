@@ -43805,7 +43805,7 @@ export interface components {
             };
             /**
              * Voicemail Enabled
-             * @default true
+             * @default false
              */
             voicemail_enabled: boolean;
             /** Voicemail Pin */

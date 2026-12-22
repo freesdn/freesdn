@@ -45,15 +45,17 @@ UNSTARTED_SERVICES = {"tailscale"}
 
 
 #: PostgreSQL 18.7 refuses to close a portal that is still being set up, and
-#: TimescaleDB before 2.32.1 does exactly that at the end of every background
+#: TimescaleDB without timescaledb#11015 does exactly that at the end of every background
 #: job run: the run is recorded as Failed with this error although its work
 #: (retention, compression, aggregate refresh) completes, as measured on a real
 #: install. Tolerated only for this exact error, only on PostgreSQL 18.7 or
-#: later with TimescaleDB older than 2.32.1, so the tolerance ends by itself
-#: when the fixed TimescaleDB is in the image. Any other failure still fails.
+#: later with a TimescaleDB that lacks the fix, so the tolerance ends by itself
+#: when the fixed TimescaleDB is in the image (2.30.3 since beta.2). Any other
+#: failure still fails.
 KNOWN_PORTAL_DEFECT = ("24000", 'cannot drop portal "" while it is being set up')
 PORTAL_DEFECT_PG_FROM = 180007
-PORTAL_DEFECT_FIXED_IN = (2, 32, 1)
+#: The first release of each line with the fix; later lines all carry it.
+PORTAL_DEFECT_FIXED_IN = ((2, 30, 3), (2, 31, 2), (2, 32, 1))
 
 
 def _version_tuple(value: object) -> tuple[int, ...]:
@@ -66,6 +68,14 @@ def _version_tuple(value: object) -> tuple[int, ...]:
     return tuple(parts)
 
 
+def portal_defect_fixed(version: tuple) -> bool:
+    """Whether a TimescaleDB version carries timescaledb#11015."""
+    for fixed in PORTAL_DEFECT_FIXED_IN:
+        if version[:2] == fixed[:2]:
+            return version >= fixed
+    return version > PORTAL_DEFECT_FIXED_IN[-1]
+
+
 def known_portal_defect_only(state: dict, job: dict) -> bool:
     """Whether every recorded failure of ``job`` is the known upstream defect."""
     try:
@@ -73,7 +83,7 @@ def known_portal_defect_only(state: dict, job: dict) -> bool:
     except (TypeError, ValueError):
         return False
     timescaledb = _version_tuple(state.get("timescaledb_version"))
-    if server < PORTAL_DEFECT_PG_FROM or not timescaledb or timescaledb >= PORTAL_DEFECT_FIXED_IN:
+    if server < PORTAL_DEFECT_PG_FROM or not timescaledb or portal_defect_fixed(timescaledb):
         return False
     errors = job.get("errors") or []
     if not errors:

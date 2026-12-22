@@ -6,7 +6,9 @@
 change of it is refused before anything is sent (lab 6.3.0.111). That refusal also
 stopped a controller before 6.3, whose PATCH took ``enable`` (FreeSDN sent it there
 before; unrecorded) (tracked Medium 10). Before 6.3 the on/off is sent with the SSID
-and read back; a version FreeSDN could not read is taken as 6.3.
+and read back when the SSID carries one; a version FreeSDN could not read is taken as 6.3.
+6.2.14.11's SSID has no ``enable`` and its PATCH keeps none (lab 1059, 2026-12-21): there
+it is treated as on 6.3.
 """
 
 from __future__ import annotations
@@ -72,6 +74,19 @@ async def test_an_ssid_turned_off_before_6_3_is_sent_and_read_back() -> None:
     (_method, body) = client.sent[-1]
     assert body["enable"] is False
     assert client.row["enable"] is False
+
+
+async def test_6_2_whose_ssid_has_no_on_off_is_treated_as_6_3() -> None:
+    client = _client("6.2.14.11")
+    client.row = {k: v for k, v in ROW.items() if k != "enable"}
+
+    with pytest.raises(OmadaApiError, match=r"per access point\); nothing was sent"):
+        await client.update_ssid("s1", "ssid-1", {"enable": False}, wlan_id="wg-1")
+    assert client.sent == []
+
+    await client.update_ssid("s1", "ssid-1", {"enable": True, "name": "Office-2"}, wlan_id="wg-1")
+    (_method, body) = client.sent[-1]
+    assert "enable" not in body and client.row["name"] == "Office-2"
 
 
 async def test_an_on_off_the_older_controller_did_not_keep_is_a_failure() -> None:

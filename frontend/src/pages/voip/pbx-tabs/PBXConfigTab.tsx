@@ -14,7 +14,7 @@
  * Receives all data via props; owns no state of its own.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { RefreshCw, Loader2 } from 'lucide-react';
+import { RefreshCw, Loader2, AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { formatTimeAgo } from '../components';
@@ -23,12 +23,22 @@ import { AnnouncementsConfigSection } from './config/AnnouncementsConfigSection'
 import { SecurityConfigSection } from './config/SecurityConfigSection';
 import { SystemConfigSection } from './config/SystemConfigSection';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { humanizeValue } from '@/lib/statusText';
 
 export interface PBXConfigTabProps {
   fullConfig: any;
   configLoading: boolean;
   isSyncing: boolean;
   onSync: () => void;
+}
+
+/** The reply's `section_errors` (E99): list name -> why its last read failed. Anything else reads as none. */
+function sectionErrors(fullConfig: any): Record<string, string> {
+  const raw = fullConfig?.section_errors;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(([, v]) => typeof v === 'string' && v.trim() !== '') as Array<[string, string]>,
+  );
 }
 
 export function PBXConfigTab({
@@ -66,6 +76,32 @@ export function PBXConfigTab({
 
       {fullConfig && !configLoading && (
         <div className="space-y-6">
+          {/* SORT E99: a section whose last sync read failed keeps its last good list; say which, and why. */}
+          {Object.keys(sectionErrors(fullConfig)).length > 0 && (
+            <section
+              aria-labelledby="pbx-section-errors-title"
+              className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 p-4"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                <div className="space-y-1">
+                  <h3 id="pbx-section-errors-title" className="text-sm font-medium">
+                    {t('PBXConfigTab.sectionErrors.title', { count: Object.keys(sectionErrors(fullConfig)).length })}
+                  </h3>
+                  <p className="text-xs text-muted-foreground">{t('PBXConfigTab.sectionErrors.description')}</p>
+                </div>
+              </div>
+              <ul className="space-y-1 pl-6 text-xs">
+                {Object.entries(sectionErrors(fullConfig)).map(([section, error]) => (
+                  <li key={section}>
+                    <span className="font-medium">{t(`PBXConfigTab.sectionNames.${section}`, { defaultValue: humanizeValue(section) })}</span>
+                    {': '}
+                    <span className="break-words text-muted-foreground">{error}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {/* Summary row */}
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
             {[

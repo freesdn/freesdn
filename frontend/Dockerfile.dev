@@ -3,9 +3,13 @@
 # Node.js 24 LTS + Vite 8.x + React 19
 
 # Release policy: stay on Node 24 LTS; qualify LTS major migrations explicitly.
-FROM node:24.22.2-alpine3.24
+FROM node:24.22.2-alpine3.24@sha256:a34ab6d7f6f4813f4d0c5469d74685604b962fbdbf5793a7bc7b4998ecb867c8
 
-RUN npm install -g npm@12.2.2
+# npm (and pnpm) come from registry tarballs pinned by sha256, so a build never takes
+# whatever the registry serves that day (SORT bug 143); a bump changes URL and checksum.
+ADD --checksum=sha256:07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c \
+    https://registry.npmjs.org/npm/-/npm-12.2.2.tgz /tmp/npm.tgz
+RUN npm install -g /tmp/npm.tgz && rm /tmp/npm.tgz
 
 # Refresh security patches; keep git for dependencies fetched from repositories.
 RUN apk upgrade --no-cache && apk add --no-cache git

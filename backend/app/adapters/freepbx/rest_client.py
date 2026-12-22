@@ -213,6 +213,49 @@ EXT_SECRET_NOT_SETTABLE = (
     "FreePBX's."
 )
 
+
+#: Why a voicemail PIN alone is refused on an extension update: FreePBX sets the PIN
+#: with ``enableVoiceMail``, which also turns voicemail on.
+VM_PIN_NEEDS_VOICEMAIL_ON = (
+    "FreePBX sets a voicemail PIN when it turns voicemail on: send voicemail on with the "
+    "PIN. Nothing was sent."
+)
+
+#: Why voicemail on without a PIN is refused for an extension whose voicemail is off:
+#: ``enableVoiceMailInput.password`` is required (lab FreePBX 17, 2026-12-21).
+VM_ON_NEEDS_PIN = (
+    "FreePBX turns voicemail on only with a PIN: send the voicemail PIN with voicemail "
+    "on. Nothing was sent."
+)
+
+
+def _voicemail_of(user: Any) -> dict[str, bool]:
+    """``voicemail_enabled`` from FreePBX's ``coreuser.voicemail``: ``novm`` without voicemail,
+    its context (``default``) with it (lab FreePBX 17, 2026-12-21). Nothing when the row has
+    no voicemail field, so the stored value is kept (SORT E101)."""
+    value = (user or {}).get("voicemail") if isinstance(user, dict) else None
+    if not isinstance(value, str) or not value:
+        return {}
+    return {"voicemail_enabled": value != "novm"}
+
+
+def _outbound_cid(name: str, number: str) -> str:
+    """FreePBX's Outbound CID (``"Name" <number>``, the caller ID its extension reads back)
+    from FreeSDN's caller ID name and number.
+
+    Refused before anything is sent when it cannot be written as one value: a name
+    without a number, or a name holding a quote or an angle bracket.
+    """
+    if not number:
+        raise FreePBXApiError(
+            "FreePBX keeps an extension's caller ID as one value, name and number: send "
+            "the caller ID number with the name. Nothing was sent."
+        )
+    if any(ch in name for ch in '"<>'):
+        raise FreePBXApiError('A caller ID name cannot hold " < or >. Nothing was sent.')
+    return f'"{name}" <{number}>' if name else f"<{number}>"
+
+
 #: What a read that FreePBX offers only on its admin web pages answers when FreeSDN logs
 #: in with the API application and no web password is saved for the PBX.
 WEB_LOGIN_NEEDED = (
@@ -1028,7 +1071,7 @@ class FreePBXRestClient:
             try:
                 data = await self._graphql(
                     "{ fetchAllExtensions { status message totalCount "
-                    "extension { id extensionId user { name } } } }"
+                    "extension { id extensionId user { name voicemail } } } }"
                 )
                 wrapper = data.get("fetchAllExtensions") or {}
                 items = wrapper.get("extension") or []
@@ -1037,6 +1080,7 @@ class FreePBXRestClient:
                     {
                         "extension": e.get("extensionId") or e.get("id"),
                         "name": (e.get("user") or {}).get("name", ""),
+                        **_voicemail_of(e.get("user")),
                         **{k: v for k, v in e.items() if k != "user"},
                     }
                     for e in items
@@ -1103,6 +1147,13 @@ class FreePBXRestClient:
         "umgroups": "umGroups",
         "umpassword": "umPassword",
         "maxcontacts": "maxContacts",
+        # FreeSDN's own API names (ExtensionCreate / ExtensionUpdate): none of them
+        # matched before, so FreePBX got only the number while FreeSDN stored the rest
+        # as set (12-21). The caller ID name and number become outboundCid below.
+        "display_name": "name",
+        "voicemail_enabled": "vmEnable",
+        "voicemail_pin": "vmPassword",
+        "password": "extPassword",
     }
     _EXTENSION_INPUT_FIELDS = {
         "tech",
@@ -1139,6 +1190,10 @@ class FreePBXRestClient:
             )
             if field:
                 inp[field] = val
+        cid_name = (data or {}).get("caller_id_name") or ""
+        cid_number = (data or {}).get("caller_id_number") or ""
+        if (cid_name or cid_number) and "outboundCid" not in inp:
+            inp["outboundCid"] = _outbound_cid(str(cid_name), str(cid_number))
         return inp
 
     def _gql_write_result(self, data_block: dict[str, Any] | None, field: str) -> dict[str, Any]:
@@ -1168,6 +1223,10 @@ class FreePBXRestClient:
         # FreePBX's own secret (lab, 2026-12-08). Refused before anything is sent.
         if "extPassword" in inp:
             raise FreePBXApiError(EXT_SECRET_NOT_SETTABLE)
+        # vmEnable without vmPassword is answered success and makes no voicemail (lab
+        # FreePBX 17, 2026-12-21): voicemail on needs its PIN.
+        if inp.get("vmEnable") is True and not inp.get("vmPassword"):
+            raise FreePBXApiError(VM_ON_NEEDS_PIN)
         result = await self._graphql(
             "mutation($input: addExtensionInput!){ addExtension(input:$input){ status message } }",
             variables={"input": inp},
@@ -1185,11 +1244,56 @@ class FreePBXRestClient:
         # and keeps its own secret (lab, 2026-12-08): never report it as set.
         if "extPassword" in inp:
             raise FreePBXApiError(EXT_SECRET_NOT_SETTABLE)
-        result = await self._graphql(
-            "mutation($input: updateExtensionInput!){ updateExtension(input:$input){ status message } }",
-            variables={"input": inp},
+        # It also answers success to vmEnable false and keeps voicemail on (lab,
+        # 2026-12-21): voicemail on and off are their own mutations, the PIN goes with on.
+        voicemail = inp.pop("vmEnable", None)
+        pin = inp.pop("vmPassword", None)
+        asked_voicemail = voicemail is not None or pin is not None
+        if pin is not None and voicemail is not True:
+            raise FreePBXApiError(VM_PIN_NEEDS_VOICEMAIL_ON)
+        if voicemail is True and pin is None:
+            # enableVoiceMail requires a PIN: without one, only voicemail that is on
+            # already can stay as it is.
+            if not await self._voicemail_is_on(ext_number):
+                raise FreePBXApiError(VM_ON_NEEDS_PIN)
+            voicemail = None
+        answer: dict[str, Any] | None = None
+        if len(inp) > 1 or not asked_voicemail:
+            result = await self._graphql(
+                "mutation($input: updateExtensionInput!){ updateExtension(input:$input)"
+                "{ status message } }",
+                variables={"input": inp},
+            )
+            answer = self._gql_write_result(result, "updateExtension")
+        if voicemail is False:
+            result = await self._graphql(
+                "mutation($input: disableVoiceMailInput!){ disableVoiceMail(input:$input)"
+                "{ status message } }",
+                variables={"input": {"extensionId": str(ext_number)}},
+            )
+            answer = self._gql_write_result(result, "disableVoiceMail")
+        elif voicemail is True:
+            vm_input: dict[str, Any] = {"extensionId": str(ext_number)}
+            if pin is not None:
+                vm_input["password"] = str(pin)
+            result = await self._graphql(
+                "mutation($input: enableVoiceMailInput!){ enableVoiceMail(input:$input)"
+                "{ status message } }",
+                variables={"input": vm_input},
+            )
+            answer = self._gql_write_result(result, "enableVoiceMail")
+        return answer
+
+    async def _voicemail_is_on(self, ext_number: str) -> bool:
+        """Whether the extension has voicemail: FreePBX's ``coreuser.voicemail`` reads
+        ``novm`` without it and the voicemail context (``default``) with it (lab)."""
+        data = await self._graphql(
+            "query($id: ID!){ fetchExtension(extensionId: $id){ status user { voicemail } } }",
+            variables={"id": str(ext_number)},
+            idempotent=True,
         )
-        return self._gql_write_result(result, "updateExtension")
+        user = ((data or {}).get("fetchExtension") or {}).get("user") or {}
+        return str(user.get("voicemail") or "novm") != "novm"
 
     async def get_extension_secret(self, ext_number: str) -> str | None:
         """The extension's SIP secret as FreePBX holds it (``coreuser.extPassword``).

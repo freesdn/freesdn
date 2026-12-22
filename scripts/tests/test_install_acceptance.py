@@ -237,7 +237,8 @@ def test_incomplete_or_unhealthy_maintenance_refused(module, policy_state, mutat
         module.logdb_policies_ready(policy_state)
 
 
-# PostgreSQL 18.7 + TimescaleDB < 2.32.1: every background job run is recorded
+# PostgreSQL 18.7 + a TimescaleDB without timescaledb#11015 (2.30.2 and older, 2.31.0
+# to 2.31.1, 2.32.0): every background job run is recorded
 # as Failed with one specific error although its work lands. The check accepts
 # exactly that, and nothing more.
 PORTAL = {"code": "24000", "message": 'cannot drop portal "" while it is being set up'}
@@ -257,9 +258,17 @@ def test_the_known_portal_defect_alone_does_not_fail_the_install(module, policy_
     assert module.logdb_policies_ready(policy_state) is True
 
 
+@pytest.mark.parametrize("tsdb", ["2.30.2", "2.30.0", "2.31.1", "2.32.0", "2.29.4"])
+def test_the_defect_is_tolerated_on_every_version_without_the_fix(
+    module, policy_state, tsdb
+):
+    _portal_failure(policy_state, tsdb=tsdb)
+    assert module.logdb_policies_ready(policy_state) is True
+
+
 @pytest.mark.parametrize("case", [
     "other-error", "mixed-errors", "no-errors", "older-postgres", "fixed-timescaledb",
-    "newer-timescaledb", "unknown-versions",
+    "newer-timescaledb", "unknown-versions", "shipped-2.30.3", "fixed-2.31.2",
 ])
 def test_anything_beyond_the_known_defect_still_fails(module, policy_state, case):
     other = {"code": "XX000", "message": "could not drop chunk"}
@@ -275,6 +284,10 @@ def test_anything_beyond_the_known_defect_still_fails(module, policy_state, case
         _portal_failure(policy_state, tsdb="2.32.1")
     elif case == "newer-timescaledb":
         _portal_failure(policy_state, tsdb="2.33.0")
+    elif case == "shipped-2.30.3":
+        _portal_failure(policy_state, tsdb="2.30.3")
+    elif case == "fixed-2.31.2":
+        _portal_failure(policy_state, tsdb="2.31.2")
     elif case == "unknown-versions":
         job = _portal_failure(policy_state)
         del policy_state["server_version_num"]

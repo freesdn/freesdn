@@ -93,6 +93,23 @@ class FakeSettingsController(FakeLanController):
         return super().write(method, path, body)
 
 
+class Fake62SnmpController(FakeSettingsController):
+    """6.2.14.11's SNMP (lab 1059, 2026-12-21): no contact or location; a PUT naming them
+    is answered success and they are dropped."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.snmp = {k: v for k, v in SNMP_SETTINGS.items() if k not in ("contact", "location")}
+
+    def write(self, method: str, path: str, body: Any) -> httpx.Response:
+        if path == SNMP and method == "PUT":
+            self.writes.append((method, path, body))
+            dropped = ("contact", "location", "communityString")
+            self.snmp = {k: v for k, v in body.items() if k not in dropped}
+            return _ok(None)
+        return super().write(method, path, body)
+
+
 class FakeOlderController(FakeSettingsController):
     """A firmware without the 6.3 homes: the older paths answer."""
 
@@ -191,6 +208,20 @@ async def test_an_snmp_value_the_controller_did_not_keep_is_a_failure(fake):
 
     with pytest.raises(OmadaApiError, match="did not keep: contact"):
         await client.update_snmp_config(SITE, {"contact": "noc"})
+
+
+async def test_a_contact_for_6_2_is_refused_unsent_and_the_rest_is_taken(monkeypatch):
+    """6.2 would make the rest of the change and drop the contact and location."""
+    ctrl = Fake62SnmpController()
+    _install(monkeypatch, ctrl)
+    client = (await _adapter())._client
+
+    with pytest.raises(OmadaApiError, match="no contact or location .*Nothing was sent"):
+        await client.update_snmp_config(SITE, {"contact": "noc", "location": "r2", "authMode": 2})
+    assert ctrl.writes == [] and ctrl.snmp["authMode"] == 1
+
+    await client.update_snmp_config(SITE, {"authMode": 2})
+    assert ctrl.snmp["authMode"] == 2 and "contact" not in ctrl.writes[-1][2]
 
 
 async def test_a_community_is_sent_but_not_compared_after(fake):

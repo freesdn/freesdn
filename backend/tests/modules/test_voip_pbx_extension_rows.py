@@ -116,3 +116,27 @@ async def test_an_empty_list_retires_nothing_even_when_whole() -> None:
     svc = _service([gone])
     await svc._upsert_extension_rows(uuid4(), [], prune=True)
     assert gone.deleted_at is None
+
+
+async def test_voicemail_follows_the_pbx_when_its_row_says() -> None:
+    """SORT E101: the sync's default of on marked every extension read over FreePBX's
+    API application as having voicemail."""
+    off, on = _row("7920"), _row("7921")
+    on.voicemail_enabled = False
+    svc = _service([off, on])
+    await svc._upsert_extension_rows(
+        uuid4(),
+        [
+            {"extension": "7920", "voicemail_enabled": False},
+            {"extension": "7921", "voicemail_enabled": True},
+        ],
+    )
+    assert off.voicemail_enabled is False and on.voicemail_enabled is True
+
+
+async def test_a_pbx_row_without_voicemail_keeps_the_stored_value() -> None:
+    stored = _row("7920")
+    stored.voicemail_enabled = False
+    svc = _service([stored])
+    await svc._upsert_extension_rows(uuid4(), [{"extension": "7920", "name": "desk"}])
+    assert stored.voicemail_enabled is False and stored.display_name == "desk"

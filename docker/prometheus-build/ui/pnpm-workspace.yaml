@@ -56,11 +56,9 @@ overrides:
   # compile (a bypass of CVE-2026-3393) and via an own-property check
   # bypass. Vulnerable >=4.0.0 <=4.7.9, patched in 4.7.10.
   #
-  # This blocked the image build outright, and that is the gate working:
   # Prometheus compiles its web UI into the Go binary, so Trivy scans the
-  # finished image at 0 HIGH/CRITICAL either way. Without the pnpm audit
-  # step in the ui stage, two critical injection flaws would have shipped
-  # inside an image with a clean report.
+  # finished image at 0 HIGH/CRITICAL either way. Only the audit of this lock
+  # (scripts/audit_prometheus_ui.sh, in CI) sees them.
   'handlebars@>=4 <5': 4.7.10
   # GHSA-p4f5-76q4-ffq7 (CRITICAL, vite >=8.3.0 <8.3.7): a dev server exposed to
   # the network runs remote code. The image only runs vite build, but the audit
@@ -70,3 +68,6 @@ overrides:
   # range parsing.
   'semver@>=6 <6.3.2': 6.3.2
   'semver@>=7 <7.8.6': 7.8.6
+  # GHSA-wp8c-jm64-5g84 (HIGH, parse5 >=7.0.0 <8.1.1). Reached only through jsdom,
+  # a devDependency of the UI tests, but the audit covers the whole lock.
+  'parse5@>=8 <9': 8.1.1

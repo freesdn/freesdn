@@ -1,12 +1,12 @@
 # FreeSDN security rebuild; upstream runtime contract is preserved.
-FROM golang:1.27.5-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY rclone-build/go.mod rclone-build/go.sum ./
 RUN go mod download all && go mod verify
 RUN go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/rclone/rclone/fs.Version=v1.76.0-freesdn" -o /out/service github.com/rclone/rclone
 
-FROM rclone/rclone:1.76.0
+FROM rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
 # install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
 ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache

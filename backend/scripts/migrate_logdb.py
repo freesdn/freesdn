@@ -7,6 +7,8 @@ Converts eligible tables to hypertables and configures compression +
 retention policies.
 
 Strategy:
+  - Update an existing TimescaleDB to the image's version (first command of its
+    own session, see update_timescaledb)
   - Ensure TimescaleDB extension is enabled
   - Create required schemas (analytics, vpn, events, agents)
   - Create tables via raw DDL (no cross-DB FK constraints)
@@ -20,6 +22,7 @@ shell entrypoints.
 import os
 import re
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -64,6 +67,113 @@ RETENTION_POLICIES = [
 
 # Schemas required in logdb
 LOGDB_SCHEMAS = ["analytics", "vpn", "events", "agents"]
+
+
+def _version(value: str | None) -> tuple[int, ...]:
+    """``"2.30.2"`` as ``(2, 30, 2)``; a part without leading digits ends the number."""
+    parts: list[int] = []
+    for piece in str(value or "").split("."):
+        digits = re.match(r"\d+", piece)
+        if not digits:
+            break
+        parts.append(int(digits.group()))
+    return tuple(parts)
+
+
+def _server_url(engine):
+    """The LogDB server itself, for the extension update.
+
+    ``LOGDB_SERVER`` ("host:port") names it when ``LOGDB_URL`` goes through a pooler:
+    compose sets "logdb:5432", and the max tier's ``LOGDB_URL`` names pgbouncer-logdb.
+    Unset, the server is the one ``LOGDB_URL`` names.
+    """
+    server = os.environ.get("LOGDB_SERVER", "").strip()
+    if not server:
+        return engine.url
+    host, _, port = server.rpartition(":")
+    if not host:
+        return engine.url.set(host=server)
+    return engine.url.set(host=host, port=int(port))
+
+
+def _fresh_connection(engine, url):
+    """A driver connection in autocommit that has run no statement yet."""
+    _, params = engine.dialect.create_connect_args(url)
+    return engine.dialect.loaded_dbapi.connect(**params, autocommit=True)
+
+
+def _end_old_sessions(conn) -> None:
+    """End the database's other client sessions; they hold the old library."""
+    try:
+        ended = conn.execute(
+            "SELECT count(*) FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+            "AND backend_type = 'client backend') ended"
+        ).fetchone()[0]
+    except Exception as exc:  # noqa: BLE001 - reported; they fail once, then reconnect
+        lines = str(exc).strip().splitlines()
+        print(
+            f"[logdb] WARNING: sessions on the old TimescaleDB were not ended "
+            f"({type(exc).__name__}: {lines[0] if lines else ''}); each fails once.",
+            file=sys.stderr,
+        )
+        return
+    print(f"[logdb] Ended {ended} session(s) on the old TimescaleDB")
+    if ended:
+        # Let PgBouncer see its server sessions close before this script uses it.
+        time.sleep(2)
+
+
+def update_timescaledb(engine) -> None:
+    """Move an existing database's TimescaleDB to the version the image installs.
+
+    On PostgreSQL 18.7 every scheduler job of TimescaleDB 2.30.2 and older is marked
+    failed (SORT E59; upstream timescaledb#11015, fixed in 2.30.3). The image installs
+    2.30.3 for new databases, but a database made by an older image keeps its version
+    until ALTER EXTENSION UPDATE runs. TimescaleDB takes that command only as the first
+    of its session: any earlier statement loads the old version's library and the update
+    is refused. So it runs alone on a new driver connection to the server itself, never
+    through PgBouncer, whose server sessions have run other statements, and before this
+    script opens any other session. A failure is reported, not raised: the jobs' work
+    lands either way, and the next start tries again.
+
+    After the update every other session that loaded the old library fails its next
+    statement (FATAL: "timescaledb" already loaded with a different version), PgBouncer's
+    pooled server sessions too, which this script itself goes through on the max tier
+    (measured on fsdn-build 2026-12-21: the migration failed on one). So the update's
+    session ends the database's other client sessions at once, while they are idle;
+    the pooler and the app reconnect on the new version.
+    """
+    url = _server_url(engine)
+    try:
+        check = _fresh_connection(engine, url)
+        try:
+            row = check.execute(
+                "SELECT installed_version, default_version FROM pg_available_extensions "
+                "WHERE name = 'timescaledb'"
+            ).fetchone()
+        finally:
+            check.close()
+        if row is None or row[0] is None or _version(row[0]) >= _version(row[1]):
+            return
+        installed, default = row
+        update = _fresh_connection(engine, url)
+        try:
+            update.execute("ALTER EXTENSION timescaledb UPDATE")
+            print(f"[logdb] TimescaleDB updated from {installed} to {default}")
+            _end_old_sessions(update)
+        finally:
+            update.close()
+    except Exception as exc:  # noqa: BLE001 - reported below; the migration goes on
+        lines = str(exc).strip().splitlines()
+        print(
+            f"[logdb] WARNING: TimescaleDB was not updated ({type(exc).__name__}: "
+            f"{lines[0] if lines else ''}). Its jobs keep running; to update by hand: "
+            "docker compose exec logdb psql -X -U freesdn -d freesdn_logs -c "
+            '"ALTER EXTENSION timescaledb UPDATE"',
+            file=sys.stderr,
+        )
+        return
 
 
 def _is_hypertable(conn, schema: str, table: str) -> bool:
@@ -330,6 +440,9 @@ def main() -> None:
 
     engine = create_engine(sync_url)
     try:
+        # 0. Before any other session of this script (the lock's too) loads the
+        #    installed TimescaleDB library.
+        update_timescaledb(engine)
         with migration_lock(engine):
             with engine.begin() as conn:
                 # 1. Ensure TimescaleDB extension

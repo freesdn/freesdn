@@ -4443,7 +4443,7 @@ class OmadaAdapter(BaseAdapter):
 
     @staticmethod
     def _normalize_poe_schedule(r: dict[str, Any]) -> NormalizedPoESchedule:
-        """A PoE schedule row. 6.3's (probed 2026-12-15, not recorded) has ``status``,
+        """A PoE schedule row. 6.3's (recorded 2026-12-21, SORT E71) has ``status``,
         ``poeScheduleType``, ``turnOnTime`` (a time-range profile id, supply only),
         ``occurrence`` (reboot only) and ``portsMap`` ({switch MAC: [ports]}), and none of
         the older row's ``enable``, ``ports``, ``days``, ``startTime``, ``endTime`` or

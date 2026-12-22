@@ -209,7 +209,11 @@
       "callerIdName": "主叫 ID 名称",
       "callerIdNumber": "主叫 ID 号码",
       "voicemailPin": "语音信箱 PIN",
-      "secretByPbx": "FreePBX 会为新分机生成 SIP 密钥。"
+      "secretByPbx": "FreePBX 会为新分机生成 SIP 密钥。",
+      "voicemail": "语音信箱",
+      "voicemailHint": "FreePBX 只有在设置 PIN 后才会开启语音信箱。",
+      "callerIdNeedsNumber": "请添加来电显示号码：FreePBX 只有在有号码时才会保存来电显示名称。",
+      "callerIdNameChars": "来电显示名称不能包含 \"、< 或 >。"
     },
     "trunkDialog": {
       "title": "创建 SIP 中继",
@@ -2064,6 +2068,19 @@
       "certificates": "证书",
       "backupJobs": "备份任务",
       "amiManagers": "AMI 管理器"
+    },
+    "sectionErrors": {
+      "title_one": "上次同步时有 {{count}} 个部分无法读取",
+      "title_other": "上次同步时有 {{count}} 个部分无法读取",
+      "description": "每个部分保留上次成功读取的列表。PBX 响应后请重新同步。"
+    },
+    "sectionNames": {
+      "extensions": "分机",
+      "trunks": "中继",
+      "queues": "队列",
+      "ivrs": "IVR 菜单",
+      "ring_groups": "振铃组",
+      "dids": "呼入路由"
     }
   },
   "SecurityConfigSection": {

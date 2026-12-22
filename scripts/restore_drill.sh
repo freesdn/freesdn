@@ -41,10 +41,14 @@ docker network create --internal "$NET" >/dev/null
 docker run -d --memory 512m --cpus 2 --name "$SRC" --network "$NET" -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=logs "$TS_IMG" -c shared_preload_libraries=timescaledb >/dev/null
 docker run -d --memory 512m --cpus 2 --name "$TGT" --network "$NET" -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=logs "$TS_IMG" -c shared_preload_libraries=timescaledb >/dev/null
 docker run -d --memory 256m --cpus 1 --name "$CLI" --network "$NET" -e PGPASSWORD=$PW "$CLIENT_IMG" sleep 3600 >/dev/null
+# Ask over TCP: on first start the image runs a socket-only init server, so a socket
+# check can pass before the real server takes the client's connections (SORT E104).
 for c in "$SRC" "$TGT"; do
   READY=0
   for _ in $(seq 1 30); do
-    if docker exec "$c" pg_isready -U postgres -d logs >/dev/null 2>&1; then READY=1; break; fi
+    if docker exec "$c" pg_isready -h 127.0.0.1 -U postgres -d logs >/dev/null 2>&1; then
+      READY=1; break
+    fi
     sleep 2
   done
   if [ "$READY" != 1 ]; then bad "database $c never became ready"; exit 1; fi

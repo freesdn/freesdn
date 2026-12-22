@@ -38,3 +38,16 @@ vulnerabilities:
       - backend/netbird-build/go.mod
     expired_at: 2027-01-31
     statement: pion/dtls v2 is not compiled into NetBird (build check in backend/Dockerfile).
+  # Pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9, medium): ImageMath's integer divide and
+  # modulo trap on INT32_MIN / -1 from a crafted TIFF. No Pillow release fixes it
+  # (13.0.0 is the latest, 2026-12-21). Pillow comes in through reportlab (PDF
+  # reports); nothing in backend/app imports PIL, and the only ImageMath caller in
+  # the backend image is qrcode's styled colour masks, which FreeSDN never imports
+  # (checked in the image on 2026-12-21). Below the Trivy HIGH threshold; this is
+  # the revisit trigger for the pip-audit --ignore-vuln in .github/workflows/ci.yml:
+  # drop both when Pillow ships a fix, or at expiry.
+  - id: CVE-2026-137940
+    paths:
+      - backend/poetry.lock
+    expired_at: 2027-01-31
+    statement: Pillow ImageMath is never called by FreeSDN; no fixed Pillow release exists yet.

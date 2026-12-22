@@ -209,7 +209,11 @@
       "callerIdName": "Nombre del ID de llamante",
       "callerIdNumber": "Número del ID de llamante",
       "voicemailPin": "PIN del buzón de voz",
-      "secretByPbx": "FreePBX crea el secreto SIP de una extensión nueva."
+      "secretByPbx": "FreePBX crea el secreto SIP de una extensión nueva.",
+      "voicemail": "Buzón de voz",
+      "voicemailHint": "FreePBX activa el buzón de voz solo con un PIN.",
+      "callerIdNeedsNumber": "Añada el número del identificador de llamadas: FreePBX guarda el nombre solo con su número.",
+      "callerIdNameChars": "Un nombre de identificador de llamadas no puede contener \", < ni >."
     },
     "trunkDialog": {
       "title": "Crear troncal SIP",
@@ -2087,6 +2091,19 @@
       "certificates": "Certificados",
       "backupJobs": "Trabajos de copia de seguridad",
       "amiManagers": "Gestores AMI"
+    },
+    "sectionErrors": {
+      "title_one": "{{count}} sección no se pudo leer en la última sincronización",
+      "title_other": "{{count}} secciones no se pudieron leer en la última sincronización",
+      "description": "Cada una conserva la lista de su última lectura correcta. Sincronice de nuevo cuando la PBX responda."
+    },
+    "sectionNames": {
+      "extensions": "Extensiones",
+      "trunks": "Troncales",
+      "queues": "Colas",
+      "ivrs": "Menús IVR",
+      "ring_groups": "Grupos de timbrado",
+      "dids": "Rutas entrantes"
     }
   },
   "SecurityConfigSection": {

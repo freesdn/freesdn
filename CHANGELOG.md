@@ -9,6 +9,71 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.2] - 2026-12-22 - Pro and max installs build again
+
+The second public beta of FreeSDN 27.01. Pro and max installs of beta.1 stopped at
+the Prometheus image build after a new dependency advisory; this beta fixes that and
+the bugs found since. It is a beta: **back up your data before upgrading**, and
+report what you find.
+
+### Upgrade notes
+
+- **No database migrations since 27.01.0-beta.1.** Coming from 26.12.0, the upgrade
+  notes of 27.01.0-beta.1 below apply unchanged.
+- **Turning on an extension's voicemail needs its PIN.** FreePBX only turns voicemail
+  on with one, so FreeSDN refuses the change without it.
+
+### Security updates
+
+- **Every base image and build tool is pinned.** Each image FreeSDN builds names
+  its base as `tag@sha256:...`, so a tag moved on a registry no longer changes
+  what an install builds; the OS package refresh at install still applies. The
+  npm and pnpm the builds install come from registry tarballs checked against a
+  pinned checksum, and Poetry with every package it needs from a file of hashes. An env
+  file that sets `POSTGRES_VERSION`, `VALKEY_VERSION`, `PGBOUNCER_VERSION` or
+  `HA_NGINX_VERSION` replaces the pinned default with its own tag: remove the
+  setting to build the pinned base.
+- **The NetBird VPN client links grpc-gateway 2.29.0.** The client FreeSDN builds
+  from source carried grpc-gateway 2.26.3, where an HTTP method override could get
+  past method-based access rules (CVE-2026-37236).
+
+### Fixed
+
+- **Pro and max installs build again.** A new advisory for parse5 (CVE-2026-133245),
+  which only the Prometheus web UI's tests pull in, stopped the Prometheus image build
+  at its dependency audit. The UI lock pins parse5 8.1.1, and that audit moved out of
+  the image build into FreeSDN's own CI, where it still blocks a release: a new
+  advisory can no longer stop an install.
+- **LogDB maintenance jobs no longer report failed on PostgreSQL 18.7.** The
+  LogDB image carries TimescaleDB 2.30.3, which fixes the upstream defect that
+  recorded every retention, compression and aggregate-refresh run as failed
+  although its work completed. The API's start updates an existing LogDB from
+  2.30.1 or 2.30.2 to 2.30.3, straight on the LogDB server (also on the max
+  tier, where the app otherwise goes through PgBouncer), and then ends the
+  LogDB's other sessions, which reconnect on the new version. 2.30.1 and 2.30.2
+  stay in the image for exact restores of older backups.
+- **Omada 6.2 controllers take SSIDs again.** A new SSID on a 6.2 controller was
+  refused with "General error." because the request lacked the rate control
+  settings 6.3 fills in itself. Turning an SSID on or off is refused before anything
+  is sent on 6.2 as on 6.3, where it is set per access point, and an SNMP contact or
+  location, which 6.2 does not have, is refused before the rest of the change is
+  made.
+- **FreePBX ring groups keep their members.** Ring groups read over the FreePBX API
+  application now keep their number, members and ring time, and a ring group
+  removed on the PBX leaves FreeSDN at the next sync.
+- **A PBX sync keeps what it could not read.** When one part of a PBX sync (trunks,
+  queues, IVRs and the like) cannot be read, the last good list stays instead of
+  being emptied, and the PBX's configuration shows the error with it.
+- **FreePBX extensions made through the API keep their settings.** The display name,
+  caller ID and voicemail settings of an extension created or changed through the
+  extensions API now reach FreePBX; before, FreePBX got only the number. Voicemail is
+  turned on with its PIN, so turning it on without a PIN is refused, as is a SIP
+  password, which FreePBX makes itself. A PBX sync now shows each extension's voicemail
+  as FreePBX has it, where it showed voicemail on for every extension.
+- **Grandstream phone checks read every SIP account.** The connection test showed
+  the second to fourth accounts with their fields mixed up and never showed the
+  fifth and sixth; it now reads all six where the phone keeps them.
+
 ## [27.01.0-beta.1] - 2026-12-20 - First public beta
 
 The first public beta of FreeSDN 27.01. It closes about 1,500 bugs found since

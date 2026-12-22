@@ -43,12 +43,12 @@ x-postgres-build: &postgres-build
   context: ./docker
   dockerfile: Dockerfile.postgres
   args:
-    POSTGRES_VERSION: ${POSTGRES_VERSION:-18.6-trixie}
+    POSTGRES_VERSION: ${POSTGRES_VERSION:-18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42}
 x-valkey-build: &valkey-build
   context: ./docker
   dockerfile: Dockerfile.valkey
   args:
-    VALKEY_VERSION: ${VALKEY_VERSION:-9.1.3-alpine}
+    VALKEY_VERSION: ${VALKEY_VERSION:-9.1.3-alpine@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b}
 
 x-backend-env: &backend-env
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-freesdn}:${POSTGRES_PASSWORD}@${DB_HOST:-postgres}:${DB_PORT:-5432}/${POSTGRES_DB:-freesdn}
@@ -60,6 +60,9 @@ x-backend-env: &backend-env
   RUN_DB_RESERVED: ${RUN_DB_RESERVED:-2}
   RUN_DB_MAX_OVERFLOW: ${RUN_DB_MAX_OVERFLOW:-20}
   LOGDB_URL: postgresql+asyncpg://${LOGDB_USER:-freesdn}:${LOGDB_PASSWORD}@${LOGDB_HOST:-logdb}:${LOGDB_PORT:-5432}/${LOGDB_DB:-freesdn_logs}
+  # The LogDB server itself, also when LOGDB_URL names pgbouncer-logdb: migrate_logdb
+  # updates TimescaleDB there, on a session no pooled statement has touched.
+  LOGDB_SERVER: logdb:5432
   REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
   REDIS_HOST: redis
   REDIS_PASSWORD: ${REDIS_PASSWORD}
@@ -1119,7 +1122,7 @@ services:
       context: ./docker
       dockerfile: Dockerfile.pgbouncer
       args:
-        PGBOUNCER_VERSION: ${PGBOUNCER_VERSION:-v1.26.1-p0}
+        PGBOUNCER_VERSION: ${PGBOUNCER_VERSION:-v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624}
     image: ${PGBOUNCER_IMAGE:-freesdn-pgbouncer:local}
     restart: unless-stopped
     stop_grace_period: 15s
@@ -1163,7 +1166,7 @@ services:
       context: ./docker
       dockerfile: Dockerfile.pgbouncer
       args:
-        PGBOUNCER_VERSION: ${PGBOUNCER_VERSION:-v1.26.1-p0}
+        PGBOUNCER_VERSION: ${PGBOUNCER_VERSION:-v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624}
     image: ${PGBOUNCER_IMAGE:-freesdn-pgbouncer:local}
     restart: unless-stopped
     stop_grace_period: 15s

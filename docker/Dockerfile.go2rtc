@@ -1,5 +1,5 @@
 # FreeSDN security rebuild; upstream runtime contract is preserved.
-FROM golang:1.27.5-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY go2rtc-build/go.mod go2rtc-build/go.sum ./
@@ -7,7 +7,7 @@ RUN go mod download all && go mod verify
 RUN go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/service github.com/AlexxIT/go2rtc
 
 # Use the same verified stable media recipe as the backend build context.
-FROM alpine:3.24 AS ffmpeg-builder
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS ffmpeg-builder
 WORKDIR /build
 COPY ffmpeg-build/ ./
 RUN sh /build/build.sh
@@ -15,7 +15,7 @@ RUN sh /build/build.sh
 # Recreate the upstream runtime toolset on a patched, supported Python/Alpine
 # base. No package installation is needed by go2rtc at runtime; operators with
 # custom Python exec sources should bake their dependencies into a derived image.
-FROM python:3.14.10-alpine3.24
+FROM python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
 # Exact upstream security backports; unknown Python source fails the build.
 COPY python-security/ /usr/local/share/freesdn/python-security/
 RUN python -B /usr/local/share/freesdn/python-security/apply_backports.py \

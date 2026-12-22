@@ -209,7 +209,11 @@
       "callerIdName": "Caller ID name",
       "callerIdNumber": "Caller ID number",
       "voicemailPin": "Voicemail PIN",
-      "secretByPbx": "FreePBX creates the SIP secret for a new extension."
+      "secretByPbx": "FreePBX creates the SIP secret for a new extension.",
+      "voicemail": "Voicemail",
+      "voicemailHint": "FreePBX turns voicemail on only with a PIN.",
+      "callerIdNeedsNumber": "Add the caller ID number: FreePBX keeps a caller ID name only with its number.",
+      "callerIdNameChars": "A caller ID name cannot contain \", < or >."
     },
     "trunkDialog": {
       "title": "Create SIP trunk",
@@ -2087,6 +2091,19 @@
       "certificates": "Certificates",
       "backupJobs": "Backup jobs",
       "amiManagers": "AMI managers"
+    },
+    "sectionErrors": {
+      "title_one": "{{count}} section could not be read on the last sync",
+      "title_other": "{{count}} sections could not be read on the last sync",
+      "description": "Each keeps the list from its last good read. Sync again once the PBX answers."
+    },
+    "sectionNames": {
+      "extensions": "Extensions",
+      "trunks": "Trunks",
+      "queues": "Queues",
+      "ivrs": "IVR menus",
+      "ring_groups": "Ring groups",
+      "dids": "Inbound routes"
     }
   },
   "SecurityConfigSection": {

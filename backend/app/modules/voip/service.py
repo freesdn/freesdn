@@ -96,6 +96,22 @@ _EXTENSION_MUTABLE_FIELDS = frozenset(
     }
 )
 
+_CALLER_ID_FIELDS = ("caller_id_name", "caller_id_number")
+
+
+def _with_stored_caller_id(data: dict[str, Any], stored: Any) -> dict[str, Any]:
+    """An extension update naming one half of the caller ID takes the other from the
+    stored row: FreePBX keeps the two as one value (its Outbound CID), so the half sent
+    alone would replace both."""
+    given = [key for key in _CALLER_ID_FIELDS if data.get(key) is not None]
+    if stored is None or len(given) != 1:
+        return data
+    filled = dict(data)
+    for key in _CALLER_ID_FIELDS:
+        if filled.get(key) is None:
+            filled[key] = getattr(stored, key, None)
+    return filled
+
 
 def _whole_extension_list(adapter: Any) -> bool:
     """Whether the adapter's extension list is the PBX's whole list: FreePBX's REST or
@@ -246,6 +262,53 @@ async def _sync_fetch(coro: Any, label: str) -> tuple[Any, str | None]:
     if not result.success:
         return empty, f"{label}: {reply_text(result.error) or 'the read failed'}"
     return (result.data or empty), None
+
+
+def _synced_cache_patch(sections: dict[str, tuple[Any, str | None]]) -> dict[str, Any]:
+    """What one PBX sync writes into ``synced_cache``, merged onto what is there: each
+    section it read (scrubbed), ``section_errors`` (each section whose read failed, with
+    its error; ``{}`` when every one read) and ``synced_at``. A section whose read failed
+    is left out, so its last good list stays. It used to become an empty list and its
+    error was never stored: the page showed nothing and no reason (SORT E99)."""
+    out: dict[str, Any] = {
+        key: _scrub_cache_entries(data) for key, (data, error) in sections.items() if not error
+    }
+    out["section_errors"] = {key: error for key, (_data, error) in sections.items() if error}
+    out["synced_at"] = datetime.now(UTC).isoformat()
+    return out
+
+
+def _synced_cache_update(
+    pbx_id: UUID, synced_from: tuple[Any, Any, Any], cache_patch: dict[str, Any]
+) -> Any:
+    """The sync's write: ``cache_patch`` merged onto ``synced_cache`` as it is now, for a
+    PBX still at the address, port and type it was read from.
+
+    Only the cache key is written, into the settings as they are now. Writing back the
+    whole settings object read when the sync began restored a password an administrator
+    replaced or cleared while it ran, together with a new address (found in review of
+    26.11.3). The merge keeps the last good list of a section whose read failed (E99).
+    """
+    from app.modules.voip.models import PBX
+
+    cache_now = func.coalesce(PBX.settings["synced_cache"], text("'{}'::jsonb"))
+    merged = cache_now.op("||")(bindparam("synced_cache_patch", cache_patch, type_=JSONB))
+    return (
+        update(PBX)
+        .where(
+            PBX.id == pbx_id,
+            PBX.deleted_at.is_(None),
+            PBX.ip_address == synced_from[0],
+            PBX.api_port == synced_from[1],
+            PBX.pbx_type == synced_from[2],
+        )
+        .values(
+            settings=func.coalesce(PBX.settings, text("'{}'::jsonb")).op("||")(
+                func.jsonb_build_object(text("'synced_cache'::text"), merged)
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _encrypt_settings_credentials(settings: dict[str, Any]) -> dict[str, Any]:
@@ -3460,54 +3523,34 @@ class VoIPService:
             # AMI manager secrets, admin user passwords, and PJSIP
             # trunk secrets to the UI on every GET — the audit's
             # C2/C3 findings.
-            synced_cache = {
-                "trunks": _scrub_cache_entries(trunks_data),
-                "queues": _scrub_cache_entries(queues_data),
-                "ivrs": _scrub_cache_entries(ivrs_data),
-                "dids": _scrub_cache_entries(dids_data),
-                "voicemail_boxes": _scrub_cache_entries(voicemail_data),
-                "outbound_routes": _scrub_cache_entries(outbound_routes_data),
-                "followme": _scrub_cache_entries(followme_data),
-                "announcements": _scrub_cache_entries(announcements_data),
-                "paging_groups": _scrub_cache_entries(paging_data),
-                "daynight": _scrub_cache_entries(daynight_data),
-                "blacklist": _scrub_cache_entries(blacklist_data),
-                "certificates": _scrub_cache_entries(certificates_data),
-                "admin_users": _scrub_cache_entries(admin_users_data),
-                "time_conditions": _scrub_cache_entries(time_conditions_data),
-                "contacts": _scrub_cache_entries(contacts_data),
-                "system_recordings": _scrub_cache_entries(recordings_data),
-                "music_on_hold": _scrub_cache_entries(moh_data),
-                "ami_managers": _scrub_cache_entries(ami_managers_data),
-                "backup_jobs": _scrub_cache_entries(backup_data),
-                "sip_settings": _scrub_cache_entries(sip_settings_data),
-                "parking": _scrub_cache_entries(parking_data),
-                "feature_codes": _scrub_cache_entries(feature_codes_data),
-                "installed_modules": _scrub_cache_entries(modules_data),
-                "synced_at": datetime.now(UTC).isoformat(),
-            }
-            from app.modules.voip.models import PBX
-
-            # Only the cache key is written, into the settings as they are now.
-            # Writing back the whole settings object read when the sync began
-            # restored a password an administrator replaced or cleared while
-            # it ran, together with a new address (found in review of 26.11.3).
-            await self.db.execute(
-                update(PBX)
-                .where(
-                    PBX.id == pbx.id,
-                    PBX.deleted_at.is_(None),
-                    PBX.ip_address == synced_from[0],
-                    PBX.api_port == synced_from[1],
-                    PBX.pbx_type == synced_from[2],
-                )
-                .values(
-                    settings=func.coalesce(PBX.settings, text("'{}'::jsonb")).op("||")(
-                        bindparam("synced_cache_patch", {"synced_cache": synced_cache}, type_=JSONB)
-                    )
-                )
-                .execution_options(synchronize_session=False)
+            synced_cache = _synced_cache_patch(
+                {
+                    "trunks": (trunks_data, e1),
+                    "queues": (queues_data, e2),
+                    "ivrs": (ivrs_data, e3),
+                    "dids": (dids_data, e4),
+                    "voicemail_boxes": (voicemail_data, e5),
+                    "outbound_routes": (outbound_routes_data, e6),
+                    "followme": (followme_data, e7),
+                    "announcements": (announcements_data, e8),
+                    "paging_groups": (paging_data, e9),
+                    "daynight": (daynight_data, e10),
+                    "blacklist": (blacklist_data, e11),
+                    "certificates": (certificates_data, e12),
+                    "admin_users": (admin_users_data, e13),
+                    "time_conditions": (time_conditions_data, e14),
+                    "contacts": (contacts_data, e15),
+                    "system_recordings": (recordings_data, e16),
+                    "music_on_hold": (moh_data, e17),
+                    "ami_managers": (ami_managers_data, e18),
+                    "backup_jobs": (backup_data, e19),
+                    "sip_settings": (sip_settings_data, e20),
+                    "parking": (parking_data, e21),
+                    "feature_codes": (feature_codes_data, e22),
+                    "installed_modules": (modules_data, e23),
+                }
             )
+            await self.db.execute(_synced_cache_update(pbx.id, synced_from, synced_cache))
 
             _emit("persisting", 5, 6, "Saving to database", {})
             pbx.last_seen = datetime.now(UTC)
@@ -3703,7 +3746,9 @@ class VoIPService:
             display = ext_data.get("name") or ext_data.get("display_name") or ext_num
             cid_name = ext_data.get("caller_id_name") or ext_data.get("callerid", "")
             cid_num = ext_data.get("caller_id_number") or ext_data.get("outboundcid", "")
-            vm_enabled = ext_data.get("voicemail_enabled", True)
+            # None when the PBX's row does not say: the stored value stays (SORT E101:
+            # a default of on marked every extension read over GraphQL as having voicemail)
+            vm_enabled = ext_data.get("voicemail_enabled")
             if isinstance(vm_enabled, str):
                 vm_enabled = vm_enabled.lower() in ("yes", "true", "1", "enabled")
 
@@ -3712,7 +3757,8 @@ class VoIPService:
                 ext.display_name = display
                 ext.caller_id_name = cid_name or ext.caller_id_name
                 ext.caller_id_number = cid_num or ext.caller_id_number
-                ext.voicemail_enabled = vm_enabled
+                if vm_enabled is not None:
+                    ext.voicemail_enabled = bool(vm_enabled)
                 ext.settings = {**(ext.settings or {}), **ext_data}
             else:
                 ext = Extension(
@@ -3721,7 +3767,7 @@ class VoIPService:
                     display_name=display,
                     caller_id_name=cid_name or None,
                     caller_id_number=cid_num or None,
-                    voicemail_enabled=vm_enabled,
+                    voicemail_enabled=True if vm_enabled is None else bool(vm_enabled),
                     settings={**ext_data},
                 )
                 self.db.add(ext)
@@ -3735,7 +3781,16 @@ class VoIPService:
         return count
 
     async def _upsert_ring_group_rows(self, pbx_id: UUID, data: list[dict[str, Any]]) -> int:
-        """Upsert a live ring-group list into the RingGroup table."""
+        """Upsert a live ring-group list into the RingGroup table. A group the PBX no
+        longer lists is retired, when the list holds any group.
+
+        FreePBX's API application (GraphQL) names the fields ``groupNumber``,
+        ``groupList`` and ``groupTime``, and its ``id`` is a relay id (base64 of
+        ``ringgroup:7961``); the web login's grid ``grpnum``, ``grplist`` and ``grptime``
+        (lab FreePBX 17, recorded). Reading only the grid's names, a GraphQL sync stored
+        the relay id as the number, no members and a ring time of 20, and a group removed
+        on the PBX kept its row (SORT E97).
+        """
         from app.modules.voip.models import RingGroup
 
         existing_rg_q = await self.db.execute(
@@ -3747,16 +3802,24 @@ class VoIPService:
         rg_map = {rg.group_number: rg for rg in existing_rg_q.scalars().all()}
 
         count = 0
+        seen: set[str] = set()
         for rg_data in data:
             grp_num = str(
-                rg_data.get("grpnum") or rg_data.get("group_number") or rg_data.get("id", "")
+                rg_data.get("grpnum")
+                or rg_data.get("groupNumber")
+                or rg_data.get("group_number")
+                or ""
             )
             if not grp_num:
                 continue
             name = rg_data.get("description") or rg_data.get("name") or f"Ring Group {grp_num}"
             strategy = rg_data.get("strategy") or rg_data.get("ring_strategy") or "ringall"
-            ring_time = int(rg_data.get("grptime") or rg_data.get("ring_time") or 20)
-            members = rg_data.get("grplist") or rg_data.get("members") or []
+            ring_time = int(
+                rg_data.get("grptime") or rg_data.get("groupTime") or rg_data.get("ring_time") or 20
+            )
+            members = (
+                rg_data.get("grplist") or rg_data.get("groupList") or rg_data.get("members") or []
+            )
             if isinstance(members, str):
                 members = [m.strip() for m in members.split("-") if m.strip()]
 
@@ -3779,6 +3842,12 @@ class VoIPService:
                 )
                 self.db.add(rg)
             count += 1
+            seen.add(grp_num)
+        if seen:
+            now = datetime.now(UTC)
+            for number, row in rg_map.items():
+                if number not in seen:
+                    row.deleted_at = now
         return count
 
     # ── Targeted post-apply refreshers ──────────────────────────────────
@@ -3797,6 +3866,9 @@ class VoIPService:
                 settings = dict(pbx.settings or {})
                 cache = dict(settings.get("synced_cache", {}))
                 cache["dids"] = result.data
+                errors = dict(cache.get("section_errors") or {})
+                if errors.pop("dids", None) is not None:
+                    cache["section_errors"] = errors
                 settings["synced_cache"] = cache
                 pbx.settings = settings
                 from sqlalchemy.orm.attributes import flag_modified
@@ -4010,6 +4082,9 @@ class VoIPService:
             "pbx_name": pbx.name,
             "pbx_type": pbx.pbx_type,
             "synced_at": cache.get("synced_at"),
+            # each section whose last read failed, with its error; its list is the last
+            # good read (SORT E99)
+            "section_errors": cache.get("section_errors", {}),
             "extensions": [
                 {
                     "id": str(e.id),
@@ -4082,7 +4157,7 @@ class VoIPService:
             display_name=display_name,
             caller_id_name=data.get("caller_id_name"),
             caller_id_number=data.get("caller_id_number"),
-            voicemail_enabled=data.get("voicemail_enabled", True),
+            voicemail_enabled=data.get("voicemail_enabled", False),
             voicemail_pin=data.get("voicemail_pin"),
             settings=data.get("settings", {}),
         )
@@ -4103,6 +4178,14 @@ class VoIPService:
         """Update an extension on the PBX via adapter + update DB."""
         from app.modules.voip.models import Extension
 
+        stored = await self.db.execute(
+            select(Extension).where(
+                Extension.pbx_id == pbx_id,
+                Extension.extension_number == ext_number,
+                Extension.deleted_at.is_(None),
+            )
+        )
+        data = _with_stored_caller_id(data, stored.scalar_one_or_none())
         _pbx, result = await self._pbx_write(
             pbx_id,
             feature="pbx.extension",

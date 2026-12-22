@@ -35,12 +35,12 @@ x-postgres-build: &postgres-build
   dockerfile: Dockerfile.postgres
   args:
     # Must stay a trixie tag; see docker-compose.yml.
-    POSTGRES_VERSION: ${POSTGRES_VERSION:-18.6-trixie}
+    POSTGRES_VERSION: ${POSTGRES_VERSION:-18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42}
 x-valkey-build: &valkey-build
   context: ./docker
   dockerfile: Dockerfile.valkey
   args:
-    VALKEY_VERSION: ${VALKEY_VERSION:-9.1.3-alpine}
+    VALKEY_VERSION: ${VALKEY_VERSION:-9.1.3-alpine@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b}
 
 services:
   # The public edge must use both replicas, not the base stack's single API.
@@ -307,7 +307,7 @@ services:
       context: ./docker
       dockerfile: Dockerfile.ha-lb
       args:
-        NGINX_VERSION: ${HA_NGINX_VERSION:-1.30.7-alpine}
+        NGINX_VERSION: ${HA_NGINX_VERSION:-1.30.7-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3}
     image: ${HA_LB_IMAGE:-freesdn-ha-lb:local}
     container_name: freesdn-ha-lb
     restart: unless-stopped

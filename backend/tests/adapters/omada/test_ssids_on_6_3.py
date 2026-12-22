@@ -112,6 +112,16 @@ async def test_a_create_sends_the_fields_6_3_needs(fake):
     assert made["id"] == "ssid-fake-1"
 
 
+async def test_a_create_sends_the_rate_control_6_2_needs(fake):
+    """6.2.14.11 answers a create without it -1 "General error." (lab 1059)."""
+    client = (await _adapter())._client
+
+    await client.create_ssid(SITE, _freesdn_create())
+
+    rate = fake.sent[-1][2]["rateAndBeaconCtrl"]
+    assert rate == {"rate2gCtrlEnable": False, "rate5gCtrlEnable": False}
+
+
 async def test_a_key_goes_with_wpa2_aes(fake):
     client = (await _adapter())._client
 

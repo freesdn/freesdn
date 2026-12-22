@@ -57,6 +57,8 @@ it('the extension dialog says what each number field takes and Create waits for 
   await user.clear(within(dialog).getByLabelText('Extension number'));
   await user.type(within(dialog).getByLabelText('Extension number'), '205');
   expect(create).toBeEnabled();
+  // The PIN field shows with voicemail on (SORT E100: FreePBX turns voicemail on only with a PIN).
+  await user.click(within(dialog).getByRole('switch', { name: 'Voicemail' }));
   await user.type(within(dialog).getByLabelText('Voicemail PIN'), '12');
   expect(within(dialog).getByText('Use 4 to 10 digits.')).toBeInTheDocument();
   expect(create).toBeDisabled();

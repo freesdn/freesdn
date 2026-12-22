@@ -6,7 +6,7 @@
 # Stage 1: Base Python image with Poetry
 # ============================================
 # Tailscale source and its patched module graph are checksum-locked separately.
-FROM golang:1.27.5-alpine3.24 AS tailscale-builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS tailscale-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY tailscale-build/go.mod tailscale-build/go.sum ./
@@ -16,7 +16,7 @@ RUN go build -mod=readonly -trimpath \
     -o /out/ tailscale.com/cmd/tailscale tailscale.com/cmd/tailscaled tailscale.com/cmd/containerboot
 
 # Optional private-access image. No Python, media stack or app credentials.
-FROM alpine:3.24 AS tailscale-access
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tailscale-access
 # install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
 ARG FREESDN_OS_REFRESH
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates iptables ip6tables iproute2
@@ -57,7 +57,7 @@ ENV HOME=/tmp
 USER 1001:1001
 ENTRYPOINT ["/usr/local/bin/freesdn-tailscale"]
 
-FROM golang:1.27.5-alpine3.24 AS netbird-builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS netbird-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY netbird-build/go.mod netbird-build/go.sum ./
@@ -79,12 +79,12 @@ RUN go build -mod=vendor -trimpath \
     && rm /tmp/netbird-modules
 
 # Signed upstream stable media build; stable Alpine dependencies only.
-FROM alpine:3.24 AS ffmpeg-builder
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS ffmpeg-builder
 WORKDIR /build
 COPY ffmpeg-build/ ./
 RUN sh /build/build.sh
 
-FROM python:3.14.10-alpine3.24 AS python-base
+FROM python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS python-base
 # Exact upstream security backports; unknown Python source fails the build.
 COPY python-security/ /usr/local/share/freesdn/python-security/
 RUN python -B /usr/local/share/freesdn/python-security/apply_backports.py \
@@ -124,16 +124,21 @@ FROM python-base AS builder-base
 
 RUN apk add --no-cache build-base libffi-dev openssl-dev postgresql-dev git
 
-# Install Poetry (W06-REL-002): install the pinned version from PyPI into an
-# isolated venv at $POETRY_HOME instead of piping an unauthenticated remote
-# installer script into the interpreter. The old pipe-to-python approach ran
-# whatever the installer host/CDN returned (no hash/signature on the script
-# body), which would be build-time RCE that poisons the signed production image.
-# pip validates the poetry wheel against PyPI's recorded hashes, and
-# POETRY_VERSION (set above) pins the exact version. The venv is copied as
-# $POETRY_HOME into the dev stage.
+# Install Poetry (W06-REL-002, SORT bug 143) into an isolated venv at $POETRY_HOME
+# instead of piping an unauthenticated remote installer script into the
+# interpreter (that ran whatever the installer host returned: build-time RCE
+# that would poison the signed production image). poetry-requirements.txt pins
+# Poetry and every package it needs to one version and the sha256 of each file
+# PyPI holds for it, so pip refuses any other file and any source build.
+# Regenerate it with scripts/pin_poetry_requirements.py when POETRY_VERSION moves.
+# The venv is copied as $POETRY_HOME into the dev stage.
+COPY poetry-requirements.txt /tmp/poetry-requirements.txt
 RUN python3 -m venv "$POETRY_HOME" \
-    && "$POETRY_HOME/bin/pip" install --no-cache-dir "poetry==${POETRY_VERSION}" \
+    && "$POETRY_HOME/bin/pip" install --no-cache-dir --require-hashes --only-binary=:all: \
+        --no-deps -r /tmp/poetry-requirements.txt \
+    && "$POETRY_HOME/bin/pip" check \
+    && "$POETRY_HOME/bin/poetry" --version | grep -q -F "version ${POETRY_VERSION})" \
+    && rm /tmp/poetry-requirements.txt \
     && ln -sf "$POETRY_HOME/bin/poetry" /usr/local/bin/poetry
 
 WORKDIR $PYSETUP_PATH

@@ -386,7 +386,8 @@ class ExtensionCreate(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=255)
     caller_id_name: str | None = Field(default=None, max_length=255)
     caller_id_number: str | None = Field(default=None, max_length=20, pattern=r"^[\d*#+]*$")
-    voicemail_enabled: bool = True
+    # Off unless asked: FreePBX turns voicemail on only with a PIN (SORT E100).
+    voicemail_enabled: bool = False
     voicemail_pin: str | None = Field(default=None, min_length=4, max_length=10, pattern=r"^\d+$")
     password: str | None = Field(default=None, min_length=8, max_length=128)
     settings: dict[str, Any] = Field(default_factory=dict)

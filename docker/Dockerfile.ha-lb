@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Stock nginx tags can lag Alpine security fixes. Patch the shipped OS layer.
-ARG NGINX_VERSION=1.30.7-alpine
+ARG NGINX_VERSION=1.30.7-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3
 FROM nginx:${NGINX_VERSION}
 # install.sh sets this to the FreeSDN version: each release re-runs the upgrade.
 ARG FREESDN_OS_REFRESH

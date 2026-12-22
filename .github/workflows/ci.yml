@@ -369,7 +369,11 @@ jobs:
           # so the ignores were only ever blinding this gate to future advisories
           # bearing those IDs. Do not re-add one without first re-running
           # unsuppressed and recording the revisit trigger in ../.trivyignore.yaml.
-          poetry run pip-audit
+          # One such entry: CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, medium), Pillow
+          # ImageMath integer divide/modulo of INT32_MIN by -1. No Pillow release
+          # fixes it yet (13.0.0 is the latest); nothing FreeSDN runs calls ImageMath.
+          # Remove the flag when Pillow ships a fix or the entry expires.
+          poetry run pip-audit --ignore-vuln CVE-2026-137940
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -389,6 +393,11 @@ jobs:
           npm install --global npm@12.2.2
           npm ci
           npm audit --audit-level=high
+
+      - name: pnpm audit (Prometheus UI lock)
+        # Here and never in docker/Dockerfile.prometheus: installs build that image,
+        # so an advisory published after a release must fail this job, not them.
+        run: bash scripts/audit_prometheus_ui.sh
 
   # ==========================================================================
   # Secret scan (GATING) - fail the build if a credential/key/token is committed.

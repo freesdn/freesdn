@@ -15,12 +15,15 @@ that withdrawn candidate and are corrected below.
 The ordinary upgrade
 --------------------
 The shipped images use PostgreSQL 18 on Debian trixie, with rebuilt gosu and
-supported OS updates. LogDB contains checksum-pinned TimescaleDB 2.30.2, with
-the 2.30.1 versioned library and install SQL retained for exact logical
-restores. Fresh databases select 2.30.2. A restored database retains its source
-extension version; the migration tool does not upgrade or downgrade it
-implicitly. Extension upgrades remain a separate reviewed operation on the
-recovered target, never on the sole source copy.
+supported OS updates. LogDB contains checksum-pinned TimescaleDB 2.30.3, with
+the 2.30.1 and 2.30.2 versioned libraries and install SQL retained for exact
+logical restores. Fresh databases select 2.30.3. The offline migration tool
+restores a database at its source extension version and never upgrades or
+downgrades it. At the api's start, scripts/migrate_logdb.py updates a LogDB at
+2.30.1 or 2.30.2 to 2.30.3 in place (ALTER EXTENSION UPDATE, the patch release
+that fixes the scheduler jobs PostgreSQL 18.7 fails, timescaledb#11015), then
+ends the LogDB's other client sessions, which still hold the old library. Take
+the backup the upgrade guide asks for first, as for every upgrade.
 
 New clusters use data checksums. The locale provider, collation and the
 postgres OS UID/GID (999) are unchanged from 26.09.0, which is what makes the

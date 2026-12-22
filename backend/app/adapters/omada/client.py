@@ -170,12 +170,34 @@ _NEW_FORM_UNSERVED = object()
 #: them), so a whole-object write does not compare them after sending.
 _UNREAD_SECRET_WORDS = ("password", "community", "secret")
 
+#: The SNMP settings 6.3 added (lab 6.2.14.11, 2026-12-21: its ``setting/snmp`` has no
+#: contact or location, and a PUT naming them is answered success and drops them).
+_SNMP_KEYS_SINCE_6_3 = ("contact", "location")
+
+
+def _refuse_snmp_keys_this_controller_lacks(stored: Any, change: dict[str, Any]) -> None:
+    """Refuse, before anything is sent, a contact or location for a controller whose SNMP
+    settings have none (6.3 reads both back, empty when unset): the rest of the change
+    would be made and these dropped."""
+    if not isinstance(stored, dict) or not stored:
+        return
+    lacking = [key for key in _SNMP_KEYS_SINCE_6_3 if key in change and key not in stored]
+    if lacking:
+        raise OmadaApiError(
+            f"This controller's SNMP settings have no {' or '.join(lacking)} (Omada 6.3 "
+            "added them). Nothing was sent."
+        )
+
+
 #: What 6.3's site settings ``site`` section says about time (the rest is the site's
 #: name, key, region and the like, not time settings).
 _SITE_TIME_KEYS = ("timeZone", "ntpEnable", "ntpServers", "dst")
 
 #: The fields 6.3 needs on a new SSID that FreeSDN's request does not set: its web UI's
 #: form defaults (lab 6.3.0.111, 2026-12-15). ``pmfMode`` 3 is off (1 or 2 or 3 only).
+#: 6.2 also needs ``rateAndBeaconCtrl`` (lab 6.2.14.11, 2026-12-21: without it -1 "General
+#: error.", a NullPointerException in its log); its web UI sends rate control off for 2.4
+#: and 5 GHz. 6.2 ignores the keys only 6.3 knows.
 _SSID_DEFAULTS: dict[str, Any] = {
     "type": 0,
     "guestNetEnable": False,
@@ -196,6 +218,7 @@ _SSID_DEFAULTS: dict[str, Any] = {
     },
     "loadBalance": {"enable": False},
     "enhancedIotConnectivity": False,
+    "rateAndBeaconCtrl": {"rate2gCtrlEnable": False, "rate5gCtrlEnable": False},
 }
 
 #: A key's settings with it: WPA2 (``versionPsk`` 2; 1 WPA, 3 WPA/WPA2) and AES
@@ -3848,17 +3871,18 @@ class OmadaApiClient:
         # -1001 "rateLimit should not be null | wlanScheduleEnable ..."): the change is
         # merged onto the SSID read fresh and read back. Its on/off is not a site-wide
         # setting there (``ssidEnable`` is set per access point; the PATCH keeps nothing),
-        # so a change of it is refused before anything is sent. A firmware before 6.3
-        # took ``enable`` in this PATCH (unrecorded there): it is sent, and the read-back
-        # says whether it was kept (tracked Medium 10).
+        # so a change of it is refused before anything is sent. 6.2.14.11 has no SSID
+        # ``enable`` either and keeps none (lab 1059, 2026-12-21). An older firmware whose
+        # SSID carries ``enable`` gets it sent and read back (unrecorded; tracked Medium 10).
         path = f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}"
         stored = await self._ssid_row(site_id, wlan_id, ssid_id)
         change = _ssid_form(config)
-        enable = None if _before_6_3(self._controller_version) else change.pop("enable", None)
+        site_wide = _before_6_3(self._controller_version) and "enable" in stored
+        enable = None if site_wide else change.pop("enable", None)
         if enable is not None and bool(enable) != bool(stored.get("ssidEnable", True)):
             raise OmadaApiError(
                 "This controller does not turn an SSID on or off for the whole site "
-                "(6.3 sets it per access point); nothing was sent."
+                "(it is set per access point); nothing was sent."
             )
         if isinstance(change.get("pskSetting"), dict):
             change["pskSetting"] = {
@@ -5997,10 +6021,10 @@ class OmadaApiClient:
 
         6.3 keeps the switch port schedules unpaged at ``setting/port-schedules``
         (``{data: [...]}``) and answers -1600 for ``setting/lan/poeSchedule`` (lab
-        6.3.0.111, probed 2026-12-15, not recorded), which stays for a firmware without
-        the first; FreeSDN read only that one, so 6.3 showed no PoE schedule (SORT row
-        62). 6.3's list holds PoE schedules (``scheduleType`` 0) and port on/off
-        schedules (1): only the PoE ones are returned.
+        6.3.0.111, probed 2026-12-15; a row recorded 2026-12-21), which stays for a
+        firmware without the first; FreeSDN read only that one, so 6.3 showed no PoE
+        schedule (SORT row 62). 6.3's list holds PoE schedules (``scheduleType`` 0) and
+        port on/off schedules (1): only the PoE ones are returned.
         """
         ttl = self.config.cache_ttl_config
         setting = f"/sites/{site_id}/setting"
@@ -11183,6 +11207,7 @@ class OmadaApiClient:
         PATCH answers -1600, a PUT of one field -1001 "must not be null"), so the change is
         merged onto the settings read fresh and read back after the write. A firmware
         without ``setting/snmp`` gets the caller's body at ``setting/monitoring/snmp``.
+        A contact or location for a controller without them (6.2) is refused unsent.
         """
         setting = f"/sites/{site_id}/setting"
         if not self._endpoint_unsupported("snmp"):
@@ -11191,6 +11216,7 @@ class OmadaApiClient:
             except OmadaUnsupportedEndpointError as exc:
                 self._mark_endpoint_unsupported("snmp", exc)
             else:
+                _refuse_snmp_keys_this_controller_lacks(stored, config)
                 written = await self._write_settings_whole(
                     "SNMP settings",
                     stored,

@@ -21,10 +21,18 @@ removed again; a leftover from an interrupted recording is removed first.
 
 Absent cassettes skip (public CI). The same lifecycles run against a fake 6.3
 controller in tests/adapters/omada/test_lan_writes_on_6_3.py.
+
+Each scenario runs once per lab controller (SORT bug 115): ``v63`` replays lab
+Omada 1058 (6.3.0.111, cassettes in ``omada/``), ``v62`` the disposable 1059
+(6.2.14.11, ``omada62/``) and ``v5`` the disposable 1060 (5.15.24.18, ``omada5/``).
+6.2.14.11 already serves 6.3's paths for every write here (none answered -1600), so
+the older form (``_write_older_form``) is reached only on 5.x. ~/rec_omada.sh picks
+the case from the controller it records.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -42,6 +50,26 @@ PROFILE_NAME = "fsdn-cassette-profile"
 # What a profile row holds that the controller sets itself (6.3: a copy of a stored
 # profile without these is accepted as a new one).
 PROFILE_OWN_KEYS = ("id", "site", "resource", "flag", "prohibitModify", "type")
+
+
+#: The cassette folder of each lab controller (see the module docstring).
+_FOLDERS = {"v5": "omada5", "v62": "omada62", "v63": "omada"}
+_current = {"folder": "omada"}
+
+
+@pytest.fixture(autouse=True, params=sorted(_FOLDERS))
+def _lab_controller(request: pytest.FixtureRequest) -> Iterator[None]:
+    _current["folder"] = _FOLDERS[request.param]
+    yield
+    _current["folder"] = "omada"
+
+
+def _cassette(name: str) -> str:
+    return f"{_current['folder']}/{name}"
+
+
+def _before_6_3() -> bool:
+    return _current["folder"] in ("omada5", "omada62")
 
 
 async def _adapter() -> Any:
@@ -76,7 +104,7 @@ async def test_vlan_lifecycle_on_a_real_controller() -> None:
     update, and a PATCH that leaves a field out resets it (lab, 2026-12-15).
     """
     require_lab_write_target()
-    with use_cassette("omada/write_vlan_lifecycle", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_vlan_lifecycle"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             site = await adapter._ensure_site_id()
             for leftover in await _vlan_ids(adapter):
@@ -120,7 +148,7 @@ async def test_port_profile_lifecycle_on_a_real_controller() -> None:
     method; a partial profile update is refused (lab, 2026-12-15).
     """
     require_lab_write_target()
-    with use_cassette("omada/write_port_profile_lifecycle", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_port_profile_lifecycle"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             site = await adapter._ensure_site_id()
 
@@ -162,7 +190,7 @@ async def test_dot1x_settings_write_on_a_real_controller() -> None:
     started: -34032), so the lab keeps it off and nothing here changes it.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_dot1x_settings", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_dot1x_settings"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             site = await adapter._ensure_site_id()
             before = await adapter._client.get_dot1x_config(site, fresh=True)
@@ -190,13 +218,22 @@ async def test_snmp_and_remote_logging_writes_on_a_real_controller() -> None:
     remote logging staying off) is changed, read back and put back as it was.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_snmp_remote_log", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_snmp_remote_log"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
             snmp = await client.get_snmp_config(site, fresh=True)
-            if snmp["contact"] == SNMP_CONTACT:  # left by an interrupted recording
-                await client.update_snmp_config(site, {"contact": ""})
+            # 6.2 has no contact or location (6.3 added them): a contact is refused
+            # before anything is sent, and the SNMPv3 auth mode (inert with v3 off) is
+            # the harmless value instead.
+            key, value, home = (
+                ("authMode", 2, 1) if _before_6_3() else ("contact", SNMP_CONTACT, "")
+            )
+            if _before_6_3():
+                with pytest.raises(OmadaApiError, match="no contact"):
+                    await client.update_snmp_config(site, {"contact": SNMP_CONTACT})
+            if snmp[key] == value:  # left by an interrupted recording
+                await client.update_snmp_config(site, {key: home})
                 snmp = await client.get_snmp_config(site, fresh=True)
             log = await client._remote_log(site, fresh=True)
             assert log["enable"] is False, "the lab keeps remote logging off"
@@ -204,10 +241,10 @@ async def test_snmp_and_remote_logging_writes_on_a_real_controller() -> None:
                 await client.update_syslog_config(site, {"port": 514})
                 log = await client._remote_log(site, fresh=True)
 
-            await client.update_snmp_config(site, {"contact": SNMP_CONTACT})
+            await client.update_snmp_config(site, {key: value})
             changed = await client.get_snmp_config(site, fresh=True)
-            assert changed == {**snmp, "contact": SNMP_CONTACT}
-            await client.update_snmp_config(site, {"contact": snmp["contact"]})
+            assert changed == {**snmp, key: value}
+            await client.update_snmp_config(site, {key: snmp[key]})
             assert await client.get_snmp_config(site, fresh=True) == snmp
 
             await client.update_syslog_config(site, {"port": REMOTE_LOG_PORT})
@@ -231,7 +268,7 @@ async def test_site_time_write_on_a_real_controller() -> None:
     """
     require_lab_write_target()
     server = [{"address": NTP_SERVER}]
-    with use_cassette("omada/write_site_time", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_site_time"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -258,7 +295,7 @@ async def test_mail_server_write_on_a_real_controller() -> None:
     off, one flag (``sslEnable``) is changed, read back and put back as it was.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_mail_server", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_mail_server"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             before = await client._controller_section("mailServer", fresh=True)
@@ -280,7 +317,7 @@ async def test_general_settings_write_on_a_real_controller() -> None:
     back and put back as it was.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_general_settings", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_general_settings"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             before = await client._controller_section("general", fresh=True)
@@ -307,7 +344,7 @@ async def test_vouchers_write_on_a_real_controller(monkeypatch: pytest.MonkeyPat
     require_lab_write_target()
     monkeypatch.setattr(omada_client, "_voucher_stamp", lambda: VOUCHER_STAMP, raising=False)
     name = f"FreeSDN {VOUCHER_STAMP}"
-    with use_cassette("omada/write_vouchers", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_vouchers"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -351,7 +388,7 @@ async def test_ssid_write_on_a_real_controller() -> None:
     """
     require_lab_write_target()
     name = "fsdn-lab-recording"
-    with use_cassette("omada/write_ssid", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_ssid"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -405,7 +442,7 @@ async def test_reboot_schedule_write_on_a_real_controller() -> None:
     name = "FreeSDN lab reboot"
     occurrence = {"timingType": 1, "hour": 3, "minute": 0, "dayOfWeek": 0, "dayOfMonth": 1}
     occurrence["monthOfYear"] = 1
-    with use_cassette("omada/write_reboot_schedule", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_reboot_schedule"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -432,6 +469,63 @@ async def test_reboot_schedule_write_on_a_real_controller() -> None:
             assert len(await client.list_reboot_schedules(site)) == before
 
 
+async def test_poe_schedule_row_on_a_real_controller() -> None:
+    """A 6.3 PoE schedule row as the controller keeps it (SORT E71).
+
+    FreeSDN's PoE schedule writes still use ``setting/lan/poeSchedule`` (-1600 on 6.3),
+    so the schedule is made the way 6.3's web form makes it: POST
+    ``setting/port-schedules`` (answers null; found by name), removed by a DELETE at
+    ``/{scheduleType}/{id}``. With no switch in the lab the controller takes only a PoE
+    reboot schedule with no ports, turned off. The recording settles what the reader
+    took from the form: ``status`` a bool, ``scheduleType`` and ``poeScheduleType`` on
+    the row, ``portsMap`` an object, ``occurrence`` kept as sent. Ports on a real
+    switch stay unproven until one is adopted.
+    """
+    require_lab_write_target()
+    name = "fsdn-cassette-poe"
+    occurrence = {"timingType": 1, "hour": 3, "minute": 0, "dayOfWeek": 0, "dayOfMonth": 1}
+    occurrence["monthOfYear"] = 1
+    with use_cassette(_cassette("write_poe_schedule"), verify_ssl=False), apply_window():
+        async with await _adapter() as adapter:
+            client = adapter._client
+            site = await adapter._ensure_site_id()
+            path = f"/sites/{site}/setting/port-schedules"
+
+            async def ours() -> list[dict[str, Any]]:
+                rows = client._rows_of(await client.raw_call("GET", path, cache_ttl=0))
+                return [r for r in rows if r.get("name") == name]
+
+            for left in await ours():  # left by an interrupted recording
+                await client.raw_call("DELETE", f"{path}/{left['scheduleType']}/{left['id']}")
+
+            form = {"name": name, "status": False, "scheduleType": 0, "poeScheduleType": 1}
+            await client.raw_call(
+                "POST", path, body={**form, "occurrence": occurrence, "portsMap": {}}
+            )
+            (row,) = await ours()
+            try:
+                assert {key: row.get(key) for key in form} == form
+                assert row.get("portsMap") == {} and row.get("occurrence") == occurrence
+                # The reader's list is read once, after the write (it is cached).
+                (seen,) = [s for s in await adapter.get_poe_schedules() if s["name"] == name]
+                assert seen == {
+                    "id": row["id"],
+                    "name": name,
+                    "enabled": False,
+                    "ports": [],
+                    "days": [],
+                    "start_time": None,
+                    "end_time": None,
+                    "action": "reboot",
+                    "ports_by_switch": {},
+                    "time_range_id": None,
+                    "occurrence": occurrence,
+                }
+            finally:
+                await client.raw_call("DELETE", f"{path}/0/{row['id']}")
+            assert await ours() == []
+
+
 async def test_site_led_write_on_a_real_controller() -> None:
     """The site LED on 6.3 (the ``led`` section of ``setting``).
 
@@ -439,7 +533,7 @@ async def test_site_led_write_on_a_real_controller() -> None:
     read back, and turned on again; the lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_site_led", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_site_led"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -468,7 +562,7 @@ async def test_group_writes_on_a_real_controller() -> None:
             [{"address": "*.example.org", "port": "443", "description": "rec"}],
         ),
     }
-    with use_cassette("omada/write_groups", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_groups"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -501,7 +595,7 @@ async def test_rate_limit_writes_on_a_real_controller() -> None:
     deleted; the lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_rate_limits", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_rate_limits"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -548,7 +642,7 @@ async def test_radius_profile_writes_on_a_real_controller() -> None:
     documentation addresses nothing answers on.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_radius_profiles", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_radius_profiles"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -611,7 +705,7 @@ async def test_site_mesh_on_a_real_controller() -> None:
     """The site mesh setting on 6.3: one switch changed and back, each sent with all four
     in the ``mesh`` section of the site settings and read back."""
     require_lab_write_target()
-    with use_cassette("omada/write_site_mesh", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_site_mesh"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -630,7 +724,7 @@ async def test_url_filter_rules_on_a_real_controller() -> None:
     changed whole from urls to keywords, refused for a name the site has (-33006) and a
     source it does not hold (-33603), deleted, and refused again for the rule gone."""
     require_lab_write_target()
-    with use_cassette("omada/write_url_filters", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_url_filters"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -687,7 +781,7 @@ async def test_firewall_settings_on_a_real_controller() -> None:
     with no gateway and keeps nothing, which FreeSDN now reports as a failure.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_firewall_settings", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_firewall_settings"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -729,7 +823,7 @@ async def test_wireguard_writes_on_a_real_controller() -> None:
     as it began. The addresses are documentation and lab-only ones nothing answers on.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_wireguard", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_wireguard"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -811,7 +905,7 @@ async def test_time_range_writes_on_a_real_controller() -> None:
             "endTimeM": 30,
         }
 
-    with use_cassette("omada/write_time_ranges", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_time_ranges"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -844,7 +938,7 @@ async def test_oui_profile_writes_on_a_real_controller() -> None:
     lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_oui_profiles", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_oui_profiles"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -884,7 +978,7 @@ async def test_port_forward_writes_on_a_real_controller() -> None:
     source, then any source again) and read back, and deleted; the lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_port_forwards", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_port_forwards"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -928,7 +1022,7 @@ async def test_static_route_writes_on_a_real_controller() -> None:
     back, and deleted; the lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_static_routes", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_static_routes"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -943,11 +1037,20 @@ async def test_static_route_writes_on_a_real_controller() -> None:
                 site,
                 {"name": name, "destinations": ["10.77.0.0/16"], "nextHopIp": "192.0.2.1"},
             )
-            await client.update_static_route(
-                site, made["id"], {"routeType": 1, "interfaceId": wan["portUuids"][0], "metric": 3}
-            )
+            to_wan = {"routeType": 1, "interfaceId": wan["portUuids"][0], "metric": 3}
+            if _before_6_3():
+                # 6.2.14.11 refuses an interface route (-39031 "Invalid IP address", with
+                # or without a next hop; 1059 has no gateway adopted): the refusal leaves
+                # the route as it was, and its metric is changed instead.
+                with pytest.raises(OmadaApiError, match="Invalid IP address"):
+                    await client.update_static_route(site, made["id"], to_wan)
+                await client.update_static_route(site, made["id"], {"metric": 3})
+                kept = (0, "192.0.2.1", 3)
+            else:
+                await client.update_static_route(site, made["id"], to_wan)
+                kept = (1, "", 3)
             (row,) = [r for r in await client.get_static_routes(site) if r["id"] == made["id"]]
-            assert (row["routeType"], row["nextHopIp"], row["metric"]) == (1, "", 3)
+            assert (row["routeType"], row["nextHopIp"], row["metric"]) == kept
 
             await client.delete_static_route(site, made["id"])
             assert len(await client.get_static_routes(site)) == before
@@ -961,7 +1064,7 @@ async def test_gateway_acl_writes_on_a_real_controller() -> None:
     a TCP permit and read back, and deleted with its group; the lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_gateway_acls", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_gateway_acls"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -1014,7 +1117,7 @@ async def test_dhcp_reservation_writes_on_a_real_controller() -> None:
     it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_dhcp_reservations", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_dhcp_reservations"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()
@@ -1048,7 +1151,7 @@ async def test_policy_route_writes_on_a_real_controller() -> None:
     read back, and deleted with its group; the lab ends as it began.
     """
     require_lab_write_target()
-    with use_cassette("omada/write_policy_routes", verify_ssl=False), apply_window():
+    with use_cassette(_cassette("write_policy_routes"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client
             site = await adapter._ensure_site_id()

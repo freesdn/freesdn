@@ -31,6 +31,7 @@ import { countSyncGaps, groupSyncGaps, joinLabels } from './pbxSyncGaps';
 import { SectionBoundary } from '@/components/SectionBoundary';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
 import { Label, RequiredMark } from '@/components/ui/label';
@@ -97,6 +98,14 @@ const TRUNK_WRITE_SUPPORTED = false;
 // Each create opens clean: a Cancel used to keep what was typed for the next one.
 const EMPTY_RG_FORM = { groupNumber: '', description: '', strategy: 'ringall', extensionList: '' };
 const EMPTY_DID_FORM = { extension: '', cidnum: '', description: '', destination: '' };
+
+// FreePBX reads an extension's outbound caller ID back as `"Name" <number>`, or `<number>` alone; a name needs its
+// number and may not hold `"`, `<` or `>` (SORT E100, the backend builds and refuses the same).
+const CALLER_ID_NAME_FORBIDDEN = /["<>]/;
+function extOutboundCid(name: string, number: string): string {
+  if (!number) return '';
+  return name ? `"${name}" <${number}>` : `<${number}>`;
+}
 
 export default function PBXDetailPage() {
   const { t } = useTranslation('voip');
@@ -421,7 +430,7 @@ export default function PBXDetailPage() {
   const [showExtDialog, setShowExtDialog] = useState(false);
   const [extForm, setExtForm] = useState({
     extension_number: '', display_name: '', caller_id_name: '',
-    caller_id_number: '', voicemail_enabled: true, voicemail_pin: '',
+    caller_id_number: '', voicemail_enabled: false, voicemail_pin: '',
   });
 
   const createExtMutation = useMutation({
@@ -436,16 +445,17 @@ export default function PBXDetailPage() {
         targetId: String(data.extension_number),
         payload: {
           name: data.display_name || undefined,
-          callerID: data.caller_id_number || data.caller_id_name || undefined,
-          vmEnable: !!data.voicemail_enabled,
-          vmPassword: data.voicemail_pin || undefined,
+          // callerID is a different FreePBX field that its extension read never returns; outboundcid reads back.
+          outboundcid: extOutboundCid(data.caller_id_name, data.caller_id_number) || undefined,
+          // Voicemail is sent only when asked for, always with its PIN (FreePBX ignores voicemail without one).
+          ...(data.voicemail_enabled ? { vmEnable: true, vmPassword: data.voicemail_pin } : {}),
         },
         notes: 'Created via PBX UI',
       }),
     onSuccess: () => {
       toast({ title: t('PBXDetailPage.editExt.staged') });
       setShowExtDialog(false);
-      setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: true, voicemail_pin: '' });
+      setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: false, voicemail_pin: '' });
       queryClient.invalidateQueries({ queryKey: pendingChangesQueryKey('freepbx', pbxId!) });
       setPendingOpen(true);
     },
@@ -1945,7 +1955,7 @@ export default function PBXDetailPage() {
       </SectionBoundary>
 
       {/* ── Create Extension Dialog ── */}
-      <Dialog open={showExtDialog} onOpenChange={(v) => { setShowExtDialog(v); if (!v) setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: true, voicemail_pin: '' }); }}>
+      <Dialog open={showExtDialog} onOpenChange={(v) => { setShowExtDialog(v); if (!v) setExtForm({ extension_number: '', display_name: '', caller_id_name: '', caller_id_number: '', voicemail_enabled: false, voicemail_pin: '' }); }}>
         <DialogContent className="sm:max-w-[480px]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1981,22 +1991,37 @@ export default function PBXDetailPage() {
                   onChange={(e) => setExtForm({ ...extForm, caller_id_number: e.target.value })} />
               </div>
             </div>
+            {CALLER_ID_NAME_FORBIDDEN.test(extForm.caller_id_name) ? (
+              <p role="alert" className="text-sm text-destructive">{t('PBXDetailPage.extDialog.callerIdNameChars')}</p>
+            ) : extForm.caller_id_name.trim() !== '' && extForm.caller_id_number.trim() === '' ? (
+              <p role="alert" className="text-sm text-destructive">{t('PBXDetailPage.extDialog.callerIdNeedsNumber')}</p>
+            ) : null}
             {/* FreePBX 17's API cannot set an extension's SIP secret (addExtensionInput has no extPassword; the main
                 agent proved it on the lab PBX), and this field was never sent: a typed secret was silently dropped.
                 FreePBX makes the secret itself, so say that instead of asking for one. */}
             <p className="text-sm text-muted-foreground">{t('PBXDetailPage.extDialog.secretByPbx')}</p>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label>{t('PBXDetailPage.extDialog.voicemailPin')}</Label>
-                <CheckedInput check="pin" inputMode="numeric" aria-label={t('PBXDetailPage.extDialog.voicemailPin')} placeholder="1234" value={extForm.voicemail_pin}
-                  onChange={(e) => setExtForm({ ...extForm, voicemail_pin: e.target.value })} />
+            <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+              <div className="space-y-0.5">
+                <Label htmlFor="ext-create-voicemail">{t('PBXDetailPage.extDialog.voicemail')}</Label>
+                <p className="text-xs text-muted-foreground">{t('PBXDetailPage.extDialog.voicemailHint')}</p>
               </div>
+              <Switch id="ext-create-voicemail" checked={extForm.voicemail_enabled}
+                onCheckedChange={(v) => setExtForm({ ...extForm, voicemail_enabled: v, voicemail_pin: v ? extForm.voicemail_pin : '' })} />
             </div>
+            {extForm.voicemail_enabled && (
+              <div className="grid grid-cols-2 gap-4">
+                <div className="grid gap-2">
+                  <Label>{t('PBXDetailPage.extDialog.voicemailPin')}<RequiredMark /></Label>
+                  <CheckedInput check="pin" required inputMode="numeric" aria-label={t('PBXDetailPage.extDialog.voicemailPin')} placeholder="1234" value={extForm.voicemail_pin}
+                    onChange={(e) => setExtForm({ ...extForm, voicemail_pin: e.target.value })} />
+                </div>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setShowExtDialog(false)}>{t('PBXDetailPage.common.cancel')}</Button>
             <Button type="submit"
-              disabled={!extForm.extension_number.trim() || !extForm.display_name.trim() || netProblem('dialNumber', extForm.extension_number) || netProblem('callerIdNumber', extForm.caller_id_number) || netProblem('pin', extForm.voicemail_pin) || createExtMutation.isPending}
+              disabled={!extForm.extension_number.trim() || !extForm.display_name.trim() || netProblem('dialNumber', extForm.extension_number) || netProblem('callerIdNumber', extForm.caller_id_number) || netProblem('pin', extForm.voicemail_pin) || (extForm.voicemail_enabled && !extForm.voicemail_pin.trim()) || (extForm.caller_id_name.trim() !== '' && !extForm.caller_id_number.trim()) || CALLER_ID_NAME_FORBIDDEN.test(extForm.caller_id_name) || createExtMutation.isPending}
             >
               {createExtMutation.isPending
                 ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />

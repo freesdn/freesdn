@@ -71,6 +71,90 @@ async def extension_lifecycle(pbx: Any) -> None:
     assert (await pbx.get_extension(EXT)).data is None
 
 
+async def _extension_user(pbx: Any, number: str) -> dict[str, Any]:
+    """The extension as FreePBX keeps it (coreuser): name, voicemail and Outbound CID."""
+    data = await pbx._rest._graphql(
+        "query($id: ID!){ fetchExtension(extensionId: $id){ status "
+        "user { name voicemail outboundCid } } }",
+        variables={"id": number},
+        idempotent=True,
+    )
+    return ((data or {}).get("fetchExtension") or {}).get("user") or {}
+
+
+def _shown(user: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return user.get("name"), user.get("outboundCid"), user.get("voicemail")
+
+
+async def _pin_is(pbx: Any, number: str, pin: str) -> None:
+    """The voicemail PIN as FreePBX keeps it; compared only while recording (a cassette
+    holds it redacted)."""
+    data = await pbx._rest._graphql(
+        "query($id: ID!){ fetchVoiceMail(extensionId: $id){ status password } }",
+        variables={"id": number},
+        idempotent=True,
+    )
+    found = (data or {}).get("fetchVoiceMail") or {}
+    assert found.get("status") is True
+    if recording_enabled():
+        assert found.get("password") == pin
+
+
+async def extension_settings_lifecycle(pbx: Any) -> None:
+    """FreeSDN's own names (ExtensionCreate / ExtensionUpdate, as the extension routes
+    pass them) reach FreePBX and read back there (12-21: they matched none before)."""
+    await _no_extension(pbx, EXT)
+    made = await pbx.create_extension(
+        EXT,
+        {"extension_number": EXT, "display_name": "fsdn cassette",
+         "caller_id_name": "fsdn cassette", "caller_id_number": DID,
+         "voicemail_enabled": True, "voicemail_pin": EXT, "password": None, "settings": {}},
+        force=True,
+    )
+    assert made.success, made.error
+    shown = _shown(await _extension_user(pbx, EXT))
+    assert shown == ("fsdn cassette", f'"fsdn cassette" <{DID}>', "default"), shown
+    await _pin_is(pbx, EXT, EXT)
+    changed = await pbx.update_extension(
+        EXT,
+        {"display_name": "fsdn cassette b", "caller_id_name": "fsdn cassette b",
+         "caller_id_number": DID, "voicemail_enabled": False},
+        force=True,
+    )
+    assert changed.success, changed.error
+    shown = _shown(await _extension_user(pbx, EXT))
+    assert shown == ("fsdn cassette b", f'"fsdn cassette b" <{DID}>', "novm"), shown
+    # voicemail back on with a new PIN, then on again without one: the PIN stays
+    changed = await pbx.update_extension(
+        EXT, {"voicemail_enabled": True, "voicemail_pin": EXT2}, force=True
+    )
+    assert changed.success, changed.error
+    assert _shown(await _extension_user(pbx, EXT))[2] == "default"
+    await _pin_is(pbx, EXT, EXT2)
+    changed = await pbx.update_extension(EXT, {"voicemail_enabled": True}, force=True)
+    assert changed.success, changed.error
+    assert _shown(await _extension_user(pbx, EXT))[2] == "default"
+    await _pin_is(pbx, EXT, EXT2)
+    # off, then on without a PIN: refused unsent (enableVoiceMail requires one)
+    assert (await pbx.update_extension(EXT, {"voicemail_enabled": False}, force=True)).success
+    refused = await pbx.update_extension(EXT, {"voicemail_enabled": True}, force=True)
+    assert not refused.success and "only with a PIN" in (refused.error or "")
+    assert _shown(await _extension_user(pbx, EXT))[2] == "novm"
+    assert (await pbx.delete_extension(EXT, force=True)).success
+    assert (await pbx.get_extension(EXT)).data is None
+    # a create with voicemail on and no PIN: FreePBX answered success and made no
+    # voicemail (12-21), so it is refused unsent
+    refused = await pbx.create_extension(
+        EXT,
+        {"extension_number": EXT, "display_name": "fsdn cassette", "caller_id_name": None,
+         "caller_id_number": None, "voicemail_enabled": True, "voicemail_pin": None,
+         "password": None, "settings": {}},
+        force=True,
+    )
+    assert not refused.success and "only with a PIN" in (refused.error or "")
+    assert (await pbx.get_extension(EXT)).data is None
+
+
 async def ring_group_lifecycle(pbx: Any) -> None:
     await _no_extension(pbx, EXT2)
     left = await pbx.get_ring_group(RG)
@@ -124,6 +208,7 @@ async def reload(pbx: Any) -> None:
 
 SCENARIOS: list[tuple[str, Scenario]] = [
     ("extension_lifecycle", extension_lifecycle),
+    ("extension_settings_lifecycle", extension_settings_lifecycle),
     ("ring_group_lifecycle", ring_group_lifecycle),
     ("inbound_route_lifecycle", inbound_route_lifecycle),
     ("reload", reload),
@@ -172,6 +257,8 @@ class _FakePbx:
 
     def __init__(self) -> None:
         self.extensions: dict[str, str] = {}
+        self.users: dict[str, dict[str, Any]] = {}
+        self.pins: dict[str, str | None] = {}
         self.groups: dict[str, dict[str, Any]] = {}
         self.routes: dict[str, dict[str, Any]] = {}
         self.reloads = 0
@@ -200,15 +287,40 @@ class _FakePbx:
                 return web.json_response(
                     {"errors": [{"message": "Sorry unable to find extensions"}]}, status=400
                 )
-            rows = [{"id": n, "extensionId": n, "user": {"name": name}}
+            rows = [{"id": n, "extensionId": n, "user": {
+                        "name": name,
+                        "voicemail": (self.users.get(n) or {}).get("voicemail", "novm")}}
                     for n, name in self.extensions.items()]
             return self._data(field, {"status": True, "totalCount": len(rows), "extension": rows})
         if field in ("addExtension", "updateExtension"):
-            self.extensions[str(inp["extensionId"])] = inp.get("name") or self.extensions.get(
-                str(inp["extensionId"]), "")
+            number = str(inp["extensionId"])
+            self.extensions[number] = inp.get("name") or self.extensions.get(number, "")
+            user = self.users.setdefault(number, {"voicemail": "novm", "outboundCid": ""})
+            user["name"] = self.extensions[number]
+            user["outboundCid"] = inp.get("outboundCid", user["outboundCid"])
+            if "vmEnable" in inp:
+                user["voicemail"] = "default" if inp["vmEnable"] else "novm"
+            self.pins[number] = inp.get("vmPassword", self.pins.get(number))
             return self._data(field, ok)
+        if field in ("enableVoiceMail", "disableVoiceMail"):
+            if field == "enableVoiceMail" and "password" not in inp:
+                return web.json_response({"errors": [{"message": (
+                    'Variable "$input" got invalid value; Field "password" of required type '
+                    '"String!" was not provided.')}]})
+            number = str(inp["extensionId"])
+            on = field == "enableVoiceMail"
+            self.users[number]["voicemail"] = "default" if on else "novm"
+            self.pins[number] = inp.get("password", self.pins.get(number))
+            return self._data(field, ok)
+        if field == "fetchVoiceMail":
+            number = str((body.get("variables") or {}).get("id"))
+            return self._data(field, {"status": True, "password": self.pins.get(number)})
+        if field == "fetchExtension":
+            number = str((body.get("variables") or {}).get("id"))
+            return self._data(field, {"status": True, "user": self.users.get(number)})
         if field == "deleteExtension":
             self.extensions.pop(str(inp["extensionId"]))
+            self.users.pop(str(inp["extensionId"]), None)
             return self._data(field, ok)
         if field == "fetchAllRingGroups":
             if not self.groups:

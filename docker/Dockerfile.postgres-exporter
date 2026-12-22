@@ -1,11 +1,11 @@
 # FreeSDN security rebuild; upstream runtime contract is preserved.
-FROM golang:1.27.5-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY postgres-exporter-build/go.mod postgres-exporter-build/go.sum ./
 RUN go mod download all && go mod verify
 RUN go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/prometheus/common/version.Version=0.20.1-freesdn" -o /out/service github.com/prometheus-community/postgres_exporter/cmd/postgres_exporter
 
-FROM prometheuscommunity/postgres-exporter:v0.20.1
+FROM prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e
 COPY --from=builder /out/service /bin/postgres_exporter
 COPY postgres-exporter-build/LICENSE postgres-exporter-build/NOTICE /usr/share/licenses/postgres-exporter/

@@ -33,6 +33,7 @@ from typing import Any
 
 import aiohttp
 
+from app.adapters.grandstream.constants import MAX_SIP_ACCOUNT, sip_account_p_values
 from app.core.http_client import build_aiohttp_session, checked_connector
 from app.core.security_utils import is_ssrf_blocked_ip
 from app.core.url_host import url_host
@@ -1359,10 +1360,22 @@ _CREDENTIAL_PVALUES: frozenset[str] = frozenset(
         "406",
         "506",
         "606",
+        *(sip_account_p_values(n)["password"][1:] for n in range(2, MAX_SIP_ACCOUNT + 1)),
         "145",
         "1359",
     }
 )
+
+
+#: What the connection test reads of each SIP account after the first: never its password.
+_ACCOUNT_READ_KEYS = ("enable", "account_name", "server", "user_id", "auth_id", "display_name")
+
+
+def _account_pvalues(number: int) -> dict[str, str]:
+    """The P-values (without the ``P``) the connection test reads of SIP account
+    ``number``, from the account map the provisioner writes by."""
+    p = sip_account_p_values(number)
+    return {key: p[key][1:] for key in _ACCOUNT_READ_KEYS}
 
 
 def _is_credential_pvalue(pvalue: object, alias: object) -> bool:
@@ -1424,9 +1437,11 @@ async def test_phone_connection(
     #   P34  = subscriber password, P33 = voicemail number
     #   P31  = registration, P130 = transport, P40 = local SIP port
     #   P48  = outbound proxy
-    # SIP Account 2:  P401=enable, P402=name(? check alias), P407=userid, ...
-    # SIP Account 3:  P501, P502, P507, ...
-    # SIP Account 4:  P601, P602, P607, ...
+    # SIP Accounts 2 to 6: constants.sip_account_p_values (base 100 * n + 200: +1 enable,
+    #   +2 server, +4 userid, +5 auth id, +7 display name, +17 account name; read from
+    #   the aliases of a GXP2170). This read once took P402 for the name, P407 for the
+    #   server, P405 for the user id and P404 for the auth id and display name, and
+    #   never read accounts 5 and 6 (SORT E98).
 
     # P-values for comprehensive authenticated config_get read. Credential
     # P-values (_CREDENTIAL_PVALUES) are deliberately absent: nothing here needs
@@ -1485,24 +1500,12 @@ async def test_phone_connection(
         "130",
         "40",
         "48",
-        # SIP Account 2
-        "401",
-        "402",
-        "407",
-        "405",
-        "404",
-        # SIP Account 3
-        "501",
-        "502",
-        "507",
-        "505",
-        "504",
-        # SIP Account 4
-        "601",
-        "602",
-        "607",
-        "605",
-        "604",
+        # SIP Accounts 2 to MAX_SIP_ACCOUNT (never their passwords)
+        *(
+            value
+            for number in range(2, MAX_SIP_ACCOUNT + 1)
+            for value in _account_pvalues(number).values()
+        ),
         # System / provisioning
         "64",
         "148",
@@ -1871,44 +1874,20 @@ async def test_phone_connection(
                                 if acct1.get("server"):
                                     result["sip_registrar"] = acct1["server"]
 
-                            acct2 = _extract_sip_account(
-                                pv,
-                                2,
-                                p_enable="401",
-                                p_name="402",
-                                p_server="407",
-                                p_userid="405",
-                                p_authid="404",
-                                p_display="404",
-                            )
-                            if acct2:
-                                result["sip_accounts"].append(acct2)
-
-                            acct3 = _extract_sip_account(
-                                pv,
-                                3,
-                                p_enable="501",
-                                p_name="502",
-                                p_server="507",
-                                p_userid="505",
-                                p_authid="504",
-                                p_display="504",
-                            )
-                            if acct3:
-                                result["sip_accounts"].append(acct3)
-
-                            acct4 = _extract_sip_account(
-                                pv,
-                                4,
-                                p_enable="601",
-                                p_name="602",
-                                p_server="607",
-                                p_userid="605",
-                                p_authid="604",
-                                p_display="604",
-                            )
-                            if acct4:
-                                result["sip_accounts"].append(acct4)
+                            for number in range(2, MAX_SIP_ACCOUNT + 1):
+                                p = _account_pvalues(number)
+                                acct = _extract_sip_account(
+                                    pv,
+                                    number,
+                                    p_enable=p["enable"],
+                                    p_name=p["account_name"],
+                                    p_server=p["server"],
+                                    p_userid=p["user_id"],
+                                    p_authid=p["auth_id"],
+                                    p_display=p["display_name"],
+                                )
+                                if acct:
+                                    result["sip_accounts"].append(acct)
 
                             # --- System info ---
                             tz = pv.get("64", "")
