@@ -148,7 +148,7 @@ reportlab = "5.1.0"
 [tool.poetry.group.dev.dependencies]
 # pypdf 7.0.0 (2026-11-06) carries four upstream SEC fixes without advisory IDs yet:
 # object-stream offsets, XFA decode work, image size limits, random file identifiers.
-pypdf = "7.0.0"              # dev only; >=6.21.4 fixes CVE-2026-119203..119209 (6.21.2 fixed CVE-2026-113786..113795, -115572/115580/115585)
+pypdf = "7.2.0"              # dev only; >=6.21.4 fixes CVE-2026-119203..119209 (6.21.2 fixed CVE-2026-113786..113795, -115572/115580/115585)
 types-reportlab = "5.1.0.20261104"
 pytest = ">=9.1.1"
 pytest-asyncio = ">=1.4.0"
